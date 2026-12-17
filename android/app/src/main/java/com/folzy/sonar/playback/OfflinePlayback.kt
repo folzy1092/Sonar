@@ -11,7 +11,8 @@ import kotlinx.coroutines.launch
 // Офлайн включили (`OfflineMode.queuePrune`, `docs/OFFLINE.md` §9): из «Далее» и «Было» уходит недоступное; играет недоступный —
 // затихает и встаёт на паузу (следующий сам не стартует). Порт `PlaybackEngine.offlineChanged` (`ios/Sonar/Playback/
 // PlaybackEngine.swift`) — **менять в обоих местах: iOS и Android.** Правила — чистые функции [OfflinePrunePlan], сервис
-// только вызывает [OfflineQueueGuard.onOffline]. Отличие от iOS: снимка очереди на диск у Android-плеера пока нет.
+// только вызывает [OfflineQueueGuard.onOffline]. Снимок очереди на диск у Android-плеера есть (`PlaybackSnapshot`, `ServiceSnapshot`), чистка очереди его не трогает: он обновится на
+// ближайшей записи.
 
 internal object OfflinePrunePlan {
     /** Очередь после чистки и надо ли гасить звук текущего трека (недоступный и играет). */

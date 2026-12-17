@@ -149,6 +149,9 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
     /** Имена событий и отпускания деков (`release:A` / `release:B`) в том порядке, в каком они пришли. */
     val timeline = ArrayList<String>()
     var enabled = true
+
+    /** Как `remoteFlags.isOff("blend")` у хоста плеера. */
+    var remotelyOff = false
     var nextRef: String? = "b"
     val ctl: BlendController
     private var ticks = 0
@@ -177,6 +180,8 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
     }
 
     override fun settings(): BlendSettings = BlendSettings.defaults.copy(type = setup.type)
+
+    override fun disabledRemotely(): Boolean = remotelyOff
 
     override fun analysis(ref: String): BlendAnalysis? = analyses[ref]
 

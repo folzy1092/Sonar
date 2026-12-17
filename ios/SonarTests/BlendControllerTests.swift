@@ -205,6 +205,8 @@ private final class Rig: BlendHost {
     /// Имена событий и отпускания деков (`release:A` / `release:B`) в том порядке, в каком они пришли.
     private(set) var timeline: [String] = []
     var enabled = true
+    /// Сведение отключено дистанционно (`RemoteFlags`): `BlendHost.blendDisabledRemotely`.
+    var remotelyOff = false
     var nextRef = "b"
     private(set) var ctl: BlendController!
     private var ticks = 0
@@ -276,6 +278,8 @@ private final class Rig: BlendHost {
     func trace() { traces += 1 }
 
     func blendNote(_ text: String) { notes.append(text) }
+
+    func blendDisabledRemotely() -> Bool { remotelyOff }
 
     func blendEvent(_ name: String, _ extra: String) {
         events.append((name, extra, ctl.traceId))
@@ -710,6 +714,51 @@ final class BlendControllerTests: XCTestCase {
         s.enabled = false
         try s.until { !s.promoted.isEmpty }
         XCTAssertEqual(s.promoted.count, 1)
+    }
+
+    /// Дистанционное отключение (docs/RELIABILITY_7.md п. 6): начатый переход доигрывает, музыка не обрывается.
+    func testRemoteOffLetsStartedTransitionPlayOutAndStopsTheNextOne() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.ctl.phase == .running }
+        s.enabled = false
+        s.remotelyOff = true
+        try s.until { !s.promoted.isEmpty }
+        XCTAssertEqual(s.promoted.count, 1)
+        XCTAssertFalse(s.released.contains { $0 === s.deckB })
+        // следующий переход (другая пара) уже не начинается
+        let loads = s.loads
+        s.nextRef = "c"
+        s.advance(1)
+        XCTAssertFalse(s.consider())
+        XCTAssertEqual(s.loads, loads)
+    }
+
+    /// B уже звучит, а фаза ещё прероллинг: отключение не обрывает его, переход доигрывает.
+    func testRemoteOffDoesNotCutAnAudibleBDuringPreroll() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.enabled = false
+        s.remotelyOff = true
+        XCTAssertTrue(s.consider())
+        XCTAssertNotEqual(s.ctl.phase, .idle)
+        XCTAssertFalse(s.released.contains { $0 === s.deckB })
+        try s.until { !s.promoted.isEmpty }
+        XCTAssertEqual(s.promoted.count, 1)
+    }
+
+    /// Ещё не звучащий B при отключении снимается тихо, а новый переход не планируется.
+    func testRemoteOffBeforeBStartsDropsPlanAndDoesNotPlanAgain() throws {
+        let s = Rig(.init(loadDelaySec: 5))
+        try s.toPreroll()
+        s.enabled = false
+        s.remotelyOff = true
+        s.advance(step)
+        XCTAssertEqual(s.ctl.phase, .idle)
+        s.advance(2)
+        XCTAssertEqual(s.ctl.phase, .idle)
+        XCTAssertFalse(s.consider())
     }
 
     func testCancelWhileShiftSettlesKeepsBGainAndPitch() throws {

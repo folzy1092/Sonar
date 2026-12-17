@@ -27,12 +27,14 @@ import com.folzy.sonar.ui.theme.Theme
 // Это настройки `privacy.*`; правила и ключи — `core/account/Privacy.kt`, на сервер едут синком (`core/sync/PrivacySync.kt`),
 // поэтому выбор работает и без сети: уйдёт при следующем обмене. Строка «Открыть друзей» ведёт на экран друзей, «Как это
 // будет выглядеть» (секция «Комнаты и сообщения») — на экран комнат. Секция «Данные для улучшения» — переключатель
-// `privacy.improve_mix` (обезличенная суточная сводка Sonar Mix и сведения, RELEASE_1.0 §Д).
+// `privacy.improve_mix` (обезличенная суточная сводка Sonar Mix и сведения, RELEASE_1.0 §Д) и `system.reliability_consent`
+// (статистика запусков и сбоев, API.md §5ж).
 
 @Composable
 fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
+    val reliability by SonarApp.reliabilityConsent.state.collectAsState()
     val direction = LocalLayoutDirection.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -89,6 +91,16 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
                     subtitle = null,
                     checked = PrivacyKey.improveMix(values[PrivacyKey.IMPROVE_MIX]),
                     onChange = privacy::setImproveMix,
+                )
+                RowDivider()
+                // `system.reliability_consent`: по умолчанию выкл, только на этом устройстве; выключили — очередь стирается
+                // сразу (`core/telemetry/LaunchTelemetryLive.kt`)
+                ToggleRow(
+                    icon = R.drawable.ic_shield,
+                    title = t("Статистика запусков и сбоев"),
+                    subtitle = t("Уходят версия и сборка Sonar, платформа, версия ОС, исход запуска и отпечаток сбоя. Сообщения, пути и треки не уходят. По умолчанию выключено"),
+                    checked = reliability,
+                    onChange = SonarApp.reliabilityConsent::set,
                 )
             }
         }

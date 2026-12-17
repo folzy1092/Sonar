@@ -79,13 +79,21 @@
       <tr>
         <td><span class="mono">{{ b.tag }}</span>
           {% if b.revoked %} <span class="tag bad">отозвана</span>{% endif %}
+          {% if b.id in pauses %}<span class="tag bad">На паузе</span>{% endif %}
           {% if b.id in current_ids %}<span class="tag">текущая</span>{% endif %}
           {% if b.id in on_site %}<span class="tag" title="Видна в «Скачать» на сайте{{ ' — текущая релизная видна всегда' if b.id in current_ids and not b.on_site }}">на сайте</span>{% endif %}
           {% if b.audience %}<span class="tag" title="{{ names.get(b.id, []) | join(', ') }}">кому: {{ b.audience | length }}</span>{% endif %}
           {% if b.rollout is not none %}<span class="tag">{{ b.rollout }}% людей</span>{% endif %}
           {% if b.deep %}<span class="tag">Deep</span>{% endif %}
           {% if b.minimum %}<span class="tag">обязательно ниже {{ b.minimum }}</span>{% endif %}
-          {% for c in elsewhere %}<span class="tag" title="Эта сборка уже есть в канале «{{ CHANNEL_NAMES[c] }}»">уже: {{ CHANNEL_NAMES[c] }}</span>{% endfor %}</td>
+          {% for c in elsewhere %}<span class="tag" title="Эта сборка уже есть в канале «{{ CHANNEL_NAMES[c] }}»">уже: {{ CHANNEL_NAMES[c] }}</span>{% endfor %}
+          {% if b.id in pauses %}{% set pz = pauses[b.id] %}{% set rs = pz.reason %}{% set sm = rs.get('sample') %}{% set bl = rs.get('baseline') %}
+          <p class="note">На паузе с {{ pz.at | dt }}, поставил{{ ' сторож выпуска (авто)' if pz.auto else ' администратор ' ~ pz.who }}.
+            {% if sm %}Сбоев {{ sm.crashes }} из {{ sm.observations }} наблюдений ({{ sm.crashed_installations }} из {{ sm.installations }} установок).
+            {% if bl %}База — версия {{ bl.version }}: сбоев {{ bl.crashes }} из {{ bl.observations }}.{% else %}Базы нет.{% endif %}
+            Ожидают исхода: {{ sm.pending }}, исход неизвестен: {{ sm.unknown }}.{% elif not pz.auto %}Причина: вручную.{% endif %}
+            Файлы на GitHub пауза не скрывает.</p>
+          {% endif %}</td>
         <td class="num">{{ b.version }}{% if b.build %} ({{ b.build }}){% endif %}</td>
         <td class="num">{{ (b.size / 1048576) | round(1) }} МБ</td>
         <td class="num">{{ b.published_at | dt }} <span class="muted">{{ b.published_by }}</span></td>
@@ -104,6 +112,7 @@
             <button class="btn {{ 'primary' if target == 'release' else 'ghost' }}" title="Те же файлы и описание — {{ 'в бету тем, кому она выдана' if target == 'beta' else 'всем' }}">{{ 'Выдать в бету' if target == 'beta' else 'Выпустить всем' }}</button></form>
           {% endfor %}
           {% endif %}
+          <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'resume' if b.id in pauses else 'pause' }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="p" value="{{ platform }}"><input type="hidden" name="c" value="{{ channel }}"><button class="btn ghost" title="{{ 'Сборка снова станет доступной клиентам' if b.id in pauses else 'Клиентам сборка не предлагается, пока не возобновишь' }}">{{ 'Возобновить' if b.id in pauses else 'Поставить на паузу' }}</button></form>
           {% if b.channel == 'release' %}
           <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'site_hide' if b.on_site else 'site_show' }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="p" value="{{ platform }}"><input type="hidden" name="c" value="{{ channel }}"><button class="btn ghost" title="Версия в списке «Скачать» на сайте; текущая релизная видна всегда">{{ 'Скрыть с сайта' if b.on_site else 'Показывать на сайте' }}</button></form>
           {% endif %}

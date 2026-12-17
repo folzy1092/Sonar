@@ -19,7 +19,7 @@
     hint?: string
     value: T
     /** `svg` — готовая разметка значка (знак сервиса из lib/service-icons). */
-    options: { id: T; label: string; icon?: IconName; flag?: string; svg?: string; soon?: boolean; sub?: string; font?: string }[]
+    options: { id: T; label: string; icon?: IconName; flag?: string; svg?: string; soon?: boolean; disabled?: boolean; sub?: string; font?: string }[]
     onchange?: (v: T) => void
     wide?: boolean
     icons?: boolean
@@ -41,8 +41,8 @@
     {#each options as o (o.id)}
       <button
         class:on={value === o.id}
-        class:off={o.soon}
-        disabled={soon || o.soon}
+        class:off={o.soon || o.disabled}
+        disabled={soon || o.soon || o.disabled}
         onclick={() => onchange?.(o.id)}
         title={o.soon ? t('{label}: скоро', { label: o.label }) : o.label}
         aria-label={o.label}

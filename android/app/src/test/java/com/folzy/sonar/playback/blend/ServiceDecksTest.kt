@@ -817,6 +817,35 @@ class ServiceDecksBlendTest {
         assertTrue(r.host.lines.any { " AUDIO_GRAPH_RESET " in it && "deck=A resets=2" in it }, "${r.host.lines}")
     }
 
+    /**
+     * Сведение выключили (в том числе дистанционно) посреди RUNNING: перекрытие остаётся, пока переход идёт, — подгрузка
+     * в `syncMode` не сбрасывается; режим переключается после конца перехода.
+     */
+    @Test
+    fun disablingBlendMidRunningKeepsPreloadUntilTransitionEnds() {
+        val r = rig()
+        loadedForBlend(r)
+        var guard = 0
+        while (r.decks.blend.phase != BlendPhase.RUNNING && guard++ < 600) r.run(0.25)
+        assertEquals(BlendPhase.RUNNING, r.decks.blend.phase)
+        assertTrue(r.decks.overlapActive)
+        val resyncs = r.host.resyncs
+        r.host.blendOn = false
+        r.run(0.5)
+        assertTrue(r.decks.overlapActive, "переход идёт — перекрытие держится")
+        assertTrue(r.decks.overlapSec > 0)
+        assertEquals(resyncs, r.host.resyncs, "подгрузка не сбрасывается")
+        assertEquals(BlendPhase.RUNNING, r.decks.blend.phase)
+
+        guard = 0
+        while (r.decks.blend.phase != BlendPhase.IDLE && guard++ < 600) r.run(0.25)
+        assertEquals(1, r.host.promotions.size, "переход доигран")
+        r.run(1.0)
+        assertFalse(r.decks.overlapActive, "после конца перехода режим переключился")
+        assertEquals(0.0, r.decks.overlapSec)
+        assertTrue(r.host.resyncs > resyncs, "режим сменился — подгрузка пересчитана")
+    }
+
     @Test
     fun repeatOneSkipsBlend() {
         val r = rig()

@@ -18,6 +18,7 @@
   import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
   import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
+  import { remoteFlags } from '../../lib/remote-flags.svelte'
   import { player } from '../../player/player.svelte'
   import { t } from '../../lib/i18n.svelte'
 
@@ -88,7 +89,11 @@
 
   const mode = $derived(transitionMode(settings.get('audio.blend'), settings.get('audio.crossfade')))
 
+  /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): режим не выбрать, сохранённая настройка не меняется. */
+  const blendOff = $derived(remoteFlags.off('blend'))
+
   function setMode(m: TransitionMode) {
+    if (m === 'blend' && blendOff) return
     const next = applyMode(m, settings.get('audio.crossfade'))
     settings.set('audio.blend', next.blend)
     settings.set('audio.crossfade', next.crossfade)
@@ -149,12 +154,14 @@
   />
   <Choice
     title={t('Переход между треками')}
-    hint={t('Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея')}
+    hint={blendOff
+      ? t('Сведение временно отключено. Ваша настройка сохранится.')
+      : t('Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея')}
     value={mode}
     options={[
       { id: 'normal', label: t('Обычный') },
       { id: 'crossfade', label: t('Кроссфейд') },
-      { id: 'blend', label: t('Сведение'), icon: 'vinyl' },
+      { id: 'blend', label: t('Сведение'), icon: 'vinyl', disabled: blendOff },
     ]}
     onchange={setMode}
   />

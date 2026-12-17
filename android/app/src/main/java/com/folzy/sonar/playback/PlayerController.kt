@@ -34,10 +34,13 @@ import com.folzy.sonar.playback.blend.BlendUiState
 import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 // Сторона приложения для `PlaybackService`: держит `MediaController` (он запускает и держит сервис), отдаёт экранам
 // состояние плеера и действия. Всё — на главном потоке. Подключаемся при первом `play`, а не на старте: пока ничего не
@@ -229,6 +232,25 @@ class PlayerController internal constructor(
         command(PlaybackService.commands)
     }
 
+    /**
+     * Запуск процесса: есть снимок очереди и режим не «Ничего» — поднять сервис, он восстановит очередь на паузе (до первых
+     * команд). Привязка (`MediaController`), а не foreground-сервис: без воспроизведения тот с Android 12 не стартует. Проверка
+     * файлов — на фоне; один раз на окно: пересозданное окно отпустило прежнее подключение (`release`), сервис мог умереть — снимок проверяется заново.
+     */
+    suspend fun restoreAtLaunch() {
+        val need = withContext(Dispatchers.IO) {
+            RestoreLaunch.needsService(
+                PlaybackService.restoreMode(context),
+                SonarApp.playbackSnapshots.hasSnapshot(PlaybackService.accountKey()),
+            )
+        }
+        if (!launchChecked.compareAndSet(false, true)) return
+        if (need) connect()
+    }
+
+    /** Проверка «поднять сервис ради снимка» сделана этим окном: новое окно (поворот, тема, язык) проверяет заново. */
+    private val launchChecked = AtomicBoolean(false)
+
     private fun connect() {
         if (connection != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -281,6 +303,7 @@ fun rememberPlayer(): PlayerController {
         PlayerController(context.applicationContext) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
     DisposableEffect(controller) { onDispose { controller.release() } }
+    LaunchedEffect(controller) { controller.restoreAtLaunch() }
     val playback by controller.state.collectAsState()
     val error = playback.error
     // последняя показанная ошибка переживает пересоздание окна (поворот): тот же текст второй раз не показываем;

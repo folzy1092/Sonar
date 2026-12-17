@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Функции{% endblock %}
+{% block main %}
+<div class="head">
+  <div><h1>Функции</h1><p>Дистанционное выключение функции в приложениях на срок. Включить новое или поменять адреса так нельзя: только выключить то, что есть в списке ниже. Когда срок выйдет или клиент потеряет подпись, функция снова работает сама.</p></div>
+</div>
+<div class="stack">
+
+{% if preview %}
+<div class="panel">
+  <h2>Проверь перед выключением</h2>
+  <p>Функция «{{ preview.flag.title }}» будет выключена на
+    {% for p in preview.platforms %}{{ PLATFORM_NAMES.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %}
+    до {{ preview.until | dt }} (на {{ preview.hours }} ч).</p>
+  <p class="note">Сейчас:
+    {% if preview.before %}уже выключена на {% for p in preview.before.platforms %}{{ PLATFORM_NAMES.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %} до {{ preview.before.until | dt }}. Это значение заменится новым.
+    {% else %}работает у всех.{% endif %}</p>
+  <p class="note">Заденет: {{ preview.reach.total | num }} устройств. Считается так: устройства, вошедшие в аккаунт Sonar и заходившие на сервер за последние {{ preview.reach.days }} дней, на выбранных платформах.
+    {% for p, n in preview.reach.per_platform.items() %}{{ PLATFORM_NAMES.get(p, p) }}: {{ n | num }}{{ '; ' if not loop.last }}{% endfor %}.
+    Устройства без входа в аккаунт сервер не видит, поэтому на деле их может быть больше.</p>
+  <p class="note">Причина: {{ preview.reason }}</p>
+  <form method="post" action="{{ BASE }}/flags/set" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="expected" value="{{ expected }}">
+    <input type="hidden" name="flag" value="{{ preview.flag.name }}">
+    {% for p in preview.platforms %}<input type="hidden" name="platform" value="{{ p }}">{% endfor %}
+    <input type="hidden" name="amount" value="{{ preview.hours }}">
+    <input type="hidden" name="unit" value="h">
+    <input type="hidden" name="reason" value="{{ preview.reason }}">
+    <button class="btn primary">Подтвердить</button>
+    <a class="btn ghost" href="{{ BASE }}/flags">Отмена</a>
+  </form>
+</div>
+{% endif %}
+
+<div class="panel">
+  <h2>Что сейчас</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Функция</th><th>Состояние</th><th></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><b>{{ r.flag.title }}</b> <span class="mono">{{ r.flag.name }}</span>
+        <p class="note">{{ r.flag.description }}</p>
+        <p class="hint">Платформы: {% for p in r.flag.platforms %}{{ PLATFORM_NAMES.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %}.
+          {% if r.flag.safe == 'enabled' %}Когда срок вышел или подпись пропала — функция снова доступна.{% endif %}
+          Дольше {{ r.flag.max_days }} дн. выключить нельзя. Отвечает: {{ r.flag.owner }}.</p></td>
+      <td>
+        {% if r.entry and not r.expired %}
+          <span class="tag bad">Выключена</span>
+          на {% for p in r.entry.platforms %}{{ PLATFORM_NAMES.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %}
+          до {{ r.entry.until | dt }}
+          <p class="note">Ревизия {{ r.revision }}, {{ r.at | dt }}, {{ r.by }}. Причина: {{ r.reason }}</p>
+        {% elif r.entry %}
+          <span class="tag">Срок вышел</span> была выключена до {{ r.entry.until | dt }}, клиенты уже её не применяют
+        {% else %}
+          <span class="tag">Работает</span>
+        {% endif %}
+      </td>
+      <td>
+        {% if r.entry %}
+        <form method="post" action="{{ BASE }}/flags/clear">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="expected" value="{{ expected }}">
+          <input type="hidden" name="flag" value="{{ r.flag.name }}">
+          <div class="field"><label for="clear-{{ r.flag.name }}">Причина</label><input id="clear-{{ r.flag.name }}" type="text" name="reason" maxlength="500" required></div>
+          <button class="btn">Включить обратно</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+
+<div class="panel">
+  <h2>Выключить функцию</h2>
+  <form method="post" action="{{ BASE }}/flags/preview">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="expected" value="{{ expected }}">
+    <div class="form-grid">
+      <div class="field"><label for="flag">Функция</label>
+        <select id="flag" name="flag">{% for r in rows %}<option value="{{ r.flag.name }}">{{ r.flag.title }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="amount">На сколько</label>
+        <div class="row"><input id="amount" type="number" name="amount" min="1" max="9999" value="1" required>
+          <select name="unit" aria-label="Единица срока"><option value="h">часов</option><option value="d">дней</option></select></div>
+        <span class="hint">Не больше срока, указанного у функции выше.</span></div>
+    </div>
+    <div class="field"><label>Платформы</label>
+      <div class="row">
+      {% for p in platform_choices %}<label class="toggle"><input type="checkbox" name="platform" value="{{ p }}"> {{ PLATFORM_NAMES.get(p, p) }}</label>{% endfor %}
+      </div>
+      <span class="hint">Платформы у разных функций могут отличаться: лишняя отметка будет отклонена.</span></div>
+    <div class="field"><label for="reason">Причина</label><input id="reason" type="text" name="reason" maxlength="500" required>
+      <span class="hint">Обязательна, видна в журнале. Дальше — предпросмотр: ничего не изменится, пока не нажмёшь «Подтвердить».</span></div>
+    <button class="btn primary">Показать охват</button>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>Журнал ревизий</h2>
+  {% if history %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Ревизия</th><th>Когда</th><th>Кто</th><th>Что выключено после неё</th><th>Причина</th></tr></thead>
+    <tbody>
+    {% for h in history %}
+    <tr>
+      <td class="mono">{{ h.revision }}{% if h.rollback_of %}<br><span class="tag">откат {{ h.rollback_of }}</span>{% endif %}</td>
+      <td>{{ h.created_at | dt }}</td><td>{{ h.by }}</td>
+      <td>{% for name in h.names %}{{ name }}: {% for p in h.flags[name].platforms %}{{ PLATFORM_NAMES.get(p, p) }}{{ ', ' if not loop.last }}{% endfor %} до {{ h.flags[name].until | dt }}{{ '; ' if not loop.last }}{% else %}всё включено{% endfor %}</td>
+      <td>{{ h.reason }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="hint">Показаны последние {{ HISTORY_SHOWN }}.</p>
+  {% if history | length > 1 %}
+  <form method="post" action="{{ BASE }}/flags/rollback" style="margin-top:16px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="expected" value="{{ expected }}">
+    <div class="field"><label for="rb-reason">Причина отката</label><input id="rb-reason" type="text" name="reason" maxlength="500" required>
+      <span class="hint">Состояние станет таким же, как было до последней ревизии. Новая запись в журнале, старые не стираются.</span></div>
+    <button class="btn">Откатить к предыдущей ревизии</button>
+  </form>
+  {% endif %}
+  {% else %}<p class="note">Журнал пуст: функции ни разу не выключали.</p>{% endif %}
+</div>
+</div>
+{% endblock %}

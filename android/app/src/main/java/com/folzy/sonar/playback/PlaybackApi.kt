@@ -34,6 +34,8 @@ data class PlaybackState(
     val isRecap: Boolean = false,
     val failedRef: String? = null,
     val pausedOutsideRoom: Boolean = false,
+    /** Очередь поднята из снимка после аварии, человек ещё ничего не делал: на сервер не шлём (`NowPushTrigger`). */
+    val fromSnapshot: Boolean = false,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната") else context
@@ -224,6 +226,15 @@ object PlaybackCommands {
         if (forwarder?.isActive == true) return
         post(action)
     }
+
+    /** Приложение ушло в фон: снимок очереди — на диск сейчас. Сервис не поднят — ничего (ждать его не нужно). */
+    fun flushSnapshot() = poster { service?.flushSnapshot() }
+
+    /** Вход из «без аккаунта»: снимок `local` стереть, очередь дальше писать под новым id. Сервис не поднят — ничего. */
+    fun adoptAccount() = poster { service?.adoptAccount() }
+
+    /** Выход из аккаунта: очередь в памяти и ждущие записи снимка прежнего аккаунта — прочь. Сервис не поднят — ничего. */
+    fun forgetQueue() = poster { service?.forgetForSignOut() }
 
     /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
     fun refreshLike() = post { it.refreshLikeButton() }

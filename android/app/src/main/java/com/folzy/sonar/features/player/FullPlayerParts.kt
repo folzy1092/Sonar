@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.features.player.blend.BlendScreensLogic
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
@@ -277,6 +278,8 @@ internal fun PlayerUpNext(next: Track?, onClick: () -> Unit, modifier: Modifier 
 internal fun PlayerBottomRow(
     lyricsOpen: Boolean,
     blendOn: Boolean,
+    /** Сведение отключено дистанционно: кнопка неактивна, подпись — почему. */
+    blendOff: Boolean = false,
     ratingWaiting: Boolean,
     onLyrics: () -> Unit,
     onSound: () -> Unit,
@@ -290,9 +293,10 @@ internal fun PlayerBottomRow(
         Box {
             PlayerIconButton(
                 R.drawable.ic_crossfade,
-                t("Сведение"),
+                if (blendOff) BlendScreensLogic.remoteOffNote() else t("Сведение"),
                 onBlend,
                 iconSide = 22.dp,
+                enabled = !blendOff,
                 tint = if (blendOn) Theme.accent else Theme.textSecondary,
             )
             if (ratingWaiting) {

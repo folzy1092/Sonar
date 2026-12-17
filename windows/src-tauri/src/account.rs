@@ -80,13 +80,6 @@ fn should_notify_ended(err: &str, local: impl FnOnce() -> Local) -> bool {
   err != "signed_out" || matches!(local(), Local::Missing)
 }
 
-/// Значение заголовка `Authorization` для запроса **беты** (сервер отдаёт бету только своим логинам, 2026-11-26). Окно
-/// получает его лишь на время проверки обновления; остальным запросам к серверу окно сессию не показывает.
-#[tauri::command]
-pub fn account_session_header() -> Option<String> {
-  token().map(|t| format!("Bearer {t}"))
-}
-
 /// Итог проверки Яндекса с этого устройства: (дошёл ли запрос, пояснение). `status` — HTTP-код, `None` — ответа не было.
 pub fn yandex_verdict(status: Option<u16>, timeout: bool) -> (bool, String) {
   match status {
@@ -445,14 +438,18 @@ fn signed_in(session: &str, user: &Value) -> Res<()> {
   Ok(())
 }
 
-fn forget() {
+fn forget(db: &Mutex<Store>) {
   if SESSION_CACHE.forget_if(&KeyringSession, None) {
-    after_forget();
+    after_forget(db);
   }
 }
 
 /// После локального выхода: последний `User`, обмен входами, живое соединение.
-fn after_forget() {
+fn after_forget(db: &Mutex<Store>) {
+  // снимки очереди — чужому следующему входу не отдаём; замок берётся на один DELETE и только при выходе
+  if let Err(e) = db.lock().unwrap_or_else(|e| e.into_inner()).snapshot_clear(None) {
+    log::warn!("аккаунт: снимки плеера при выходе не стёрлись: {e}");
+  }
   crate::actions::clear();
   crate::crashlog::dismiss();
   let _ = crate::secrets::delete(USER);
@@ -554,7 +551,7 @@ pub(crate) async fn request(
     match judge(&SESSION_CACHE, &KeyringSession, auth, &e, sent.as_deref()) {
       Verdict::Keep => {}
       Verdict::Erased => {
-        after_forget();
+        after_forget(db);
         log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
       }
       Verdict::Superseded => {
@@ -656,7 +653,7 @@ pub async fn account_register(core: State<'_, std::sync::Arc<Core>>, db: State<'
 pub async fn account_logout(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<()> {
   // Выйти локально нужно в любом случае — даже без сети; сервер забудет сессию, если дозвонимся.
   let _ = call(&core, &db.0, reqwest::Method::POST, "auth/logout", None, true).await;
-  forget();
+  forget(&db.0);
   let _ = db.0.lock().unwrap().clear_app_opens(); // открытия этого аккаунта не уйдут от имени следующего
   Ok(())
 }
@@ -777,6 +774,24 @@ pub async fn account_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<
   match request(&core, &db.0, reqwest::Method::POST, "telemetry/daily", Some(body), true, TIMEOUT).await {
     Ok(_) => Ok("sent"),
     Err(CallError::Api(e)) if telemetry_rejected(e.status) => Ok("dropped"),
+    Err(e) => Err(e.into_front()),
+  }
+}
+
+/// Добровольная статистика запусков (API.md §5ж): только при отдельном локальном согласии и через общий клиент. Тело
+/// `{v: 2, events}` уходит как есть. Ответ: `{"status":"sent","rejected":[…]}` — сервер ответил `200`, в `rejected`
+/// события, которые он не принял (их повторять нечего); `{"status":"rejected"}` — вся пачка не по контракту
+/// (`400`, `413`, `422`), её выбросить; ошибка — `429`, `5xx`, сеть, `409`: события оставить и повторить позже.
+#[tauri::command]
+pub async fn account_launch_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
+  let consent = db.0.lock().unwrap_or_else(|e| e.into_inner())
+    .setting("system.reliability_consent").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+  if !consent {
+    return Err("consent_required".into());
+  }
+  match request(&core, &db.0, reqwest::Method::POST, "telemetry/launches", Some(body), true, TIMEOUT).await {
+    Ok(server) => Ok(crate::launch_marker::sent_response(&server)),
+    Err(CallError::Api(e)) if matches!(e.status, 400 | 413 | 422) => Ok(json!({"status": "rejected"})),
     Err(e) => Err(e.into_front()),
   }
 }

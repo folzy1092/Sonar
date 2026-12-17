@@ -9,6 +9,10 @@ struct SonarApp: App {
         CrashLog.start()
         // офлайн-режим — до любого запроса: сторож сети и флаг из настроек (docs/OFFLINE.md §4.1)
         OfflineMode.bootstrap()
+        // статистика запусков и сбоев (system.reliability_consent, по умолчанию выкл.): наблюдение начинается сразу после журнала
+        LaunchTelemetryLive.shared.start()
+        // дистанционное отключение функций (сведение; Core/RemoteFlags): сохранённое — сразу, запрос — раз в 30 минут и только онлайн
+        RemoteFlags.shared.start()
         // тап по уведомлению «Новинки», которое запустило Sonar с нуля, — делегат нужен до конца запуска
         ReleaseNotifier.installDelegate()
     }

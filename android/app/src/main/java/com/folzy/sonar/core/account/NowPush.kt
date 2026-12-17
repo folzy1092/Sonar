@@ -177,6 +177,8 @@ class NowPushTrigger(
         val next = Key(
             state.current?.ref, state.isPlaying, state.isLoading, state.pos, state.shuffle, state.repeat, state.context,
         )
+        // очередь только что поднята из снимка, человек ничего не делал: серверу нечего сообщать (затёрло бы чужое «играет»)
+        if (state.fromSnapshot) return false
         // пустой плеер на старте — не «остановлено»: это затёрло бы то, что играет на другом устройстве
         if (key == null && next.ref == null) return false
         // очередь — тот же список, пока сервис её не перестроил (перемешивание, новая очередь): сравнение по ссылке

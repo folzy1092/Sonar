@@ -123,7 +123,8 @@ def _branch(ctx, platform: str, channel: str, index: int) -> S.Screen:
     if not branches:
         return S.builds_branch(platform, channel, None, 0, None)
     branch = branches[min(index, len(branches) - 1)]
-    return S.builds_branch(platform, channel, branch, len(branches) - 1, builds_view.fresh(branch))
+    paused = frozenset(b.id for b in branch["builds"] if builds.is_paused(ctx.accounts.con, b.id))
+    return S.builds_branch(platform, channel, branch, len(branches) - 1, builds_view.fresh(branch), paused)
 
 
 def _branches(ctx, platform: str, channel: str) -> S.Screen:

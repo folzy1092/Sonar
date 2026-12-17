@@ -1,0 +1,35 @@
+import time
+
+from sonar import monitoring
+from test_admin import app, client, logged_in
+
+
+def test_health_and_route_template_metrics(app, client):
+    @app.get("/api/monitor-test/{value}")
+    async def probe(value: str):
+        return {"ok": True}
+
+    assert client.get("/api/health").json() == {"ok": True}
+    assert client.get("/api/monitor-test/synthetic-user-id?secret=synthetic-value").status_code == 200
+    counts = app.state.monitor_traffic.drain()
+    routes = {(kind, route) for kind, route, *_ in counts}
+    assert ("api", "/api/monitor-test/{value}") in routes
+    assert "synthetic" not in repr(counts)
+
+
+def test_monitor_auth_and_panel_with_samples(app, client, con):
+    guest = client.get("/admin/monitor", follow_redirects=False)
+    assert guest.status_code in (302, 303)
+    logged_in(client)
+    monitoring.record_sample(con, int(time.time()), {
+        "cpu_process_pct": 12,
+        "cpu_host_pct": 19,
+        "rss_bytes": 4 * 2**20,
+        "memory_available_bytes": 16 * 2**20,
+        "memory_limit_bytes": 32 * 2**20,
+        "volumes": {"db": {"free_bytes": 2**30, "total_bytes": 2**31, "free_pct": 50}},
+    }, [])
+    page = client.get("/admin/monitor?period=week")
+    assert page.status_code == 200
+    assert "Последний замер" in page.text and "Загрузки файлов" in page.text and "ГиБ" in page.text
+    assert "Резервные копии" in page.text and "<svg" in page.text

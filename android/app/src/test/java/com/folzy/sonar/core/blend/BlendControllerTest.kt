@@ -781,4 +781,76 @@ class BlendControllerTest {
         assertFalse(s.timeline.contains("TRANSITION_FAILED"), "${s.timeline}")
         assertEquals("TRANSITION_COMPLETED", s.timeline.last())
     }
+
+    /** Дистанционное отключение посреди начатого перехода: доигрывает, следующий не начинается (как на ПК и iPhone). */
+    @Test
+    fun remoteDisableLetsStartedTransitionFinishAndBlocksNext() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.ctl.phase == BlendPhase.RUNNING }
+        s.enabled = false
+        s.remotelyOff = true
+        s.until { s.promoted.isNotEmpty() }
+        assertEquals(1, s.promoted.size)
+        assertFalse(s.released.any { it === s.deckB })
+        s.until { s.ctl.phase == BlendPhase.IDLE }
+        val loads = s.loads
+        s.nextRef = "c"
+        s.advance(1.0)
+        assertFalse(s.consider())
+        assertEquals(loads, s.loads)
+    }
+
+    /**
+     * B в фазе преролла уже слышен (бывает, когда план стартует B раньше такта 0): дистанционное отключение его не обрывает.
+     * Состояние ставим вручную: у фикстур стенда B стартует ровно на границе фазы, окна «звучит, но ещё PREROLLING» нет.
+     */
+    @Test
+    fun remoteDisableDoesNotCutAudibleBDuringPreroll() {
+        val s = Rig()
+        s.toPreroll()
+        need(s.ctl.live).bPlaying = true
+        assertEquals(BlendPhase.PREROLLING, s.ctl.phase)
+        s.enabled = false
+        s.remotelyOff = true
+        assertTrue(s.consider())
+        assertEquals(BlendPhase.PREROLLING, s.ctl.phase)
+        assertTrue(s.released.isEmpty())
+        assertTrue(s.consider(), "и на следующем тике тоже")
+    }
+
+    /** B ещё грузится (тихий): снимается тихо, план заново не строится. */
+    @Test
+    fun remoteDisableBeforeBStartsDropsPlanAndDoesNotRebuildIt() {
+        val s = Rig(RigSetup(loadDelaySec = 5.0))
+        s.toPreroll()
+        s.enabled = false
+        s.remotelyOff = true
+        s.advance(step)
+        assertEquals(BlendPhase.IDLE, s.ctl.phase)
+        s.advance(2.0)
+        assertEquals(BlendPhase.IDLE, s.ctl.phase)
+        assertFalse(s.consider())
+    }
+
+    /** Ручное выключение (не дистанционное) в фазе преролла по-прежнему снимает переход. */
+    @Test
+    fun manualDisableDuringPrerollStillDropsTransition() {
+        val s = Rig(RigSetup(loadDelaySec = 5.0))
+        s.toPreroll()
+        s.enabled = false
+        assertFalse(s.consider())
+        assertEquals(BlendPhase.IDLE, s.ctl.phase)
+    }
+
+    /** Ручное выключение, когда B уже слышен, тоже снимает переход: исключение действует только для дистанционного. */
+    @Test
+    fun manualDisableWithAudibleBStillDropsTransition() {
+        val s = Rig()
+        s.toPreroll()
+        need(s.ctl.live).bPlaying = true
+        s.enabled = false
+        assertFalse(s.consider())
+        assertEquals(BlendPhase.IDLE, s.ctl.phase)
+    }
 }

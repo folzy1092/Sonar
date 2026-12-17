@@ -63,6 +63,9 @@ export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   hold(on: boolean): void
   /** Журнал перехода (docs/BLEND_DIAG.md): хост дописывает снимок обоих деков и пишет строку. Нет — не пишем. */
   event?(name: string, extra: string, info?: BlendEventInfo<T, D>): void
+  /** Сведение отключено дистанционно (`remoteFlags`, docs/RELIABILITY_7.md п. 6): уже слышный B доигрывает, новый
+   *  переход не начинается. Настройку пользователя это не меняет. Нет — «нет». */
+  disabledRemotely?(): boolean
 }
 
 /** Что контроллер сообщает журналу о событии: общая часть строки и участники перехода. */
@@ -237,6 +240,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       }
       return true
     }
+    // отключено дистанционно, а B уже звучит (ещё до `running`): переход доигрываем, музыку не обрываем
+    if (!c.enabled && this.host.disabledRemotely?.() && this.live?.bPlaying) return true
     if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) return this.drop()
     const pairKey = `${c.a.ref}>${c.b.ref}`
     if (this.failed === pairKey) return false

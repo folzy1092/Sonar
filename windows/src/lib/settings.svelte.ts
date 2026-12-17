@@ -96,6 +96,10 @@ export const DEFAULTS = {
   'privacy.improve_mix': true,
   /** Накопитель сводки по дням (JSON, `lib/telemetry.ts`). Только это устройство (префикс `system.`). */
   'system.telemetry': '' as string,
+  /** Согласие на статистику запусков отдельно для этого устройства. */
+  'system.reliability_consent': false,
+  /** Очередь наблюдений и активный запуск; только это устройство. */
+  'system.reliability_queue': '' as string,
   'appearance.cover_theme': true,
   /** Насколько тема идёт за обложкой: поверхности темнее / светлее (palette.ts COVER_STRENGTH). */
   'appearance.cover_strength': 'medium' as CoverStrength,

@@ -77,6 +77,7 @@ final class SelfUpdater {
     @ObservationIgnored private var hintTask: Task<Void, Never>?
     @ObservationIgnored private let keepAwake = KeepAwake()
     @ObservationIgnored private var installItem: InstallServer.Item?
+    @ObservationIgnored private var installDecision: VerifiedSignedUpdate?
     @ObservationIgnored private var installLink: URL?
     @ObservationIgnored private var installPageURL: URL?
     /// Ссылку в этом запуске уже показали: уход в неактивное — значит, пришло окно iOS.
@@ -100,7 +101,12 @@ final class SelfUpdater {
     // MARK: - Запуск и отмена
 
     func start(_ release: UpdateRelease) {
-        guard !isRunning, let url = release.downloadURL else { return }
+        guard !isRunning, !OfflineFlag.isOn, release.downloadURL != nil else { return }
+        let strict = UpdateChecker.requiresSignedUpdates
+        guard !strict || release.signed != nil else {
+            fail(SelfUpdateError.badSignature)
+            return
+        }
         runId += 1
         let run = runId
         cleanUp()
@@ -113,22 +119,47 @@ final class SelfUpdater {
         let flag = CancelFlag()
         cancelFlag = flag
         let destination = workDirectory.appendingPathComponent("download.ipa")
-        let download = IPADownload(destination: destination) { [weak self] received, total in
-            Task { @MainActor in
-                guard let self, self.runId == run else { return }
-                self.stage = .downloading(received: received, total: total)
-            }
-        }
-        self.download = download
         let work = workDirectory
         let installed = BundlePreparer.Installed.current()
         let build = release.build
         let title = "Sonar" + (release.version.map { " \($0)" } ?? "")
         Task {
             do {
+                let selected: UpdateRelease
+                if strict {
+                    // файла ещё нет: в ленте уже другая сборка или решение снято — это замена, а не подпись
+                    guard let announced = release.signed,
+                          let fresh = try await Self.freshSignedRelease(),
+                          let renewed = fresh.signed,
+                          SignedDecisionRules.sameArtifact(announced, renewed),
+                          renewed.audience == announced.audience else {
+                        throw SelfUpdateError.replaced
+                    }
+                    selected = fresh
+                } else {
+                    selected = release
+                }
+                guard self.runId == run else { return }
+                guard let url = selected.downloadURL else { throw SelfUpdateError.badSignature }
+                let signed = selected.signed
+                let download = IPADownload(destination: destination, signedSize: signed.map { Int64($0.size) }) { [weak self] received, total in
+                    Task { @MainActor in
+                        guard let self, self.runId == run else { return }
+                        self.stage = .downloading(received: received, total: total)
+                    }
+                }
+                self.download = download
                 try await download.run(url)
                 guard self.runId == run else { return }
                 self.download = nil
+                // сначала содержимое: «подпись не сошлась» — только если не сошёлся файл
+                try await Task.detached(priority: .userInitiated) {
+                    if let signed { try signed.verifyIPA(at: destination) }
+                }.value
+                guard self.runId == run else { return }
+                // срок решения мог кончиться, пока качался большой файл
+                let afterDownload = try await Self.confirmDecision(signed)
+                guard self.runId == run else { return }
                 let progress: @Sendable (SelfUpdateStage) -> Void = { [weak self] stage in
                     Task { @MainActor in
                         guard let self, self.runId == run else { return }
@@ -137,17 +168,62 @@ final class SelfUpdater {
                 }
                 let prepared = try await Task.detached(priority: .userInitiated) {
                     try SelfUpdater.prepare(downloaded: destination, work: work, build: build, installed: installed,
-                                     store: .shared, cancelled: { flag.isSet }, progress: progress)
+                                            store: .shared, cancelled: { flag.isSet }, progress: progress)
                 }.value
                 guard self.runId == run else { return }
+                let confirmed = try await Self.confirmDecision(afterDownload)
+                guard self.runId == run else { return }
                 self.signedIPA = prepared.ipa
-                self.beginInstall(InstallServer.Item(ipaURL: prepared.ipa, bundleId: installed.bundleId,
-                                                     bundleVersion: prepared.bundleVersion, title: title), run: run)
+                self.installDecision = confirmed
+                await self.beginInstall(InstallServer.Item(ipaURL: prepared.ipa, bundleId: installed.bundleId,
+                                                           bundleVersion: prepared.bundleVersion, title: title), run: run)
             } catch {
                 guard self.runId == run else { return }
+                self.cleanUp()
                 self.fail(error)
             }
         }
+    }
+
+    /// Принять решение (контекст, ревизия, срок). Не подпись: ошибки разбирает `confirmDecision`.
+    private static func acceptDecision(_ signed: VerifiedSignedUpdate) throws {
+        guard let installed = UpdateChecker.installedBuild else { throw SelfUpdateError.replaced }
+        try SignedUpdateReplayStore.shared.accept(signed, accountID: AccountStore.shared.user?.id,
+                                                  channel: UpdateChecker.currentChannel, installedBuild: installed)
+    }
+
+    /// Решение перед очередным шагом. Срок (15 минут) мог кончиться, пока файл качался и готовился, — тогда берём
+    /// свежее решение тем же путём, что первичная проверка, и если оно про тот же файл, продолжаем с ним.
+    /// Решения нет или оно про другой файл — `.replaced`; сеть и офлайн — `.network` / `.offline`, файл не считается
+    /// подменённым. `.badSignature` — только если не сошлось содержимое или подпись.
+    private static func confirmDecision(_ decision: VerifiedSignedUpdate?) async throws -> VerifiedSignedUpdate? {
+        guard let decision else { return nil }
+        guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
+        do {
+            if !SignedDecisionRules.isExpired(decision, nowMS: SignedUpdateVerifier.nowMS()) {
+                do {
+                    try acceptDecision(decision)
+                    return decision
+                } catch SignedUpdateError.expired {
+                    // срок вышел между проверкой и принятием — берём свежее решение ниже
+                }
+            }
+            let fresh = try await freshSignedRelease()
+            guard let renewed = SignedDecisionRules.renewed(decision, fresh: fresh?.signed) else {
+                throw SelfUpdateError.replaced
+            }
+            guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
+            try acceptDecision(renewed)
+            return renewed
+        } catch {
+            throw SelfUpdateError.fromDecision(error, conflict: .replaced)
+        }
+    }
+
+    /// Свежее подписанное решение: тот же запрос и та же полная проверка, что у обычной проверки обновлений.
+    private static func freshSignedRelease() async throws -> UpdateRelease? {
+        do { return try await UpdateChecker.signedRelease() }
+        catch { throw SelfUpdateError.fromDecision(error, conflict: .replaced) }
     }
 
     func cancel() {
@@ -225,15 +301,39 @@ final class SelfUpdater {
 
     // MARK: - Установка
 
-    private func beginInstall(_ item: InstallServer.Item, run: Int) {
+    private func beginInstall(_ item: InstallServer.Item, run: Int) async {
         installItem = item
         diagnostics = InstallDiagnostics()
-        startServer(opener: .safariPage, run: run)
+        await startServer(opener: .safariPage, run: run)
+    }
+
+    /// Решение ещё годится перед шагом установки (срок мог кончиться, пока ждали). false — шаг не продолжать:
+    /// ошибка уже показана или запуск больше не текущий.
+    private func confirmInstallDecision(run: Int) async -> Bool {
+        let confirmed: VerifiedSignedUpdate?
+        do { confirmed = try await Self.confirmDecision(installDecision) }
+        catch {
+            guard runId == run else { return false }
+            failInstall(error)
+            return false
+        }
+        guard runId == run else { return false }
+        installDecision = confirmed
+        return true
+    }
+
+    /// Ошибка после подготовки файла: подмена или замена — файл не нужен; сеть, офлайн и просрочка его не трогают.
+    private func failInstall(_ error: Error) {
+        if !((error as? SelfUpdateError)?.keepsPreparedFile ?? false) {
+            cleanUp()
+            signedIPA = nil
+        }
+        fail(error)
     }
 
     /// Новый сервер (и порт); ссылки — когда он готов.
-    private func startServer(opener: InstallDiagnostics.Opener, run: Int) {
-        guard let item = installItem else { return }
+    private func startServer(opener: InstallDiagnostics.Opener, run: Int) async {
+        guard installItem != nil, await confirmInstallDecision(run: run), let item = installItem else { return }
         hintTask?.cancel()
         server?.stop()
         let server = InstallServer(item: item)
@@ -313,6 +413,10 @@ final class SelfUpdater {
         guard let serverOK = await manifestWorks(manifest, payload: payload, timeout: 5, run: run,
                                                  record: { self.diagnostics?.serverManifest = $0 }) else { return }
         if !serverOK {
+            if installDecision != nil {
+                fail(SelfUpdateError.installLink)
+                return
+            }
             // свой сервер не ответил — тот же запрос к palera, потом статичный plist из репо под постоянный порт
             let reserves = InstallLinks.reserveManifests(bundleId: item.bundleId, bundleVersion: item.bundleVersion,
                                                          title: item.title, port: port)
@@ -330,25 +434,27 @@ final class SelfUpdater {
             }
         }
         // без манифеста всё равно показываем ссылку: iOS может его получить, а причина будет в подсказке
-        present(run: run)
+        await present(run: run)
     }
 
     /// Проверяет манифест и пишет итог в диагностику: true — годен, false — нет, nil — запуск уже не текущий.
     private func manifestWorks(_ manifest: URL, payload: URL, timeout: TimeInterval, run: Int,
                                record: (InstallDiagnostics.Check) -> Void) async -> Bool? {
         record(.pending)
-        let problem = await Self.manifestProblem(manifest, payload: payload, timeout: timeout)
+        let problem = await Self.manifestProblem(manifest, payload: payload, timeout: timeout, signed: installDecision != nil)
         guard runId == run else { return nil }
         record(problem.map { .failed($0) } ?? .ok)
         return problem == nil
     }
 
     /// Свой GET манифеста: nil — это plist для нашей IPA, иначе коротко, что не так.
-    private nonisolated static func manifestProblem(_ url: URL, payload: URL, timeout: TimeInterval) async -> String? {
+    private nonisolated static func manifestProblem(_ url: URL, payload: URL, timeout: TimeInterval, signed: Bool) async -> String? {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.setValue("Sonar", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let session = signed ? URLSession(configuration: Net.configuration(), delegate: SignedUpdateRedirectPolicy(), delegateQueue: nil) : .shared
+            defer { if signed { session.finishTasksAndInvalidate() } }
+            let (data, response) = try await session.data(for: request)
             return InstallLinks.manifestProblem(data: data, statusCode: (response as? HTTPURLResponse)?.statusCode,
                                                 error: nil, payload: payload)
         } catch {
@@ -357,8 +463,8 @@ final class SelfUpdater {
     }
 
     /// Показывает ссылку установки: страницу в Safari или `UIApplication.open`.
-    private func present(run: Int) {
-        guard let link = installLink else { return }
+    private func present(run: Int) async {
+        guard installLink != nil, await confirmInstallDecision(run: run), let link = installLink else { return }
         stage = .waitingForConfirmation(hint: false)
         diagnostics?.openResult = nil
         diagnostics?.promptSeen = false
@@ -408,14 +514,14 @@ final class SelfUpdater {
             self.diagnostics?.server = activity
             guard activity.isReady else {
                 // сервер остановился (Sonar был в фоне или порт заняли) — новый сервер, порт и ссылки
-                self.startServer(opener: diagnostics.opener, run: run)
+                await self.startServer(opener: diagnostics.opener, run: run)
                 return
             }
             // в прошлый раз окна не было — другой способ открыть ссылку
             if !diagnostics.promptSeen {
                 self.diagnostics?.opener = diagnostics.opener == .safariPage ? .openURL : .safariPage
             }
-            self.present(run: run)
+            await self.present(run: run)
         }
     }
 
@@ -439,7 +545,8 @@ final class SelfUpdater {
 
     private func fail(_ error: Error) {
         if (error as? SelfUpdateError) == .cancelled { return }
-        finish(.failed(error.localizedDescription))
+        let message = error is SignedUpdateError ? "Подпись обновления не сошлась — файл не установлен" : error.localizedDescription
+        finish(.failed(t(message)))
         server?.stop()
         server = nil
         InstallPage.shared.hide()
@@ -460,6 +567,7 @@ final class SelfUpdater {
         server = nil
         InstallPage.shared.hide()
         installItem = nil
+        installDecision = nil
         installLink = nil
         installPageURL = nil
         didOpen = false
@@ -467,9 +575,22 @@ final class SelfUpdater {
     }
 }
 
-enum SelfUpdateError: LocalizedError, Equatable {
+enum SelfUpdateError: LocalizedError, Equatable, Sendable {
     case notConfigured
     case badArchive
+    /// Только несовпадение подписи или содержимого файла; просрочка решения, замена, сеть и офлайн — не она.
+    case badSignature
+    /// Решение снято, заменено или просрочено, а свежее — про другой файл.
+    case replaced
+    /// Срок решения вышел, а свежее взять не удалось.
+    case expired
+    case network
+    /// Включили офлайн-режим: файл остаётся, проверка решения — когда сеть вернётся.
+    case offline
+    /// Сервер не знает объявленных сборок (404).
+    case notFound
+    case serverStatus(Int)
+    case downloadFailed
     case packing
     case http(Int)
     case installLink
@@ -479,10 +600,49 @@ enum SelfUpdateError: LocalizedError, Equatable {
         switch self {
         case .notConfigured: "Добавь сертификат и профиль в «Обновлениях»."
         case .badArchive: "Скачанный файл — не IPA Sonar."
+        case .badSignature: "Подпись обновления не сошлась — файл не установлен"
+        case .replaced: "Обновление отменено или заменено — проверь ещё раз"
+        case .expired: "Решение об обновлении устарело — проверь ещё раз"
+        case .network: "Нет связи с сервером обновлений"
+        case .offline: "Офлайн-режим: проверка выключена"
+        case .notFound: "Объявленных сборок пока нет"
+        case let .serverStatus(status): "Сервер обновлений ответил \(status)"
+        case .downloadFailed: "Нет связи с сервером обновлений"
         case .packing: "Не удалось упаковать подписанную IPA."
         case let .http(status): "Сервер вернул \(status) при загрузке IPA."
         case .installLink: "Не удалось составить ссылку установки. Поделись подписанной IPA и поставь её через ESign."
         case .cancelled: "Отменено."
+        }
+    }
+
+    /// Фоновая проверка про такое молчит: сеть и офлайн — не повод пугать пользователя.
+    nonisolated var isTransient: Bool {
+        switch self {
+        case .network, .offline: true
+        default: false
+        }
+    }
+
+    /// Файл уже проверен по хешу и не подменён: сеть, офлайн и просрочка его не выбрасывают.
+    nonisolated var keepsPreparedFile: Bool {
+        switch self {
+        case .network, .offline, .expired: true
+        default: false
+        }
+    }
+
+    /// Ошибка проверки подписанного решения → причина для экрана. `conflict` — во что превратить решение, которое
+    /// не подошло по ревизии или области: при первичной проверке это подпись, при установке — замена.
+    /// Менять в обоих местах: Android `ApkInstaller.confirmDownloaded`, Windows `update_commands.rs`.
+    nonisolated static func fromDecision(_ error: Error, conflict: SelfUpdateError) -> SelfUpdateError {
+        if let known = error as? SelfUpdateError { return known }
+        if error is CancellationError { return .cancelled }
+        if error is URLError { return .network }
+        guard let signedError = error as? SignedUpdateError else { return .badSignature }
+        switch signedError {
+        case .expired: return .expired
+        case .replay, .invalidContext: return conflict
+        case .invalidKeys, .invalidManifest, .invalidSignature, .invalidArtifact: return .badSignature
         }
     }
 }
@@ -536,14 +696,16 @@ final class KeepAwake {
 final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
     private let progress: @Sendable (Int64, Int64) -> Void
+    private let signedSize: Int64?
     private var session: URLSession?
     private var continuation: CheckedContinuation<Void, Error>?
     private var movedError: Error?
     private var didMove = false
     private var lastPermille: Int64 = -1
 
-    init(destination: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) {
+    init(destination: URL, signedSize: Int64? = nil, progress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.destination = destination
+        self.signedSize = signedSize
         self.progress = progress
     }
 
@@ -566,8 +728,23 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
         session?.invalidateAndCancel()
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(signedSize == nil ? request : nil)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        if signedSize != nil, OfflineFlag.isOn {
+            movedError = SelfUpdateError.offline
+            downloadTask.cancel()
+            return
+        }
+        if let signedSize, totalBytesWritten > signedSize {
+            movedError = SelfUpdateError.badSignature
+            downloadTask.cancel()
+            return
+        }
         // вызывается на каждый пакет — экрану хватит шага 0,1 %
         let total = max(totalBytesExpectedToWrite, 0)
         let permille = total > 0 ? totalBytesWritten * 1000 / total : totalBytesWritten / (1024 * 1024)
@@ -595,10 +772,11 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         session.finishTasksAndInvalidate()
         let result: Result<Void, Error>
-        if let error {
-            result = .failure((error as? URLError)?.code == .cancelled ? SelfUpdateError.cancelled : error)
-        } else if let movedError {
+        if let movedError {
             result = .failure(movedError)
+        } else if let error {
+            let failure = signedSize != nil ? SelfUpdateError.downloadFailed : error
+            result = .failure((error as? URLError)?.code == .cancelled ? SelfUpdateError.cancelled : failure)
         } else if !didMove {
             result = .failure(SelfUpdateError.badArchive)
         } else {

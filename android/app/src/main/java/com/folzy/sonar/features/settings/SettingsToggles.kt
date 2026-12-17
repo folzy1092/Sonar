@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +35,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 private val ToggleRowHeight = 58.dp
 private val IconSide = 24.dp
 private val SegmentHeight = 36.dp
+private const val DISABLED_SEGMENT_ALPHA = 0.4f
 
 @Composable
 internal fun ToggleRow(
@@ -104,6 +106,8 @@ internal fun <T> Segments(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    /** Варианты, которые сейчас выбрать нельзя (приглушены, нажатие не срабатывает). */
+    disabled: Set<T> = emptySet(),
 ) {
     val shape = RoundedCornerShape(10.dp)
     Row(
@@ -115,13 +119,15 @@ internal fun <T> Segments(
     ) {
         options.forEach { (value, title) ->
             val on = value == selected
+            val blocked = value in disabled
             Box(
                 Modifier
                     .weight(1f)
                     .heightIn(min = SegmentHeight)
                     .clip(shape)
                     .background(if (on) Theme.accent else Theme.raisedHigh, shape)
-                    .clickable { onSelect(value) },
+                    .alpha(if (blocked) DISABLED_SEGMENT_ALPHA else 1f)
+                    .clickable(enabled = !blocked) { onSelect(value) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

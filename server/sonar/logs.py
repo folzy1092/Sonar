@@ -5,24 +5,18 @@
 * Темы нельзя создать (не форум, нет права can_manage_topics) — пишем в General, новая попытка
   не раньше чем через RETRY_S.
 * Иконки: цвет задаётся только при создании, эмодзи — editForumTopic из стандартного набора.
-* Бэкап базы — раз в сутки только в общую тему «Data» (её создал другой бот, а Bot API не умеет
-  искать темы по имени, поэтому ID — config.DATA_THREAD_ID или SONAR_DATA_THREAD_ID).
 * Лог никогда не ломает бота: любая ошибка здесь проглатывается.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import sqlite3
-import tempfile
 import time
-import zipfile
-from datetime import datetime, timedelta, timezone
 from html import escape
 
 from aiogram import Bot
-from aiogram.types import FSInputFile, User as TgUser
+from aiogram.types import User as TgUser
 
 from .db import kv_get, kv_set
 from .premium import premiumize
@@ -37,18 +31,6 @@ RETRY_S = 300
 GONE = ("thread not found", "topic_deleted", "topic_id_invalid")
 ICONS = {TOPIC: ("🎵", "🎧", "🎶"), ERROR_TOPIC: ("❗", "‼", "🔥"), REPORT_TOPIC: ("📝", "📄", "📎"),
          ADMIN_TOPIC: ("🛡", "🚨", "🔐")}
-BACKUP_EVERY_S = 86400
-BACKUP_HOUR_MSK = 4  # одновременно с бэкапами lengubot и selfbot
-MSK = timezone(timedelta(hours=3))
-
-
-def last_backup_slot(now: float, hour: int = BACKUP_HOUR_MSK) -> float:
-    """Timestamp последнего наступившего слота hour:00 МСК (не позже now)."""
-    local = datetime.fromtimestamp(now, MSK)
-    slot = local.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if slot > local:
-        slot -= timedelta(days=1)
-    return slot.timestamp()
 
 
 def person(u: TgUser | None, owner_id: int | None = None) -> str:
@@ -76,10 +58,8 @@ def _plain(e: str) -> str:
 
 
 class LogGroup:
-    def __init__(self, bot: Bot, con: sqlite3.Connection, chat_id: int | None, owner_id: int | None = None,
-                 data_thread_id: int | None = None):
+    def __init__(self, bot: Bot, con: sqlite3.Connection, chat_id: int | None, owner_id: int | None = None):
         self.bot, self.con, self.chat_id, self.owner_id = bot, con, chat_id, owner_id
-        self.data_thread_id = data_thread_id
         self._blocked: dict[str, float] = {}
         self._icon_ids: dict[str, str] | None = None
         self._lock = asyncio.Lock()
@@ -185,50 +165,3 @@ class LogGroup:
             t = kv_get(self.con, f"topic:{self.chat_id}:{name}")
             if t:
                 await self._icon(name, int(t))
-
-    # ---- бэкап базы в «Data» ----
-
-    def _archive(self, db_path: str, directory: str) -> str:
-        stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-        copy = os.path.join(directory, "sonar.db")
-        target = sqlite3.connect(copy)
-        try:
-            self.con.backup(target)  # консистентно и при WAL
-            target.execute("PRAGMA journal_mode=DELETE")
-            target.execute("VACUUM")
-            if [r[0] for r in target.execute("PRAGMA integrity_check")] != ["ok"]:
-                raise ValueError("integrity_check не прошёл")
-        finally:
-            target.close()
-        archive = os.path.join(directory, f"sonar-backup-{stamp}.zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(copy, "sonar.db")
-        return archive
-
-    async def backup(self, db_path: str) -> bool:
-        """Бэкап — только в тему «Data» (решение владельца 2026-11-15); не вышло — карточка в «Ошибки»."""
-        if not self.chat_id or not self.data_thread_id:
-            return False
-        try:
-            with tempfile.TemporaryDirectory(prefix="sonar-backup-") as d:
-                archive = await asyncio.to_thread(self._archive, db_path, d)
-                caption = premiumize(
-                    f"<blockquote><b>🗄 Бэкап Sonar</b></blockquote>\n<blockquote>📅 {datetime.now():%d.%m.%Y %H:%M}</blockquote>\n"
-                    "<blockquote>✅ Проверка БД: успешно</blockquote>\n"
-                    "<blockquote>🔒 Токены сервисов в копии зашифрованы — без SONAR_FERNET_KEY их не прочитать</blockquote>")
-                await self.bot.send_document(chat_id=self.chat_id, message_thread_id=self.data_thread_id,
-                                             document=FSInputFile(archive), caption=caption, parse_mode="HTML")
-            return True
-        except Exception as e:  # noqa: BLE001
-            await self.error("Бэкап базы не удался", e)
-            return False
-
-    async def backup_loop(self, db_path: str, check_every_s: int = 600) -> None:
-        """Каждый день в BACKUP_HOUR_MSK:00 МСК; пропущенный слот догоняется после старта.
-        До слота спим ровно, а не опросом, чтобы бэкапы трёх проектов ушли в одну секунду."""
-        while True:
-            last = float(kv_get(self.con, "backup:last") or 0)
-            if last < last_backup_slot(time.time()) and await self.backup(db_path):
-                kv_set(self.con, "backup:last", str(time.time()))
-            until_slot = last_backup_slot(time.time()) + BACKUP_EVERY_S - time.time()
-            await asyncio.sleep(max(0.05, min(check_every_s, until_slot)))

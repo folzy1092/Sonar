@@ -12,8 +12,8 @@ import com.folzy.sonar.core.rooms.RoomRules
 // `endRoom`) и `extension PlaybackEngine: RoomPlayer` (`ios/Sonar/Core/Rooms/RoomPlayback.swift`). **Менять в обоих местах.**
 // Что делает «в комнате» сервис (контекст очереди `room:<id>`, `RoomContext.isRoom`): повтор не работает (`RoomRules.loop`),
 // Волна и «похожие» к очереди не дописываются, свои скорость и тон не действуют (`RoomSound`), пульт ПК play комнаты не
-// перехватывает (`PlaybackCommands.play`), подпись — «Комната» (`PlaybackState.contextLabel`). Снимка очереди на Android
-// нет, поэтому `RoomRules.restoredContext` здесь не нужен: комната на диск не попадает.
+// перехватывает (`PlaybackCommands.play`), подпись — «Комната» (`PlaybackState.contextLabel`). Комната
+// в снимок очереди не пишется (`ServiceSnapshot`), а контекст `room:` при восстановлении срезается `RoomRules.restoredContext`.
 
 /** Звук, который слышно в комнате: скорость — комнатная (1× или подстройка ±3 %), тон не меняется; эквалайзер свой. */
 internal object RoomSound {

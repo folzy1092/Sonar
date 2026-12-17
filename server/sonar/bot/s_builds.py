@@ -163,8 +163,10 @@ def builds_channels(platform: str, counts: dict[str, int], latest: dict) -> Scre
                       [Btn("Назад", "back", "bld:list")]])
 
 
-def _build_line(b, also: list[str]) -> str:
+def _build_line(b, also: list[str], paused: bool = False) -> str:
     line = f"<code>{h(b.tag)}</code> · <b>{_ver(b)}</b>"
+    if paused:
+        line += f" · {e('warning')} на паузе"
     if b.revoked:
         line += f" · {e('warning')} отозвана"
     elif b.channel == "release" and _only_part(b):
@@ -188,9 +190,9 @@ def _build_buttons(b, channel: str, also: list[str]) -> list[list[Btn]]:
     return rows
 
 
-def builds_branch(platform: str, channel: str, branch: dict | None, others: int, fresh) -> Screen:
+def builds_branch(platform: str, channel: str, branch: dict | None, others: int, fresh, paused: frozenset[int] = frozenset()) -> Screen:
     """Одна ветка канала: сборки по Z (свежая сверху) с пометкой, где уже выпущены. `others` — сколько есть ещё веток,
-    `fresh` — её последняя не отозванная сборка (для «Выпустить свежую»)."""
+    `fresh` — её последняя не отозванная сборка (для «Выпустить свежую»), `paused` — id сборок на паузе."""
     name, _ = BUILD_PLATFORMS.get(platform, (platform, ""))
     head = f"{e('versions')} <b>{h(name)} · {BUILD_CHANNELS[channel]}</b>\n"
     back_row = [Btn("Назад", "back", f"bld:list:{platform}")]
@@ -200,7 +202,7 @@ def builds_branch(platform: str, channel: str, branch: dict | None, others: int,
     from ..builds_view import branch_title
     shown = branch["builds"][:BRANCH_BUILDS_SHOWN]
     also = {b.tag: [c for c in branch["released_in"][b.tag] if c != channel] for b in shown}
-    body = "\n".join(_build_line(b, also[b.tag]) for b in shown)
+    body = "\n".join(_build_line(b, also[b.tag], b.id in paused) for b in shown)
     kb: list[list[Btn]] = []
     if fresh is not None and channel in ("dev", "beta") and "release" not in branch["released_in"][fresh.tag]:
         kb.append([Btn(f"Выпустить свежую · {fresh.version}", "download", f"bld:prom:{fresh.id}", style="success")])

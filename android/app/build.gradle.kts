@@ -4,6 +4,14 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+fun updatePublicKeys(name: String): String {
+    val keys = System.getenv(name).orEmpty().split(',').joinToString(",") { it.trim() }
+    require(keys.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "-_," }) {
+        "Неверный список открытых ключей обновления: $name"
+    }
+    return "\"$keys\""
+}
+
 android {
     namespace = "com.folzy.sonar"
     // Compose 1.13 требует compileSdk ≥ 37.1; на 37.2 собираем (минорный релиз API — platforms;android-37.2)
@@ -17,6 +25,8 @@ android {
         targetSdk = 37
         // Номер сборки задаёт CI (`SONAR_BUILD`): по нему сервер находит дату выпуска установленной сборки
         buildConfigField("long", "RELEASE_AT", System.currentTimeMillis().toString() + "L")
+        buildConfigField("String", "SONAR_UPDATE_CI_PUBLIC_KEYS", updatePublicKeys("SONAR_UPDATE_CI_PUBLIC_KEYS"))
+        buildConfigField("String", "SONAR_UPDATE_DECISION_PUBLIC_KEYS", updatePublicKeys("SONAR_UPDATE_DECISION_PUBLIC_KEYS"))
         versionCode = System.getenv("SONAR_BUILD")?.toIntOrNull() ?: 1
         versionName = "1.0.1"
     }
@@ -53,7 +63,11 @@ android {
 
     testOptions {
         // словари для I18nTest лежат в assets приложения — тесты читают их с диска
-        unitTests.all { it.systemProperty("sonar.assets", file("src/main/assets").absolutePath) }
+        unitTests.all {
+            it.systemProperty("sonar.assets", file("src/main/assets").absolutePath)
+            it.systemProperty("sonar.signingVectors", rootProject.file("../updates/signing-vectors.json").absolutePath)
+            it.systemProperty("sonar.flagsVectors", rootProject.file("../updates/flags-vectors.json").absolutePath)
+        }
     }
 }
 
@@ -70,6 +84,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.83")
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.session)

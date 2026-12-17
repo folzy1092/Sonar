@@ -14,7 +14,7 @@ from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import bans, builds, live, log_codes, support_store, telemetry
+from . import backup_jobs, bans, builds, launch_stats, live, log_codes, monitoring, support_store, telemetry
 from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
@@ -60,6 +60,31 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_sub_granted = lambda user_id, kind, by=None: sub_notice(ctx, user_id, kind, by)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
+
+    async def monitor_alert(alert: dict) -> None:
+        names = {"disk": "Место на диске", "cpu": "Загрузка CPU", "api_p95": "Задержка API"}
+        title = names.get(alert["kind"], "Состояние сервера")
+        if alert["active"]:
+            await logs.event("⚠️", title, lines=[f"Текущее значение {monitoring.format_alert_value(alert['kind'], alert['value'])}"], error=True)
+        else:
+            await logs.event("✅", f"{title} в норме")
+
+    async def rollout_alert(alert: dict) -> None:
+        titles = {"pause": "Выпуск поставлен на паузу",
+                  "would_pause": "Рост сбоев выпуска: в автоматическом режиме была бы пауза",
+                  "low_data": "Рост сбоев выпуска, данных пока мало"}
+        paused = alert["kind"] == "pause"
+        sample, base = alert["sample"], alert["baseline"]
+        lines = [f"{alert['platform']}, канал {alert['channel']}, версия {alert['version']}",
+                 f"Сбоев {sample['crashes']} из {sample['observations']} наблюдений, установок со сбоем {sample['crashed_installations']}",
+                 f"База — версия {base['version']}: {base['crashes']} из {base['observations']}" if base else "Базы для сравнения нет"]
+        if paused:
+            lines.append("Возобновить — в админке, раздел сборок")
+        await logs.event("⚠️", titles.get(alert["kind"], titles["low_data"]), lines=lines, error=True)
+
+    if logs is not None:
+        app.state.on_monitor_alert = monitor_alert
+        app.state.on_rollout_alert = rollout_alert
     box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)
     app.state.on_admin_alarm = admin_alarm_hook(box, logs) if box is not None else None
     app.state.support = getattr(ctx, "support", None)       # обращения с сайта → тема в группе поддержки (bot/support.py `create_web`)
@@ -212,6 +237,7 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
     while True:
         try:
             files, codes, summaries = support_store.prune(con), log_codes.prune(con), telemetry.prune(con)
+            launch_stats.compact(con)
             if files or codes or summaries:
                 log.info("чистка: файлов обращений %s, кодов журнала %s, сводок обучения %s", files, codes, summaries)
         except Exception:  # noqa: BLE001 — сбой чистки не должен ронять цикл
@@ -228,7 +254,7 @@ async def main() -> Updater:
     bot = Bot(settings.bot_token)
     me = await bot.get_me()
     status = Status(con, settings.data_dir, settings, bot)
-    logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id, settings.data_thread_id)
+    logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id)
     ctx = Ctx(bot=bot, settings=settings, accounts=Accounts(con, settings.fernet_key), shower=Shower(bot, con),
               status=status, support=Support(bot, con, settings), logs=logs, releases=Releases(con),
               bot_username=me.username or "SonarMusicApp")
@@ -237,7 +263,7 @@ async def main() -> Updater:
     ctx.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))
     dp["ctx"] = ctx
     dp.include_router(chatmod_router)      # самым первым: /ban в группе — бан в чате, а не блокировка аккаунта Sonar
-    dp.include_router(restore_router)      # документ с /restore_likes — раньше moderation_router
+    dp.include_router(restore_router)      # локальная инструкция владельцу для /restore_likes
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
     dp.include_router(order_router)        # /order: заказ оплаты, раньше основного (там «поймать всё» для личных)
@@ -266,7 +292,13 @@ async def main() -> Updater:
     log.info("бот @%s запущен, база %s", me.username, settings.db_path)
     web = asyncio.create_task(serve_web(con, settings, status, ctx))
     checks = asyncio.create_task(status.loop())
-    backups = asyncio.create_task(logs.backup_loop(str(settings.db_path)))
+    async def backup_notice(state: str, message: str) -> None:
+        if state == "ok":
+            await logs.event("✅", "Резервное копирование восстановлено")
+        else:
+            await logs.error("Резервная копия Sonar", message)
+
+    backups = asyncio.create_task(backup_jobs.backup_loop(con, settings, backup_notice))
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))
     deep_chat = asyncio.create_task(deep_chat_loop(ctx))

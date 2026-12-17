@@ -1,6 +1,4 @@
 import asyncio
-import sqlite3
-import zipfile
 from types import SimpleNamespace
 
 import pytest
@@ -63,35 +61,9 @@ def test_no_chat_no_logs(con):
     assert not bot.sent and not bot.topics
 
 
-def test_backup_goes_to_data_topic(tmp_path):
-    db = tmp_path / "sonar.db"
-    from sonar.db import connect
-    con = connect(db)
-    con.execute("INSERT INTO kv (key, value) VALUES ('a', 'b')")
-    bot = FakeBot()
-    captured = {}
-
-    async def keep(chat_id, message_thread_id, document, caption, **kw):
-        with zipfile.ZipFile(document.path) as zf:
-            zf.extract("sonar.db", tmp_path / "out")
-        captured["thread"] = message_thread_id
-
-    bot.send_document = keep
-    assert run(LogGroup(bot, con, -100, data_thread_id=555).backup(str(db)))
-    assert captured["thread"] == 555
-    restored = sqlite3.connect(tmp_path / "out" / "sonar.db")
-    assert restored.execute("SELECT value FROM kv WHERE key = 'a'").fetchone()[0] == "b"
-
-
-def test_backup_only_to_data(con):
-    bot = FakeBot()
-    assert not run(LogGroup(bot, con, -100, data_thread_id=None).backup(":memory:"))
-    assert not bot.docs and not bot.topics
-
-
 def test_backup_slot_is_0400_msk():
     from datetime import datetime
-    from sonar.logs import MSK, last_backup_slot
+    from sonar.backup_jobs import MSK, last_backup_slot
     at = lambda *a: datetime(*a, tzinfo=MSK).timestamp()
     assert last_backup_slot(at(2026, 11, 28, 3, 59, 59)) == at(2026, 11, 27, 4)
     assert last_backup_slot(at(2026, 11, 28, 4)) == at(2026, 11, 28, 4)

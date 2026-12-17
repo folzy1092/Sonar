@@ -38,6 +38,8 @@ export interface HostSide {
   deckState?(el: HTMLAudioElement): string
   /** Для журнала: сервис резерва, если трек этого дека играет не со своего; иначе `null`. */
   via?(el: HTMLAudioElement): string | null
+  /** Сведение отключено дистанционно (`remoteFlags`): идущий переход доигрывает, новый не начинается. */
+  disabledRemotely?(): boolean
 }
 
 /** Сколько ждать, пока B будет готов играть, мс: дольше — переход не успеет, будет кроссфейд. */
@@ -215,5 +217,6 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     release,
     hold: (on) => side.hold(on),
     event,
+    disabledRemotely: () => side.disabledRemotely?.() ?? false,
   }
 }

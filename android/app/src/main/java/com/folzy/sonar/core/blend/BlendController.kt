@@ -138,6 +138,8 @@ class BlendController(internal val host: BlendHost) {
             }
             return true
         }
+        // отключено дистанционно, а B уже звучит (ещё до RUNNING): переход доигрываем, музыку не обрываем
+        if (!c.enabled && host.disabledRemotely() && live?.bPlaying == true) return true
         val b = c.b
         if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) return drop()
         val pairKey = "${c.a}>$b"

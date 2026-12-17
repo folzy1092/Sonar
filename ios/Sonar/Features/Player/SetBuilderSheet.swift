@@ -139,8 +139,17 @@ struct SetBuilderSheet: View {
     }
 
     private var actions: some View {
-        let ready = store.result != nil
+        let blendOff = RemoteFlags.shared.isOff(RemoteFlags.blend)
+        let hasResult = store.result != nil
+        let ready = hasResult && !blendOff
         return VStack(spacing: Sp.s2) {
+            if blendOff {
+                Text(t("Сведение временно отключено. Ваша настройка сохранится."))
+                    .sonarFont(.meta)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 store.play(engine)
                 dismiss()
@@ -164,8 +173,8 @@ struct SetBuilderSheet: View {
                     }
                     dismiss()
                 }
-                .disabled(!ready)
-                .opacity(ready ? 1 : 0.4)
+                .disabled(!hasResult)
+                .opacity(hasResult ? 1 : 0.4)
             }
         }
     }

@@ -87,6 +87,7 @@ data class UpdateManifest(
     val publishedAt: Long? = null,
     val installedAt: Long? = null,
     val pinned: Boolean = false,
+    val signed: VerifiedSignedUpdate? = null,
 ) {
     companion object {
         const val DEFAULT_PAGE_URL = "https://try-sonar.ru/#download"
@@ -228,12 +229,14 @@ object UpdateRules {
     /** Лента включена и её сборка новее установленной. */
     fun isNewer(manifest: UpdateManifest, installedBuild: Int): Boolean {
         if (!manifest.enabled || manifest.build == installedBuild) return false
+        if (manifest.signed != null && manifest.build <= installedBuild) return false
         val installed = manifest.installedAt ?: com.folzy.sonar.BuildConfig.RELEASE_AT
         return manifest.pinned || (manifest.publishedAt ?: 0L) > installed
     }
 
     /** Установленная сборка ниже `minimum_build`: обновление обязательное. */
-    fun isRequired(manifest: UpdateManifest, installedBuild: Int): Boolean = !manifest.pinned && installedBuild < manifest.minimumBuild
+    fun isRequired(manifest: UpdateManifest, installedBuild: Int): Boolean =
+        manifest.signed?.mandatory ?: (!manifest.pinned && installedBuild < manifest.minimumBuild)
 
     /** Сборка для установки или `null` — новее нет (или лента выключена). */
     fun release(manifest: UpdateManifest, installedBuild: Int): UpdateRelease? =

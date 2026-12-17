@@ -15,8 +15,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Клиент Sonar. `no_pool` — без keep-alive (клиент офлайна).
 pub fn client(no_pool: bool) -> reqwest::Client {
+  build_client(no_pool, false)
+}
+
+/// Сеть автообновления с тем же TLS и офлайн-сторожем. Ссылки ленты и файла не должны перенаправлять.
+pub fn update_client() -> reqwest::Client {
+  build_client(true, true)
+}
+
+fn build_client(no_pool: bool, no_redirects: bool) -> reqwest::Client {
   let base = || {
     let b = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).gzip(true).connector_layer(OfflineLayer);
+    let b = if no_redirects { b.redirect(reqwest::redirect::Policy::none()) } else { b };
     if no_pool { b.pool_max_idle_per_host(0) } else { b }
   };
   // своя проверка сертификатов (`tls.rs`: UnknownIssuer → встроенные корни); не собралась или reqwest её не принял

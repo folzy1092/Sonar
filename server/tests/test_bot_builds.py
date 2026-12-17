@@ -60,6 +60,8 @@ def test_empty_channel_and_junk_arguments(ctx, con):
 
 
 def test_other_branches_button_and_list(ctx, con):
+    ctx.github.by_tag["windows-v0.3.0"]["published_at"] = "2026-12-02T00:00:00Z"
+    ctx.github.by_tag["windows-v0.2.9"]["published_at"] = "2026-12-01T00:00:00Z"
     dev(ctx, con, "windows-v0.3.0")
     old = dev(ctx, con, "windows-v0.2.9")
     press(ctx, "bld:br:windows:dev:0")

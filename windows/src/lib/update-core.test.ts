@@ -8,6 +8,9 @@ import {
   displayGroups,
   entryGroups,
   compareVersions,
+  humanUpdateError,
+  needsNewDecision,
+  updateErrorCode,
   isBeta,
   isMandatory,
   stripBuild,
@@ -334,5 +337,46 @@ describe('история с сервера (общий пример с iPhone �
 
   it('мусор и пустой ответ — null: дальше идёт запасной путь через GitHub', () => {
     for (const bad of history.unusable) expect(parseServerHistory(bad), JSON.stringify(bad)).toBeNull()
+  })
+})
+
+describe('ошибки обновления по кодам из Rust', () => {
+  const MISMATCH = 'update:mismatch: Update signature verification failed'
+  const EXPIRED = 'update:expired: Update signature has expired'
+  const REPLACED = 'update:replaced: Update decision was cancelled or replaced'
+  const NETWORK = 'update:network: Update network request failed'
+
+  it('код читается только из начала текста', () => {
+    expect(updateErrorCode(MISMATCH)).toBe('mismatch')
+    expect(updateErrorCode(new Error(EXPIRED))).toBe('expired')
+    expect(updateErrorCode('update:unknown: x')).toBeNull()
+    expect(updateErrorCode('Update signature verification failed')).toBeNull()
+    expect(updateErrorCode(`что-то ${MISMATCH}`)).toBeNull()
+  })
+
+  it('«подпись не сошлась» — только при коде mismatch', () => {
+    expect(humanUpdateError(MISMATCH)).toBe('Подпись обновления не сошлась — файл не установлен')
+    expect(humanUpdateError(EXPIRED)).not.toContain('Подпись')
+    expect(humanUpdateError(REPLACED)).toBe('Обновление отменено или заменено — проверь ещё раз')
+    expect(humanUpdateError('update:scope: Update scope changed; check again')).toBe('Обновление отменено или заменено — проверь ещё раз')
+    expect(humanUpdateError(NETWORK)).toBe('Нет связи с сервером обновлений')
+    // слово «signature» без кода больше не означает ошибку подписи
+    expect(humanUpdateError('Update signature has expired')).not.toContain('Подпись')
+  })
+
+  it('прежние тексты без кода понимаются как раньше', () => {
+    expect(humanUpdateError('operation timed out')).toBe('Сервер обновлений не ответил')
+    expect(humanUpdateError('error sending request')).toBe('Нет связи с сервером обновлений')
+    expect(humanUpdateError('Update feed not found')).toBe('Релиз ещё не опубликован')
+    expect(humanUpdateError('')).toBe('Не удалось проверить обновления')
+  })
+
+  it('новая проверка нужна при просрочке и замене, не при подписи и сети', () => {
+    expect(needsNewDecision(EXPIRED)).toBe(true)
+    expect(needsNewDecision(REPLACED)).toBe(true)
+    expect(needsNewDecision('update:not_ready: Update is no longer ready; check again')).toBe(true)
+    expect(needsNewDecision(MISMATCH)).toBe(false)
+    expect(needsNewDecision(NETWORK)).toBe(false)
+    expect(needsNewDecision('Update revision is stale')).toBe(true)
   })
 })

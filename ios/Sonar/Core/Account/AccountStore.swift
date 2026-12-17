@@ -58,6 +58,11 @@ final class AccountStore {
     var needsGate: Bool { enabled() && reachable && !signedIn }
     /// Блокировка пришла — остановить музыку (`SonarApp`).
     @ObservationIgnored var onBanned: (@MainActor () -> Void)?
+    /// Сессия закончилась — плеер останавливается и забывает очередь (ставит `PlaybackEngine`), чтобы она не досталась
+    /// следующему пользователю.
+    @ObservationIgnored var onSignedOut: (@MainActor () -> Void)?
+    /// Вошли: ключ аккаунта (id пользователя) — плеер решает, оставить очередь или забыть (`AccountChange`).
+    @ObservationIgnored var onAccountKey: (@MainActor (String) -> Void)?
 
     /// Это устройство в списке (после `loadDevices`).
     var currentDevice: AccountDevice? { devices.first(where: \.current) }
@@ -210,6 +215,7 @@ final class AccountStore {
         vault.save(result)
         banned = nil
         user = result.user
+        onAccountKey?(PlaybackSnapshotStore.accountKey(result.user.id))
         onSessionChange?(true)
         ListShareLive.shared.flushPending()
     }
@@ -231,6 +237,13 @@ final class AccountStore {
         DMStore.shared.disconnect()
         ListShareLive.shared.clear()
         ShareLinkClient.clearCodes()
+        // очередь в памяти и снимки на диске — не следующему пользователю; снимки стираем и без плеера (он мог не подняться),
+        // но не на главном: замок хранилища может держать идущая запись
+        if let onSignedOut {
+            onSignedOut()
+        } else {
+            Task.detached(priority: .utility) { PlaybackSnapshotStore().clearAll() }
+        }
         onSessionChange?(false)
         // `privacy.*` — копия настроек аккаунта: стираем после того, как `SyncService` забыл журнал (иначе удаление ушло бы
         // на сервер); после входа pull вернёт настоящие. Android: `PrivacyStore.clear` в `SonarApp`.
@@ -288,8 +301,11 @@ final class AccountStore {
 
     func refreshMe() async throws {
         let me = try await guarded { try await api().me() }
+        let idChanged = user?.id != me.id
         user = me
         vault.saveUser(me)
+        // токен был, а профиль в связке пуст: ключ очереди оставался `local` до выхода — сообщаем, когда id определился или сменился
+        if idChanged { onAccountKey?(PlaybackSnapshotStore.accountKey(me.id)) }
     }
 
     func changePassword(old: String?, new: String) async throws {

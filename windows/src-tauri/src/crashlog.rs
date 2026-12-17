@@ -173,6 +173,8 @@ pub fn init(dir: &Path, with_logger: bool) {
       .or_else(|| info.payload().downcast_ref::<String>().cloned())
       .unwrap_or_else(|| "неизвестная ошибка".into());
     write("PANIC", &format!("{msg}{place}\n{}", std::backtrace::Backtrace::force_capture()));
+    // исход наблюдения запуска (API.md §5ж): в маркер — только файл места паники, без строки и сообщения
+    crate::launch_marker::record_panic(info.location().map(|l| l.file()));
     default(info);
   }));
   if with_logger && log::set_boxed_logger(Box::new(FileLogger)).is_ok() {

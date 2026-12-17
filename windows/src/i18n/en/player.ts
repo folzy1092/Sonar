@@ -28,6 +28,8 @@ export default {
   'Подпись обновления не сошлась — файл не установлен': 'Update signature didn’t match — the file wasn’t installed',
   'Сервер обновлений не ответил': 'The update server didn’t respond',
   'Нет связи с сервером обновлений': 'Can’t reach the update server',
+  'Решение об обновлении устарело — проверь ещё раз': 'Update decision expired — check again',
+  'Обновление отменено или заменено — проверь ещё раз': 'Update was cancelled or replaced — check again',
   'Релиз ещё не опубликован': 'The release isn’t published yet',
   'Не удалось проверить обновления': 'Couldn’t check for updates',
   'Пример заметок к обновлению': 'Sample update notes',

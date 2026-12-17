@@ -77,11 +77,15 @@ protocol BlendHost: AnyObject {
     /// `extra` — поля через пробел, первым идёт `op=<мс>` (сколько длилась операция). ID перехода и время от его
     /// начала хозяин берёт у контроллера (`traceId`, `traceStartedAt`), снимок деков дописывает сам. По умолчанию — ничего.
     func blendEvent(_ name: String, _ extra: String)
+    /// Сведение отключено дистанционно (`RemoteFlags`, docs/RELIABILITY_7.md п. 6): уже слышный B доигрывает, новый
+    /// переход не начинается. Настройку пользователя это не меняет. По умолчанию — нет.
+    func blendDisabledRemotely() -> Bool
 }
 
 extension BlendHost {
     func blendNote(_ text: String) { CrashLog.note(text) }
     func blendEvent(_ name: String, _ extra: String) {}
+    func blendDisabledRemotely() -> Bool { false }
 }
 
 /// Что плеер знает на каждом тике текущего трека.
@@ -327,6 +331,8 @@ final class BlendController {
             }
             return true
         }
+        // отключено дистанционно, а B уже звучит (ещё до `running`): переход доигрываем, музыку не обрываем
+        if !c.enabled, host.blendDisabledRemotely(), live?.bPlaying == true { return true }
         guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { return drop() }
         let pairKey = "\(c.a)>\(b)"
         if failed == pairKey { return false }

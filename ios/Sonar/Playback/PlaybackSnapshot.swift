@@ -1,17 +1,31 @@
+import CryptoKit
 import Foundation
 
+// Локальный снимок очереди для восстановления после аварии (docs/RELIABILITY_7.md п.7): модель, строгий разбор и выбор
+// снимка — чистая логика без плеера; файлы — `PlaybackSnapshotStore.swift`, запись — `SnapshotWriter.swift`.
+// Менять во всех местах: Windows (`windows/src/player/snapshot.ts`, `store/snapshot.rs`), iOS (этот файл), Android.
+
+/// Откуда очередь: обычный список, подборка «Для тебя» или Sonar Mix / «Волна по треку».
+/// Волну продолжить нельзя без новой сессии (`MyWave.start` — запрос в сеть, пул и вкусы сессии не хранятся),
+/// поэтому «волна» поднимается обычной очередью с тем же названием; источник нужен, чтобы подпись и подборка не терялись.
+enum SnapshotSource: String, Codable, Sendable {
+    case queue, mix, wave
+}
+
 /// Что играло — для «Продолжить с прошлого раза» (`general.restore`, как Windows `player_state`):
-/// очередь, порядок, позиция в порядке и секунда трека. JSON в Application Support, пока нет SQLite.
-struct PlaybackSnapshot: Codable, Equatable, Sendable {
+/// очередь, порядок, позиция в порядке и секунда трека. Тот же тип идёт в «сейчас играет» (`NowPush`) и в итоги.
+struct PlaybackSnapshot: Equatable, Sendable {
     var tracks: [Track]
     var order: [Int]
     var pos: Int
     var position: Double
+    /// Название источника очереди («Любимые», «Sonar Mix»…).
     var context: String
     var shuffle: Bool
     var repeatMode: RepeatMode
     /// Треки «Авто похожих» — в очереди отдельным блоком.
     var autoRefs: [String]
+    var source: SnapshotSource = .queue
 
     var current: Track? {
         order.indices.contains(pos) && tracks.indices.contains(order[pos]) ? tracks[order[pos]] : nil
@@ -25,8 +39,9 @@ struct PlaybackSnapshot: Codable, Equatable, Sendable {
         case .none:
             return nil
         case .track:
+            // шаффл и повтор остаются как были (как на Windows): меняется только состав очереди
             return PlaybackSnapshot(tracks: [current], order: [0], pos: 0, position: position, context: context,
-                                    shuffle: false, repeatMode: repeatMode == .one ? .one : .off, autoRefs: [])
+                                    shuffle: shuffle, repeatMode: repeatMode, autoRefs: [])
         case .queue:
             return self
         }
@@ -48,33 +63,207 @@ struct PlaybackSnapshot: Codable, Equatable, Sendable {
         let refs = Set(list.map(\.ref))
         return PlaybackSnapshot(tracks: list, order: kept.map { remap[$0]! }, pos: pos - from, position: position,
                                 context: context, shuffle: shuffle, repeatMode: repeatMode,
-                                autoRefs: autoRefs.filter(refs.contains))
+                                autoRefs: autoRefs.filter(refs.contains), source: source)
     }
 }
 
-/// Файл снимка: `Application Support/Sonar/player-state.json`.
-struct PlaybackSnapshotFile: Sendable {
-    let url: URL
+/// Что делать с очередью в памяти, когда сменился ключ аккаунта (id пользователя, без входа `local`). Одно правило на
+/// трёх платформах (Windows `accountChange` в `snapshot.ts`, Android): менять во всех местах.
+/// `none` — тот же ключ; `adopt` — раньше ключа не было, аккаунт занимает очередь; `keep` — `local → пользователь`:
+/// очередь остаётся, музыка не прерывается, дальше пишем под новым id (снимок `local` стирается);
+/// `reset` — другой пользователь или выход: стоп, очередь прочь, снимки прежнего стёрты.
+enum AccountChange: Equatable, Sendable {
+    case none, adopt, keep, reset
 
-    init(url: URL? = nil) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.url = url ?? base.appendingPathComponent("Sonar/player-state.json")
+    nonisolated static func decide(prev: String?, next: String?) -> AccountChange {
+        guard let next, prev != next else { return .none }
+        guard let prev else { return .adopt }
+        return prev == PlaybackSnapshotStore.localAccount ? .keep : .reset
+    }
+}
+
+/// Ответ `PlaybackSnapshotStore.load`: ячейки с битой суммой уже отброшены (nil), `attempts` — до увеличения.
+struct SnapshotLoad: Equatable, Sendable {
+    var cur: String?
+    var prev: String?
+    var curSeq: Int64?
+    var attempts: Int
+    /// На диске уже что-то лежало (даже битое) — старый файл `player-state.json` тогда не нужен.
+    var existed: Bool
+
+    init(cur: String? = nil, prev: String? = nil, curSeq: Int64? = nil, attempts: Int = 0, existed: Bool = false) {
+        self.cur = cur
+        self.prev = prev
+        self.curSeq = curSeq
+        self.attempts = attempts
+        self.existed = existed
+    }
+}
+
+/// Тело снимка v2 на диске (JSON). Треки — без `url` (временный адрес потока) и без секретов в адресах картинок.
+enum SnapshotCodec {
+    static let version = 2
+    /// Тело больше не принимаем и не пишем.
+    static let maxBodyBytes = 4 * 1024 * 1024
+
+    private struct Body: Codable {
+        var v: Int
+        var account: String
+        var seq: Int64
+        var savedAt: Int64
+        var tracks: [Track]
+        var order: [Int]
+        var pos: Int
+        var position: Double
+        var contextTitle: String
+        var shuffle: Bool
+        var repeatMode: RepeatMode
+        var autoRefs: [String]
+        var source: String?
     }
 
-    func load() -> PlaybackSnapshot? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(PlaybackSnapshot.self, from: data)
+    /// Параметры адреса вроде токена или подписи — в снимок не идут.
+    private static let secretParam = try! NSRegularExpression(pattern: "token|sig|key|auth|secret|session|password|jwt",
+                                                              options: .caseInsensitive)
+
+    private static func isSecret(_ text: String) -> Bool {
+        secretParam.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    func save(_ snapshot: PlaybackSnapshot?) {
-        guard let snapshot else {
-            try? FileManager.default.removeItem(at: url)
-            return
+    static func stripSecrets(_ url: String?) -> String? {
+        guard let url, !url.isEmpty else { return nil }
+        if var parts = URLComponents(string: url), parts.scheme != nil {
+            guard let items = parts.queryItems, items.contains(where: { isSecret($0.name) }) else { return url }
+            let kept = items.filter { !isSecret($0.name) }
+            parts.queryItems = kept.isEmpty ? nil : kept
+            return parts.string
         }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(snapshot.trimmed()) {
-            try? data.write(to: url, options: .atomic)
+        // не абсолютный адрес: с параметрами, похожими на секрет, выбрасываем всё после «?»
+        guard let q = url.firstIndex(of: "?") else { return url }
+        return isSecret(String(url[q...])) ? String(url[..<q]) : url
+    }
+
+    /// Трек для снимка: без временного адреса потока и секретов в адресах картинок.
+    static func sanitized(_ track: Track) -> Track {
+        var out = track
+        out.url = nil
+        out.coverURL = stripSecrets(track.coverURL)
+        out.artists = track.artists.map { ArtistRef(ref: $0.ref, name: $0.name, avatarURL: stripSecrets($0.avatarURL)) }
+        return out
+    }
+
+    /// Состояние плеера → тело (строка JSON). Пустая или битая очередь — nil (писать нечего). Окно вокруг текущего,
+    /// позиция не дальше длины трека (AVPlayer иногда насчитывает больше — парсер такое отвергает).
+    static func encode(_ snapshot: PlaybackSnapshot, account: String, seq: Int64, savedAt: Date) -> String? {
+        // индексы мимо списка — до `trimmed()`, он по ним ходит
+        guard !account.isEmpty, snapshot.current != nil,
+              snapshot.order.allSatisfy({ snapshot.tracks.indices.contains($0) }) else { return nil }
+        let trimmed = snapshot.trimmed()
+        guard let current = trimmed.current else { return nil }
+        let limit = current.durationMs > 0 ? Double(current.durationMs) / 1000 : .infinity
+        let position = trimmed.position.isFinite ? min(max(0, trimmed.position), limit) : 0
+        let body = Body(v: version, account: account, seq: seq, savedAt: Int64(savedAt.timeIntervalSince1970 * 1000),
+                        tracks: trimmed.tracks.map(sanitized), order: trimmed.order, pos: trimmed.pos, position: position,
+                        contextTitle: trimmed.context, shuffle: trimmed.shuffle, repeatMode: trimmed.repeatMode,
+                        autoRefs: trimmed.autoRefs, source: trimmed.source.rawValue)
+        guard let data = try? JSONEncoder().encode(body), data.count <= maxBodyBytes else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Строка из хранилища → проверенный снимок. Не тот формат, чужой аккаунт, выход за границы, битый JSON — nil.
+    static func parse(_ raw: String?, account: String) -> PlaybackSnapshot? {
+        guard let raw, !raw.isEmpty, let data = raw.data(using: .utf8),
+              let body = try? JSONDecoder().decode(Body.self, from: data),
+              body.v == version, body.account == account, body.seq >= 0 else { return nil }
+        let snapshot = PlaybackSnapshot(tracks: body.tracks.map(sanitized), order: body.order, pos: body.pos,
+                                        position: body.position, context: body.contextTitle, shuffle: body.shuffle,
+                                        repeatMode: body.repeatMode, autoRefs: body.autoRefs,
+                                        source: body.source.flatMap(SnapshotSource.init(rawValue:)) ?? .queue)
+        return validated(snapshot)
+    }
+
+    /// Границы: треки с `ref` и неотрицательной длиной, порядок — несовпадающие индексы в списке, позиция — в порядке,
+    /// секунда — от нуля до длины текущего трека.
+    static func validated(_ snapshot: PlaybackSnapshot) -> PlaybackSnapshot? {
+        let n = snapshot.tracks.count
+        guard n > 0, snapshot.tracks.allSatisfy({ !$0.ref.isEmpty && $0.durationMs >= 0 }),
+              !snapshot.order.isEmpty, snapshot.order.count <= n,
+              snapshot.order.allSatisfy({ $0 >= 0 && $0 < n }), Set(snapshot.order).count == snapshot.order.count,
+              snapshot.order.indices.contains(snapshot.pos), let current = snapshot.current,
+              snapshot.position.isFinite, snapshot.position >= 0,
+              current.durationMs == 0 || snapshot.position <= Double(current.durationMs) / 1000 else { return nil }
+        return snapshot
+    }
+}
+
+/// Выбор снимка при запуске и «Продолжить с прошлого раза».
+enum SnapshotPick {
+    /// Столько незавершённых восстановлений подряд — и очередь не поднимаем, чистим снимки.
+    static let maxAttempts = 2
+
+    struct Picked: Equatable {
+        var snapshot: PlaybackSnapshot?
+        /// Восстановление уже падало дважды — снимки аккаунта чистим, стартуем без восстановления.
+        var clear: Bool
+    }
+
+    /// Первая попытка (`attempts` 0) — свежий (`cur`), он битый — предыдущий (`prev`); прошлая попытка не дошла до конца
+    /// (`attempts` 1) — предыдущий; второй сбой подряд — никакой и очистка.
+    static func pick(_ load: SnapshotLoad, account: String) -> Picked {
+        if load.attempts >= maxAttempts { return Picked(snapshot: nil, clear: true) }
+        let prev = { SnapshotCodec.parse(load.prev, account: account) }
+        if load.attempts == 1 { return Picked(snapshot: prev(), clear: false) }
+        return Picked(snapshot: SnapshotCodec.parse(load.cur, account: account) ?? prev(), clear: false)
+    }
+
+    /// Старый путь (`player-state.json`) — одноразовая миграция: только пока флаг не поставлен и снимков ещё не было.
+    static func useLegacyRestore(_ load: SnapshotLoad, legacyDone: Bool) -> Bool {
+        !legacyDone && !load.existed
+    }
+}
+
+/// Очередь для восстановления: недоступный текущий заменяется ближайшим доступным, в офлайне остаётся только локальное.
+enum SnapshotRestore {
+    struct Queue: Equatable, Sendable {
+        var tracks: [Track]
+        var order: [Int]
+        var pos: Int
+        /// Текущим стал другой трек (прежний недоступен) — секунду внутри него переносить нельзя.
+        var moved: Bool
+    }
+
+    /// Ближайшая доступная позиция: сама, потом вперёд, потом назад. Никого нет — nil. Ничего не удаляет.
+    static func nearestAvailable<T>(_ list: [T], pos: Int, isAvailable: (T) -> Bool) -> Int? {
+        if list.indices.contains(pos), isAvailable(list[pos]) { return pos }
+        var i = max(pos + 1, 0)
+        while i < list.count {
+            if isAvailable(list[i]) { return i }
+            i += 1
         }
+        i = min(pos, list.count) - 1
+        while i >= 0 {
+            if isAvailable(list[i]) { return i }
+            i -= 1
+        }
+        return nil
+    }
+
+    /// Очередь для восстановления. В сети ничего не удаляем; в офлайне недоступные треки уходят из очереди, индексы и
+    /// порядок пересчитываются. Некого играть в офлайне — nil; в сети остаёмся на прежнем месте.
+    static func queue(tracks: [Track], order: [Int], pos: Int, offline: Bool, isAvailable: (Track) -> Bool) -> Queue? {
+        guard order.allSatisfy({ tracks.indices.contains($0) }) else { return nil }
+        let at = nearestAvailable(order.map { tracks[$0] }, pos: pos, isAvailable: isAvailable)
+        if at == nil, offline { return nil }
+        let target = at ?? pos
+        guard offline else { return Queue(tracks: tracks, order: order, pos: target, moved: target != pos) }
+        var remap: [Int: Int] = [:]
+        var kept: [Track] = []
+        for (index, track) in tracks.enumerated() where isAvailable(track) {
+            remap[index] = kept.count
+            kept.append(track)
+        }
+        let newOrder = order.compactMap { remap[$0] }
+        guard order.indices.contains(target), let now = remap[order[target]], let newPos = newOrder.firstIndex(of: now) else { return nil }
+        return Queue(tracks: kept, order: newOrder, pos: newPos, moved: target != pos)
     }
 }

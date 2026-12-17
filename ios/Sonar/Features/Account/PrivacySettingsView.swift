@@ -60,6 +60,10 @@ struct PrivacySettingsView: View {
             .cascade(2)
             SystemSection(title: t("Данные для улучшения"), footer: t("Раз в сутки — обезличенная сводка: без названий треков, логина и IP")) {
                 SystemToggle(icon: .shield, title: t("Помогать улучшать Sonar Mix и сведение"), isOn: improveMix)
+                RowDivider()
+                SystemToggle(icon: .stats, title: t("Статистика запусков и сбоев"),
+                             subtitle: t("Уходят версия и сборка Sonar, платформа, версия ОС, исход запуска и отпечаток сбоя. Сообщения, пути и треки не уходят. По умолчанию выключено"),
+                             isOn: reliabilityConsent)
             }
             .cascade(3)
         }
@@ -72,6 +76,17 @@ struct PrivacySettingsView: View {
             set: { on in
                 settings.set(PrivacyKey.improveMix, .bool(on))
                 if !on { TelemetryLive.shared.wipe() }
+            }
+        )
+    }
+
+    /// Локальное согласие (`system.reliability_consent`, в синк не уходит). Выключили — очередь и маркер стираются сразу.
+    private var reliabilityConsent: Binding<Bool> {
+        Binding(
+            get: { settings.bool(LaunchTelemetryLive.consentKey) },
+            set: { on in
+                settings.set(LaunchTelemetryLive.consentKey, .bool(on))
+                LaunchTelemetryLive.shared.consentChanged()
             }
         )
     }

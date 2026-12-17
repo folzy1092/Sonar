@@ -10,6 +10,7 @@ import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
 import type { Via } from './fallback'
 import type { ImportHead, ImportProgress, ImportResult } from './import'
+import type { SnapshotLoad } from '../player/snapshot'
 
 /** Короткий id сервиса (lib/services): параметр `src` поиска, корень префикса ref. */
 export type Source = ServiceId
@@ -561,6 +562,15 @@ export const api = {
    *  `failed` — не спросились (сеть, ключи), их можно спросить снова. */
   fillTracks: (refs: string[]) => call<{ tracks: Track[]; failed: string[] }>('fill_tracks', { refs }),
   loadPlayerState: () => call<{ state: PlayerState; tracks: Track[] } | null>('load_player_state'),
+  /** Локальный снимок очереди для восстановления после аварии (player/snapshot.ts, Rust `player_snapshot_*`).
+   *  `false` — запоздалая запись (номер не больше сохранённого), ничего не записано. */
+  playerSnapshotSave: (account: string, seq: number, body: string) =>
+    call<boolean>('player_snapshot_save', { account, seq, body }),
+  /** Ячейки с битой контрольной суммой — null; `attempts` — счётчик до увеличения (команда сама +1). */
+  playerSnapshotLoad: (account: string) => call<SnapshotLoad | null>('player_snapshot_load', { account }),
+  /** Восстановление дошло до конца — счётчик попыток в 0. */
+  playerSnapshotRestored: (account: string) => call<void>('player_snapshot_restored', { account }),
+  playerSnapshotClear: (account?: string) => call<void>('player_snapshot_clear', { account: account ?? null }),
   recordPlay: (play: { ref: string; artist: string; context: string | null; played_at: number; listened_ms: number }) =>
     call<void>('record_play', { play }),
 

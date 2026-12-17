@@ -5,7 +5,8 @@
 
 ```
 Sonar/
-├── CLAUDE.md                 инструкции для агента (читать первым)
+├── AGENTS.md                 инструкции для агента (читать первым)
+├── CLAUDE.md                 подключает AGENTS.md в Claude Code
 ├── README.md                 коротко о проекте
 ├── LICENSE                   проприетарная лицензия
 ├── .gitignore

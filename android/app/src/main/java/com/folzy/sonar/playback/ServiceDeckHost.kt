@@ -9,6 +9,7 @@ import com.folzy.sonar.core.blend.BlendCoroutineTimer
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
+import com.folzy.sonar.core.flags.FeatureFlags
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.telemetry.TransitionStat
@@ -56,8 +57,13 @@ internal class ServiceDeckHost(
 
     override val isLoading: Boolean get() = service.loading
 
-    // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`)
-    override val blendOn: Boolean get() = prefs.blendEnabled || SonarApp.blendParty.isActive
+    // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`).
+    // Отключено дистанционно (`core/flags/RemoteFlags.kt`) — не включается совсем: идущий переход контроллер доводит сам
+    // (`BlendController.consider` для начатого перехода не смотрит на `enabled`), музыка идёт, настройка не меняется.
+    override val blendOn: Boolean
+        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
+
+    override val blendDisabledRemotely: Boolean get() = SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 
     override val crossfadeSec: Double get() = prefs.crossfadeSec
 

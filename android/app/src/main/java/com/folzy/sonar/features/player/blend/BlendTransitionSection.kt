@@ -20,15 +20,18 @@ import com.folzy.sonar.ui.theme.Sp
 fun TransitionSection() {
     val (prefs, editor) = rememberBlendPrefs()
     val mode = prefs.mode
+    val blendOff = rememberBlendRemoteOff()
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
         SettingsSection(
             title = t("Переход между треками"),
-            footer = transitionFooter(mode),
+            footer = if (blendOff) BlendScreensLogic.remoteOffNote() else transitionFooter(mode),
         ) {
             Segments(
                 options = TransitionMode.entries.map { it to BlendScreensLogic.modeTitle(it) },
                 selected = mode,
-                onSelect = editor::setMode,
+                // отключено дистанционно: «Сведение» не выбрать, сохранённая настройка не меняется
+                onSelect = { if (!(blendOff && it == TransitionMode.BLEND)) editor.setMode(it) },
+                disabled = if (blendOff) setOf(TransitionMode.BLEND) else emptySet(),
             )
             AnimatedVisibility(visible = mode == TransitionMode.CROSSFADE) {
                 Column {

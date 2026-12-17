@@ -46,6 +46,8 @@ targets:
         PRODUCT_NAME: Sonar
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Sonar/Resources/Info.plist
+        SONAR_UPDATE_CI_PUBLIC_KEYS: ""
+        SONAR_UPDATE_DECISION_PUBLIC_KEYS: ""
         # иконка — Resources/Assets.xcassets/AppIcon («Стекло», как у exe) и одиннадцать альтернативных на выбор
         # (Интерфейс → Вид → «Значок приложения», `Core/Settings/AppIcon.swift`); всё делает brand/app-icons/build.mjs.
         # Список — те же наборы `AppIcon-<Имя>`, что в каталоге; Info.plist (CFBundleAlternateIcons) собирает Xcode,
@@ -59,6 +61,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SonarReleaseAt: "$(SONAR_RELEASE_AT)"
+        SonarUpdateCIPublicKeys: "$(SONAR_UPDATE_CI_PUBLIC_KEYS)"
+        SonarUpdateDecisionPublicKeys: "$(SONAR_UPDATE_DECISION_PUBLIC_KEYS)"
         LSRequiresIPhoneOS: true
         UILaunchScreen:
           UIColorName: ""

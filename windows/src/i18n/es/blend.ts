@@ -97,4 +97,6 @@ export default {
   'нет анализа': 'sin análisis',
   'фаза {ms} мс': 'fase {ms} ms',
   'анализов {ready} · в очереди {waiting} · считается {running} · ошибок {failed} · посчитано {computed}': 'análisis {ready} · en cola {waiting} · en curso {running} · errores {failed} · calculados {computed}',
+  // сведение отключено дистанционно (lib/remote-flags.svelte.ts)
+  'Сведение временно отключено. Ваша настройка сохранится.': 'La mezcla está desactivada temporalmente. Tu ajuste se conserva.',
 }

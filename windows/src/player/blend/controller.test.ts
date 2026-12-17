@@ -197,12 +197,14 @@ function setup(over: Setup = {}) {
     },
     hold: (on) => log.held.push(on),
     event: (name, extra, info) => log.events.push({ name, extra, info, bWrites: info?.deckB?.el.rateWrites.length ?? 0 }),
+    disabledRemotely: () => remotelyOff,
   })
   const deckA = makeDeck()
   deckA.el.paused = false
   const durMs = analyses.get('a')!.durationMs
   const frozen = new Set<Deck>()
   let enabled = true
+  let remotelyOff = false
   let nextRef = 'b'
   let current: Deck = deckA
 
@@ -266,6 +268,8 @@ function setup(over: Setup = {}) {
     /** Время файла дека встало (`waiting` на ровном месте) — для `DECK_STALL`. */
     freeze: (d: Deck, on: boolean) => (on ? frozen.add(d) : frozen.delete(d)),
     setEnabled: (v: boolean) => (enabled = v),
+    /** Как `remoteFlags.off('blend')` у хоста плеера. */
+    setRemotelyOff: (v: boolean) => (remotelyOff = v),
     setNext: (ref: string) => (nextRef = ref),
   }
 }
@@ -522,6 +526,56 @@ describe('BlendController', () => {
     await s.advance(1)
     expect(s.log.promoted).toHaveLength(0)
     expect(s.log.released).toContain(s.deckB())
+  })
+
+  it('дистанционное отключение: начатый переход доигрывает, следующий не начинается', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(() => s.ctl.phase === 'running')
+    s.setEnabled(false)
+    s.setRemotelyOff(true)
+    await s.until(() => s.log.promoted.length > 0)
+    expect(s.log.promoted).toHaveLength(1)
+    expect(s.log.released).not.toContain(s.deckB())
+    // следующий переход (другая пара) уже не начинается
+    const loads = s.log.loads
+    s.setNext('c')
+    await s.advance(1)
+    expect(s.consider()).toBe(false)
+    expect(s.log.loads).toBe(loads)
+  })
+
+  it('дистанционное отключение не обрывает уже слышный B в фазе преролла', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(s.bPlaying)
+    s.setEnabled(false)
+    s.setRemotelyOff(true)
+    expect(s.consider()).toBe(true)
+    expect(s.ctl.phase).not.toBe('idle')
+    expect(s.log.released).not.toContain(s.deckB())
+    await s.until(() => s.log.promoted.length > 0)
+    expect(s.log.promoted).toHaveLength(1)
+  })
+
+  it('дистанционное отключение до старта B снимает план тихо и заново его не строит', async () => {
+    const s = setup({ loadDelaySec: 5 })
+    await s.toPreroll()
+    s.setEnabled(false)
+    s.setRemotelyOff(true)
+    await s.advance(STEP)
+    expect(s.ctl.phase).toBe('idle')
+    await s.advance(2)
+    expect(s.ctl.phase).toBe('idle')
+    expect(s.consider()).toBe(false)
+  })
+
+  it('ручное выключение сведения в фазе преролла (не дистанционное) по-прежнему снимает переход', async () => {
+    const s = setup({ loadDelaySec: 5 })
+    await s.toPreroll()
+    s.setEnabled(false)
+    expect(s.consider()).toBe(false)
+    expect(s.ctl.phase).toBe('idle')
   })
 
   it('«Другой момент» берёт следующий план и не теряет его после перемотки', async () => {

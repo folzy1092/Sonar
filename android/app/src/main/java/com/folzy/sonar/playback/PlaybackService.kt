@@ -23,6 +23,7 @@ import androidx.media3.session.MediaSession
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.blend.BlendTrace
+import com.folzy.sonar.core.account.AccountSwitch
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.history.ListeningRecorder
 import com.folzy.sonar.core.model.Service
@@ -183,6 +184,32 @@ class PlaybackService : MediaLibraryService() {
     // офлайн включили (A7): недоступное уходит из «Далее», играющее недоступное затихает — `OfflinePlayback.kt`
     private val offlineGuard = OfflineQueueGuard(this, scope)
 
+    /**
+     * Очередь, поднятая из снимка после аварии, стоит на паузе без потока: секунда, с которой откроется трек по ▶ (`toggle`).
+     * Любая загрузка (`loadCurrent`) её обнуляет.
+     */
+    private var restoredPositionMs = 0L
+
+    /**
+     * Очередь поднята из снимка, и человек ещё ничего не делал (play, смена трека, правка очереди, перемотка): «сейчас играет» на
+     * сервер не шлём — иначе восстановленное затёрло бы то, что играет на другом устройстве (`PlaybackState.fromSnapshot`).
+     */
+    private var fromSnapshot = false
+
+    private fun touched() {
+        fromSnapshot = false
+    }
+
+    // снимок очереди на диск и восстановление после аварии (docs/RELIABILITY_7.md п.7): `ServiceSnapshot.kt`
+    private val snapshots by lazy {
+        ServiceSnapshot(
+            host = snapshotHost, store = SonarApp.playbackSnapshots, main = scope,
+            account = { accountKey() },
+            mode = { restoreMode(this) },
+            isLocal = AppLocalSources::isLocal, offline = { OfflineFlag.isOn },
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         // сервис может подняться без окна (кнопка гарнитуры) — язык и словари ставим сами
@@ -214,8 +241,10 @@ class PlaybackService : MediaLibraryService() {
             .setMediaButtonPreferences(listOf(likeButton(liked = false, enabled = false)))
             .build()
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().also { it.setSmallIcon(R.drawable.ic_headphone_fill) })
-        PlaybackCommands.attach(this)
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
+        // команды, ждавшие запуска сервиса, выполняются только после восстановления очереди: иначе первое действие человека
+        // обгоняет снимок, и тот молча пропускается
+        snapshots.restoreAtStart { PlaybackCommands.attach(this) }
     }
 
     private fun buildPlayer(fx: SoundFx, http: DefaultDataSource.Factory, handlesFocus: Boolean): ExoPlayer =
@@ -272,11 +301,14 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        snapshots.flush()
         // играет — остаёмся в фоне; не играет — сервис больше не нужен
         if (!isWantingToPlay()) pauseAllPlayersAndStopSelf()
     }
 
     override fun onDestroy() {
+        snapshots.flush()
+        snapshots.close()
         PlaybackCommands.detach(this)
         waveDriver.reset()
         sleep.reset()
@@ -294,6 +326,7 @@ class PlaybackService : MediaLibraryService() {
     // Команды (главный поток)
 
     internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?) {
+        touched()
         Actions.note(Action.PLAY)
         if (index !in newTracks.indices) return
         recap.takenOver()
@@ -310,6 +343,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun toggle() {
+        touched()
         if (currentTrack == null) return
         if (loading) {
             wantPlay = !wantPlay
@@ -331,7 +365,8 @@ class PlaybackService : MediaLibraryService() {
             exo.playbackState == Player.STATE_IDLE -> {
                 // тот же трек открываем заново: скорость не сбрасываем
                 beginUserLoad()
-                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0, resetRate = false)
+                // очередь, поднятая из снимка, открывается с сохранённой секунды
+                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = restoredPositionMs, resetRate = false)
             }
             exo.playWhenReady -> exo.pause()
             else -> exo.play()
@@ -339,6 +374,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun pause() {
+        // флаг «из снимка» не снимаем: пауза (в том числе офлайн-чистка очереди, блокировка) — не действие человека, как на Windows и iPhone
         Actions.note(Action.PAUSE)
         if (loading) {
             wantPlay = false
@@ -390,6 +426,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun next() {
+        touched()
         Actions.note(Action.NEXT)
         // идёт сведение — «Следующий» сразу переводит на B
         if (decks.onNext()) return
@@ -412,11 +449,13 @@ class PlaybackService : MediaLibraryService() {
 
     /** Тап по треку в очереди: позиция [target] в `PlaybackState.queue`. На текущем — ничего. */
     internal fun jumpTo(target: Int) {
+        touched()
         if (target !in order.indices || target == pos) return
         goTo(target)
     }
 
     internal fun previous() {
+        touched()
         val positionMs = if (loading) 0 else exo.currentPosition
         when (val action = PlaybackPlan.previous(positionMs, pos, order.size, repeat)) {
             PreviousAction.Restart -> {
@@ -434,16 +473,26 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun seek(positionMs: Long) {
+        touched()
         if (loading || currentTrack == null) return
-        exo.seekTo(positionMs.coerceAtLeast(0))
+        if (exo.mediaItemCount == 0) {
+            // поднятая из снимка очередь ещё не открыта: двигаем секунду, с которой откроется
+            restoredPositionMs = positionMs.coerceAtLeast(0)
+            publish()
+        } else {
+            exo.seekTo(positionMs.coerceAtLeast(0))
+        }
+        snapshots.flush()
     }
 
     internal fun setRepeat(mode: RepeatMode) {
+        touched()
         repeat = mode
         resyncPreloaded()
     }
 
     internal fun setShuffle(on: Boolean) {
+        touched()
         if (on == shuffle) return
         shuffle = on
         val (newOrder, newPos) = PlaybackPlan.reorder(order, pos, tracks.size, on)
@@ -457,6 +506,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Следующим» / «В очередь». В пустую очередь трек становится текущим и играет. */
     internal fun enqueue(track: Track, next: Boolean) {
+        touched()
         val wasEmpty = order.isEmpty()
         editQueue { it.enqueue(track, next) }
         if (!wasEmpty) return
@@ -470,6 +520,7 @@ class PlaybackService : MediaLibraryService() {
     /** «Нет» / «Никогда»: убрать из «Далее» треки этих артистов, поставленные волной; играет такой — дальше (`QueueDrop`). */
     internal fun dropArtists(keys: Set<String>) {
         val hit = { track: Track -> QueueDrop.hit(track, keys, WaveStore.state.value.active && !recap.isActive) }
+        touched()
         editQueue { it.droppingUpcoming(hit) }
         currentTrack?.takeIf(hit)?.let { next() }
         if (!inRoom) waveDriver.topUpIfNeeded()
@@ -507,9 +558,15 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun endRecap() = recap.end()
 
-    internal fun removeUpcoming(offset: Int) = editQueue { it.removeUpcoming(offset) }
+    internal fun removeUpcoming(offset: Int) {
+        touched()
+        editQueue { it.removeUpcoming(offset) }
+    }
 
-    internal fun moveUpcoming(offset: Int, toEnd: Boolean) = editQueue { it.moveUpcoming(offset, toEnd) }
+    internal fun moveUpcoming(offset: Int, toEnd: Boolean) {
+        touched()
+        editQueue { it.moveUpcoming(offset, toEnd) }
+    }
 
     /**
      * Применить правку к очереди. Текущий трек не трогается; если поменялся тот, что играет следом (или повтор одного
@@ -562,6 +619,7 @@ class PlaybackService : MediaLibraryService() {
     ) {
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
+        restoredPositionMs = 0
         loadGen += 1
         val gen = loadGen
         resolveJob?.cancel()
@@ -967,7 +1025,10 @@ class PlaybackService : MediaLibraryService() {
         }
 
     /** Запуск волны Sonar Mix ([seed] — «Волна по треку»). Подбор — в [WaveDriver]; сеть и ошибки — там же. */
-    internal fun startWave(seed: Track?, mode: WaveMode) = waveDriver.start(seed, mode)
+    internal fun startWave(seed: Track?, mode: WaveMode) {
+        touched()
+        waveDriver.start(seed, mode)
+    }
 
     // Состояние для приложения
 
@@ -977,7 +1038,7 @@ class PlaybackService : MediaLibraryService() {
         mutableState.value = PlaybackState(
             current = track,
             isPlaying = isWantingToPlay(),
-            positionMs = if (loading) loadStartMs else exo.currentPosition.coerceAtLeast(0),
+            positionMs = snapshotPositionMs(),
             durationMs = exoDuration ?: track?.durationMs?.toLong() ?: 0,
             queue = queueView,
             pos = pos,
@@ -989,9 +1050,88 @@ class PlaybackService : MediaLibraryService() {
             isRecap = recap.isActive,
             failedRef = if (failure != null && !loading) track?.ref else null,
             pausedOutsideRoom = room.pausedOutside,
+            fromSnapshot = fromSnapshot,
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
+        snapshots.onPublish()
     }
+
+    /** Позиция текущего трека: открывается — с какой секунды, поднят из снимка и не открыт — сохранённая, иначе живая. */
+    internal fun snapshotPositionMs(): Long = when {
+        loading -> loadStartMs
+        exo.mediaItemCount == 0 -> restoredPositionMs
+        else -> exo.currentPosition.coerceAtLeast(0)
+    }
+
+    /** Что `ServiceSnapshot` берёт у сервиса (главный поток). */
+    private val snapshotHost = object : SnapshotHost {
+        override val tracks: List<Track> get() = this@PlaybackService.tracks
+        override val order: List<Int> get() = this@PlaybackService.order
+        override val pos: Int get() = this@PlaybackService.pos
+        override val shuffle: Boolean get() = this@PlaybackService.shuffle
+        override val ownRepeat: RepeatMode get() = this@PlaybackService.ownRepeat
+        override val context: String? get() = this@PlaybackService.context
+
+        // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
+        override val snapshotAllowed: Boolean get() = !recap.isActive && !inRoom
+        override val wantsToPlay: Boolean get() = isWantingToPlay()
+        override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
+
+        override fun snapshotPositionMs(): Long = this@PlaybackService.snapshotPositionMs()
+
+        override fun applyRestored(queue: RestoredQueue) = restoreQueue(queue)
+
+        override fun clearQueueForSignOut() = this@PlaybackService.clearQueueForSignOut()
+    }
+
+    /** Поставить очередь из снимка на паузу: без загрузки потока, без записи прослушивания и без «играет» на сервер. */
+    private fun restoreQueue(queue: RestoredQueue) {
+        tracks = queue.tracks
+        order = queue.order
+        pos = queue.pos
+        shuffle = queue.shuffle
+        ownRepeat = queue.repeat
+        context = queue.context
+        restoredPositionMs = queue.positionMs
+        fromSnapshot = true
+        rebuildQueueView()
+        publish()
+    }
+
+    /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
+    private fun clearQueueForSignOut() {
+        recap.takenOver()
+        endListening(manualSkip = true, toWave = false)
+        waveDriver.queueReplaced()
+        loadGen += 1
+        resolveJob?.cancel()
+        invalidatePreload()
+        decks.onLoadCurrent()
+        exo.stop()
+        exo.clearMediaItems()
+        loading = false
+        wantPlay = false
+        loadLock.release()
+        restoredPositionMs = 0
+        fromSnapshot = false
+        tracks = emptyList()
+        order = emptyList()
+        pos = 0
+        context = null
+        room.release()
+        beginUserLoad()
+        rebuildQueueView()
+        publish()
+    }
+
+    /** Приложение ушло в фон: снимок — сейчас. */
+    internal fun flushSnapshot() = snapshots.flush()
+
+    /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
+    internal fun adoptAccount() = snapshots.adoptFrom(LOCAL_ACCOUNT)
+
+    /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
+    internal fun forgetForSignOut() = snapshots.forgetForSignOut()
 
     // ♥ в уведомлении
 
@@ -1027,6 +1167,16 @@ class PlaybackService : MediaLibraryService() {
         private const val POSITION_TICK_MS = 500L
         private const val FAST_TICK_MS = 250L
         private const val SETTINGS_PREFS = "settings"
+
+        /** Аккаунт снимка без входа в Sonar. */
+        internal const val LOCAL_ACCOUNT = AccountSwitch.LOCAL
+
+        /** Ключ аккаунта для снимков очереди: id вошедшего пользователя, без входа — [LOCAL_ACCOUNT]. */
+        internal fun accountKey(): String = SonarApp.account.user?.id ?: LOCAL_ACCOUNT
+
+        /** Режим `general.restore` из настроек. */
+        internal fun restoreMode(context: Context): RestoreMode =
+            RestoreMode.read(context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))
 
         /**
          * Очередь плеера для анализа сведения (`SonarApp.blendHub.trackOf`): снимок, который сервис обновляет на каждую

@@ -1,10 +1,9 @@
-"""Бот: /restore_likes — распаковка бэкапа, превью, применение, кнопки и «чужим — молчание»."""
+"""Локальная распаковка, предварительный просмотр и импорт лайков."""
 import asyncio
 import json
 import shutil
 import sqlite3
 import zipfile
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -61,14 +60,6 @@ def make_zip(path, members):
         for name, data in members.items():
             zf.writestr(name, data)
     return path
-
-
-@pytest.fixture(autouse=True)
-def clean_pending():
-    R._pending.clear()
-    yield
-    for t in list(R._pending):
-        R._drop(t)
 
 
 # ---- extract_db ----
@@ -147,126 +138,31 @@ def test_apply_restores_once_and_audits(live, backup_db):
     assert R.apply(live, UID, backup_db)["restore"] == 0           # второй раз — нечего возвращать
     rows = live.execute("SELECT admin, action, target, detail FROM admin_audit WHERE action = 'restore_likes'"
                         " ORDER BY id").fetchall()
-    assert rows[0]["admin"] == "bot" and rows[0]["target"] == UID
+    assert rows[0]["admin"] == "local-cli" and rows[0]["target"] == UID
     assert json.loads(rows[0]["detail"]) == {"restored": 7, "keep": 3}
 
 
-# ---- хендлеры ----
-
-@pytest.fixture
-def ctx(live):
-    return SimpleNamespace(shower=FakeShower(), accounts=SimpleNamespace(con=live), bot=None,
-                           is_owner=lambda uid: uid == OWNER)
-
-
-@pytest.fixture
-def fake_download(monkeypatch, backup_db, tmp_path):
-    calls = []
-
-    async def download(msg, dest):
-        calls.append(dest)
-        make_zip(Path(dest), {"sonar.db": backup_db.read_bytes()})
-
-    monkeypatch.setattr(R, "download", download)
-    return calls
-
-
-def msg_of(uid, size=1000):
-    return SimpleNamespace(chat=SimpleNamespace(id=uid), from_user=SimpleNamespace(id=uid),
-                           document=SimpleNamespace(file_size=size))
-
-
-def cbs(screen):
-    return [b.cb for row in screen.kb for b in row]
-
-
-def test_stranger_gets_silence(ctx, fake_download):
-    asyncio.run(R.cmd_restore_likes(msg_of(STRANGER), SimpleNamespace(args="folzy"), ctx))
-    assert ctx.shower.shown == [] and fake_download == [] and R._pending == {}
-
-
-def test_owner_flow_preview_then_restore(ctx, live, fake_download):
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args="folzy"), ctx))
-    screen = ctx.shower.shown[-1][1]
-    assert "@Folzy: в бэкапе 10 лайков, сейчас 3. Вернётся 7, уже на месте 3." in screen.html
-    assert [b.text for row in screen.kb for b in row] == ["Восстановить 7", "Отмена"]
-    assert all(len(c.encode()) <= 64 for c in cbs(screen))
-    (token,) = R._pending
-    tmpdir = R._pending[token][3]
-    assert tmpdir.exists() and not (tmpdir / "upload.bin").exists()
-
-    q = SimpleNamespace(from_user=SimpleNamespace(id=OWNER), data=f"rl:ok:{token}", message=object(), answer=_noop)
-    asyncio.run(R.restore_button(q, ctx))
-    assert "Вернул 7 лайков @Folzy" in ctx.shower.shown[-1][1].html
-    assert live_likes(live) == {f"sc:{i}" for i in range(10)}
-    assert R._pending == {} and not tmpdir.exists()
-    asyncio.run(R.restore_button(q, ctx))                           # повторное нажатие
-    assert "Устарело" in ctx.shower.shown[-1][1].html
-
-
-async def _noop(*a, **kw):
-    return None
-
-
-def test_cancel_deletes_folder_and_changes_nothing(ctx, live, fake_download):
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args="folzy"), ctx))
-    (token,) = R._pending
-    tmpdir = R._pending[token][3]
-    q = SimpleNamespace(from_user=SimpleNamespace(id=OWNER), data=f"rl:no:{token}", message=object(), answer=_noop)
-    asyncio.run(R.restore_button(q, ctx))
-    assert ctx.shower.shown[-1][1].html == "Отменено." and not tmpdir.exists()
+def test_bot_points_owner_to_local_import(live):
+    ctx = SimpleNamespace(shower=FakeShower(), is_owner=lambda uid: uid == OWNER)
+    for uid in (STRANGER, OWNER):
+        message = SimpleNamespace(chat=SimpleNamespace(id=uid), from_user=SimpleNamespace(id=uid))
+        asyncio.run(R.cmd_restore_likes(message, ctx))
+    assert len(ctx.shower.shown) == 1
+    assert "BACKUP_RESTORE.md" in ctx.shower.shown[0][1].html
     assert len(live_likes(live)) == 3
 
 
-def test_button_for_stranger_and_unknown_token(ctx, live, fake_download):
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args="folzy"), ctx))
-    (token,) = R._pending
-    answers = []
+def test_local_import_previews_then_applies(live, backup_db, tmp_path, capsys):
+    from sonar.restore_likes import main
 
-    async def answer(text=None, show_alert=False):
-        answers.append(text)
-
-    q = SimpleNamespace(from_user=SimpleNamespace(id=STRANGER), data=f"rl:ok:{token}", message=object(), answer=answer)
-    asyncio.run(R.restore_button(q, ctx))
-    assert answers == ["Только для владельца"] and token in R._pending and len(live_likes(live)) == 3
-    q = SimpleNamespace(from_user=SimpleNamespace(id=OWNER), data="rl:ok:zzz", message=object(), answer=_noop)
-    asyncio.run(R.restore_button(q, ctx))
-    assert "Устарело" in ctx.shower.shown[-1][1].html
-
-
-def test_nothing_to_restore_has_no_button_and_no_folder(ctx, live, backup_db, fake_download):
-    R.apply(live, UID, backup_db)                                   # лайки уже вернули
-    ctx.shower.shown.clear()
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args="folzy"), ctx))
-    screen = ctx.shower.shown[-1][1]
-    assert "Вернётся 0" in screen.html and screen.kb == [] and R._pending == {}
-
-
-def test_unknown_user_missing_name_big_file_and_bad_archive(ctx, monkeypatch, tmp_path):
-    async def must_not_download(msg, dest):
-        raise AssertionError("не должен качать")
-
-    monkeypatch.setattr(R, "download", must_not_download)
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args="ghost"), ctx))
-    assert ctx.shower.shown[-1][1].html == "Нет пользователя @ghost"
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args=None), ctx))
-    assert "/restore_likes ник" in ctx.shower.shown[-1][1].html
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER, size=R.TG_FILE_MAX + 1), SimpleNamespace(args="folzy"), ctx))
-    assert "больше 20 МБ" in ctx.shower.shown[-1][1].html
-
-    async def bad_zip(msg, dest):
-        make_zip(Path(dest), {"readme.txt": b"hi"})
-
-    monkeypatch.setattr(R, "download", bad_zip)
-    asyncio.run(R.cmd_restore_likes(msg_of(OWNER), SimpleNamespace(args="folzy"), ctx))
-    assert "нет файла sonar.db" in ctx.shower.shown[-1][1].html and R._pending == {}
-
-
-def test_sweep_drops_expired_with_folder(tmp_path):
-    folder = tmp_path / "old"
-    folder.mkdir()
-    R._pending["t"] = (OWNER, UID, folder / "sonar.db", folder, 0.0)
-    R.sweep(now=R.PENDING_S - 1)
-    assert "t" in R._pending and folder.exists()
-    R.sweep(now=R.PENDING_S + 1)
-    assert R._pending == {} and not folder.exists()
+    target = tmp_path / "target.db"
+    with sqlite3.connect(target) as db:
+        live.backup(db)
+    args = [str(backup_db), "--target", str(target), "--user", "folzy"]
+    assert main(args) == 0
+    previewed = json.loads(capsys.readouterr().out)
+    assert previewed["applied"] is False and previewed["restore"] == 7
+    assert main(args + ["--apply"]) == 0
+    assert json.loads(capsys.readouterr().out)["restore"] == 7
+    assert main(args + ["--apply"]) == 0
+    assert json.loads(capsys.readouterr().out)["restore"] == 0

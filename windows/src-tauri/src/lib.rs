@@ -24,6 +24,7 @@ mod glass;
 mod gvideo;
 mod hotkeys;
 mod import_link;
+mod launch_marker;
 mod track_cache;
 mod mini;
 mod net;
@@ -35,8 +36,10 @@ mod obs;
 mod providers;
 mod recent_cache;
 mod remote;
+mod remote_flags;
 mod secrets;
 mod services;
+mod signed_updates;
 mod smart;
 #[cfg(feature = "spotify-playback")]
 mod spotify_play;
@@ -47,6 +50,7 @@ mod sync;
 mod thumbbar;
 mod tls;
 mod tray;
+mod update_commands;
 mod wave;
 mod zoom;
 
@@ -86,6 +90,8 @@ pub fn run() {
       // журнал ошибок сессии и отчёт после сбоя (в отладке логгер ставит tauri-plugin-log)
       if let Ok(dir) = app.path().app_log_dir() {
         crashlog::init(&dir, !cfg!(debug_assertions));
+        // маркер наблюдения запуска лежит рядом с журналом; прошлый читаем до того, как новый запуск что-то запишет
+        launch_marker::init(&dir);
       }
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -237,6 +243,7 @@ pub fn run() {
       app.manage(core);
       app.manage(Db(Mutex::new(db)));
       app.manage(StreamPort(port));
+      app.manage(update_commands::Updates::default());
       app.manage(media::Media(Mutex::new(controls)));
       // пульт с iPhone: сервер стартует, когда интерфейс включит `remote.enabled`
       app.manage(remote::Remote::new(app.handle().clone()));
@@ -253,13 +260,22 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       build_info::app_build,
+      launch_marker::reliability_context,
+      launch_marker::reliability_previous,
+      launch_marker::reliability_begin,
+      launch_marker::reliability_clear,
+      remote_flags::remote_flags_state,
+      remote_flags::remote_flags_refresh,
+      update_commands::signed_update_enabled,
+      update_commands::signed_update_check,
+      update_commands::signed_update_download,
+      update_commands::signed_update_install,
       account::account_status,
       account::account_ping,
       account::account_login,
       account::account_register,
       account::account_logout,
       account::account_me,
-      account::account_session_header,
       account::account_update,
       account::account_password,
       account::account_devices,
@@ -284,6 +300,7 @@ pub fn run() {
       account::account_share,
       account::account_share_get,
       account::account_telemetry,
+      account::account_launch_telemetry,
       account::update_history,
       account::eq_headphones,
       account::eq_headphone,
@@ -358,6 +375,10 @@ pub fn run() {
       commands::share_twins,
       commands::cache_tracks,
       commands::save_player_state,
+      commands::player_snapshot_save,
+      commands::player_snapshot_load,
+      commands::player_snapshot_restored,
+      commands::player_snapshot_clear,
       commands::fill_tracks,
       commands::load_player_state,
       commands::record_play,
@@ -457,8 +478,14 @@ pub fn run() {
       dupes::commands::remove_duplicates,
       dupes::commands::restore_duplicates,
     ])
-    .run(tauri::generate_context!())
-    .expect("error while building tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|_app, event| {
+      // обычный выход приложения — штатное завершение наблюдения запуска (API.md §5ж)
+      if matches!(event, tauri::RunEvent::Exit) {
+        launch_marker::record_clean();
+      }
+    });
 }
 
 /// Ответ схемы `sonarcover`: обложка из кэша или 404.

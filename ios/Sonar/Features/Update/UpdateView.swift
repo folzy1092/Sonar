@@ -93,8 +93,10 @@ struct UpdateView: View {
                     updater.start(release)
                 }
             } else {
-                PrimaryButton(title: "Скачать IPA \(release.label)", icon: "arrow.down.circle") {
-                    openURL(release.downloadURL ?? release.pageURL)
+                if !UpdateChecker.requiresSignedUpdates {
+                    PrimaryButton(title: "Скачать IPA \(release.label)", icon: "arrow.down.circle") {
+                        openURL(release.downloadURL ?? release.pageURL)
+                    }
                 }
                 NavigationLink {
                     SigningPairView()
@@ -416,7 +418,7 @@ struct VersionArchiveView: View {
                 } else {
                     ForEach(Array(archive.enumerated()), id: \.element.build) { index, entry in
                         ChangelogCard(entry: entry, installed: entry.build == UpdateChecker.installedBuild,
-                                      download: entry.ipaURL ?? UpdateFeed.ipaURL(build: entry.build))
+                                      download: UpdateChecker.requiresSignedUpdates ? nil : (entry.ipaURL ?? UpdateFeed.ipaURL(build: entry.build)))
                             .cascade(index)
                     }
                 }
@@ -426,11 +428,13 @@ struct VersionArchiveView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
             }
-            Link(destination: UpdateFeed.latestIPAURL) {
-                Label("Последняя сборка из main", systemImage: "shippingbox")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(maxWidth: .infinity)
+            if !UpdateChecker.requiresSignedUpdates {
+                Link(destination: UpdateFeed.latestIPAURL) {
+                    Label("Последняя сборка из main", systemImage: "shippingbox")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
         .task { await checker.loadArchive() }

@@ -32,6 +32,7 @@ import com.folzy.sonar.core.account.NowPushGate
 import com.folzy.sonar.core.account.NowPushTrigger
 import com.folzy.sonar.core.account.NowPusher
 import com.folzy.sonar.core.account.ServerAddress
+import com.folzy.sonar.core.account.ApiHttp
 import com.folzy.sonar.core.account.SessionHooks
 import com.folzy.sonar.core.account.PrefsPrivacyPersistence
 import com.folzy.sonar.core.account.PrivacyKey
@@ -55,7 +56,15 @@ import com.folzy.sonar.core.update.ApkInstaller
 import com.folzy.sonar.core.update.PackageSessionInstaller
 import com.folzy.sonar.core.update.PrefsUpdatePopupMemory
 import com.folzy.sonar.core.update.PrefsUpdateSettings
+import com.folzy.sonar.core.update.SignedUpdateReplayStore
+import com.folzy.sonar.core.update.SignedUpdateVerifier
+import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.flags.FileFlagsStorage
+import com.folzy.sonar.core.flags.RemoteFlags
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.folzy.sonar.core.update.ApkFiles
+import com.folzy.sonar.core.update.UpdateChannels
 import com.folzy.sonar.core.update.UpdateChecker
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.net.Http
@@ -102,9 +111,14 @@ import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
 import com.folzy.sonar.core.sync.SyncTransport
 import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
+import com.folzy.sonar.core.telemetry.LaunchPlatform
+import com.folzy.sonar.core.telemetry.LaunchTelemetry
+import com.folzy.sonar.core.telemetry.LaunchTelemetryLive
+import com.folzy.sonar.core.telemetry.ReliabilityConsent
 import com.folzy.sonar.core.telemetry.TelemetryLive
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlaybackSnapshotStore
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.ServiceRoomPlayer
 import com.folzy.sonar.playback.PlaybackState
@@ -185,6 +199,11 @@ class SonarApp : Application() {
         RemovedTracks(RemovedTracks.load(prefs.getString(RemovedTracks.PREFS_KEY, null))) { order ->
             prefs.edit().putString(RemovedTracks.PREFS_KEY, RemovedTracks.save(order)).apply()
         }
+    }
+
+    /** Снимки очереди плеера для восстановления после аварии (`filesDir/player/<аккаунт>/`): файлы читает и пишет только фоновый поток. */
+    val playbackSnapshots: PlaybackSnapshotStore by lazy {
+        PlaybackSnapshotStore(File(filesDir, PLAYER_SNAPSHOT_DIR)) { Log.w(TAG, it) }
     }
 
     /** Сессия Sonar (токен, профиль, id устройства) — в Android Keystore, отдельно от токенов сервисов. */
@@ -341,14 +360,78 @@ class SonarApp : Application() {
         )
     }
 
+    /** `system.reliability_consent` («Статистика запусков и сбоев»): по умолчанию выключено, хранится на этом устройстве. */
+    val reliabilityConsent: ReliabilityConsent by lazy {
+        ReliabilityConsent(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))
+    }
+
+    /**
+     * Добровольная статистика запусков и сбоев (API.md §5ж, `core/telemetry/LaunchTelemetryLive.kt`): наблюдение запуска
+     * и исход прошлого, очередь в `filesDir/telemetry/launches.json`, `POST /telemetry/launches` после старта и раз в час.
+     * Только при согласии; шлём при входе и вне офлайна. Запускает `onCreate` (`start()` ставит и обработчик сбоев).
+     */
+    internal val launchTelemetry: LaunchTelemetryLive by lazy {
+        LaunchTelemetryLive(
+            queueFile = LaunchTelemetryLive.queueInside(filesDir),
+            markerFile = LaunchTelemetryLive.markerInside(filesDir),
+            scope = telemetryScope,
+            consent = { reliabilityConsent.enabled },
+            signedIn = { accountStore.signedIn },
+            offline = { OfflineFlag.isOn },
+            metadata = {
+                LaunchTelemetry.metadata(
+                    versionName = BuildConfig.VERSION_NAME,
+                    versionCode = BuildConfig.VERSION_CODE,
+                    channel = UpdateChannels.channel(updateSettings.channel, accountStore.user?.buildChannels),
+                    release = android.os.Build.VERSION.RELEASE,
+                    smallestWidthDp = LaunchPlatform.smallestWidthDp(this),
+                )
+            },
+            exits = { LaunchPlatform.exitRecords(this) },
+            sdk = android.os.Build.VERSION.SDK_INT,
+            send = { batch -> apiClient.call("POST", "telemetry/launches", LaunchTelemetry.batchJson(batch)) },
+            consentChanges = reliabilityConsent.state,
+            readyChanges = combine(reliabilityConsent.state, accountStore.state, OfflineFlag.state) { on, account, offline ->
+                on && account is AccountState.SignedIn && !offline
+            }.distinctUntilChanged(),
+            log = { Log.w(TAG, it) },
+        )
+    }
+
+    /**
+     * Дистанционное отключение функций (RELIABILITY_7 п. 6, `core/flags/RemoteFlags.kt`): подписанный документ из
+     * `GET /config`, ключи решений — те же, что у обновлений; нет ключей — флаги не действуют. Запрос при запуске, после
+     * выхода из офлайна и не чаще раза в 30 минут; в офлайне запросов нет. Запускает `onCreate`.
+     */
+    val remoteFlags: RemoteFlags by lazy {
+        RemoteFlags(
+            storage = FileFlagsStorage.inside(filesDir),
+            verify = {
+                SignedUpdateVerifier.configuration()?.let { verifier ->
+                    { token: String, purpose: String -> verifier.verifiedDecisionBody(token, purpose) }
+                }
+            },
+            fetch = {
+                val field = apiClient.send("GET", "config", JsonObject.serializer())["feature_flags"] as? JsonPrimitive
+                field?.takeIf { it.isString }?.content
+            },
+            offline = { OfflineFlag.isOn },
+            log = { Log.w(TAG, it) },
+        )
+    }
+
     /** Мост сета и «Свести в сет» к плееру: очередь, позиция, настройки сведения. */
     internal val blendBridge: BlendPlayerBridge by lazy { BlendPlayerBridge(this) { blendRatings } }
 
     /** Сет-билдер (кривая энергии): живёт, пока открыт лист; «Играть со сведением» включает `audio.blend`. */
     val blendSets: BlendSetStore by lazy {
-        BlendSetStore(blendHub) {
-            getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().putBoolean(BlendKeyNames.ENABLED, true).apply()
-        }
+        BlendSetStore(
+            hub = blendHub,
+            enableBlend = {
+                getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().putBoolean(BlendKeyNames.ENABLED, true).apply()
+            },
+            blendOff = { remoteFlags.isOff(FeatureFlags.BLEND) },
+        )
     }
 
     /** «Свести в сет» из очереди: следующий трек выбирается по плану перехода; тик зовёт `PlaybackService`. */
@@ -420,15 +503,29 @@ class SonarApp : Application() {
      * канал берётся из `build_channels` аккаунта, поэтому к ленте идём, когда аккаунт уже прочитан.
      */
     val updateSettings: PrefsUpdateSettings by lazy { PrefsUpdateSettings(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
+    private val signedUpdateReplay by lazy { SignedUpdateReplayStore(this) }
+    private val signedUpdateApi by lazy {
+        ApiClient(
+            sessionVault,
+            baseUrl = ::serverBaseUrl,
+            client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false).build(),
+            onSessionEnded = { accountStore.sessionEnded(it) },
+        )
+    }
+    private val signedUpdatesRequired: Boolean
+        get() = BuildConfig.SONAR_UPDATE_CI_PUBLIC_KEYS.isNotBlank() || BuildConfig.SONAR_UPDATE_DECISION_PUBLIC_KEYS.isNotBlank()
 
     val updateChecker: UpdateChecker by lazy {
         UpdateChecker(
-            source = ApiUpdateSource { apiClient },
+            source = ApiUpdateSource({ apiClient }, { signedUpdateApi }),
             settings = updateSettings,
             memory = PrefsUpdatePopupMemory(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
             installedBuild = BuildConfig.VERSION_CODE,
             allowedChannels = { accountStore.user?.buildChannels },
             lang = { I18n.lang.code },
+            verifier = SignedUpdateVerifier::configuration,
+            accountId = { accountStore.user?.id },
+            acceptDecision = signedUpdateReplay::accept,
         )
     }
 
@@ -436,11 +533,15 @@ class SonarApp : Application() {
     val apkInstaller: ApkInstaller by lazy {
         val client = Http.client.newBuilder().callTimeout(0, java.util.concurrent.TimeUnit.SECONDS).build()
         ApkInstaller(
-            downloader = ApkDownloader(client, File(cacheDir, ApkFiles.DIRECTORY)),
+            downloader = ApkDownloader(client, File(cacheDir, ApkFiles.DIRECTORY), signedUpdatesRequired),
             system = PackageSessionInstaller(this),
             scope = appScope,
             installedBuild = BuildConfig.VERSION_CODE,
             refreshRelease = updateChecker::freshRelease,
+            signedOnly = signedUpdatesRequired,
+            acceptDecision = { verified ->
+                signedUpdateReplay.accept(verified, accountStore.user?.id, updateChecker.channel(), BuildConfig.VERSION_CODE)
+            },
         )
     }
 
@@ -590,6 +691,8 @@ class SonarApp : Application() {
             resetSocial = social::resetSocial,
             dm = social.dm,
             resetCommunity = social::resetCommunity,
+            resetPlayback = ::forgetPlayback,
+            adoptPlayback = ::adoptPlayback,
         )
     }
 
@@ -618,6 +721,8 @@ class SonarApp : Application() {
         connectDownloads()
         connectPlayer()
         connectTelemetry()
+        startLaunchTelemetry()
+        startRemoteFlags()
         RemoteGraph.init(this, notice = ::showToast)
         connectLifecycle()
         // новинки исполнителей: проверка при открытии (раз в 3 ч) и фоновая задача WorkManager
@@ -713,6 +818,8 @@ class SonarApp : Application() {
 
             override fun onStop(owner: LifecycleOwner) {
                 social.appForeground(false)
+                // ушли в фон — процесс могут убить: снимок очереди на диск сейчас
+                PlaybackService.commands.flushSnapshot()
                 if (syncServiceDelegate.isInitialized()) syncService.appWillLeave()
                 // в фоне сокет ЛС закрыт и опроса нет; вернулись — `onStart` поднимет заново
                 social.dmForeground(false)
@@ -769,9 +876,39 @@ class SonarApp : Application() {
         }
     }
 
+    /** Единственная точка запуска статистики запусков: обработчик сбоев ставится сразу, остальное — на IO. */
+    private fun startLaunchTelemetry() {
+        try {
+            launchTelemetry.start()
+        } catch (error: Exception) {
+            Log.w(TAG, "запуск статистики запусков не прошёл: ${error.javaClass.simpleName}")
+        }
+    }
+
+    /** Единственная точка запуска флагов функций: сохранённое читается сразу, запросы — на IO после выхода из офлайна. */
+    private fun startRemoteFlags() {
+        try {
+            remoteFlags.start(telemetryScope, OfflineFlag.state.map { !it }.distinctUntilChanged())
+        } catch (error: Exception) {
+            Log.w(TAG, "запуск флагов функций не прошёл: ${error.javaClass.simpleName}")
+        }
+    }
+
     /** Блокировка аккаунта: музыку останавливаем — играет, грузится или нет (команды плееру идут на главный поток сами). */
     private fun pausePlayback() {
         PlaybackService.commands.pause()
+    }
+
+    /** Вход из «без аккаунта»: очередь остаётся; снимок `local` стираем (сервис — по порядку со своими записями, здесь — если он не поднят). */
+    private fun adoptPlayback() {
+        PlaybackService.commands.adoptAccount()
+        appScope.launch(Dispatchers.IO) { playbackSnapshots.clear(PlaybackService.LOCAL_ACCOUNT) }
+    }
+
+    /** Выход из аккаунта: очередь сервиса и все снимки очереди на диске — прочь (сервис после своих записей чистит ещё раз). */
+    private fun forgetPlayback() {
+        PlaybackService.commands.forgetQueue()
+        appScope.launch(Dispatchers.IO) { playbackSnapshots.clearAll() }
     }
 
     /**
@@ -838,6 +975,7 @@ class SonarApp : Application() {
     companion object {
         private const val TAG = "SonarApp"
         private const val COLLECTIONS_FILE = "collections.json"
+        private const val PLAYER_SNAPSHOT_DIR = "player"
         private const val SYNC_FILE = "sync.json"
         private const val SYNC_BLOBS = "sync-blobs"
         private const val REMOVED_PREFS = "removed_tracks"
@@ -867,8 +1005,14 @@ class SonarApp : Application() {
         /** Суточная сводка Sonar Mix и сведения: хуки волны, сведения и оценок переходов. */
         val telemetry: TelemetryLive get() = instance.telemetry
 
+        /** Согласие на статистику запусков и сбоев (`system.reliability_consent`). */
+        val reliabilityConsent: ReliabilityConsent get() = instance.reliabilityConsent
+
         /** Удалённые на SoundCloud треки: ✕ в строке трека. */
         val removedTracks: RemovedTracks get() = instance.removedTracks
+
+        /** Снимки очереди плеера (восстановление после аварии). */
+        val playbackSnapshots: PlaybackSnapshotStore get() = instance.playbackSnapshots
 
         /** Аккаунт Sonar: вход, ворота, события входа / выхода. */
         val account: AccountStore get() = instance.accountStore
@@ -908,6 +1052,9 @@ class SonarApp : Application() {
 
         /** Сет-билдер: анализ списка, порядок под кривую энергии. */
         val blendSets: BlendSetStore get() = instance.blendSets
+
+        /** Дистанционное отключение функций (сведение): `isOff(FeatureFlags.BLEND)`. */
+        val remoteFlags: RemoteFlags get() = instance.remoteFlags
 
         /** «Свести в сет» из очереди. */
         val blendParty: BlendPartyStore get() = instance.blendParty

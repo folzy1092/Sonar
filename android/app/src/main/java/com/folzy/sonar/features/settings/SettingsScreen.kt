@@ -35,6 +35,7 @@ import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import com.folzy.sonar.features.player.SleepButtonSetting
 import com.folzy.sonar.features.player.blend.TransitionSection
+import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.ui.theme.Sp
@@ -124,6 +125,8 @@ fun SettingsScreen(
                     checked = SleepButtonSetting.rememberIsOn(),
                     onChange = { SleepButtonSetting.set(context, it) },
                 )
+                RowDivider()
+                RestoreModeRow()
             }
         }
         item { NetworkSection() }
@@ -142,6 +145,27 @@ fun SettingsScreen(
     }
     }
     if (showSignIn) SignInDialog(account, onDismiss = { showSignIn = false })
+}
+
+/** «При запуске» (`general.restore`): что вернуть при открытии — ничего, трек или очередь; как «Очередь» → «При запуске» на ПК. */
+@Composable
+private fun RestoreModeRow() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var mode by remember { mutableStateOf(RestoreMode.read(prefs)) }
+    InfoRow(R.drawable.ic_queue, t("При запуске"), t("Что вернуть при открытии приложения"))
+    Segments(
+        options = listOf(
+            RestoreMode.NONE to t("Ничего"),
+            RestoreMode.TRACK to t("Трек"),
+            RestoreMode.QUEUE to t("Очередь"),
+        ),
+        selected = mode,
+        onSelect = {
+            mode = it
+            RestoreMode.write(prefs, it)
+        },
+    )
 }
 
 /**
