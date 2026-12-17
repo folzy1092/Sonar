@@ -19,6 +19,28 @@ enum UpdatePopupRules {
     }
 }
 
+/// Что ответила подписанная лента — до разбора тела. Разбор по коду, а не «всё не 200 — подпись»:
+/// сеть, 5xx и «нет сборок» не должны выглядеть как подмена. Менять в обоих местах: Android `UpdateChecker.kt` `fetchStatus`.
+enum SignedFeedReply: Equatable, Sendable {
+    /// 200: в теле подписанное решение, его ещё проверять.
+    case decision
+    /// 204: для этой сборки обновления нет.
+    case noUpdate
+    case failure(SelfUpdateError)
+
+    /// `statusCode` nil — запрос не дошёл (сеть, таймаут, обрыв).
+    nonisolated static func classify(statusCode: Int?) -> SignedFeedReply {
+        guard let code = statusCode, code > 0 else { return .failure(.network) }
+        switch code {
+        case 200: return .decision
+        case 204: return .noUpdate
+        case 404: return .failure(.notFound)
+        case 500 ... 599: return .failure(.network)
+        default: return .failure(.serverStatus(code))
+        }
+    }
+}
+
 /// Проверка обновлений (SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено
 /// `update.auto_check`. Спрашивает только сервер Sonar (канал `update.channel`). Нашлась новая
 /// сборка — всплывашка снизу (один раз на сборку) и бейдж на «Обновлениях» в профиле.
@@ -100,7 +122,10 @@ final class UpdateChecker {
                     result = .upToDate(nil)
                 }
             } catch {
-                result = .failed(t("Подпись обновления не сошлась — файл не установлен"))
+                let failure = SelfUpdateError.fromDecision(error, conflict: .badSignature)
+                // фоновая проверка про сеть и офлайн молчит: прошлый статус остаётся, повтор — при следующей проверке
+                if silent, failure.isTransient { return }
+                result = .failed(t(failure.localizedDescription))
             }
         } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: token) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
@@ -134,19 +159,26 @@ final class UpdateChecker {
     }
 
     static func signedRelease() async throws -> UpdateRelease? {
-        guard !OfflineFlag.isOn, let verifier = try SignedUpdateVerifier.configuration(),
+        guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
+        guard let verifier = try SignedUpdateVerifier.configuration(),
               let installed = installedBuild, installed > 0 else { throw SelfUpdateError.badSignature }
         let account = AccountStore.shared
         let accountID = account.user?.id
         let channel = currentChannel
         let token = account.sessionToken
         let url = UpdateFeed.signedURL(channel: channel, lang: currentLang().rawValue, installed: installed)
-        guard let (data, code) = await fetch(url, token: token, signed: true) else { throw SelfUpdateError.badSignature }
-        guard !OfflineFlag.isOn, account.user?.id == accountID, account.sessionToken == token, currentChannel == channel else {
-            throw SelfUpdateError.badSignature
+        let reply = await fetch(url, token: token, signed: true)
+        guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
+        // пока шёл запрос, сменили аккаунт, сессию или канал: ответ про другую область, подпись тут ни при чём
+        guard account.user?.id == accountID, account.sessionToken == token, currentChannel == channel else {
+            throw SelfUpdateError.replaced
         }
-        if code == 204 { return nil }
-        guard code == 200, data.count <= 64 * 1024,
+        switch SignedFeedReply.classify(statusCode: reply?.1) {
+        case .noUpdate: return nil
+        case let .failure(error): throw error
+        case .decision: break
+        }
+        guard let data = reply?.0, data.count <= 64 * 1024,
               let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let artifact = body["artifact"] as? String, let decision = body["decision"] as? String else {
             throw SelfUpdateError.badSignature

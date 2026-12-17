@@ -113,6 +113,43 @@ final class SignedUpdateTests: XCTestCase {
         }
     }
 
+    func testFreshDecisionForSameFileRenewsExpiredOne() throws {
+        let fixture = try Fixture()
+        let downloaded = try fixture.update()
+        let fresh = try fixture.update(revision: 8, link: "?u=test&e=1800000010000&s=test")
+        XCTAssertNotEqual(downloaded, fresh)
+        XCTAssertTrue(SignedDecisionRules.sameArtifact(downloaded, fresh))
+        XCTAssertEqual(SignedDecisionRules.renewed(downloaded, fresh: fresh), fresh)
+        XCTAssertEqual(SignedDecisionRules.renewed(downloaded, fresh: downloaded), downloaded)
+    }
+
+    func testFreshDecisionForAnotherFileIsReplaced() throws {
+        let fixture = try Fixture()
+        let downloaded = try fixture.update()
+        // другой артефакт
+        let otherBuild = try fixture.update(build: 1462)
+        XCTAssertFalse(SignedDecisionRules.sameArtifact(downloaded, otherBuild))
+        XCTAssertNil(SignedDecisionRules.renewed(downloaded, fresh: otherBuild))
+        // тот же артефакт, другой хеш (размер тот же)
+        let otherHash = try Fixture(file: Data("test IPB".utf8)).update()
+        XCTAssertEqual(otherHash.size, downloaded.size)
+        XCTAssertNotEqual(otherHash.sha256, downloaded.sha256)
+        XCTAssertNil(SignedDecisionRules.renewed(downloaded, fresh: otherHash))
+        // тот же артефакт, другой размер
+        let otherSize = try Fixture(file: Data("test IPA 2".utf8)).update()
+        XCTAssertNotEqual(otherSize.size, downloaded.size)
+        XCTAssertNil(SignedDecisionRules.renewed(downloaded, fresh: otherSize))
+        // свежего решения нет (204)
+        XCTAssertNil(SignedDecisionRules.renewed(downloaded, fresh: nil))
+    }
+
+    func testDecisionExpiresExactlyAtItsDeadline() throws {
+        let decision = try Fixture().update()
+        XCTAssertFalse(SignedDecisionRules.isExpired(decision, nowMS: decision.expiresAt - 1))
+        XCTAssertTrue(SignedDecisionRules.isExpired(decision, nowMS: decision.expiresAt))
+        XCTAssertTrue(SignedDecisionRules.isExpired(decision, nowMS: decision.expiresAt + 1))
+    }
+
     private static func base64URL(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")

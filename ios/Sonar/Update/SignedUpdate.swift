@@ -69,6 +69,25 @@ struct VerifiedSignedUpdate: Sendable, Equatable {
     }
 }
 
+/// Правила решения, у которого срок мог кончиться, пока качался и готовился файл. Чистые функции, без состояния.
+/// Менять в обоих местах: Android `SignedUpdate.kt` `SignedDecisionRules`, Windows `signed_updates.rs` / `update-core.ts`.
+enum SignedDecisionRules {
+    nonisolated static func isExpired(_ decision: VerifiedSignedUpdate, nowMS: Int) -> Bool {
+        decision.expiresAt <= nowMS
+    }
+
+    /// Тот же файл: артефакт, SHA-256 и размер совпали (ревизия, срок и ссылка у свежего решения могут быть другими).
+    nonisolated static func sameArtifact(_ downloaded: VerifiedSignedUpdate, _ fresh: VerifiedSignedUpdate) -> Bool {
+        downloaded.artifactID == fresh.artifactID && downloaded.sha256 == fresh.sha256 && downloaded.size == fresh.size
+    }
+
+    /// Свежее решение для скачанного файла; nil — решения нет или оно про другой файл (отменено или заменено).
+    nonisolated static func renewed(_ downloaded: VerifiedSignedUpdate, fresh: VerifiedSignedUpdate?) -> VerifiedSignedUpdate? {
+        guard let fresh, sameArtifact(downloaded, fresh) else { return nil }
+        return fresh
+    }
+}
+
 /// Compact JWS EdDSA (RFC 7515/8037). Поля и форматы совпадают с server/sonar/update_signing.py.
 struct SignedUpdateVerifier: Sendable {
     private let artifactKeys: [String: Data]
