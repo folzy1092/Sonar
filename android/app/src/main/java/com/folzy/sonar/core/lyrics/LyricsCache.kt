@@ -75,6 +75,9 @@ class LyricsCache(private val directory: File) {
         }
     }
 
+    /** Только прочитать сохранённый текст, не менять файл при ручной перепроверке. */
+    fun snapshot(ref: String): Lyrics? = read(file(ref))?.takeIf { it.ref == ref }?.lyrics?.let(LyricsParser::sanitize)
+
     /** Запись из кэша; попадание продлевает срок хранения. */
     fun get(ref: String, now: Long = System.currentTimeMillis()): Entry? {
         val entry = read(file(ref))?.takeIf { it.ref == ref } ?: return null

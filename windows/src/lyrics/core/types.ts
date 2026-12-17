@@ -22,3 +22,9 @@ export interface Lyrics {
   source: 'lrclib' | 'netease' | 'genius' | 'server' | 'sonar'
   lines: Line[]
 }
+
+/** Снимок SQLite: версия позволяет не применить запоздавшее фоновое событие. */
+export interface LyricsSnapshot {
+  lyrics: Lyrics | null
+  revision: number
+}

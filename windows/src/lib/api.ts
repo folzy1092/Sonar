@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event'
 import { isTauri } from './tauri'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
-import type { Lyrics } from '../lyrics/core/types'
+import type { LyricsSnapshot } from '../lyrics/core/types'
 import type { TasteArtist, TasteEdge } from './taste-shades'
 import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
@@ -635,7 +635,7 @@ export const api = {
   getSetting: <T>(key: string) => call<T | null>('get_setting', { key }),
   setSetting: (key: string, value: unknown) => call<void>('set_setting', { key, value }),
 
-  lyrics: (track: Track, refresh = false) => call<Lyrics | null>('lyrics', { track, refresh }),
+  lyrics: (track: Track, refresh = false) => call<LyricsSnapshot>('lyrics', { track, refresh }),
   /** Перевод и транслитерация с сервера Sonar (PACK_2 §3); ответ хранится вместе с текстом. */
   lyricsTranslateServer: (trackRef: string, lang: string, lines: string[]) =>
     call<import('../lyrics/core/translate').ServerTranslation>('lyrics_translate_server', { trackRef, lang, lines }),

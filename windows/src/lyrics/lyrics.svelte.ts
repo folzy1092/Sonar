@@ -10,7 +10,8 @@ import { toast } from '../lib/toast.svelte'
 import { isTauri } from '../lib/tauri'
 import { offline } from '../lib/offline.svelte'
 import { clampOffset, fromMs, toMs } from './core/offset'
-import type { Lyrics } from './core/types'
+import type { Lyrics, LyricsSnapshot } from './core/types'
+import { LyricsLookup, sameTexts } from './core/lookup'
 import { compact, expand, hasTranslit, type ServerTranslation } from './core/translate'
 import { account } from '../lib/account.svelte'
 
@@ -45,8 +46,6 @@ export type LyricsAnimation = keyof typeof lyricsAnimations
 
 export type LyricsMode = 'words' | 'lines'
 export type LyricsViewMode = 'both' | 'cover' | 'lyrics'
-
-const MEMORY_MAX = 100
 
 class LyricsStore {
   /** Для какого трека `data` и `status`. */
@@ -93,8 +92,12 @@ class LyricsStore {
   /** Колонка с обложкой: нет её только в режиме «только текст», когда текст есть. */
   coverShown = $derived(this.view !== 'lyrics' || !this.shown)
 
-  private memory = new Map<string, Lyrics | null>()
-  private inflight = new Map<string, Promise<Lyrics | null>>()
+  private lookup = new LyricsLookup()
+  private presented: Lyrics | null = null
+  private viewEpoch = 0
+  private loadEpoch = 0
+  private contentEpoch = 0
+  private translationEpoch = 0
   private started = false
 
   /** Один раз из App: следит за текущим треком и грузит его текст. */
@@ -104,8 +107,8 @@ class LyricsStore {
     void this.loadSettings()
     if (isTauri) {
       // фоновая перепроверка в Rust нашла синхронный текст вместо текста без времени (аудит п. 9)
-      void listen<{ ref: string; lyrics: Lyrics }>('lyrics:upgraded', (e) =>
-        this.upgrade(e.payload.ref, e.payload.lyrics),
+      void listen<{ ref: string; snapshot: LyricsSnapshot }>('lyrics:upgraded', (e) =>
+        this.upgrade(e.payload.ref, e.payload.snapshot),
       ).catch(() => {})
     }
     $effect.root(() => {
@@ -140,79 +143,77 @@ class LyricsStore {
     }
   }
 
-  private fetch(t: Track, refresh = false): Promise<Lyrics | null> {
-    if (!refresh && this.memory.has(t.ref)) return Promise.resolve(this.memory.get(t.ref) ?? null)
-    const running = this.inflight.get(t.ref)
-    if (running && !refresh) return running
-    const p = api
-      .lyrics(t, refresh)
-      .then((l) => {
-        this.remember(t.ref, l)
-        return l
-      })
-      .finally(() => this.inflight.delete(t.ref))
-    this.inflight.set(t.ref, p)
-    return p
+  private fetch(track: Track, refresh = false): Promise<Lyrics | null> {
+    return this.lookup.get(track.ref, refresh, () => api.lyrics(track, refresh))
   }
 
-  /** Синхронный текст пришёл позже кэша — подменить на месте, если трек ещё на экране. */
-  private upgrade(ref: string, l: Lyrics) {
-    this.remember(ref, l)
-    const t = player.current
-    if (this.ref !== ref || t?.ref !== ref || !l.lines.length) return
-    this.data = l
-    this.status = 'ready'
+  /** Фоновый поиск обновил SQLite. Запоздавший снимок не заменяет более свежий. */
+  private upgrade(ref: string, snapshot: LyricsSnapshot) {
+    const l = this.lookup.accept(ref, snapshot)
+    const track = player.current
+    if (l && this.ref === ref && track?.ref === ref) this.present(track, l)
+  }
+
+  private clearAttachments() {
+    this.contentEpoch += 1
     this.notes = new Map()
     this.translation = null
     this.transliteration = null
-    void this.loadNotes(t, l)
+    this.translating = false
+  }
+
+  private present(track: Track, l: Lyrics) {
+    if (this.presented === l) return
+    const same = sameTexts(this.presented, l)
+    this.presented = l
+    this.data = l
+    this.status = 'ready'
+    if (same) return
+    this.clearAttachments()
+    void this.loadNotes(track, l)
+    // Транслитерация приходит тем же запросом, что и перевод.
     if (this.translateOn || this.translitOn) void this.translate(true)
   }
 
-  private remember(ref: string, l: Lyrics | null) {
-    this.memory.delete(ref)
-    this.memory.set(ref, l)
-    if (this.memory.size > MEMORY_MAX) this.memory.delete(this.memory.keys().next().value!)
-  }
-
-  private async loadFor(t: Track | null, refresh = false) {
-    if (!t) {
-      this.ref = null
+  private async loadFor(track: Track | null, refresh = false) {
+    const ref = track?.ref ?? null
+    if (ref === this.ref && !refresh && this.status !== 'idle') return
+    const token = ++this.loadEpoch
+    if (this.ref !== ref) {
+      this.viewEpoch += 1
+      this.ref = ref
+      this.presented = null
       this.data = null
+      this.clearAttachments()
+      this.offset = 0
       this.status = 'idle'
-      return
+      if (ref !== null) {
+        const view = this.viewEpoch
+        void api.lyricsOffset(ref).then((ms) => {
+          if (this.viewEpoch === view) this.offset = fromMs(ms)
+        }).catch(() => {})
+      }
     }
-    if (t.ref === this.ref && !refresh && this.status !== 'idle') return
-    const ref = t.ref
-    this.ref = ref
-    this.data = null
-    this.notes = new Map()
-    this.translation = null
-    this.transliteration = null
-    this.offset = 0
-    this.status = 'loading'
-    void api
-      .lyricsOffset(ref)
-      .then((ms) => {
-        if (this.ref === ref) this.offset = fromMs(ms)
-      })
-      .catch(() => {})
+    if (!track || ref === null) return
+
+    const retained = this.lookup.cached(ref)
+    if (retained) this.present(track, retained)
+    else if (!this.data) this.status = 'loading'
+
     try {
-      const l = await this.fetch(t, refresh)
-      if (this.ref !== ref) return
-      this.data = l
-      this.status = l?.lines.length ? 'ready' : 'none'
-      if (l?.lines.length) void this.loadNotes(t, l)
-      // транслитерация приходит тем же запросом, что и перевод — грузим и тогда, когда включена только она
-      if (l?.lines.length && (this.translateOn || this.translitOn)) void this.translate(true)
+      const updated = await this.fetch(track, refresh)
+      if (this.loadEpoch !== token || player.current?.ref !== ref) return
+      if (updated) this.present(track, updated)
+      else if (!this.data) this.status = 'none'
     } catch {
-      // сеть не ответила — тихо «Текст не найден», без тостов (LYRICS.md §7)
-      if (this.ref === ref) this.status = 'none'
+      // Ошибка поиска не убирает текст с экрана.
+      if (this.loadEpoch === token && player.current?.ref === ref && !this.data) this.status = 'none'
     }
   }
 
   /** Аннотации Genius к строкам — в фоне, после текста; нет на Genius — без кавычек. */
   private async loadNotes(t: Track, l: Lyrics) {
+    const content = this.contentEpoch
     let anns = this.notesCache.get(t.ref)
     if (!anns) {
       try {
@@ -223,7 +224,7 @@ class LyricsStore {
       this.notesCache.set(t.ref, anns)
       if (this.notesCache.size > 30) this.notesCache.delete(this.notesCache.keys().next().value!)
     }
-    if (this.ref !== t.ref) return
+    if (this.ref !== t.ref || this.contentEpoch !== content) return
     this.notes = mapAnnotations(
       l.lines.map((x) => x.text),
       anns,
@@ -242,62 +243,61 @@ class LyricsStore {
     const lines = this.data?.lines
     if (!ref || !lines?.length) return
     const to = lang()
-    const key = `${ref}:${to}`
+    const texts = lines.map((x) => x.text)
+    // Слова, а не только ref и язык: у трека может появиться другой текст той же длины.
+    const key = JSON.stringify([ref, to, texts])
+    const content = this.contentEpoch
+    const request = ++this.translationEpoch
+    const active = () => this.contentEpoch === content && this.translationEpoch === request && lang() === to
     const hit = this.trCache.get(key)
     if (hit) {
+      this.translating = false
       this.translation = hit
       this.transliteration = this.tlCache.get(key) ?? null
       return
     }
-    // сначала сервер Sonar (перевод + транслитерация, кэш вместе с текстом — работает и в офлайне), не вышло — Google
-    const own = await this.fromServer(ref, to, lines.map((x) => x.text))
-    if (this.ref !== ref) return
-    if (own) {
-      if (own === 'same') {
-        this.translation = null
-        if (!quiet) toast.show(t('Текст уже на этом языке'))
-        return
-      }
-      this.trCache.set(key, own.tr)
-      this.tlCache.set(key, own.translit)
-      if (this.trCache.size > 30) {
-        const old = this.trCache.keys().next().value!
-        this.trCache.delete(old)
-        this.tlCache.delete(old)
-      }
-      this.translation = own.tr
-      this.transliteration = own.translit
-      return
-    }
-    // перевод ходит в сеть; офлайн — не пытаемся
-    if (offline.on) {
-      if (!quiet) toast.show(t('Нет доступа к сети: включён офлайн-режим'))
-      return
-    }
     this.translating = true
     try {
-      const r = await api.lyricsTranslate(
-        lines.map((x) => x.text),
-        to,
-      )
-      if (this.ref !== ref) return
-      // текст уже на языке интерфейса — переводить нечего
-      if (r.source === to) {
+      const own = await this.fromServer(ref, to, texts)
+      if (!active()) return
+      if (own) {
+        if (own === 'same') {
+          this.translation = null
+          if (!quiet) toast.show(t('Текст уже на этом языке'))
+          return
+        }
+        this.rememberTranslation(key, own.tr, own.translit)
+        this.translation = own.tr
+        this.transliteration = own.translit
+        return
+      }
+      if (offline.on) {
+        if (!quiet) toast.show(t('Нет доступа к сети: включён офлайн-режим'))
+        return
+      }
+      const result = await api.lyricsTranslate(texts, to)
+      if (!active()) return
+      if (result.source === to) {
         this.translation = null
         if (!quiet) toast.show(t('Текст уже на этом языке'))
         return
       }
-      this.trCache.set(key, r.lines)
-      if (this.trCache.size > 30) {
-        const old = this.trCache.keys().next().value!
-        this.trCache.delete(old)
-        this.tlCache.delete(old)
-      }
-      this.translation = r.lines
+      this.rememberTranslation(key, result.lines)
+      this.translation = result.lines
     } catch {
-      if (this.ref === ref && !quiet) toast.show(t('Перевод не удался, попробуй позже'))
+      if (active() && !quiet) toast.show(t('Перевод не удался, попробуй позже'))
     } finally {
-      if (this.ref === ref) this.translating = false
+      if (this.contentEpoch === content && this.translationEpoch === request) this.translating = false
+    }
+  }
+
+  private rememberTranslation(key: string, translated: string[], translit?: (string | null)[]) {
+    this.trCache.set(key, translated)
+    if (translit) this.tlCache.set(key, translit)
+    if (this.trCache.size > 30) {
+      const old = this.trCache.keys().next().value!
+      this.trCache.delete(old)
+      this.tlCache.delete(old)
     }
   }
 
@@ -306,7 +306,6 @@ class LyricsStore {
     if (this.serverOff || !account.signedIn || !isTauri) return null
     const { sent, at } = compact(texts)
     if (!sent.length) return null
-    this.translating = true
     try {
       const r = await api.lyricsTranslateServer(ref, to, sent)
       if (r.same) return 'same' as const
@@ -314,8 +313,6 @@ class LyricsStore {
     } catch (e) {
       if (String(e).includes('translate_off') || String(e).includes('Перевод на сервере выключен')) this.serverOff = true
       return null
-    } finally {
-      if (this.ref === ref) this.translating = false
     }
   }
 
@@ -324,7 +321,7 @@ class LyricsStore {
     if (this.translitOn && !this.transliteration) void this.translate(true)
   }
 
-  /** Искать текст заново, мимо кэша. */
+  /** Искать в источниках заново, не скрывая текущий текст. */
   reload() {
     void this.loadFor(player.current, true)
   }

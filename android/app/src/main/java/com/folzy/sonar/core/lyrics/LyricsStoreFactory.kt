@@ -20,6 +20,7 @@ object LyricsStoreFactory {
         isLiked: (String) -> Boolean,
         journal: Journal = Journal.None,
         pinnedDir: File? = null,
+        accountID: () -> String? = { null },
     ): LyricsStore {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val transport = HttpLyricsTransport()
@@ -29,6 +30,7 @@ object LyricsStoreFactory {
         val offsets = LyricsOffsets(LyricsOffsets.load(prefs.getString(LyricsOffsets.PREFS_KEY, null))) { saved ->
             prefs.edit().putString(LyricsOffsets.PREFS_KEY, LyricsOffsets.save(saved)).apply()
         }
-        return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal, pinned = pinnedDir?.let(::LyricsCache))
+        return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal,
+            pinned = pinnedDir?.let(::LyricsCache), accountID = accountID)
     }
 }

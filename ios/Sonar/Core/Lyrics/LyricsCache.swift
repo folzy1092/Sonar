@@ -51,6 +51,12 @@ struct LyricsCache: Sendable {
         if let data = try? Self.encoder.encode(entry) { try? data.write(to: file(for: entry.ref), options: .atomic) }
     }
 
+    /// Только прочитать сохранённый текст: не трогаем файл и сроки при ручной перепроверке.
+    func snapshot(_ ref: String) -> Lyrics? {
+        guard let entry = read(file(for: ref)), entry.ref == ref else { return nil }
+        return entry.lyrics.map(LyricsParser.sanitize)
+    }
+
     /// Запись из кэша любой версии (офлайн и скачанное годятся и со старым разбором); попадание продлевает срок хранения.
     func get(_ ref: String, now: Date = Date()) -> Entry? {
         guard var entry = read(file(for: ref)), entry.ref == ref else { return nil }

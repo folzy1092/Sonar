@@ -23,7 +23,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
-import java.util.concurrent.atomic.AtomicInteger
 
 // Текст текущего трека — порт `ios/Sonar/Core/Lyrics/LyricsStore.swift` (на ПК — `windows/src/lyrics/lyrics.svelte.ts`):
 // память на ~100 треков → кэш на телефоне (`LyricsCache`) → поиск (`ServerFirstLyrics`: свой текст Sonar → lrclib →
@@ -96,6 +95,7 @@ class LyricsStore(
     private val journal: Journal = Journal.None,
     /** Тексты скачанных треков (`Downloads/lyrics`, вне `cacheDir`): `prune` их не трогает. `null` — не хранить. */
     private val pinned: LyricsCache? = null,
+    private val accountID: () -> String? = { null },
 ) {
     private val stateFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
     private val trackRefFlow = MutableStateFlow<String?>(null)
@@ -113,6 +113,14 @@ class LyricsStore(
 
     private class Slot(val lyrics: Lyrics?)
 
+    private data class Refresh(
+        val token: Int,
+        val previous: Lyrics?,
+        val downloaded: Lyrics?,
+        val previousState: LyricsState,
+        val running: Deferred<Lyrics?>?,
+    )
+
     private val lock = Any()
 
     /** ref → текст (`null` внутри — «не найдено»), давно не нужные — в начале. */
@@ -125,7 +133,8 @@ class LyricsStore(
     private val ownChecked = mutableMapOf<String, Long>()
 
     /** Растёт при каждой смене трека — устаревшие ответы не применяются. */
-    private val generation = AtomicInteger()
+    private var generation = 0
+    private var refreshToken: Int? = null
 
     // MARK: текст
 
@@ -135,23 +144,68 @@ class LyricsStore(
      * повторный вызов пробует снова.
      */
     suspend fun load(track: Track) {
-        val current = state.value
-        if (track.ref == trackRef.value && (current is LyricsState.Found || current == LyricsState.Loading || current == LyricsState.NotFound)) {
-            return
+        val token = synchronized(lock) {
+            val current = state.value
+            if (track.ref == trackRef.value && (refreshToken == generation ||
+                    current is LyricsState.Found || current == LyricsState.Loading || current == LyricsState.NotFound)) return
+            generation += 1
+            trackRefFlow.value = track.ref
+            stateFlow.value = LyricsState.Loading
+            generation
         }
-        show(track)
+        show(track, token)
     }
 
-    /** «Найти заново»: мимо памяти и кэша. */
-    suspend fun reload(track: Track) {
-        withContext(io) { cache.remove(track.ref) }
-        val running = synchronized(lock) {
-            memory.remove(track.ref)
-            inflight.remove(track.ref)
+    /** «Найти заново»: ищем мимо кэшей; старый текст остаётся, пока не найден подходящий новый. */
+    suspend fun reload(track: Track, isCurrent: () -> Boolean = { true }) {
+        withContext(io) {
+            val ref = track.ref
+            val account = accountID()
+            val (token, previous, downloaded, previousState, running) = synchronized(lock) {
+                if (trackRef.value != ref || !isCurrent() || offline() || refreshToken == generation) return@withContext
+                val previousState = state.value
+                val downloaded = nonempty(pinned?.snapshot(ref))
+                val previous = nonempty((previousState as? LyricsState.Found)?.lyrics) ?: nonempty(memory[ref]?.lyrics)
+                    ?: nonempty(cache.snapshot(ref)) ?: downloaded
+                generation += 1
+                refreshToken = generation
+                stateFlow.value = if (previous != null) LyricsState.Found(previous) else LyricsState.Loading
+                Refresh(generation, previous, downloaded, previousState, inflight.remove(ref))
+            }
+            running?.cancel()
+            fun ownsScreen() = generation == token && trackRef.value == ref && isCurrent() && accountID() == account && !offline()
+            try {
+                provider.recheck(ref)
+                if (!synchronized(lock) { ownsScreen() }) return@withContext
+                val fresh = nonempty(provider.find(LyricsQuery.of(track)))
+                currentCoroutineContext().ensureActive()
+                synchronized(lock) {
+                    if (!ownsScreen()) return@synchronized
+                    if (fresh != null && canRefresh(previous, fresh) && canRefresh(downloaded, fresh)) {
+                        cache.put(ref, fresh, clock())
+                        if (pinned?.file(ref)?.exists() == true) pinned.put(ref, fresh, clock())
+                        memory[ref] = Slot(fresh)
+                        stateFlow.value = LyricsState.Found(fresh)
+                    } else if (previous == null) {
+                        stateFlow.value = LyricsState.NotFound
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                journal.note("тексты: повторный поиск не удался — ${error.javaClass.simpleName}")
+                synchronized(lock) {
+                    if (ownsScreen() && previous == null) stateFlow.value = LyricsState.Failed
+                }
+            } finally {
+                synchronized(lock) {
+                    if (refreshToken == token) refreshToken = null
+                    if (generation == token && state.value == LyricsState.Loading) {
+                        stateFlow.value = if (previousState == LyricsState.Loading) LyricsState.Idle else previousState
+                    }
+                }
+            }
         }
-        running?.cancel()
-        provider.recheck(track.ref)
-        show(track)
     }
 
     /** Подгрузить текст заранее (следующий трек очереди) — в память и кэш, на экран не выводится. */
@@ -168,64 +222,68 @@ class LyricsStore(
 
     /** Экран текста закрыт и трека нет — забыть текущий. */
     fun reset() {
-        generation.incrementAndGet()
-        trackRefFlow.value = null
-        stateFlow.value = LyricsState.Idle
+        synchronized(lock) {
+            generation += 1
+            trackRefFlow.value = null
+            stateFlow.value = LyricsState.Idle
+        }
     }
 
     /** Удалить из кэша старое (при старте приложения, на IO). В офлайне кэш не чистим: новый текст без сети не найти. */
     fun prune(): Int = if (offline()) 0 else cache.prune(clock(), isLiked)
 
-    private suspend fun show(track: Track) {
-        val token = generation.incrementAndGet()
-        trackRefFlow.value = track.ref
-        stateFlow.value = LyricsState.Loading
+    private suspend fun show(track: Track, token: Int) {
         val found = try {
             fetch(track)
         } catch (cancel: CancellationException) {
             // вызвавший ушёл, а поиск мы не доводили: не оставляем вечный «Loading» (если трек ещё наш)
-            if (token == generation.get()) stateFlow.value = LyricsState.Idle
+            synchronized(lock) { if (token == generation) stateFlow.value = LyricsState.Idle }
             throw cancel
         } catch (error: Exception) {
             // сеть не ответила — тихо «Текст не найден» (не кэшируется, в следующий раз — снова в сеть)
-            if (token == generation.get()) {
-                journal.note("тексты: поиск не удался — ${error.javaClass.simpleName}")
-                stateFlow.value = LyricsState.Failed
+            synchronized(lock) {
+                if (token == generation) {
+                    journal.note("тексты: поиск не удался — ${error.javaClass.simpleName}")
+                    stateFlow.value = LyricsState.Failed
+                }
             }
             return
         }
-        if (token != generation.get()) return
-        stateFlow.value = if (found == null || found.lines.isEmpty()) LyricsState.NotFound else LyricsState.Found(found)
+        synchronized(lock) {
+            if (token == generation) {
+                val latest = nonempty(memory[track.ref]?.lyrics ?: found)
+                stateFlow.value = latest?.let { LyricsState.Found(it) } ?: LyricsState.NotFound
+            }
+        }
     }
 
     /** Память → кэш → сеть (одновременные запросы одного трека — один поиск). */
     private suspend fun fetch(track: Track): Lyrics? {
         val ref = track.ref
-        synchronized(lock) { memory[ref] }?.let { hit ->
+        val hit = withContext(io) {
+            synchronized(lock) {
+                if (trackRef.value == ref && refreshToken == generation) {
+                    return@synchronized Slot((state.value as? LyricsState.Found)?.lyrics)
+                }
+                memory[ref]?.let { return@synchronized it }
+                val entry = cache.lookup(ref, clock())
+                if (entry != null) {
+                    return@synchronized Slot((entry as? LyricsCache.Cached.Text)?.lyrics).also { memory[ref] = it }
+                }
+                val offlineNow = offline()
+                val downloaded = pinned?.get(ref, clock())
+                if (downloaded != null && (downloaded.lyrics != null || offlineNow)) {
+                    return@synchronized Slot(downloaded.lyrics).also { memory[ref] = it }
+                }
+                if (offlineNow) {
+                    return@synchronized Slot(cache.snapshot(ref)).also { memory[ref] = it }
+                }
+                null
+            }
+        }
+        if (hit != null) {
             hit.lyrics?.let { recheckOwn(track, it) }
             return hit.lyrics
-        }
-        val entry = withContext(io) { cache.lookup(ref, clock()) }
-        if (entry != null) {
-            val lyrics = (entry as? LyricsCache.Cached.Text)?.lyrics
-            remember(ref, lyrics)
-            lyrics?.let { recheckOwn(track, it) }
-            return lyrics
-        }
-        // скачанный трек: текст рядом; без сети годится и «не найдено» любой давности
-        val offlineNow = offline()
-        val saved = pinned?.let { withContext(io) { it.get(ref, clock()) } }
-        if (saved != null && (saved.lyrics != null || offlineNow)) {
-            remember(ref, saved.lyrics)
-            return saved.lyrics
-        }
-        // без сети годится и «не найдено» любой давности
-        if (offlineNow) {
-            val old = withContext(io) { cache.get(ref, clock()) }
-            if (old != null) {
-                remember(ref, old.lyrics)
-                return old.lyrics
-            }
         }
         return awaitSearch(track)
     }
@@ -234,18 +292,29 @@ class LyricsStore(
         val ref = track.ref
         val query = LyricsQuery.of(track)
         val job = synchronized(lock) {
-            inflight[ref] ?: work.async(io, start = CoroutineStart.LAZY) {
-                val found = provider.find(query)
-                val saved = found?.takeIf { it.lines.isNotEmpty() }
-                cache.put(ref, saved, clock())
-                if (pinned?.file(ref)?.exists() == true) pinned.put(ref, saved, clock())
-                remember(ref, saved)
-                saved
-            }.also { created ->
+            if (trackRef.value == ref && refreshToken == generation) return (state.value as? LyricsState.Found)?.lyrics
+            memory[ref]?.let { return it.lyrics }
+            inflight[ref] ?: run {
+                val account = accountID()
+                lateinit var created: Deferred<Lyrics?>
+                created = work.async(io, start = CoroutineStart.LAZY) {
+                    val found = nonempty(provider.find(query))
+                    currentCoroutineContext().ensureActive()
+                    synchronized(lock) {
+                        // Отменённая предзагрузка не пишет поверх более нового ручного поиска.
+                        if (inflight[ref] !== created || account != accountID()) throw CancellationException("поиск устарел")
+                        val saved = found ?: nonempty(cache.snapshot(ref)) ?: nonempty(pinned?.snapshot(ref))
+                        cache.put(ref, saved, clock())
+                        if (pinned?.file(ref)?.exists() == true) pinned.put(ref, saved, clock())
+                        memory[ref] = Slot(saved)
+                        saved
+                    }
+                }
                 inflight[ref] = created
                 created.invokeOnCompletion {
                     synchronized(lock) { if (inflight[ref] === created) inflight.remove(ref) }
                 }
+                created
             }
         }
         job.start()
@@ -271,12 +340,23 @@ class LyricsStore(
         } catch (_: Exception) {
             return
         }
-        withContext(io) { store.put(track.ref, found, clock()) }
+        withContext(io) {
+            synchronized(lock) {
+                val ref = track.ref
+                val candidate = nonempty(memory[ref]?.lyrics) ?: nonempty(found)
+                val previous = nonempty(store.snapshot(ref))
+                if (candidate != null && canRefresh(previous, candidate)) {
+                    store.put(ref, candidate, clock())
+                } else if (previous == null && candidate == null) {
+                    store.put(ref, null, clock())
+                }
+            }
+        }
     }
 
     /** Скачанный трек удалён. */
     fun unpin(ref: String) {
-        pinned?.remove(ref)
+        synchronized(lock) { pinned?.remove(ref) }
     }
 
     /** Свой текст могли добавить, поменять или снять в админке (PACK_1 §5): кэш показываем сразу, сверяем фоном. */
@@ -284,9 +364,11 @@ class LyricsStore(
         val ref = track.ref
         val now = clock()
         if (offline()) return
-        synchronized(lock) {
-            if (!LyricsServer.recheckDue(ownChecked[ref], now)) return
+        val account = accountID()
+        val token = synchronized(lock) {
+            if (refreshToken == generation || memory[ref]?.lyrics != cached || !LyricsServer.recheckDue(ownChecked[ref], now)) return
             ownChecked[ref] = now
+            generation
         }
         val query = LyricsQuery.of(track)
         work.launch(io) {
@@ -297,15 +379,24 @@ class LyricsStore(
             } catch (_: Exception) {
                 null
             } ?: return@launch
-            val saved = fresh.takeIf { it.lines.isNotEmpty() }
-            cache.put(ref, saved, clock())
-            remember(ref, saved)
-            if (trackRefFlow.value == ref && saved != null) stateFlow.value = LyricsState.Found(saved)
+            val saved = nonempty(fresh) ?: return@launch
+            synchronized(lock) {
+                if (generation != token || offline() || accountID() != account || memory[ref]?.lyrics != cached ||
+                    !canRefresh(cached, saved)) return@synchronized
+                cache.put(ref, saved, clock())
+                memory[ref] = Slot(saved)
+                if (trackRefFlow.value == ref) stateFlow.value = LyricsState.Found(saved)
+            }
         }
     }
 
-    private fun remember(ref: String, lyrics: Lyrics?) {
-        synchronized(lock) { memory[ref] = Slot(lyrics) }
+    private fun nonempty(lyrics: Lyrics?): Lyrics? = lyrics?.takeIf { it.lines.any { line -> line.text.isNotBlank() } }
+
+    private fun canRefresh(previous: Lyrics?, fresh: Lyrics): Boolean = when {
+        previous == null -> true
+        previous.synced && !fresh.synced -> false
+        previous.source == LyricsServer.SOURCE -> fresh.source == LyricsServer.SOURCE
+        else -> previous.source == Lyrics.LRCLIB || previous.source == Lyrics.GENIUS
     }
 
     // MARK: сдвиг синхронизации (LYRICS.md §5)
