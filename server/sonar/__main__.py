@@ -69,8 +69,22 @@ async def serve_web(con, settings, status, ctx) -> None:
         else:
             await logs.event("✅", f"{title} в норме")
 
+    async def rollout_alert(alert: dict) -> None:
+        titles = {"pause": "Выпуск поставлен на паузу",
+                  "would_pause": "Рост сбоев выпуска: в автоматическом режиме была бы пауза",
+                  "low_data": "Рост сбоев выпуска, данных пока мало"}
+        paused = alert["kind"] == "pause"
+        sample, base = alert["sample"], alert["baseline"]
+        lines = [f"{alert['platform']}, канал {alert['channel']}, версия {alert['version']}",
+                 f"Сбоев {sample['crashes']} из {sample['observations']} наблюдений, установок со сбоем {sample['crashed_installations']}",
+                 f"База — версия {base['version']}: {base['crashes']} из {base['observations']}" if base else "Базы для сравнения нет"]
+        if paused:
+            lines.append("Возобновить — в админке, раздел сборок")
+        await logs.event("⚠️", titles.get(alert["kind"], titles["low_data"]), lines=lines, error=True)
+
     if logs is not None:
         app.state.on_monitor_alert = monitor_alert
+        app.state.on_rollout_alert = rollout_alert
     box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)
     app.state.on_admin_alarm = admin_alarm_hook(box, logs) if box is not None else None
     app.state.support = getattr(ctx, "support", None)       # обращения с сайта → тема в группе поддержки (bot/support.py `create_web`)

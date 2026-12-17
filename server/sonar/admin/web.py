@@ -27,7 +27,8 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from .. import bans, build_access, builds, builds_view, lyrics, staff, subs, telemetry
+from .. import bans, build_access, build_pauses, builds, builds_view, lyrics, staff, subs, telemetry
+from ..db import now_ms
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
 from . import alarm, charts, dashboard, kassa, payments, prefs, users
@@ -73,6 +74,9 @@ MESSAGES = {
     "promoted": "Сборка выпущена всем", "to_beta": "Сборка выдана в бету",
     "bad_target": "Так сборку не перевести: только выше по каналам (Только мне → Бета → Для всех)",
     "no_user": "Нет аккаунта с таким логином", "beta_granted": "Бета выдана", "beta_revoked": "Бета убрана", "configured": "Аудитория и обязательность сохранены",
+    "paused": builds.PAUSED_MESSAGE,
+    "build_paused": "Сборка поставлена на паузу: клиентам она не предлагается", "build_resumed": "Пауза снята, сборка снова доступна",
+    "pause_already": "Сборка уже на паузе", "resume_already": "У сборки нет паузы",
     "site_shown": "Версия показывается на сайте", "site_hidden": "Версия скрыта с сайта (текущая релизная видна всегда)",
     "not_release": "На сайте показываются только релизные сборки",
     "already_public": "Эта сборка уже выпущена всем — для Deep её не сузить",
@@ -126,6 +130,7 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "close_sessions": "Закрыты другие сессии админки", "login_failed": "Неудачный вход в админку",
            "publish_build": "Выпуск сборки", "revoke_build": "Отзыв сборки", "restore_build": "Возврат сборки",
            "promote_build": "Выпуск сборки в канал", "beta_grant": "Выдана бета", "beta_revoke": "Бета убрана", "configure_build": "Аудитория сборки", "delete_build": "Сборка убрана",
+           "build_pause": "Сборка на паузе", "build_resume": "Пауза сборки снята",
            "site_show": "Версия на сайте", "site_hide": "Версия скрыта с сайта", "broadcast": "Рассылка",
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
@@ -873,6 +878,20 @@ def _back(form) -> dict[str, str]:
     return {"p": platform, "c": channel}
 
 
+def _pauses(con, published: list) -> dict[int, dict]:
+    """Действующие паузы сборок страницы: `{id сборки: {at, auto, who, reason}}`; `who` — логин администратора, поставившего вручную."""
+    out = {}
+    for b in published:
+        paused = build_pauses.active(con, b.id)
+        if paused is None:
+            continue
+        auto = paused["paused_by"] == "auto"
+        row = None if auto else con.execute("SELECT login FROM admins WHERE id = ?", (paused["paused_by"],)).fetchone()
+        out[b.id] = {"at": paused["paused_at"], "auto": auto, "who": row["login"] if row else paused["paused_by"],
+                     "reason": paused["reason"]}
+    return out
+
+
 @router.get("/builds", response_class=HTMLResponse)
 async def builds_page(request: Request):
     s = _guard(request, staff.OWNER)
@@ -896,7 +915,7 @@ async def builds_page(request: Request):
     for b in published:
         counts[(b.platform, b.channel)] += 1
     beta_error = MESSAGES.get(request.query_params.get("be", ""))
-    return _page(request, "builds.html", s, published=published, candidates=candidates, gh_error=gh_error,
+    return _page(request, "builds.html", s, pauses=_pauses(st.con, published), published=published, candidates=candidates, gh_error=gh_error,
                  chosen=chosen, out={b.tag for b in published}, names=names, labels=labels,
                  on_site={b.id for b, _ in site}, current_ids={b.id for b, is_current in site if is_current},
                  platform=platform, channel=channel, counts=counts,
@@ -1009,9 +1028,11 @@ async def builds_action(request: Request, build_id: int, action: str):
     back = _back(form)
     if not _csrf_ok(s, form):
         return _go(request, "/builds", e="csrf", **back)
-    if action not in ("revoke", "restore", "promote", "site_show", "site_hide", "pin", "unpin"):
+    if action not in ("revoke", "restore", "promote", "site_show", "site_hide", "pin", "unpin", "pause", "resume"):
         return _go(request, "/builds", e="no_build", **back)
     st = _state(request)
+    if action in ("pause", "resume"):
+        return _pause_action(request, s, build_id, action, back)
     if action in ("pin", "unpin"):
         try:
             target = builds.get(st.con, build_id)
@@ -1037,6 +1058,23 @@ async def builds_action(request: Request, build_id: int, action: str):
         return _go(request, "/builds", e=err.code, **back)
     users.audit(st.con, s.admin.login, f"{action}_build", b.tag, channel=b.channel)
     return _go(request, "/builds", m="revoked" if action == "revoke" else "restored", **back)
+
+
+def _pause_action(request: Request, s: Session, build_id: int, action: str, back: dict) -> RedirectResponse:
+    """Ручная пауза и возобновление: повтор не ошибка и в журнал второй раз не пишется."""
+    st = _state(request)
+    b = builds.get(st.con, build_id)
+    if b is None:
+        return _go(request, "/builds", e="no_build", **back)
+    by = str(s.admin.id)
+    if action == "pause":
+        changed = build_pauses.pause(st.con, b.id, by=by, reason={"rule": "manual"}, now=now_ms())
+    else:
+        changed = build_pauses.resume(st.con, b.id, by=by, now=now_ms())
+    if changed:
+        users.audit(st.con, s.admin.login, f"build_{action}", b.tag, build_id=b.id, channel=b.channel, version=b.version)
+    done = {"pause": ("build_paused", "pause_already"), "resume": ("build_resumed", "resume_already")}[action]
+    return _go(request, "/builds", m=done[0] if changed else done[1], **back)
 
 
 def _promote(request: Request, s: Session, build_id: int, form: dict, back: dict) -> RedirectResponse:

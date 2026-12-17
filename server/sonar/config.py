@@ -50,6 +50,8 @@ class Settings:
     monitor_enabled: bool = True
     launch_telemetry_enabled: bool = False
     launch_telemetry_hmac_key: str = field(default="", repr=False)
+    # Сторож выпуска (rollout_guard.py): off — не считает, warn — только предупреждения, auto — сам ставит паузу сборки.
+    rollout_guard_mode: str = "warn"
     port: int = 8080
     # Админка прячется: свой поддомен и секретный путь (SONAR_ADMIN_HOST, SONAR_ADMIN_PATH). Умолчания — для тестов,
     # что собирают Settings руками (путь «admin», любой хост); `load()` без обоих значений админку выключает (путь "").
@@ -80,6 +82,20 @@ class Settings:
         return self.data_dir / "sonar.db"
 
 
+ROLLOUT_GUARD_MODES = ("off", "warn", "auto")
+
+
+def _rollout_guard_mode(raw: str) -> str:
+    """SONAR_ROLLOUT_GUARD: пусто — warn; неизвестное значение тоже warn (не выключаем сторож и не включаем паузу по опечатке)."""
+    value = raw.strip().lower()
+    if not value:
+        return "warn"
+    if value not in ROLLOUT_GUARD_MODES:
+        log.warning("SONAR_ROLLOUT_GUARD: неизвестный режим, взят warn (допустимо: %s)", ", ".join(ROLLOUT_GUARD_MODES))
+        return "warn"
+    return value
+
+
 def load(env_file: Path | None = None) -> Settings:
     load_dotenv(env_file or SERVER_DIR / ".env")
     s = Settings(
@@ -94,6 +110,7 @@ def load(env_file: Path | None = None) -> Settings:
         monitor_enabled=os.getenv("SONAR_MONITOR_ENABLED", "1").strip() != "0",
         launch_telemetry_enabled=os.getenv("SONAR_LAUNCH_TELEMETRY_ENABLED", "").strip() == "1",
         launch_telemetry_hmac_key=os.getenv("SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "").strip(),
+        rollout_guard_mode=_rollout_guard_mode(os.getenv("SONAR_ROLLOUT_GUARD", "")),
         port=_int("PORT") or 8080,
     )
     _payments(s)

@@ -36,7 +36,7 @@ from .config import Settings
 from .db import kv_set
 from .api.errors import is_api
 from .platega import Platega
-from .monitor_runner import monitor_loop
+from .monitor_runner import monitor_loop, rollout_guard_loop
 from .status import Status
 from .updater import Updater
 
@@ -290,9 +290,13 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
         _app.state.indexnow_task = asyncio.create_task(indexnow.ping_on_start(site or site_dir(settings), con))
         traffic = _app.state.monitor_traffic
         monitor = asyncio.create_task(monitor_loop(_app, database_path, traffic, settings.data_dir)) if database_path and traffic else None
+        rollout = asyncio.create_task(rollout_guard_loop(_app, database_path, settings.rollout_guard_mode)) if database_path else None
         try:
             yield
         finally:
+            if rollout is not None:
+                rollout.cancel()
+                await asyncio.gather(rollout, return_exceptions=True)
             if monitor is not None:
                 monitor.cancel()
                 await asyncio.gather(monitor, return_exceptions=True)

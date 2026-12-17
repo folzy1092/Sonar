@@ -117,6 +117,14 @@ def _feed_ok(data) -> bool:
 
 
 async def _github_feed(request: Request, platform: str) -> dict | None:
+    """Лента GitHub, кроме версии сборки на паузе (на GitHub может лежать именно она, лента отдаётся как есть, подпись не наша)."""
+    feed = await _github_feed_raw(request, platform)
+    if feed is not None and builds.is_version_paused(request.app.state.con, platform, feed.get("version")):
+        return None
+    return feed
+
+
+async def _github_feed_raw(request: Request, platform: str) -> dict | None:
     """Бета с GitHub: `latest.json` Windows как есть (CI публикует его сам), кэш на 5 минут. У iPhone и Android ленты нет — None.
     GitHub не ответил или ответ не тот — None (дальше пробуем сборки из админки)."""
     url = builds.BETA_FEEDS.get(platform)
@@ -559,8 +567,8 @@ async def download_current(request: Request, channel: str, name: str):
     b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
         # на *-latest CI кладёт каждую сборку, то есть dev: отдаём её только тем, у кого есть dev
-        if chan != "dev":
-            return Response(status_code=404)
+        if chan != "dev" or builds.has_paused(request.app.state.con, platform, chan):
+            return Response(status_code=404)   # сборка на паузе: на GitHub может лежать именно она
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
     return _send(request, b)
 

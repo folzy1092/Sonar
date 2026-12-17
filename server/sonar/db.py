@@ -579,6 +579,24 @@ CREATE TABLE IF NOT EXISTS builds (
   on_site       INTEGER NOT NULL DEFAULT 0, -- 1 — версия видна на сайте в «Скачать» (текущая релизная — всегда)
   UNIQUE (platform, channel, tag)
 );
+-- Пауза распространения сборки (rollout_guard.py, build_pauses.py): строка на каждую паузу, действующая — resumed_at IS NULL.
+CREATE TABLE IF NOT EXISTS build_pauses (
+  id          INTEGER PRIMARY KEY,
+  build_id    INTEGER NOT NULL,        -- builds.id
+  paused_at   INTEGER NOT NULL,
+  paused_by   TEXT NOT NULL,           -- auto | id администратора
+  reason_json TEXT NOT NULL,           -- выборка и база на момент паузы
+  resumed_at  INTEGER,
+  resumed_by  TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS build_pauses_active ON build_pauses(build_id) WHERE resumed_at IS NULL;
+-- Уведомления сторожа выпуска: одно на сборку и вид, повторный расчёт не дублирует.
+CREATE TABLE IF NOT EXISTS rollout_alerts (
+  build_id   INTEGER NOT NULL,
+  kind       TEXT NOT NULL,            -- pause | would_pause | low_data
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (build_id, kind)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS update_artifacts (
   tag TEXT PRIMARY KEY,
   sha256 TEXT NOT NULL,

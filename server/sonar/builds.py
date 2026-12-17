@@ -461,10 +461,44 @@ def get(con: sqlite3.Connection, build_id: int) -> Build | None:
     return _row(r) if r else None
 
 
+# Пауза распространения (rollout_guard.py, build_pauses.py): действующая пауза — строка с `resumed_at IS NULL`. Сборка на паузе не
+# предлагается клиентам и не отдаётся с сайта, но остаётся в базе и на диске — после «Возобновить» всё возвращается. Пауза и отзыв
+# (`revoked`) независимы: у отозванной сборки может быть и пауза, и снятие одного не снимает другого.
+PAUSED_SQL = "EXISTS (SELECT 1 FROM build_pauses WHERE build_pauses.build_id = builds.id AND build_pauses.resumed_at IS NULL)"
+PAUSED_MESSAGE = "Сборка на паузе: сначала возобнови"
+
+
+def is_paused(con: sqlite3.Connection, build_id: int) -> bool:
+    return con.execute("SELECT 1 FROM build_pauses WHERE build_id = ? AND resumed_at IS NULL", (build_id,)).fetchone() is not None
+
+
+def _paused_rows(con: sqlite3.Connection, platform: str, channels: tuple[str, ...], live_only: bool = False) -> list[Build]:
+    marks = ",".join("?" * len(channels))
+    live = " AND revoked = 0 AND file != ''" if live_only else ""
+    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND {PAUSED_SQL}{live}",
+                       (platform, *channels)).fetchall()
+    return [_row(r) for r in rows]
+
+
+def has_paused(con: sqlite3.Connection, platform: str, channel: str) -> bool:
+    """Есть ли у платформы сборка на паузе в канале или в младших (их видит канал, как в `current`).
+    Отозванная сборка и сборка без файла не считаются: старая пауза не должна навсегда закрыть запасную ссылку."""
+    return bool(_paused_rows(con, platform, tuple(c for c in CHANNELS if RANK[c] <= RANK.get(channel, 0)), live_only=True))
+
+
+def is_version_paused(con: sqlite3.Connection, platform: str, version: str | None) -> bool:
+    """Совпадает ли версия (из ленты GitHub) с версией сборки платформы на паузе, в любом канале."""
+    version = (version or "").strip().lstrip("v")
+    if not version:
+        return False
+    return any(b.version == version or (platform not in BUILD_NUMBERED and windows_key(b.version) == windows_key(version))
+               for b in _paused_rows(con, platform, CHANNELS))
+
+
 def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
     # Аудиторию проверяем в Python. Важна исходная дата, независимо от канала.
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
-                       "AND file != '' ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
+                       f"AND file != '' AND NOT {PAUSED_SQL} ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
     seen = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
     return max(seen, key=_release_key) if seen else None
 
@@ -515,12 +549,13 @@ def current(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     """Текущая сборка канала для пользователя (`user_id` — из сессии запроса; без неё — только сборки для всех).
     Канал видит и все младшие: dev — dev, beta и release; beta — beta и release; release — только release. Берём ту,
     у которой дата выпуска позже (при равной — из старшего канала), — хотфикс релиза не перебивает более новую бету.
-    Права на канал здесь не проверяются: запрошенный канал заранее понижает `api/updates.py`."""
+    Права на канал здесь не проверяются: запрошенный канал заранее понижает `api/updates.py`. Сборка на паузе не предлагается, а
+    закрепление на ней не действует (запись не стирается): берётся следующая, как будто закрепления нет."""
     chosen = selected_id(con, platform, channel)
     if chosen:
         b = get(con, chosen)
         if (b and b.channel == channel and b.platform == platform and not b.revoked
-                and not b.removed and visible_to(b, user_id, con)):
+                and not b.removed and not is_paused(con, b.id) and visible_to(b, user_id, con)):
             return b
     visible = [c for c in CHANNELS if RANK[c] <= RANK.get(channel, 0)]
     found = [(c, b) for c in visible if (b := _latest(con, platform, c, user_id)) is not None]
@@ -541,7 +576,7 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     channels = ("release", "beta") if channel in ("beta", "dev") else ("release",)  # dev видит и бету (как `current`)
     marks = ",".join("?" * len(channels))
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND revoked = 0 "
-                       "ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()
+                       f"AND NOT {PAUSED_SQL} ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()
     available = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
     # одинаковая дата выпуска у нескольких сборок (дата релиза GitHub с точностью до секунды) — порядок по id, как в `_release_key`
     start = max((_release_key(b) for b in available if since is not None and
@@ -554,7 +589,8 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
 
 
 def pinned(con: sqlite3.Connection, platform: str, channel: str, tag: str, any_state: bool = False) -> Build | None:
-    revoked = "" if any_state else " AND revoked = 0 AND file != ''"
+    """Сборка канала по тегу. Без `any_state` — только отдаваемая: не отозванная, с файлом и не на паузе."""
+    revoked = "" if any_state else f" AND revoked = 0 AND file != '' AND NOT {PAUSED_SQL}"
     r = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND tag = ?{revoked}",
                     (platform, channel, tag)).fetchone()
     return _row(r) if r else None
@@ -565,7 +601,7 @@ def site_builds(con: sqlite3.Connection, platform: str) -> list[tuple[Build, boo
     процента) — те, что владелец отметил «Показывать на сайте», и всегда текущая релизная. Новые сверху; `True` — текущая."""
     cur = current(con, platform, "release")      # без пользователя — только сборки для всех
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = 'release' AND revoked = 0 "
-                       "AND file != ''", (platform,)).fetchall()
+                       f"AND file != '' AND NOT {PAUSED_SQL}", (platform,)).fetchall()
     shown = [b for b in map(_row, rows) if visible_to(b, None) and (b.on_site or (cur is not None and b.id == cur.id))]
     shown.sort(key=_release_key, reverse=True)
     return [(b, cur is not None and b.id == cur.id) for b in shown]
@@ -593,13 +629,14 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
     «Что нового» помнит старые версии, `history`), но ни обновления, ни сайт, ни админка её не предлагают."""
     rows = list(map(_row, con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? "
                                       "AND file != '' ORDER BY published_at DESC, id DESC", (platform, channel))))
-    public = max((b for b in rows if not b.revoked and visible_to(b, None)), key=_release_key, default=None)
+    paused = {b.id for b in rows if is_paused(con, b.id)}   # файлы сборки на паузе нужны для «Возобновить»; предложить её нельзя
+    public = max((b for b in rows if not b.revoked and b.id not in paused and visible_to(b, None)), key=_release_key, default=None)
     # У восстановленной сборки остаётся исходная дата. До следующего выпуска даём закрепить её на сайте.
     # отмеченные «Показывать на сайте» владелец оставил для выбора версии — их не чистим (2026-12-06),
     # но только пока они реально видны на сайте: отозванная или закрытая сборка с флагом чистится как обычная
     chosen = selected_id(con, platform, channel)
     old = [(b.id, b.tag) for b in rows[keep:]
-           if b.id != chosen and b.tag != published_tag and b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
+           if b.id != chosen and b.id not in paused and b.tag != published_tag and b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
     with tx(con):
         con.executemany("UPDATE builds SET file = '', size = 0 WHERE id = ?", [(id_,) for id_, _ in old])
     for _, tag in old:
@@ -619,6 +656,9 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     clean = clean_notes(notes)
     release = await gh.release(tag)
     p = plan(release)
+    if con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND tag = ? AND channel != ? AND {PAUSED_SQL}",
+                   (p.platform, tag, chan)).fetchone() is not None:
+        raise BuildError("paused")   # тег, который остановил сторож в одном канале, нельзя выпустить в другой в обход паузы
     artifact_url = next((asset.get("url") for asset in release.get("assets", ())
                          if isinstance(asset, dict) and asset.get("name") == ARTIFACT_SIGNATURE), None)
     published = None
@@ -696,7 +736,7 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
                 (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
                  sha256, published or (was.published_at if was else now_ms()), admin, _audience_json(audience, rollout, deep), minimum))
     prune(con, data_dir, p.platform, chan, published_tag=tag)
-    b = pinned(con, p.platform, chan, tag)
+    b = pinned(con, p.platform, chan, tag, any_state=True)   # повторный выпуск сборки на паузе паузу не снимает
     assert b is not None
     return b
 
@@ -710,6 +750,9 @@ def remove(con: sqlite3.Connection, data_dir: Path, build_id: int) -> Build:
     with tx(con):
         _clear_pin(con, b)
         con.execute("DELETE FROM builds WHERE id = ?", (build_id,))
+        # builds.id без AUTOINCREMENT: SQLite переиспользует максимальный id, новая сборка унаследовала бы чужую паузу и алерты
+        con.execute("DELETE FROM build_pauses WHERE build_id = ?", (build_id,))
+        con.execute("DELETE FROM rollout_alerts WHERE build_id = ?", (build_id,))
     shutil.rmtree(build_dir(data_dir, b.channel, b.platform, b.tag), ignore_errors=True)
     return b
 
@@ -819,6 +862,8 @@ def configure(con: sqlite3.Connection, build_id: int, audience: list[str] | None
     b = get(con, build_id)
     if b is None:
         raise BuildError("no_build")
+    if is_paused(con, build_id):
+        raise BuildError("paused")
     minimum = clean_minimum(b.platform, minimum)
     with tx(con):
         con.execute("UPDATE builds SET audience_json = ?, minimum = ? WHERE id = ?",
@@ -844,6 +889,8 @@ def open_to_all(con: sqlite3.Connection, build_id: int) -> Build:
         raise BuildError("no_build")
     if b.channel != "release":
         raise BuildError("not_release")
+    if is_paused(con, build_id):
+        raise BuildError("paused")
     with tx(con):
         con.execute("UPDATE builds SET audience_json = NULL WHERE id = ?", (build_id,))
     out = get(con, build_id)
@@ -859,8 +906,13 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
     b = get(con, build_id)
     if b is None or b.revoked:
         raise BuildError("no_build")
+    if is_paused(con, build_id):
+        raise BuildError("paused")
     if target not in RANK or RANK[target] >= RANK[b.channel]:
         raise BuildError("bad_target")
+    existing = pinned(con, b.platform, target, b.tag, any_state=True)
+    if existing is not None and is_paused(con, existing.id):
+        raise BuildError("paused")   # перенос перезаписал бы сборку на паузе в целевом канале
     src = build_dir(data_dir, b.channel, b.platform, b.tag)
     if not (src / FILES[b.platform]).is_file():
         raise BuildError("no_file")
