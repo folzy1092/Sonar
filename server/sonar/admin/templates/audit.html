@@ -4,6 +4,8 @@
 <div class="head"><div><h1>Журнал</h1><p>Действий: {{ total | num }}</p></div>
   <div>
     {% if rows %}<a class="btn ghost" href="{{ BASE }}/audit.csv{{ '?a=' ~ a if a }}" download>Скачать CSV</a>{% endif %}
+    <a class="btn ghost" href="{{ BASE }}/telemetry/mix/preview">Открыть Mix</a>
+    <a class="btn ghost" href="{{ BASE }}/telemetry/blend/preview">Открыть сведение</a>
     <a class="btn ghost" href="{{ BASE }}/telemetry/mix.csv" download title="Сводки для обучения за 30 дней: треки и режимы Mix">Mix для обучения, CSV</a>
     <a class="btn ghost" href="{{ BASE }}/telemetry/blend.csv" download title="Сводки для обучения за 30 дней: переходы">Сведение для обучения, CSV</a>
   </div></div>

@@ -1,8 +1,11 @@
 """Суточные сводки для обучения Mix и сведения (telemetry.py, api/telemetry.py, админка): приём, проверка схемы,
 повтор дня, чистка 30 дней, CSV."""
+import csv
+import io
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from html import unescape
 
 import pytest
 from fastapi.testclient import TestClient
@@ -298,15 +301,16 @@ def test_cell_escapes_strings_only():
     assert telemetry._cell(-0.5) == "-0.5" and telemetry._cell(True) == "1" and telemetry._cell(None) == ""
 
 
-def _admin(con, tmp_path):
+def _admin(con, tmp_path, *, change_password=True):
     password = AdminAuth(con).ensure_factory()
     c = TestClient(create_app(con, Settings(data_dir=tmp_path)), base_url="http://testserver")
     csrf = lambda html: re.search(r'name="csrf" value="([^"]+)"', html).group(1)  # noqa: E731
     page = c.get("/admin/login")
     c.post("/admin/login", data={"login": FACTORY_LOGIN, "password": password, "csrf": csrf(page.text)}, follow_redirects=False)
-    new = "river-sonar-42"
-    page = c.get("/admin/password")
-    c.post("/admin/password", data={"csrf": csrf(page.text), "old": password, "new": new, "again": new}, follow_redirects=False)
+    if change_password:
+        new = "river-sonar-42"
+        page = c.get("/admin/password")
+        c.post("/admin/password", data={"csrf": csrf(page.text), "old": password, "new": new, "again": new}, follow_redirects=False)
     return c
 
 
@@ -326,3 +330,97 @@ def test_admin_downloads(con, tmp_path):
     assert c.get("/admin/telemetry/other.csv").status_code == 404
     page = c.get("/admin/audit").text
     assert "/telemetry/mix.csv" in page and "/telemetry/blend.csv" in page
+
+
+def _preview_rows(response):
+    body = response.text.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    return [[unescape(cell) for cell in re.findall(r"<td>(.*?)</td>", row, re.S)]
+            for row in re.findall(r"<tr>(.*?)</tr>", body, re.S)]
+
+
+def test_admin_telemetry_preview_requires_same_session_as_csv(con, tmp_path):
+    telemetry.store(con, telemetry.Summary.model_validate(summary(app_version="not_a_public_row")))
+    factory = _admin(con, tmp_path, change_password=False)
+    anon = TestClient(factory.app, base_url="http://testserver")
+    for kind in ("mix", "blend"):
+        path = f"/admin/telemetry/{kind}/preview"
+        for client, dest in ((anon, "/admin/login"), (factory, "/admin/password")):
+            r = client.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == dest
+            assert r.headers["cache-control"] == "no-store"
+            assert "not_a_public_row" not in r.text
+
+
+def test_admin_telemetry_preview_matches_csv_with_safe_html(con, tmp_path):
+    data = summary()
+    data["mix"]["tracks"][0]["genre"] = "<b>тег</b>"
+    data["mix"]["tracks"][1]["genre"] = "=fixture"
+    row_id = telemetry.store(con, telemetry.Summary.model_validate(data))
+    # Чужие поля из хранилища не должны попасть в выдачу, даже если они уже оказались в записи.
+    payload = json.loads(rows(con)[0]["payload"])
+    payload["not_projected"] = "private_top_fixture"
+    payload["mix"]["tracks"][0]["not_projected"] = "private_track_fixture"
+    payload["blend"][0]["not_projected"] = "private_blend_fixture"
+    con.execute("UPDATE telemetry_daily SET payload = ? WHERE id = ?", (json.dumps(payload), row_id))
+    con.commit()
+    telemetry.store(con, telemetry.Summary.model_validate(summary(app_version="outside_retention")),
+                    now_ms() - 31 * DAY_MS)
+    c = _admin(con, tmp_path)
+    journal = c.get("/admin/audit")
+    for kind in ("mix", "blend"):
+        path = f"/admin/telemetry/{kind}/preview"
+        assert f'href="{path}"' in journal.text
+        assert f'href="/admin/telemetry/{kind}.csv" download' in journal.text
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+        assert "content-disposition" not in r.headers
+        assert r.headers["cache-control"] == "no-store"
+        assert r.headers["referrer-policy"] == "no-referrer"
+        assert "default-src 'none'" in r.headers["content-security-policy"]
+        assert "script-src" not in r.headers["content-security-policy"] and "<script" not in r.text
+        assert "outside_retention" not in r.text and "private_" not in r.text
+        export = c.get(f"/admin/telemetry/{kind}.csv")
+        expected = list(csv.reader(io.StringIO(export.text.lstrip("\ufeff"))))
+        assert _preview_rows(r) == expected[1:]
+        if kind == "mix":
+            assert "&lt;b&gt;тег&lt;/b&gt;" in r.text and "<b>тег</b>" not in r.text
+
+
+@pytest.mark.parametrize("kind", ["mix", "blend"])
+def test_admin_telemetry_preview_is_paginated_and_bounded(con, tmp_path, kind):
+    data = summary()
+    total = telemetry.PREVIEW_PAGE_SIZE * telemetry.PREVIEW_MAX_PAGES + 1
+    data["mix"] = {"tracks": [dict(data["mix"]["tracks"][0], mode=f"sample_{i}") for i in range(total)]}
+    data["blend"] = [dict(data["blend"][0], kind=f"sample_{i}") for i in range(total)]
+    telemetry.store(con, telemetry.Summary.model_validate(data))
+    c = _admin(con, tmp_path)
+    path = f"/admin/telemetry/{kind}/preview"
+    # На первой, второй и последней страницах разные строки, а размер ответа не растёт.
+    for page in (1, 2, telemetry.PREVIEW_MAX_PAGES):
+        r = c.get(path, params={"page": page})
+        assert r.status_code == 200 and len(r.content) < 32 * 1024
+        records = _preview_rows(r)
+        first = (page - 1) * telemetry.PREVIEW_PAGE_SIZE
+        field = 4 if kind == "mix" else 3
+        assert [row[field] for row in records] == [f"sample_{i}" for i in range(first, first + telemetry.PREVIEW_PAGE_SIZE)]
+        assert (f'href="{path}?page={page + 1}"' in r.text) == (page < telemetry.PREVIEW_MAX_PAGES)
+        assert (f'href="{path}?page={page - 1}"' in r.text) == (page > 1)
+    for invalid in ("0", "-1", "abc", str(telemetry.PREVIEW_MAX_PAGES + 1), "9" * 60):
+        r = c.get(path, params={"page": invalid})
+        assert r.status_code == 404 and r.headers["cache-control"] == "no-store"
+    assert c.get("/admin/telemetry/other/preview").status_code == 404
+    assert f"sample_{total - 1}" in c.get(f"/admin/telemetry/{kind}.csv").text, "лимит просмотра не режет CSV"
+
+
+def test_admin_telemetry_preview_has_independent_summary_limit(con, tmp_path, monkeypatch):
+    telemetry.store(con, telemetry.Summary.model_validate(summary(app_version="older_in_window")))
+    telemetry.store(con, telemetry.Summary.model_validate(
+        summary(app_version="newest", day=today(), mix={"tracks": []})))
+    monkeypatch.setattr(telemetry, "PREVIEW_MAX_SUMMARIES", 1)
+    c = _admin(con, tmp_path)
+    blend = c.get("/admin/telemetry/blend/preview")
+    assert [row[2] for row in _preview_rows(blend)] == ["newest"]
+    mix = c.get("/admin/telemetry/mix/preview")
+    assert mix.status_code == 200 and "На этой странице нет данных." in mix.text
+    for kind in ("mix", "blend"):
+        assert "older_in_window" in c.get(f"/admin/telemetry/{kind}.csv").text
