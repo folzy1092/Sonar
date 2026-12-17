@@ -7,16 +7,13 @@ name: Windows
 # build_info.rs). Каждый пуш в main с изменениями windows/ публикует релиз-кандидат с таким тегом (НЕ Latest) и
 # объявляет его серверу — он попадает только в dev-канал. В бету и всем сборку выпускает владелец в админке «Сборки»;
 # клиенты и сайт берут обновления с сервера (`/api/updates/windows/<канал>.json`), GitHub — запасной источник файла.
-# Заметки: у первой сборки новой X.Y — запись changelog.json базовой версии, иначе сообщения коммитов с прошлого тега
-# `windows-v*`. С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`.
-# Новая версия с описанием = поднять `version` в tauri.conf.json, Cargo.toml, package.json и добавить запись в
-# updates/changelog.json.
+# Заметки — отдельный JSON версии в server/sonar/release-notes/. С ключом подписи в секретах обновляем
+# ещё latest.json в релизе `windows-latest`.
 on:
   push:
     branches: [main, dev]
     paths:
       - 'windows/**'
-      - 'updates/changelog.json'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
@@ -103,18 +100,6 @@ jobs:
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
-          # заметки: сообщения коммитов клиента с прошлого windows-релиза, без служебных (объявления сборок iOS,
-          # [skip ci], доки, чистка) — тот же фильтр, что cleanChange в src/lib/update-core.ts.
-          # Ближайший тег по истории, включая переход со старой схемы 1.0.417.
-          PREV=$(git describe --tags --match 'windows-v*' --abbrev=0 HEAD^ 2>/dev/null || true)
-          RANGE=${PREV:+$PREV..}HEAD
-          # Запись changelog.json — только у первой сборки новой версии, иначе она повторялась бы в каждой
-          # автосборке; дальше заметки — из коммитов
-          PREV_VERSION=${PREV#windows-v}
-          if [ "${PREV_VERSION%%+*}" != "$BASE" ]; then echo "notes_base=$BASE" >> "$GITHUB_OUTPUT"; fi
-          git log "$RANGE" --no-merges --pretty='- %s' -n 60 -- . ../updates \
-            | grep -viE '^- (updates|docs|chore|ci|build|test|style)([(:!]|$)|\[skip ci\]' \
-            | head -n 30 > ../commit-notes.md || true
 
       - name: Сборка
         env:
@@ -143,8 +128,8 @@ jobs:
         run: |
           TAG='${{ steps.ver.outputs.tag }}'
           V='${{ steps.ver.outputs.version }}'
-          NOTES_BASE='${{ steps.ver.outputs.notes_base }}'
           N='${{ steps.ver.outputs.build }}'
+          python -X utf8 ../server/sonar/release_notes.py windows "${V%%+*}" "$TAG" > notes.md
           NSIS=src-tauri/target/release/bundle/nsis
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
           # постоянное имя: его ищет сервер в релизе (`builds.FILES`), им же лежит копия в `windows-latest`
@@ -157,15 +142,9 @@ jobs:
           fi
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             ASSETS+=("$EXE.sig")
-            SONAR_RELEASE_AT="${{ steps.ver.outputs.released }}" RELEASE_NOTES="$(cat ../commit-notes.md)" SONAR_BASE_VERSION="$NOTES_BASE" node scripts/latest-json.mjs "$TAG" > latest.json
-            node -e "process.stdout.write(require('./latest.json').notes || 'Sonar $V (сборка $N) для Windows')" > notes.md
+            SONAR_RELEASE_AT="${{ steps.ver.outputs.released }}" node scripts/latest-json.mjs "$TAG" notes.md > latest.json
           else
             echo "Ключа подписи нет в секретах — релиз без автообновления (latest.json не трогаем)"
-            node -e "
-              const fs=require('fs');let n='';
-              try{const e=JSON.parse(fs.readFileSync('../updates/changelog.json','utf8')).find(e=>e.version==='$NOTES_BASE');if(e)n=e.changes.map(c=>'- '+c).join('\\n')}catch{}
-              if(!n)n=fs.readFileSync('../commit-notes.md','utf8').trim();
-              process.stdout.write(n||'Sonar $V (сборка $N) для Windows')" > notes.md
           fi
           # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "version": "1.1.1",
+  "platforms": [
+    "ios",
+    "android",
+    "windows"
+  ],
+  "notes": {
+    "ru": {
+      "added": [],
+      "changed": [],
+      "fixed": [
+        "«Найти текст заново» сохраняет текущий текст песни, если не нашлось варианта лучше."
+      ],
+      "removed": []
+    },
+    "en": {
+      "added": [],
+      "changed": [],
+      "fixed": [
+        "Searching for lyrics again now keeps the current lyrics when no better result is found."
+      ],
+      "removed": []
+    }
+  }
+}

@@ -182,15 +182,8 @@ jobs:
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
         run: |
           TAG="android-build-$BUILD"
-          # заметки — коммиты android/ с прошлой Android-сборки
-          # первой сборке сравнивать не с чем: grep без совпадений не должен ронять шаг (pipefail)
-          PREV=$(git tag -l 'android-build-*' --sort=-v:refname | { grep -vx "$TAG" || true; } | head -1)
-          RANGE=${PREV:+$PREV..}HEAD
-          git log -n 40 --no-merges --format='- %s' $RANGE -- . ../.github/workflows/android.yml > ../notes.md
-          [ -s ../notes.md ] || echo "- Сборка $BUILD" > ../notes.md
-          { echo "Sonar $VERSION ($BUILD) для Android. Скачай APK и поставь (разреши установку из этого источника);"
-            echo "дальше Sonar обновляется сам."
-            echo; cat ../notes.md; } > ../release.md
+          # Публичные заметки из вручную заполненного реестра, без git log.
+          python3 ../server/sonar/release_notes.py android "$VERSION" "$TAG" > ../release.md
           # заголовок разбирает сервер: `^Sonar (\S+) \((\d+)\)` (server/sonar/builds.py)
           if gh release view "$TAG" > /dev/null 2>&1; then
             if [ -n "$SONAR_UPDATE_CI_PRIVATE_KEY" ] || gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq sonar-artifact.jws; then
