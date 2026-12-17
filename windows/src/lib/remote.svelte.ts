@@ -11,7 +11,7 @@ import { toast } from './toast.svelte'
 import { t } from './i18n.svelte'
 import { player } from '../player/player.svelte'
 import { wave } from '../player/my-wave.svelte'
-import { buildState, likeNeedsToggle, parseCommand, queueIndexNow, shouldSend, type RemoteCommand, type RemoteState } from './remote-core'
+import { applyQueueControl, buildState, likeNeedsToggle, parseCommand, queueIndexNow, shouldSend, type RemoteCommand, type RemoteState } from './remote-core'
 
 /** Как часто сверяем позицию (шлём, только если перемотали или прошло 5 с). */
 const TICK_MS = 1000
@@ -132,6 +132,9 @@ class Remote {
         return void (await player.next())
       case 'prev':
         return void (await player.prev())
+      case 'queue_cycle_repeat':
+      case 'queue_toggle_shuffle':
+        return applyQueueControl(cmd.type, player)
       case 'seek':
         return player.seek(cmd.ms)
       case 'volume':

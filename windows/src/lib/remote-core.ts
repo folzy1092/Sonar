@@ -95,6 +95,7 @@ export function shouldSend(next: RemoteState, sent: RemoteState | null, now: num
 
 export type RemoteCommand =
   | { type: 'toggle' | 'next' | 'prev' }
+  | { type: 'queue_cycle_repeat' | 'queue_toggle_shuffle' }
   | { type: 'seek'; ms: number }
   | { type: 'volume'; value: number }
   | { type: 'like'; ref?: string; value?: boolean }
@@ -115,6 +116,9 @@ export function parseCommand(raw: unknown): RemoteCommand | null {
     case 'next':
     case 'prev':
       return { type: raw.type }
+    case 'queue_cycle_repeat':
+    case 'queue_toggle_shuffle':
+      return Object.keys(raw).length === 1 ? { type: raw.type } : null
     case 'seek':
       return typeof raw.ms === 'number' && raw.ms >= 0 ? { type: 'seek', ms: raw.ms } : null
     case 'volume':
@@ -135,6 +139,12 @@ export function parseCommand(raw: unknown): RemoteCommand | null {
     default:
       return null
   }
+}
+
+/** Те же действия, что у кнопок плеера; снимок и сохранение остаются за плеером. */
+export function applyQueueControl(type: 'queue_cycle_repeat' | 'queue_toggle_shuffle', player: { cycleRepeat(): void; toggleShuffle(): void }): void {
+  if (type === 'queue_cycle_repeat') player.cycleRepeat()
+  else player.toggleShuffle()
 }
 
 /**

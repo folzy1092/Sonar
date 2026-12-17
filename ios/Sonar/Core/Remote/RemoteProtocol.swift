@@ -8,6 +8,7 @@ import Foundation
 
 enum RemoteProtocol {
     static let version = 1
+    static let queueControlsFeature = "queue_controls_v1"
     /// Bonjour: так ПК объявляет себя в сети (mdns.rs).
     static let serviceType = "_sonar._tcp"
     static let defaultPort: UInt16 = 53120
@@ -56,6 +57,9 @@ struct RemoteDevice: Equatable, Sendable {
 struct RemotePCInfo: Codable, Equatable, Hashable, Sendable {
     var id: String
     var name: String
+    var features: [String]? = nil
+
+    var supportsQueueControls: Bool { features?.contains(RemoteProtocol.queueControlsFeature) == true }
 }
 
 // MARK: - Телефон → ПК
@@ -64,6 +68,8 @@ enum RemoteCommand: Equatable, Sendable {
     case toggle
     case next
     case prev
+    case cycleRepeat
+    case toggleShuffle
     /// Миллисекунды от начала трека.
     case seek(ms: Int)
     /// 0…1.
@@ -81,6 +87,8 @@ enum RemoteCommand: Equatable, Sendable {
         case .toggle: "toggle"
         case .next: "next"
         case .prev: "prev"
+        case .cycleRepeat: "queue_cycle_repeat"
+        case .toggleShuffle: "queue_toggle_shuffle"
         case .seek: "seek"
         case .volume: "volume"
         case .like: "like"
@@ -90,9 +98,11 @@ enum RemoteCommand: Equatable, Sendable {
         }
     }
 
+    var requiresQueueControls: Bool { self == .cycleRepeat || self == .toggleShuffle }
+
     var body: [String: Any] {
         switch self {
-        case .toggle, .next, .prev:
+        case .toggle, .next, .prev, .cycleRepeat, .toggleShuffle:
             return [:]
         case let .seek(ms):
             return ["ms": max(0, ms)]
@@ -308,7 +318,8 @@ extension RemoteProtocol {
         guard let pc = body["pc"] as? [String: Any], let id = pc["id"] as? String, !id.isEmpty else {
             throw RemoteDecodeError.badBody("pc")
         }
-        return RemotePCInfo(id: id, name: (pc["name"] as? String).map(cleanName) ?? "PC")
+        return RemotePCInfo(id: id, name: (pc["name"] as? String).map(cleanName) ?? "PC",
+                            features: body["features"] as? [String])
     }
 }
 
