@@ -1390,7 +1390,7 @@ final class PlaybackEngine {
             // ни один сид не ответил — это сеть, а не «похожих нет»: очередь не хороним, повтор — с тика
             guard !lists.isEmpty else { return }
             let prefs = SettingsStore.shared.artistPrefs
-            let fresh = Autoplay.freshSimilar(lists, inQueue: Set(self.tracks.map(\.ref)), disliked: { LibraryStore.shared.isDisliked($0) },
+            let fresh = Autoplay.freshSimilar(lists, inQueue: self.tracks, disliked: { LibraryStore.shared.isDisliked($0) },
                                               limit: Autoplay.batch, never: { ArtistPrefs.level(prefs, track: $0) == .never })
             guard !fresh.isEmpty else {
                 self.deadQueue = key

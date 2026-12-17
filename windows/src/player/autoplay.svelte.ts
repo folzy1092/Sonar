@@ -14,7 +14,7 @@ import { WAVE_CONTEXT, wave } from './my-wave.svelte'
 import { isPartyContext } from './blend/party-core'
 import { isRoomContext } from '../lib/rooms/room-context'
 import { t } from '../lib/i18n.svelte'
-import { isLocalRef } from '../lib/services'
+import { isLocalRef, parseRef, type ServiceId } from '../lib/services'
 import { offline } from '../lib/offline.svelte'
 import { autoplayFromPool } from '../lib/offline-core'
 import { RECAP_CONTEXT } from '../lib/recap-music'
@@ -28,24 +28,80 @@ const BATCH = 10
 const PER_SEED = 20
 
 /**
+ * Ключ записи для автоплея; зеркало в ios/Sonar/Playback/Autoplay.swift.
+ * Полные имена и названия: суффиксы ремиксов, версии и знаки не выкидываем.
+ */
+type Recording = {
+  key: string
+  duration: number
+  service: ServiceId
+  /** null — явно подписанный перезалив, не независимо подтверждённое имя артиста. */
+  artistRef: string | null
+}
+
+const normalizeCredit = (s: string) => s.normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
+const recordingKey = (artist: string, title: string) => JSON.stringify([artist, title])
+// Как TrackMatch.maxDurationDiffMs / providers/matching.rs.
+const RECORDING_DURATION_DIFF_MS = 3_000
+
+function recordingKeys(t: Track): Recording[] {
+  const source = parseRef(t.ref)
+  const artist = t.artists[0]
+  const credit = parseRef(artist?.ref)
+  if (!Number.isSafeInteger(t.duration_ms) || t.duration_ms <= 0 ||
+      !source?.service.implemented || source.kind !== 'track' || source.service.id === 'local' ||
+      !artist || credit?.kind !== 'artist' || credit.service.id !== source.service.id ||
+      artist.ref.endsWith(':') || artist.ref.endsWith(':0')) return []
+  const name = normalizeCredit(artist.name)
+  const title = normalizeCredit(t.title)
+  if (!name || !title) return []
+  const service = source.service.id
+  const result: Recording[] = [{ key: recordingKey(name, title), duration: t.duration_ms, service, artistRef: artist.ref }]
+  if (service === 'sc') {
+    // Только один явный «Артист — Трек». Два таких предположения друг друга не подтверждают.
+    const [who, song, ...more] = title.split(/\s+[-–—]\s+/)
+    if (who && song && more.length === 0)
+      result.push({ key: recordingKey(who, song), duration: t.duration_ms, service, artistRef: null })
+  }
+  return result
+}
+
+function sameRecording(a: Recording, b: Recording): boolean {
+  if (Math.abs(a.duration - b.duration) > RECORDING_DURATION_DIFF_MS) return false
+  if (a.artistRef === null || b.artistRef === null) return a.artistRef !== b.artistRef
+  return a.service !== b.service || a.artistRef === b.artistRef
+}
+
+/**
  * Похожие для продолжения: чередуются списки от разных сидов, без треков, которые уже есть в
  * очереди, без 👎, без артистов «Никогда» (`never`), недоступных и повторов; не больше `n`.
+ * Дубли записи отсеиваем только из новых похожих, не из самой очереди.
  */
 export function freshSimilar(
   lists: Track[][],
-  inQueue: Set<string>,
+  inQueue: readonly Track[],
   disliked: (ref: string) => boolean,
   n: number,
   never: (t: Track) => boolean = () => false,
 ): Track[] {
-  const seen = new Set(inQueue)
+  const seen = new Set(inQueue.map((t) => t.ref))
+  const recordings = new Map<string, Recording[]>()
+  const remember = (r: Recording) => {
+    const bucket = recordings.get(r.key)
+    if (bucket) bucket.push(r)
+    else recordings.set(r.key, [r])
+  }
+  for (const t of inQueue) if (t.available !== false) recordingKeys(t).forEach(remember)
   const out: Track[] = []
   const longest = Math.max(0, ...lists.map((l) => l.length))
   for (let i = 0; i < longest && out.length < n; i++) {
     for (const list of lists) {
       const t = list[i]
       if (!t || t.available === false || disliked(t.ref) || seen.has(t.ref) || never(t)) continue
+      const keys = recordingKeys(t)
+      if (keys.some((key) => recordings.get(key.key)?.some((other) => sameRecording(key, other)))) continue
       seen.add(t.ref)
+      keys.forEach(remember)
       out.push(t)
       if (out.length >= n) break
     }
@@ -112,7 +168,7 @@ class Autoplay {
       // пока грузилось, включили другую очередь или выключили тумблер
       const now = player.order.map((i) => player.tracks[i])
       if (!this.on || now.at(-1)?.ref !== queue.at(-1)?.ref || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT) return
-      const next = freshSimilar(lists, new Set(player.tracks.map((t) => t.ref)), (r) => wave.isDisliked(r), BATCH, (t) => artistTaste.isNever(t))
+      const next = freshSimilar(lists, player.tracks, (r) => wave.isDisliked(r), BATCH, (t) => artistTaste.isNever(t))
       if (next.length) await player.addToQueue(next, false, true)
       else this.dead = key
     } finally {
