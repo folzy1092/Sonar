@@ -58,6 +58,61 @@ def rows(con):
     return con.execute("SELECT * FROM telemetry_daily ORDER BY id").fetchall()
 
 
+DIAG = "/api/telemetry/daily/blend-diagnostics"
+LEGACY = "/api/telemetry/daily"
+
+
+def register_ios(c):
+    phone = {"id": "phone-fixture", "name": "Synthetic iPhone", "platform": "ios"}
+    r = c.post("/api/auth/register", json={"login": "qaphone", "password": "secret-pass", "device": phone})
+    assert r.status_code == 200
+    token = r.json()["session"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def blend_diagnostic():
+    b = summary(platform="ios", mix={})
+    b["blend"][0].update(b_clock_stall=True)
+    return b
+
+
+def test_blend_diagnostic_only_accepted_by_new_path_and_ios_session(site, con):
+    ios = register_ios(site)
+    windows = register(site)
+    body = blend_diagnostic()
+    assert DIAG in QUIET
+    assert site.post(DIAG, json=body).status_code == 401
+    assert site.post(LEGACY, headers=ios, json=body).status_code == 422  # оригинальный контракт по-прежнему строгий
+    assert site.post(DIAG, headers=windows, json=body).status_code == 422
+    assert site.post(DIAG, headers=ios, json={**body, "platform": "android"}).status_code == 422
+    for fields in ({"fallback": True}, {"b_clock_stall": "true"}, {"b_clock_stall": 1}, {"track_id": "synthetic"}):
+        bad = {**body, "blend": [{**body["blend"][0], **fields}]}
+        assert site.post(DIAG, headers=ios, json=bad).status_code == 422
+    assert rows(con) == []
+    assert site.post(DIAG, headers=ios, json=body).status_code == 204
+    (row,) = rows(con)
+    assert row.keys() == ["id", "day", "platform", "app_version", "received_at", "payload"]
+    assert row["received_at"] % DAY_MS == 0
+    assert json.loads(row["payload"])["blend"][0]["b_clock_stall"] is True
+    assert not any(x in row["payload"] for x in ("phone-fixture", "qaphone", "track_id"))
+
+
+def test_blend_diagnostic_shares_daily_dedup_and_limiter_both_ways(site, con, monkeypatch):
+    h = register_ios(site)
+    body = blend_diagnostic()
+    legacy = summary(platform="ios", mix={})
+    assert site.post(DIAG, headers=h, json=body).status_code == 204
+    assert site.post(LEGACY, headers=h, json=legacy).status_code == 204
+    assert site.post(LEGACY, headers=h, json={**legacy, "day": today(-2)}).status_code == 204
+    assert site.post(DIAG, headers=h, json={**body, "day": today(-2)}).status_code == 204
+    assert len(rows(con)) == 2
+    assert json.loads(rows(con)[0]["payload"])["blend"][0]["b_clock_stall"] is True
+    assert "b_clock_stall" not in json.loads(rows(con)[1]["payload"])["blend"][0]
+    monkeypatch.setattr(api_telemetry, "_limit", api_telemetry.Limiter(limit=1, window_s=3600))
+    assert site.post(LEGACY, headers=h, json={**legacy, "day": today(-3)}).status_code == 204
+    assert site.post(DIAG, headers=h, json={**body, "day": today(-4)}).status_code == 429
+
+
 def test_valid_summary_is_stored_without_user(site, con):
     h = register(site)
     r = site.post("/api/telemetry/daily", headers=h, json=summary())
@@ -330,6 +385,29 @@ def test_admin_downloads(con, tmp_path):
     assert c.get("/admin/telemetry/other.csv").status_code == 404
     page = c.get("/admin/audit").text
     assert "/telemetry/mix.csv" in page and "/telemetry/blend.csv" in page
+
+
+def test_blend_diagnostic_export_is_explicit_and_old_csv_bytes_do_not_change(con, tmp_path):
+    body = blend_diagnostic()
+    first = body["blend"][0]
+    body["blend"] = [first, {**first, "b_clock_stall": False}, {**first, "b_clock_stall": None}]
+    telemetry.store(con, telemetry.parse(json.dumps(body).encode(), blend_diagnostics=True))
+    assert "b_clock_stall" not in json.loads(rows(con)[0]["payload"])["blend"][2]
+    c = _admin(con, tmp_path)
+    path = "/admin/telemetry/blend.csv"
+    diag = path + "?schema=diagnostic"
+    anon = TestClient(c.app, base_url="http://testserver")
+    assert anon.get(diag, follow_redirects=False).headers["location"] == "/admin/login"
+    old_header = "day,platform,app_version,kind,len_s,beatmatch,bpm_a,bpm_b,key_a,key_b,pitch_shift,rating,fallback"
+    old_row = f"{today(-1)},ios,0.6.387,crossfade,8.0,1,120.0,124.0,8A,9A,-0.5,1,0"
+    assert c.get(path).content == ("\ufeff" + old_header + "\r\n" + (old_row + "\r\n") * 3).encode()
+    new = c.get(diag)
+    assert new.status_code == 200 and "sonar-blend-diagnostic-" in new.headers["content-disposition"]
+    parsed = list(csv.DictReader(io.StringIO(new.text.lstrip("\ufeff"))))
+    assert [r["b_clock_stall"] for r in parsed] == ["1", "0", ""]
+    assert c.get(diag + "&view=text").content == new.content
+    view = c.get("/admin/telemetry/blend/preview").text
+    assert diag in view and "Это не замер тишины и не диагноз" in view
 
 
 @pytest.mark.parametrize(("kind", "label"), [

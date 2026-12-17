@@ -49,16 +49,28 @@ def _invalid(e: ValidationError) -> ApiError:
 
 @router.post("/telemetry/daily", status_code=204)
 async def daily(request: Request, dev: Device = Depends(device)) -> Response:
+    return await _daily(request, dev, blend_diagnostics=False)
+
+
+@router.post("/telemetry/daily/blend-diagnostics", status_code=204)
+async def daily_blend_diagnostics(request: Request, dev: Device = Depends(device)) -> Response:
+    return await _daily(request, dev, blend_diagnostics=True)
+
+
+async def _daily(request: Request, dev: Device, *, blend_diagnostics: bool) -> Response:
     # проверка и учёт — подряд, без await между ними
     if not _limit.take(dev.user_id):
         raise ApiError(429, "too_many", "Слишком много сводок, попробуй через час", headers={"Retry-After": "3600"})
     raw = await _body(request)
     try:
-        summary = telemetry.parse(raw)
+        summary = telemetry.parse(raw, blend_diagnostics=blend_diagnostics)
     except ValidationError as e:
         if any(err["type"] in ("json_invalid", "json_type") for err in e.errors()):
             raise ApiError(400, "bad_json", "Тело — JSON-объект") from None
         raise _invalid(e) from None
+    if (isinstance(summary, telemetry.BlendDiagnosticSummary) and dev.platform != "ios" and
+            any(row.b_clock_stall is not None for row in summary.blend)):
+        raise ApiError(422, "invalid_summary", "b_clock_stall доступно только для сессии iOS")
     if not summary.empty() and not telemetry.seen(dev.user_id, dev.device_id, summary.day):
         telemetry.store(request.app.state.con, summary)
         telemetry.remember(dev.user_id, dev.device_id, summary.day)

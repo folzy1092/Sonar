@@ -865,12 +865,14 @@ async def telemetry_csv(request: Request, kind: str):
     if kind not in ("mix", "blend") or view not in ([], ["text"]):
         return _secure(Response(status_code=404)) if view else Response(status_code=404)
     con = _state(request).con
-    body = "\ufeff" + (telemetry.mix_csv(con) if kind == "mix" else telemetry.blend_csv(con))  # BOM — Excel узнаёт UTF-8
+    diagnostic = kind == "blend" and request.query_params.getlist("schema") == ["diagnostic"]
+    body = "\ufeff" + (telemetry.mix_csv(con) if kind == "mix" else telemetry.blend_csv(con, diagnostic=diagnostic))
     if view == ["text"]:
         # Тот же экспорт, но обычная навигация открывает его в браузере, а не в менеджере загрузок.
         return _secure(Response(body, media_type="text/plain", headers={"Content-Disposition": "inline"}))
+    label = "blend-diagnostic" if diagnostic else kind
     return Response(body, media_type="text/csv; charset=utf-8", headers={
-        "Content-Disposition": f'attachment; filename="sonar-{kind}-{date.today().isoformat()}.csv"', "Cache-Control": "no-store"})
+        "Content-Disposition": f'attachment; filename="sonar-{label}-{date.today().isoformat()}.csv"', "Cache-Control": "no-store"})
 
 
 @router.get("/telemetry/{kind}/preview", response_class=HTMLResponse)
