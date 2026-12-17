@@ -1,3 +1,7 @@
+# Impeccable для сайта
+
+В `.agents/skills/impeccable/` добавлена [версия для Codex](https://github.com/pbakaus/impeccable/tree/476a2f7f355f3787f9239d553344305d546c070d/.agents/skills/impeccable) с лицензией и NOTICE.md. Порядок применения описан в AGENTS.md. Интерфейсы не менялись.
+
 # Передача 2026-12-17: надёжность, пункты 1–7 сделаны в коде → `sonar-reliability`
 
 Все семь пунктов [RELIABILITY_7.md](RELIABILITY_7.md) сделаны в коде и запушены в `sonar-reliability`, у каждого в спеке свой статус и список непроверенного. В `main` не вливалось; продакшен, Telegram и выпуск сборок не трогались, `ios.yml` не запускался (CI на этой ветке не идёт).

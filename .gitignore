@@ -1,5 +1,6 @@
 # Референсы: на скринах личные данные (почта, Telegram, токены). В публичный репо не идут.
 reference/
+!/.agents/skills/impeccable/reference/
 
 # Секреты
 .env
