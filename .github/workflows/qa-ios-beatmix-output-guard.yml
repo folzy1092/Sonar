@@ -1,0 +1,74 @@
+name: QA iOS BeatMix output guard
+
+on:
+  push:
+    branches: [sonar-ios-beatmix-output-guard-qa]
+    paths:
+      - ios/**
+      - .github/workflows/qa-ios-beatmix-output-guard.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-ios-beatmix-output-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: ios
+
+jobs:
+  controller:
+    name: BeatMix controller / synthetic iPhone simulator
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate the product test project with an inert app host
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          # Runner-only host: do not run the real app's startup health checks,
+          # sync, telemetry, SoundCloud login, or updater in this synthetic QA.
+          cat > Sonar/App/SonarApp.swift <<'SWIFT'
+          import SwiftUI
+
+          @main
+          struct SonarApp: App {
+              var body: some Scene { WindowGroup { Color.clear } }
+          }
+          SWIFT
+          xcodegen generate
+      - name: Run existing and new BlendController XCTest regressions
+        run: |
+          dest=$(xcrun simctl list devices available -j | python3 -c "
+          import json, re, sys
+          choices = []
+          for key, entries in json.load(sys.stdin)['devices'].items():
+              m = re.search(r'[.]iOS-(18)(?:-([0-9]+))?(?:-([0-9]+))?$', key)
+              if m:
+                  version = tuple(int(x or 0) for x in m.groups())
+                  choices.extend((version, d['udid']) for d in entries if d['name'].startswith('iPhone'))
+          if not choices:
+              sys.exit('No available iPhone simulator compatible with Xcode 16.4')
+          print(max(choices)[1])")
+          raw="$RUNNER_TEMP/beatmix-xcodebuild.log"
+          xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$dest" \
+            -only-testing:SonarTests/BlendControllerTests -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/beatmix-derived" CODE_SIGNING_ALLOWED=NO >"$raw" 2>&1 || {
+              grep -nE 'error:|failed|warning:|executed|Executed' "$raw" | tail -100 || true
+              tail -120 "$raw"
+              exit 1
+            }
+          grep -E 'Test Case|Executed |TEST SUCCEEDED' "$raw"
+          for test in ClockMovesWithoutOutputKeepsAAndFallsBackOnce FreshOutputArmsAOnceAfterAClockOnlyStart \
+            NaturalEndDoesNotWaitForUnconfirmedOutputOrReleaseAAgain RouteChangeInvalidatesUnconfirmedDeckBeforeDelayedPCM \
+            RenderGateRejectsPrerollOldBlocksAndStalledCallbacks; do
+            grep -q "test${test}.*passed" "$raw"
+          done
