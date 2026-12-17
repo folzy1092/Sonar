@@ -1,0 +1,71 @@
+name: QA mobile lyrics word timing
+
+on:
+  push:
+    branches: ["qa/mobile-lyrics-word-timing-checks"]
+    paths:
+      - ".github/workflows/qa-mobile-lyrics-word-timing.yml"
+      - "ios/**"
+      - "android/**"
+
+permissions:
+  contents: read
+
+jobs:
+  ios-fixtures:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and generate project
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Run local synthetic lyrics store tests
+        run: |
+          dest=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          udids = [d["udid"] for k, ds in sorted(devices.items(), reverse=True) if ".iOS-" in k for d in ds if d["name"].startswith("iPhone")]
+          if not udids:
+              sys.exit("No available iPhone simulator")
+          print(udids[0])')
+          xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$dest" \
+            -only-testing:SonarTests/LyricsStoreTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath "$RUNNER_TEMP/sonar-lyrics-build" >"$RUNNER_TEMP/lyrics-tests.log" 2>&1 \
+            || { tail -n 160 "$RUNNER_TEMP/lyrics-tests.log"; exit 1; }
+          grep -E 'Test Case|Executed |TEST SUCCEEDED' "$RUNNER_TEMP/lyrics-tests.log"
+
+  android-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Compile Android and run synthetic lyrics store tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest --tests 'com.folzy.sonar.core.lyrics.LyricsStoreTest' --no-daemon
+          grep -m 1 '<testsuite ' app/build/test-results/testDebugUnitTest/TEST-com.folzy.sonar.core.lyrics.LyricsStoreTest.xml
