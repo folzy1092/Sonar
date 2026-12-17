@@ -146,8 +146,8 @@ enum LaunchTelemetry {
     /// Оставить проверенные события без дублей (по порядку), затем уложить в лимит 100.
     nonisolated static func pruneEvents(_ events: [Event], now: Int64) -> [Event] {
         var ids = Set<String>()
-        let valid = events.filter { valid($0, now: now) && ids.insert($0.event_id).inserted }
-        return evict(valid)
+        let validated = events.filter { valid($0, now: now) && ids.insert($0.event_id).inserted }
+        return evict(validated)
     }
 
     /// Незакрытые наблюдения: проверенные старты без дублей и без исхода в очереди, не старше 7 суток, не больше 20.
