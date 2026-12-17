@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 import asyncio
 
-from .. import plays_import, sessions, sync
+from .. import player_order, plays_import, sessions, sync
 from ..sessions import Session
 from .auth import body as small_body
 from .deps import bearer, session
@@ -193,13 +193,73 @@ async def import_plays(request: Request):
     return res.json()
 
 
+def _stream_conflict() -> ApiError:
+    return ApiError(409, "player_stream_conflict", "Поток плеера уже сменился")
+
+
+@router.get("/player/stream")
+async def player_stream(request: Request, response: Response, s: Session = Depends(session)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return {"generation": player_order.generation(request.app.state.con, s)}
+    except player_order.StreamConflict:
+        raise _stream_conflict() from None
+
+
+@router.post("/player/stream")
+async def open_player_stream(request: Request, response: Response, s: Session = Depends(session)):
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 512:
+            raise ApiError(413, "too_large", "Запрос открытия потока больше 512 байт")
+        raw.extend(chunk)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise ApiError(400, "bad_player_order", "Ожидается JSON запроса открытия потока")
+    expected, nonce = data.get("expected_generation"), data.get("nonce")
+    if (type(expected) is not int or not 0 <= expected < player_order.MAX_COUNTER or
+            not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce)):
+        raise ApiError(400, "bad_player_order", "Нужны expected_generation и nonce потока плеера")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return {"generation": player_order.open_stream(request.app.state.con, s, expected, nonce)}
+    except player_order.StreamConflict:
+        raise _stream_conflict() from None
+
+
+def _player_ordering(request: Request, s: Session) -> tuple[Session, int, int]:
+    g = request.headers.getlist(player_order.GENERATION_HEADER)
+    q = request.headers.getlist(player_order.SEQUENCE_HEADER)
+    if (len(g) != 1 or len(q) != 1 or
+            not all(re.fullmatch(r"[0-9]{1,19}", value) and 0 < int(value) <= player_order.MAX_COUNTER
+                    for value in (g[0], q[0]))):
+        raise ApiError(400, "bad_player_order", "Нужны поколение и номер снимка плеера")
+    return s, int(g[0]), int(q[0])
+
+
 @router.put("/player/state", status_code=204)
 async def put_state(request: Request, s: Session = Depends(session)):
     request.state.device = s.device_id[:8]   # в access-лог — чьё состояние пришло
+    return await _apply_player_state(request, s, None)
+
+
+@router.put("/player/stream/state", status_code=204)
+async def put_ordered_state(request: Request, s: Session = Depends(session)):
+    # Другой путь: старый сервер или прокси, убравший заголовок, не примет это за legacy PUT.
+    return await _apply_player_state(request, s, _player_ordering(request, s))
+
+
+async def _apply_player_state(request: Request, s: Session, ordering: tuple[Session, int, int] | None) -> Response:
     try:
-        started = sync.put_player_state(request.app.state.con, s.user_id, s.device_id, await small_body(request))
+        started = sync.put_player_state(request.app.state.con, s.user_id, s.device_id, await small_body(request),
+                                        ordering=ordering)
     except sync.SyncError as err:
         raise _bad(err) from None
+    except player_order.StreamConflict:
+        raise _stream_conflict() from None
     if started:
         request.app.state.webhooks.emit(s.user_id, "track.started", started)
     return Response(status_code=204)
