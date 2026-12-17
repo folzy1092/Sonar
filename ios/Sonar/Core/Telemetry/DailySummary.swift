@@ -109,9 +109,11 @@ struct BlendEntry: Codable, Equatable, Sendable {
     /// 1 — 👍, -1 — 👎, nil — не ответили.
     var rating: Int?
     var fallback: Bool
+    /// Ход B до передачи: nil — измеримых окон нет. Не замер акустики.
+    var bClockStall: Bool?
 
     init(kind: String, lenS: Double, beatmatch: Bool, bpmA: Double?, bpmB: Double?, keyA: String?, keyB: String?,
-         pitchShift: Double, rating: Int?, fallback: Bool) {
+         pitchShift: Double, rating: Int?, fallback: Bool, bClockStall: Bool? = nil) {
         self.kind = kind
         self.lenS = lenS
         self.beatmatch = beatmatch
@@ -122,6 +124,7 @@ struct BlendEntry: Codable, Equatable, Sendable {
         self.pitchShift = pitchShift
         self.rating = rating
         self.fallback = fallback
+        self.bClockStall = bClockStall
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -132,6 +135,7 @@ struct BlendEntry: Codable, Equatable, Sendable {
         case keyA = "key_a"
         case keyB = "key_b"
         case pitchShift = "pitch_shift"
+        case bClockStall = "b_clock_stall"
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +150,7 @@ struct BlendEntry: Codable, Equatable, Sendable {
         pitchShift = (try? c.decodeIfPresent(Double.self, forKey: .pitchShift)) ?? 0
         rating = try? c.decodeIfPresent(Int.self, forKey: .rating)
         fallback = (try? c.decodeIfPresent(Bool.self, forKey: .fallback)) ?? false
+        bClockStall = try? c.decodeIfPresent(Bool.self, forKey: .bClockStall)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -160,6 +165,7 @@ struct BlendEntry: Codable, Equatable, Sendable {
         try c.encode(pitchShift, forKey: .pitchShift)
         try c.encode(rating, forKey: .rating)
         try c.encode(fallback, forKey: .fallback)
+        try c.encodeIfPresent(bClockStall, forKey: .bClockStall)
     }
 }
 
@@ -202,6 +208,7 @@ struct TransitionStat: Hashable, Sendable {
     var keyB: Int?
     /// Сдвиг тона B, полутонов.
     var shift: Double
+    var bClockStall: Bool? = nil
 
     static let none = TransitionStat(kind: "none", lenSec: 0, beatmatch: false, bpmA: nil, bpmB: nil, keyA: nil, keyB: nil, shift: 0)
 }
@@ -223,6 +230,18 @@ struct SummaryBody: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case v, platform, day, mix, blend
         case appVersion = "app_version"
+    }
+
+    var hasBlendDiagnostics: Bool { blend?.contains { $0.bClockStall != nil } == true }
+
+    func withoutBlendDiagnostics() -> Self {
+        var legacy = self
+        legacy.blend = blend?.map { b in
+            var clean = b
+            clean.bClockStall = nil
+            return clean
+        }
+        return legacy
     }
 }
 
@@ -460,7 +479,8 @@ enum DailySummary {
             keyB: keyName(stat.keyB),
             pitchShift: roundTo(clamp(stat.shift.isFinite ? stat.shift : 0, -12, 12), digits: 2),
             rating: nil,
-            fallback: fallback
+            fallback: fallback,
+            bClockStall: fallback ? nil : stat.bClockStall
         )
     }
 
@@ -501,7 +521,8 @@ enum DailySummary {
                 keyA: validKey(b.keyA), keyB: validKey(b.keyB),
                 pitchShift: roundTo(clamp(b.pitchShift.isFinite ? b.pitchShift : 0, -12, 12), digits: 2),
                 rating: b.rating == 1 || b.rating == -1 ? b.rating : nil,
-                fallback: b.fallback
+                fallback: b.fallback,
+                bClockStall: b.fallback ? nil : b.bClockStall
             ))
         }
         return out

@@ -1270,6 +1270,22 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertNotNil(Rig.fields(lines[0].extra)["rate"])
         XCTAssertTrue(b.seekTargets.isEmpty)
         XCTAssertTrue(s.stalls(deck: "A").isEmpty)
+        try s.until { s.ctl.done != nil }
+        XCTAssertEqual(s.ctl.done?.stat.bClockStall, true, "переход дошёл до B, но часы B вставали")
+    }
+
+    func testBClockStallIsFalseOnlyWhenObservedAndUnknownBeforeSamples() throws {
+        let running = Rig()
+        try running.toPreroll()
+        try running.until { running.ctl.done != nil }
+        XCTAssertEqual(running.ctl.done?.stat.bClockStall, false)
+
+        let short = Rig()
+        try short.toPreroll()
+        try short.until { short.bPlaying }
+        XCTAssertTrue(short.ctl.finishNow())
+        XCTAssertNotNil(short.ctl.done)
+        XCTAssertNil(short.ctl.done?.stat.bClockStall, "перешли до измеримого окна — ничего не утверждаем")
     }
 
     /// Остановка, которая не успела кончиться к отмене перехода, всё равно попадает в журнал.

@@ -69,7 +69,21 @@ final class TelemetryLive {
     /// Запрос через общий `APIClient` (`Net.configuration`, офлайн-сторож): сессия и адрес — из `AccountStore`.
     static let defaultSend: @Sendable (SummaryBody) async throws -> Void = { body in
         let api = try await MainActor.run { try AccountStore.shared.api() }
-        try await api.client.call("POST", "telemetry/daily", body: body)
+        try await sendSummary(body, client: api.client)
+    }
+
+    nonisolated static func sendSummary(_ body: SummaryBody, client: APIClient) async throws {
+        if body.hasBlendDiagnostics {
+            do {
+                try await client.call("POST", "telemetry/daily/blend-diagnostics", body: body)
+                return
+            } catch let error as APIError where error.status == 404 && error.code == "not_found" {
+                // Старый API однозначно не знает этот путь. При таймауте или 5xx он мог уже записать день — не подменяем запрос.
+                try await client.call("POST", "telemetry/daily", body: body.withoutBlendDiagnostics())
+                return
+            }
+        }
+        try await client.call("POST", "telemetry/daily", body: body)
     }
 
     /// Копить можно: настройка включена и вошли в аккаунт Sonar.
