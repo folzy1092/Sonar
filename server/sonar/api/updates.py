@@ -469,11 +469,11 @@ SITE_CACHE = "public, max-age=300"
 
 def _site_sections(b: Build) -> dict[str, dict[str, list[str]]]:
     """`notes` по языкам → разделы по языкам; язык без заголовков разделов в ответ не попадает."""
-    return {lang: found for lang, text in b.notes.items() if (found := builds.note_sections(text, b.platform))}
+    return {lang: found for lang, text in b.display_notes().items() if (found := builds.note_sections(text, b.platform))}
 
 
 def _site_item(request: Request, b: Build, is_current: bool) -> dict:
-    return {"tag": b.tag, "version": b.version, "published_at": b.published_at, "size": b.size, "notes": b.notes,
+    return {"tag": b.tag, "version": b.version, "published_at": b.published_at, "size": b.size, "notes": b.display_notes(),
             **({"sections": sections} if (sections := _site_sections(b)) else {}),
             "url": file_url(request, b), "current": is_current, "channel": b.channel}
 

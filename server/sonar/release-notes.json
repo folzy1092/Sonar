@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "versions": {
+    "1.1.0": {
+      "ios": {
+        "tag": "ios-build-1484",
+        "notes": {
+          "ru": {
+            "fixed": [
+              "Удалённые треки не возвращаются при перемешивании.",
+              "Таймер «До конца трека» срабатывает даже при повторе."
+            ],
+            "changed": [
+              "После перезапуска сохраняется больше длинной очереди."
+            ]
+          },
+          "en": {
+            "fixed": [
+              "Removed tracks no longer reappear when you shuffle the queue.",
+              "The End of Track sleep timer works even when repeat is on."
+            ],
+            "changed": [
+              "More of a long queue is restored when you reopen the app."
+            ]
+          }
+        }
+      },
+      "android": {
+        "tag": "android-build-1484",
+        "notes": {
+          "ru": {},
+          "en": {}
+        }
+      }
+    }
+  }
+}
