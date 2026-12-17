@@ -1,0 +1,164 @@
+import hashlib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from shutil import which
+import subprocess
+
+import pytest
+
+from sonar import backup_cli
+from sonar.backup_archive import BackupError, BackupMetadata
+from sonar.backup_store import BackupStore, BackupStoreError, backup_name
+
+
+START = datetime(2026, 12, 16, 5, tzinfo=UTC)
+
+
+def _archive(directory: Path, days: int = 0) -> Path:
+    filename = directory / backup_name(START - timedelta(days=days))
+    filename.write_bytes(b"fixture ciphertext only\n")
+    return filename
+
+
+class FixtureStore(BackupStore):
+    def __init__(self):
+        super().__init__("backup:sonar")
+        self.files = set()
+        self.operations = []
+        self.fail_upload = False
+
+    def _run(self, *args, error):
+        self.operations.append(args)
+        if args[0] == "copyto":
+            if self.fail_upload:
+                raise BackupStoreError(error)
+            self.files.add(args[-1].rsplit("/", 1)[-1])
+        elif args[0] == "lsf":
+            return "\n".join(sorted(self.files)).encode()
+        elif args[0] == "deletefile":
+            self.files.remove(args[1].rsplit("/", 1)[-1])
+        else:
+            raise AssertionError(args[0])
+        return b""
+
+
+def test_failed_upload_never_starts_cleanup(tmp_path):
+    encrypted = _archive(tmp_path)
+    store = FixtureStore()
+    store.fail_upload = True
+    with pytest.raises(BackupStoreError, match="отправить"):
+        store.upload(encrypted)
+    with pytest.raises(BackupStoreError, match="после успешной"):
+        store.prune(uploaded_name=encrypted.name)
+    assert [op[0] for op in store.operations] == ["copyto"]
+
+
+def test_no_cleanup_without_present_verified_archive(tmp_path):
+    encrypted, old = _archive(tmp_path), _archive(tmp_path, 120)
+    store = FixtureStore()
+    store.files.update({old.name, _archive(tmp_path, 121).name + ".verified"})
+    store.upload(encrypted)
+    assert store.prune(uploaded_name=encrypted.name) == []
+    assert old.name in store.files
+    assert [op[0] for op in store.operations] == ["copyto", "lsf"]
+
+
+def test_cleanup_keeps_daily_weekly_last_verified_and_unknown_files(tmp_path):
+    encrypted = _archive(tmp_path)
+    daily = [_archive(tmp_path, n).name for n in range(1, 7)]
+    older_daily = _archive(tmp_path, 7).name
+    weekly = [_archive(tmp_path, n).name for n in (10, 17, 24, 31)]
+    expiry = _archive(tmp_path, 38).name
+    latest_verified = _archive(tmp_path, 100).name
+    obsolete_verified = _archive(tmp_path, 107).name
+    store = FixtureStore()
+    store.files.update([*daily, older_daily, *weekly, expiry, latest_verified, latest_verified + ".verified",
+                        obsolete_verified, obsolete_verified + ".verified", "readme.txt"])
+    store.upload(encrypted)
+    assert set(store.prune(uploaded_name=encrypted.name)) == {older_daily, expiry, obsolete_verified}
+    assert store.files == {
+        encrypted.name, *daily, *weekly, latest_verified, latest_verified + ".verified", "readme.txt",
+    }
+
+
+@pytest.mark.parametrize("remote", ["", "/tmp/file", "backup:", "backup:/", "backup:foo/../outside", "-bad:x",
+                                    "backup:root\nother", "backup://root"])
+def test_only_dedicated_remote_folder_allowed(remote):
+    with pytest.raises(BackupStoreError, match="remote:path"):
+        BackupStore(remote)
+
+
+def test_rclone_failure_does_not_report_paths_or_command_output(tmp_path, monkeypatch):
+    encrypted = _archive(tmp_path)
+    store = BackupStore("backup:private-folder")
+
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["rclone", "private-folder"], stderr=b"private diagnostics")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(BackupStoreError) as caught:
+        store.upload(encrypted)
+    assert "private" not in str(caught.value)
+    assert caught.value.__suppress_context__
+
+
+def test_cli_verify_runs_only_local_restore(tmp_path, monkeypatch, capsys):
+    encrypted = _archive(tmp_path)
+    identity = tmp_path / "identity"
+    output = tmp_path / "restored"
+
+    def verified(archive, key, *, output):
+        assert archive == encrypted and key == identity and output.name == "restored"
+        return BackupMetadata(1, 0.1, {"likes": 2}, 0, 100, "1" * 64)
+
+    def unexpected_remote(*args, **kwargs):
+        pytest.fail("verify contacted rclone")
+
+    monkeypatch.setattr(backup_cli, "verify_restore", verified)
+    monkeypatch.setattr(backup_cli, "BackupStore", unexpected_remote)
+    assert backup_cli.main(["verify", str(encrypted), "--identity", str(identity), "--output", str(output)]) == 0
+    result = capsys.readouterr()
+    assert '"verified_marker": false' in result.out
+    assert str(output) not in result.out and not result.err
+
+
+def test_cli_checks_archive_before_marking(tmp_path, monkeypatch, capsys):
+    encrypted = _archive(tmp_path)
+    identity = tmp_path / "identity"
+
+    def corrupt(*args, **kwargs):
+        raise BackupError("decrypt_failed")
+
+    def unexpected_remote(*args, **kwargs):
+        pytest.fail("mark-verified contacted rclone despite verification failure")
+
+    monkeypatch.setattr(backup_cli, "verify_restore", corrupt)
+    monkeypatch.setattr(BackupStore, "_run", unexpected_remote)
+    assert backup_cli.main(["mark-verified", str(encrypted), "--identity", str(identity),
+                            "--remote", "backup:sonar"]) == 1
+    error = capsys.readouterr().err
+    assert "decrypt_failed" in error and str(identity) not in error
+
+
+@pytest.mark.skipif(which("rclone") is None, reason="rclone не установлен")
+def test_rclone_local_remote_checks_exact_ciphertext_before_marking(tmp_path):
+    config = tmp_path / "rclone.conf"
+    config.write_text("[backup]\ntype = local\n", encoding="ascii")
+    remote = tmp_path / "offsite"
+    remote.mkdir()
+    store = BackupStore(f"backup:{remote}", config)
+    local = _archive(tmp_path)
+
+    store.upload(local)
+    assert (remote / local.name).read_bytes() == local.read_bytes()
+    expected = hashlib.sha256(local.read_bytes()).hexdigest()
+    local.write_bytes(b"same name, different content")
+    with pytest.raises(BackupStoreError, match="изменился после проверки"):
+        store.mark_verified(local, expected_sha256=expected)
+    with pytest.raises(BackupStoreError, match="отличается"):
+        store.mark_verified(local, expected_sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+    marker = remote / (local.name + ".verified")
+    assert not marker.exists()
+    local.write_bytes((remote / local.name).read_bytes())
+    store.mark_verified(local, expected_sha256=expected)
+    assert len(marker.read_text().strip()) == 64

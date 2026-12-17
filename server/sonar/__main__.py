@@ -14,7 +14,7 @@ from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import bans, builds, live, log_codes, support_store, telemetry
+from . import backup_jobs, bans, builds, live, log_codes, support_store, telemetry
 from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
@@ -228,7 +228,7 @@ async def main() -> Updater:
     bot = Bot(settings.bot_token)
     me = await bot.get_me()
     status = Status(con, settings.data_dir, settings, bot)
-    logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id, settings.data_thread_id)
+    logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id)
     ctx = Ctx(bot=bot, settings=settings, accounts=Accounts(con, settings.fernet_key), shower=Shower(bot, con),
               status=status, support=Support(bot, con, settings), logs=logs, releases=Releases(con),
               bot_username=me.username or "SonarMusicApp")
@@ -237,7 +237,7 @@ async def main() -> Updater:
     ctx.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))
     dp["ctx"] = ctx
     dp.include_router(chatmod_router)      # самым первым: /ban в группе — бан в чате, а не блокировка аккаунта Sonar
-    dp.include_router(restore_router)      # документ с /restore_likes — раньше moderation_router
+    dp.include_router(restore_router)      # локальная инструкция владельцу для /restore_likes
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
     dp.include_router(order_router)        # /order: заказ оплаты, раньше основного (там «поймать всё» для личных)
@@ -266,7 +266,13 @@ async def main() -> Updater:
     log.info("бот @%s запущен, база %s", me.username, settings.db_path)
     web = asyncio.create_task(serve_web(con, settings, status, ctx))
     checks = asyncio.create_task(status.loop())
-    backups = asyncio.create_task(logs.backup_loop(str(settings.db_path)))
+    async def backup_notice(state: str, message: str) -> None:
+        if state == "ok":
+            await logs.event("✅", "Резервное копирование восстановлено")
+        else:
+            await logs.error("Резервная копия Sonar", message)
+
+    backups = asyncio.create_task(backup_jobs.backup_loop(con, settings, backup_notice))
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))
     deep_chat = asyncio.create_task(deep_chat_loop(ctx))
