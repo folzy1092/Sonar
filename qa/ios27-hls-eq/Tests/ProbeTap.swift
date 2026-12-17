@@ -106,7 +106,8 @@ final class ProbeTap: Sendable {
 
     private func process(_ raw: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
         guard frames > 0 else { return }
-        _ = state.withLockIfAvailable { data in
+        // Callback PCM belongs to AVFoundation and never leaves this synchronous closure.
+        _ = state.withLockIfAvailableUnchecked { data in
             guard data.supportedFormat else { return }
             var channelBase = 0
             let buffers = UnsafeMutableAudioBufferListPointer(raw)
