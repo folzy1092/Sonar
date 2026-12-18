@@ -14,20 +14,13 @@ class HomeLogicTest {
     private fun tracks(count: Int, prefix: String = "t") = List(count) { Track(ref = "sc:$prefix$it", title = "T$it", artist = "A$it") }
 
     @Test
-    fun `question follows the hour of the day`() {
-        assertEquals("Что включим\nэтим утром?", HomeLogic.question(5))
-        assertEquals("Что включим\nэтим утром?", HomeLogic.question(11))
-        assertEquals("Что включим\nэтим днём?", HomeLogic.question(12))
-        assertEquals("Что включим\nэтим днём?", HomeLogic.question(17))
-        assertEquals("Что включим\nэтим вечером?", HomeLogic.question(18))
-        assertEquals("Что включим\nэтим вечером?", HomeLogic.question(22))
-    }
-
-    @Test
-    fun `question at night covers late evening and small hours`() {
-        assertEquals("Что включим\nэтой ночью?", HomeLogic.question(23))
-        assertEquals("Что включим\nэтой ночью?", HomeLogic.question(0))
-        assertEquals("Что включим\nэтой ночью?", HomeLogic.question(4))
+    fun `greetings at every local boundary and midnight`() {
+        val cases = mapOf("04:59" to "Доброй ночи", "05:00" to "Доброе утро", "11:59" to "Доброе утро",
+            "12:00" to "Добрый день", "17:59" to "Добрый день", "18:00" to "Добрый вечер",
+            "22:59" to "Добрый вечер", "23:00" to "Доброй ночи", "23:59" to "Доброй ночи", "00:00" to "Доброй ночи")
+        cases.forEach { (clock, expected) ->
+            assertEquals(expected, HomeLogic.greeting(java.time.LocalTime.parse(clock).hour), clock)
+        }
     }
 
     @Test

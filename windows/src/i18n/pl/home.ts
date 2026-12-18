@@ -1,5 +1,8 @@
 // Польский словарь (home).
 export default {
+  'Sonar Mix · По твоему вкусу': 'Sonar Mix · Dla ciebie',
+  'Sonar Mix · {mode}': 'Sonar Mix · {mode}',
+  'Новые релизы': 'Nowe wydania',
   'Продолжено с {device}': 'Kontynuowano z {device}',
   'Перенесена часть очереди: ещё {n} {word} на {device}': 'Przeniesiono część kolejki: jeszcze {n} {word} na {device}',
   '{n} {word} в очереди': '{n} {word} w kolejce',

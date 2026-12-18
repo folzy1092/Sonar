@@ -1,6 +1,14 @@
 package com.folzy.sonar.features.home
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -31,6 +39,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +53,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +68,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
+import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
@@ -81,7 +95,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Главная — порт `HomeView` iPhone (`ios/Sonar/Features/Home/HomeView.swift`): знак Sonar и колокольчик, поле точек, заголовок
-// Sonar Mix с вопросом под время суток и кнопкой ▶, «Продолжить с ПК» и чарты, подборки «Капсула дня» · «Для вас» ·
+// Sonar Mix с приветствием по местному времени и кнопкой ▶, «Продолжить с ПК» и чарты, подборки «Капсула дня» · «Для вас» ·
 // «Открытия», «Недавнее» страницами по четыре трека, «Релизы»; под Sonar Mix — приглашение на итоги (`RecapInvite`,
 // колбэк `onOpenRecap`); следом — «Сейчас слушают друзья» (`FriendsNowStrip`, колбэк `onOpenFriends`; опрос друзей живёт в корне
 // экрана, пока Главная открыта, опрос входящих — общий, в `SonarApp`) и вход в «Сообщество» (`CommunityEntry`, колбэк `onOpenCommunity`). Данные — `HomeFeed`, `CapsuleStore`, `PlayHistory` на
@@ -243,7 +257,7 @@ private fun HomeList(
             WaveTitle(
                 wave, myWavePlaying, onOpenModes, onPlay = player::playMyWave,
                 // подсказка первого запуска «Sonar Mix»: Главная открыта и на её корне (`env.active`)
-                tipActive = env.active,
+                tipActive = env.active && !showModes,
                 modifier = Modifier.padding(top = WaveTop),
             )
         }
@@ -294,7 +308,11 @@ private fun WaveTitle(
     tipActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val hour = remember { LocalTime.now().hour }
+    val hour = localHour(tipActive)
+    val state by SonarApp.accountStore.state.collectAsState()
+    val name = (state as? AccountState.SignedIn)?.user?.displayName.orEmpty().trim()
+    val hello = t(HomeLogic.greeting(hour))
+    val accent = Theme.accent
     Row(
         modifier.fillMaxWidth().padding(horizontal = Sp.gutter).onboardingTip("mix", active = tipActive),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -308,7 +326,13 @@ private fun WaveTitle(
                 maxLines = 1,
             )
             Text(
-                text = t(HomeLogic.question(hour)),
+                text = buildAnnotatedString {
+                    append(hello)
+                    if (name.isNotEmpty()) {
+                        append(", ")
+                        withStyle(SpanStyle(color = accent)) { append(name) }
+                    }
+                },
                 style = TypeScale.body.style().copy(lineHeight = 22.sp),
                 color = Theme.textSecondary,
             )
@@ -330,6 +354,47 @@ private fun WaveTitle(
         )
         PlayWaveButton(loading = wave.loading, playing = myWavePlaying, onClick = onPlay)
     }
+}
+
+/** TIME_TICK выровнен по местной минуте. Подписка нужна только видимой Главной. */
+@Composable
+private fun localHour(active: Boolean): Int {
+    val context = LocalContext.current
+    val owner = LocalView.current.findViewTreeLifecycleOwner()
+    var hour by remember { mutableIntStateOf(LocalTime.now().hour) }
+    DisposableEffect(active, owner, context) {
+        var registered = false
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                hour = LocalTime.now().hour
+            }
+        }
+        fun unregister() {
+            if (registered) {
+                context.unregisterReceiver(receiver)
+                registered = false
+            }
+        }
+        fun refresh() {
+            if (active && owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true) {
+                hour = LocalTime.now().hour
+                if (!registered) {
+                    val filter = IntentFilter(Intent.ACTION_TIME_TICK).apply {
+                        addAction(Intent.ACTION_TIME_CHANGED)
+                        addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                        addAction(Intent.ACTION_DATE_CHANGED)
+                    }
+                    ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                    registered = true
+                }
+            } else unregister()
+        }
+        val observer = LifecycleEventObserver { _, _ -> refresh() }
+        owner?.lifecycle?.addObserver(observer)
+        refresh()
+        onDispose { owner?.lifecycle?.removeObserver(observer); unregister() }
+    }
+    return hour
 }
 
 /** Подпись текущего настроения: значок и название на мягком акценте; нажатие открывает лист настроений. */

@@ -40,7 +40,7 @@ export const WAVE_MODES = [
   { id: 'popular', title: 'Популярное', sub: 'хиты и тренды', icon: 'trending' },
   { id: 'focus', title: 'Концентрация', sub: 'инструментал, лоу-фай, классика', icon: 'headphones' },
   // «Свежее» (docs/PACK_2.md §4): релизы за 30 дней, которых нет в твоих прослушиваниях (wave.rs `fresh_pool`)
-  { id: 'fresh', title: 'Свежее', sub: 'релизы за месяц, которых ты не слышал', icon: 'fresh' },
+  { id: 'fresh', title: 'Новые релизы', sub: 'релизы за месяц, которых ты не слышал', icon: 'fresh' },
 ] as const
 export type WaveMode = (typeof WAVE_MODES)[number]['id']
 
