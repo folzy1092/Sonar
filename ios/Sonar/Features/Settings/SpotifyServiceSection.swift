@@ -44,9 +44,9 @@ struct SpotifyServiceSection: View {
             FirstArtistsStore.shared.cancelServiceChange(webChange)
             webChange = nil
         }) {
+            let change = webChange
             CookieLoginSheet(title: t("Вход в Spotify"), url: Spotify.loginURL, cookie: "sp_dc", domain: "spotify.com") { value in
-                guard showLogin else { return }
-                let change = webChange
+                guard showLogin, change?.serial == webChange?.serial else { return }
                 webChange = nil
                 showLogin = false
                 connect(value, change: change)

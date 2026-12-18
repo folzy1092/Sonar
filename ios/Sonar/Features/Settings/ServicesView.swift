@@ -197,9 +197,9 @@ struct ServicesView: View {
             FirstArtistsStore.shared.cancelServiceChange(soundCloudChange)
             soundCloudChange = nil
         }) {
+            let change = soundCloudChange
             SoundCloudLoginSheet(ignore: staleToken) { token in
-                guard showSoundCloudLogin else { return }
-                let change = soundCloudChange
+                guard showSoundCloudLogin, change?.serial == soundCloudChange?.serial else { return }
                 soundCloudChange = nil
                 showSoundCloudLogin = false
                 connectSoundCloud(token: token, change: change)
@@ -210,9 +210,9 @@ struct ServicesView: View {
             FirstArtistsStore.shared.cancelServiceChange(youTubeChange)
             youTubeChange = nil
         }) {
+            let change = youTubeChange
             YouTubeLoginSheet { cookie in
-                guard showYouTubeLogin else { return }
-                let change = youTubeChange
+                guard showYouTubeLogin, change?.serial == youTubeChange?.serial else { return }
                 youTubeChange = nil
                 showYouTubeLogin = false
                 connectYouTube(cookie: cookie, change: change)
