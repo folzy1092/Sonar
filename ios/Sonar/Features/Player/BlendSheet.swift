@@ -222,7 +222,19 @@ struct BlendSheet: View {
                     }
                 }
             }
-            cutRuler(current.cutSec)
+            Picker(t("Момент перехода"), selection: Binding(get: { settings.string("audio.blend_timing") }, set: {
+                cutDrag = nil
+                settings.set("audio.blend_timing", .string($0))
+            })) {
+                Text(t("Авто")).tag("auto")
+                Text(t("Начать за…")).tag("startBefore")
+                Text(t("Пропустить до…")).tag("cutLimit")
+            }.pickerStyle(.menu)
+            switch current.timing {
+            case .auto: EmptyView()
+            case .cutLimit: cutRuler(current.cutSec)
+            case .startBefore(let seconds): cutRuler(seconds, manual: true)
+            }
             Divider().overlay(Theme.line)
             BlendToggleRow(
                 title: t("Подгонять тональность"),
@@ -234,13 +246,13 @@ struct BlendSheet: View {
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private func cutRuler(_ stored: Double) -> some View {
+    private func cutRuler(_ stored: Double, manual: Bool = false) -> some View {
         let cut = cutDrag ?? stored
         let recommended = cut == BlendPrefs.cutRecommendedSec
         let n = ["n": "\(Int(cut))"]
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                label(t("Можно срезать"))
+                label((manual ? t("Начать за {n} с до конца", n) : t("Можно пропустить до {n} с", n)))
                 Spacer()
                 Text(recommended ? t("{n} с, рекомендуется", n) : t("{n} с", n))
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
@@ -248,12 +260,12 @@ struct BlendSheet: View {
                     .contentTransition(.numericText(value: cut))
             }
             // шаг 1 с, деление каждые 5, подпись каждые 15; двойной тап — рекомендуемые 16 с
-            DrumRuler(value: cut, range: 0 ... BlendPrefs.cutMaxSec, step: 1, medium: 5, major: 15,
+            DrumRuler(value: cut, range: (manual ? 1 : 0) ... BlendPrefs.cutMaxSec, step: 1, medium: 5, major: 15,
                       label: { "\(Int($0))" }, reset: BlendPrefs.cutRecommendedSec, height: 50,
                       onPreview: { cutDrag = $0 }) {
-                settings.set("audio.blend_cut", .int(Int($0.rounded())))
+                settings.set(manual ? "audio.blend_start_before" : "audio.blend_cut", .int(Int($0.rounded())))
             }
-            .accessibilityLabel(t("Можно срезать"))
+            .accessibilityLabel((manual ? t("Начать за {n} с до конца", n) : t("Можно пропустить до {n} с", n)))
         }
         .animation(Motion.spring, value: cut)
     }

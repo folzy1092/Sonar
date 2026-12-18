@@ -37,6 +37,8 @@
       type: settings.get('audio.blend_type'),
       length: settings.get('audio.blend_length'),
       cut: settings.get('audio.blend_cut'),
+      timing: settings.get('audio.blend_timing'),
+      startBefore: settings.get('audio.blend_start_before'),
       tempo: settings.get('audio.blend_tempo'),
       key: settings.get('audio.blend_key'),
     }),
@@ -164,6 +166,21 @@
         {/each}
       </div>
 
+      <label class="label">{t('Момент перехода')}
+        <select value={opts.timing?.mode ?? 'auto'} onchange={(e) => {
+          const mode = e.currentTarget.value
+          if (mode === 'auto' || mode === 'cutLimit' || mode === 'startBefore') settings.set('audio.blend_timing', mode)
+        }}>
+          <option value="auto">{t('Авто')}</option>
+          <option value="startBefore">{t('Начать за…')}</option>
+          <option value="cutLimit">{t('Пропустить до…')}</option>
+        </select>
+      </label>
+      {#if opts.timing?.mode === 'startBefore'}
+        <span class="label">{t('Начать за {n} с до конца', {n:opts.timing.seconds})}</span>
+        <Ruler value={opts.timing.seconds} min={1} max={CUT_MAX_SEC} step={1} reset={16} major={5} px={6}
+          onchange={(v) => settings.set('audio.blend_start_before', Math.round(v))} />
+      {:else if opts.timing?.mode === 'cutLimit'}
       <div class="cut">
         <span class="label">{t('Можно пропустить до {n} с', {n: opts.cutSec})}</span>
         <small class="cut-hint">{t('В конце первого и начале второго трека')}</small>
@@ -183,6 +200,7 @@
         </div>
       </div>
 
+      {/if}
       <Switch
         title={t('Подгонять тональность')}
         hint={t('Сдвигает тон следующего трека на время перехода, если тональности не дружат')}

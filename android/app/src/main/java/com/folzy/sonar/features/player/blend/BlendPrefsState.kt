@@ -63,6 +63,8 @@ internal class BlendPrefsEditor(private val prefs: SharedPreferences) {
 
     fun setLength(sec: Int) = prefs.edit().putInt(BlendKeyNames.LENGTH, sec).apply()
 
+    fun setTiming(mode: String) = prefs.edit().putString(BlendKeyNames.TIMING, mode).apply()
+    fun setStart(sec: Int) = prefs.edit().putInt(BlendKeyNames.START_BEFORE, sec.coerceIn(1, 45)).apply()
     fun setCut(sec: Int) = prefs.edit().putInt(BlendKeyNames.CUT, sec).apply()
 
     fun setTempo(pct: Int) = prefs.edit().putInt(BlendKeyNames.TEMPO, pct).apply()

@@ -1,4 +1,8 @@
 export default {
+  "Момент перехода": "Übergangszeitpunkt",
+  "Начать за…": "Vor Ende starten…",
+  "Пропустить до…": "Überspringen bis…",
+  "Начать за {n} с до конца": "{n} s vor dem Ende starten",
   'Можно пропустить до {n} с': 'Bis zu {n} s überspringen',
   'В конце первого и начале второго трека': 'Am Ende des ersten und am Anfang des zweiten Titels',
   'Без синхронизации': 'Ohne Taktsynchronisierung',

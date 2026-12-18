@@ -2492,7 +2492,7 @@ extension PlaybackEngine: BlendHost {
         }
         var settings = BlendPrefs.blendSettings(BlendKeys(
             type: raw("audio.blend_type"), length: raw("audio.blend_length"), cut: raw("audio.blend_cut"),
-            tempo: raw("audio.blend_tempo"), key: raw("audio.blend_key")
+            tempo: raw("audio.blend_tempo"), key: raw("audio.blend_key"), timing: raw("audio.blend_timing"), startBefore: raw("audio.blend_start_before")
         ))
         settings.ratings = BlendRatings.shared.balance
         return settings

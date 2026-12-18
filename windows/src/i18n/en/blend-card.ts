@@ -1,4 +1,8 @@
 export default {
+  "Момент перехода": "Transition timing",
+  "Начать за…": "Start before…",
+  "Пропустить до…": "Skip up to…",
+  "Начать за {n} с до конца": "Start {n} s before the end",
   'Можно пропустить до {n} с': 'Skip up to {n} s',
   'В конце первого и начале второго трека': 'At the end of the first track and the start of the second',
   'Без синхронизации': 'Not beat-synced',

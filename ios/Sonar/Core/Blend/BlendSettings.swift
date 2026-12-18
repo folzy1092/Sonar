@@ -26,6 +26,8 @@ struct BlendKeys {
     var cut: Any?
     var tempo: Any?
     var key: Any?
+    var timing: Any? = nil
+    var startBefore: Any? = nil
 }
 
 /// «Переход между треками».
@@ -50,7 +52,8 @@ enum BlendPrefs {
             lengthSec: nearestLength(number(k.length) ?? 10),
             cutSec: BlendMath.clamp(BlendMath.jsRound(number(k.cut) ?? cutRecommendedSec), 0, cutMaxSec),
             tempoTolPct: BlendMath.clamp(BlendMath.jsRound(number(k.tempo) ?? 8), 0, tempoTolMaxPct),
-            keyShift: !isExplicitFalse(k.key)
+            keyShift: !isExplicitFalse(k.key),
+            timing: (k.timing as? String) == "startBefore" ? .startBefore(seconds: BlendMath.clamp((number(k.startBefore) ?? 16).rounded(), 1, cutMaxSec)) : ((k.timing as? String) == "cutLimit" ? .cutLimit : .auto)
         )
     }
 

@@ -39,6 +39,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendAnalysisState
+import com.folzy.sonar.core.blend.BlendTiming
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendView
 import com.folzy.sonar.core.i18n.t
@@ -256,7 +257,26 @@ private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
                 }
             }
         }
-        CutRuler(stored = current.cutSec, shown = cutDrag ?: current.cutSec, onPreview = { cutDrag = it }, onChange = { editor.setCut(it.toInt()) })
+        BlendLabel(t("Момент перехода"))
+        val timing = current.timing
+        val mode = when (timing) {
+            BlendTiming.Auto -> "auto"
+            BlendTiming.CutLimit -> "cutLimit"
+            is BlendTiming.StartBefore -> "startBefore"
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            for ((id, title) in listOf("auto" to "Авто", "startBefore" to "Начать за…", "cutLimit" to "Пропустить до…")) {
+                BlendPill(t(title), selected = mode == id, modifier = Modifier.weight(1f)) {
+                    cutDrag = null
+                    editor.setTiming(id)
+                }
+            }
+        }
+        if (timing is BlendTiming.StartBefore) {
+            CutRuler(timing.seconds, cutDrag ?: timing.seconds, { cutDrag = it }, { editor.setStart(it.toInt()) }, manual = true)
+        } else if (timing == BlendTiming.CutLimit) {
+            CutRuler(current.cutSec, cutDrag ?: current.cutSec, { cutDrag = it }, { editor.setCut(it.toInt()) })
+        }
         HorizontalDivider(color = Theme.line)
         BlendToggle(
             title = t("Подгонять тональность"),
@@ -268,11 +288,12 @@ private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
 }
 
 @Composable
-private fun CutRuler(stored: Double, shown: Double, onPreview: (Double?) -> Unit, onChange: (Double) -> Unit) {
+private fun CutRuler(stored: Double, shown: Double, onPreview: (Double?) -> Unit, onChange: (Double) -> Unit, manual: Boolean = false) {
     val label = BlendScreensLogic.cutLabel(shown)
+    val caption = t(if (manual) "Начать за {n} с до конца" else "Можно пропустить до {n} с", mapOf("n" to shown.toInt().toString()))
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            BlendLabel(t("Можно срезать"), Modifier.weight(1f))
+            BlendLabel(caption, Modifier.weight(1f))
             Text(
                 label.text,
                 style = TypeScale.small.style(FontWeight.SemiBold, mono = true),
@@ -282,9 +303,9 @@ private fun CutRuler(stored: Double, shown: Double, onPreview: (Double?) -> Unit
         // шаг 1 с, деление каждые 5, подпись каждые 15; двойной тап — рекомендуемые 16 с
         DrumRuler(
             value = stored,
-            range = 0.0..BlendPrefs.CUT_MAX_SEC,
+            range = (if (manual) 1.0 else 0.0)..BlendPrefs.CUT_MAX_SEC,
             step = 1.0,
-            description = t("Можно срезать"),
+            description = caption,
             medium = CUT_MEDIUM,
             major = CUT_MAJOR,
             label = { it.toInt().toString() },

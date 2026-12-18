@@ -25,6 +25,8 @@ internal class DecksPrefs(private val read: (String) -> Any?) {
             cut = read(BlendKeyNames.CUT),
             tempo = read(BlendKeyNames.TEMPO),
             key = read(BlendKeyNames.KEY),
+            timing = read(BlendKeyNames.TIMING),
+            startBefore = read(BlendKeyNames.START_BEFORE),
         ),
     )
 
