@@ -251,17 +251,6 @@ class Player {
     return a ? fixedTempoRate(target, a) : undefined
   }
 
-  /** Mix prepares compatible candidates before calling this. The target lives only with this queue scope. */
-  beginFixedTempo(scope: string, seedRef: string, seedRate: number): FixedTempoTarget | undefined {
-    if (!scope.startsWith('tempo:') || this.blend.started()) return
-    const analysis = this.blendAnalysisOf(seedRef)
-    const target = analysis && makeFixedTempoTarget(analysis, seedRate)
-    if (!target) return
-    this.fixedTempo = { scope, target }
-    if (scope === this.context) this.applySpeed(true)
-    return target
-  }
-
   endFixedTempo(): void {
     const active = !!this.scopedTempoTarget
     this.fixedTempo = null
@@ -452,6 +441,7 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.fixedTempo = null
     this.blend.abort()
     this.hls?.destroy()
     this.hls = null
@@ -538,6 +528,47 @@ class Player {
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
     await this.load(true, startMs)
+  }
+
+  /** Current media rate avoids a jump when the seed is already playing. */
+  async fixedTempoSeedRate(ref: string): Promise<number> {
+    if (this.current?.ref === ref && this.audio) return this.audio.playbackRate
+    return (await this.blendHost.sound(ref)).rate
+  }
+
+  async launchFixedTempo(seed: Track, upcoming: Track[], scope: string, title: string, seedRate: number): Promise<boolean> {
+    if (!scope.startsWith('tempo:') || this.loading || this.crossing || this.blend.started() || isRoomContext(this.context)) return false
+    const analysis = this.blendAnalysisOf(seed.ref)
+    const target = analysis && makeFixedTempoTarget(analysis, seedRate)
+    if (!target || !offline.allows(seed)) return false
+    const { tracks } = playableQueue([seed, ...upcoming], 0, (track) => {
+      if (!offline.allows(track)) return false
+      const a = this.blendAnalysisOf(track.ref)
+      return !!a && fixedTempoRate(target, a) !== undefined
+    })
+    if (tracks.length < 2 || tracks[0].ref !== seed.ref) return false
+    this.fixedTempo = { scope, target }
+    this.shuffle = false
+    if (this.current?.ref !== seed.ref || !this.audio || this.ended) {
+      await this.playList(tracks, 0, scope, title)
+      return this.context === scope && this.fixedTempo?.scope === scope
+    }
+
+    // Keep the live media element, clock, play/pause state and current listening entry.
+    this.touch()
+    this.blend.cancel()
+    this.endFade()
+    const currentEntryId = this.syncedIds()[this.order[this.pos]]
+    this.tracks = [this.current, ...tracks.slice(1)]
+    this.entryIds = [currentEntryId, ...this.freshIds(tracks.length - 1)]
+    this.order = this.tracks.map((_, i) => i)
+    this.pos = 0
+    this.context = scope
+    this.contextTitle = title
+    this.autoRefs = new Set()
+    this.applySpeed(true)
+    this.saveState()
+    return true
   }
 
   /** «Перемешать»: включить перемешивание и начать со случайного трека. */
@@ -669,7 +700,7 @@ class Player {
     const p = nextPos(this.pos, this.order.length, this.repeatMode, manual)
     const last = this.current
     this.finishPlay(manual)
-    if (p === null && last && this.onQueueEnd?.(last)) return
+    if (p === null && last && !this.scopedTempoTarget && this.onQueueEnd?.(last)) return
     if (p === null) {
       this.pause()
       this.seek(0)
