@@ -79,6 +79,12 @@ class FirstArtists {
     return { id, source, rev: serviceRevision(this.decision, this.events, source), serial }
   }
 
+  cancelServiceChange(change: ServiceChange | null) {
+    if (change && change.id === this.accountId && change.serial === this.changes.get(change.source)) {
+      this.changes.delete(change.source)
+    }
+  }
+
   serviceEvent(change: ServiceChange | null, connected: boolean) {
     if (!change || change.id !== account.user?.id || change.id !== this.accountId ||
         change.serial !== this.changes.get(change.source)) return

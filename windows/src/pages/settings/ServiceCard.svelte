@@ -93,14 +93,15 @@
   async function login() {
     lock = { ...lock, waiting: info.id }
     err = null
+    const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
     try {
-      const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
       const next = await api.loginService(info.key)
       if (next.connected) firstArtists.serviceEvent(change, true)
       onchange(next)
     } catch (e) {
       err = errorText(e)
     } finally {
+      firstArtists.cancelServiceChange(change)
       lock = { ...lock, waiting: null, code: null }
     }
   }
@@ -109,8 +110,8 @@
     e.preventDefault()
     lock = { ...lock, busy: info.id }
     err = null
+    const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
     try {
-      const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
       const next = await api.connectServiceKey(info.id, { ...values })
       // An anonymous SoundCloud client ID alone is not a successful sign-in.
       if (next.connected) firstArtists.serviceEvent(change, info.id !== 'sc' || Boolean(values.oauth_token?.trim()))
@@ -119,6 +120,7 @@
     } catch (e2) {
       err = errorText(e2)
     } finally {
+      firstArtists.cancelServiceChange(change)
       lock = { ...lock, busy: null }
     }
   }
@@ -146,6 +148,8 @@
         ? t('Не удалось стереть вход на сайте: {reason}', { reason })
         : t('Не удалось отключить: {reason}', { reason }))
       return false
+    } finally {
+      firstArtists.cancelServiceChange(change)
     }
   }
 
