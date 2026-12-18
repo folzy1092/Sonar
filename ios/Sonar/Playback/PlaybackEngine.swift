@@ -164,6 +164,9 @@ final class PlaybackEngine {
         var via: FallbackVia?
         /// Второй дек сведения: сбрасывать — через контроллер.
         var forBlend = false
+        // A failed/unsupported beatmix can keep its preload for natural end,
+        // but must not immediately launch a second conventional fade.
+        var withoutOverlap = false
     }
     @ObservationIgnored private var preloaded: Preloaded?
     @ObservationIgnored private var preloading = false
@@ -323,9 +326,10 @@ final class PlaybackEngine {
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
-            // наушники вынули — пауза, как у всех плееров
-            if reason == .oldDeviceUnavailable {
-                MainActor.assumeIsolated { self?.pause() }
+            MainActor.assumeIsolated {
+                self?.blend.invalidateHandoff("смена_выхода")
+                // наушники вынули — пауза, как у всех плееров
+                if reason == .oldDeviceUnavailable { self?.pause() }
             }
         })
         // ушли в фон — запомнить, где остановились (iOS может выгрузить приложение)
@@ -1166,6 +1170,7 @@ final class PlaybackEngine {
         // кроссфейд: следующий готов во второй деке — за N секунд (реальных, со скоростью) до конца он
         // начинает играть поверх
         if crossfade > 0, outgoing == nil, sleep?.isEndOfTrack != true, let preloaded, preloaded.onStandby,
+           !preloaded.forBlend, !preloaded.withoutOverlap,
            preloaded.item.status == .readyToPlay, order.indices.contains(preloaded.pos) {
             let next = tracks[order[preloaded.pos]]
             let span = Fades.overlapSpan(seconds: crossfade, outgoing: duration, incoming: Double(next.durationMs) / 1000)
@@ -1299,7 +1304,9 @@ final class PlaybackEngine {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
         let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true)
         // A доиграл посреди сведения — на B, если таймер не попросил остановиться.
-        if sleep?.isEndOfTrack != true, blend.isActive && blend.finishNow() { return }
+        if sleep?.isEndOfTrack != true,
+           blend.isActive || blend.phase == .prerolling,
+           blend.finishNow(naturalEnd: true) { return }
         finishPlay(skipped: false)
         switch end {
         case let .pause(target):
@@ -1323,6 +1330,9 @@ final class PlaybackEngine {
         case .advance:
             break
         }
+        // A pending beatmix cue must not turn into a raw advance at a
+        // transition-only offset when the outgoing item has ended.
+        if preloaded?.forBlend == true { dropPreload() }
         if let next = preloaded {
             preloaded = nil
             preloadStatus = nil
@@ -1619,6 +1629,7 @@ final class PlaybackEngine {
     private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool) {
         switch type {
         case .began?:
+            blend.invalidateHandoff("прерывание_аудио")
             playingBeforeInterruption = isPlaying || playingBeforeInterruption
             if isPlaying { pausedOutsideRoom = true }
             isPlaying = false
@@ -2313,8 +2324,11 @@ extension PlaybackEngine: BlendHost {
         dropPreload()
         stopOutgoing()
         let token = loadToken
+        let blendToken = blend.generation
         Task {
-            guard let playable = try? await Self.source(for: track, fresh: false, blend: self.blendOn), token == self.loadToken else {
+            guard let playable = try? await Self.source(for: track, fresh: false, blend: self.blendOn),
+                  token == self.loadToken, blendToken == self.blend.generation,
+                  self.preloaded == nil else {
                 done(nil)
                 return
             }
@@ -2327,17 +2341,26 @@ extension PlaybackEngine: BlendHost {
             standby.volume = 0
             standby.insert(item, after: nil)
             self.preloaded = Preloaded(pos: target, item: item, onStandby: true, quality: Self.label(source), hls: hls,
-                                       via: playable.via, forBlend: true)
-            let deck = self.blendDeck(for: item, on: standby, hls: hls)
-            guard await Self.blendReady(item), token == self.loadToken, self.preloaded?.item === item else {
+                                       via: playable.via, forBlend: !hls, withoutOverlap: hls)
+            // Native HLS has no AudioTap evidence. Do not start a parallel
+            // beatmix with a guessed position; keep this item for natural end.
+            if hls {
+                self.blend.invalidateHandoff("нет_PCM_HLS")
+                done(nil)
+                return
+            }
+            let deck = self.blendDeck(for: item, on: standby, hls: false)
+            guard await Self.blendReady(item), token == self.loadToken, blendToken == self.blend.generation,
+                  self.preloaded?.item === item else {
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
             }
-            if !hls { AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp) }
+            AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp)
             await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
                             toleranceBefore: .zero, toleranceAfter: .zero)
-            guard token == self.loadToken, self.preloaded?.item === item else {
+            guard token == self.loadToken, blendToken == self.blend.generation, self.preloaded?.item === item else {
+                if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
             }
@@ -2380,6 +2403,26 @@ extension PlaybackEngine: BlendHost {
         }
     }
 
+    func preparePlainNext(_ control: any BlendDeckControl) {
+        guard let deck = control as? BlendPlayerDeck, var next = preloaded,
+              next.forBlend, next.item === deck.item, deck.player === standby,
+              deck.player.currentItem === deck.item, deck.item.status == .readyToPlay else {
+            release(control)
+            return
+        }
+        // Keep the opened asset, but never start ordinary playback at the
+        // cue point or let a stale cue/play callback take ownership again.
+        deck.pause()
+        deck.player.cancelPendingPrerolls()
+        deck.item.cancelPendingSeeks()
+        deck.stop()
+        deck.player.volume = 0
+        deck.item.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+        next.forBlend = false
+        next.withoutOverlap = true
+        preloaded = next
+    }
+
     func release(_ deck: any BlendDeckControl) {
         guard let deck = deck as? BlendPlayerDeck else { return }
         if preloaded?.item === deck.item {
@@ -2400,7 +2443,7 @@ extension PlaybackEngine: BlendHost {
             if blend.traceActive, let index, index == traceDeckA {
                 blendEvent("PROMOTE_OLD_DECK_STOPPED", "op=\(Int(((now() - started) * 1000).rounded()))")
             }
-            deck.player.remove(deck.item)
+            if deck.isLoaded { deck.player.remove(deck.item) }
             if let index { traceReleased[index] = true }
             blendDecks[ObjectIdentifier(deck.item)] = nil
             if blend.traceActive, let index, index == traceDeckA {
