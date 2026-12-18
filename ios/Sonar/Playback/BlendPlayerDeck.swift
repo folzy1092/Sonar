@@ -25,6 +25,7 @@ final class BlendPlayerDeck: BlendDeckControl {
     /// Провал перед перемоткой: номер последней и идёт ли он (HLS — громкость 0 поверх кривых).
     private var seekToken = 0
     private var dipped = false
+    private var renderGate = BlendRenderGate()
 
     init(player: AVQueuePlayer, item: AVPlayerItem, hls: Bool) {
         self.player = player
@@ -67,12 +68,28 @@ final class BlendPlayerDeck: BlendDeckControl {
 
     var isPaused: Bool { player.timeControlStatus == .paused }
 
+    func outputConfirmed() -> Bool {
+        guard !hls, player.currentItem === item, item.status == .readyToPlay,
+              player.timeControlStatus == .playing else {
+            renderGate.reset()
+            return false
+        }
+        let block = dsp.latestPCMBlock
+        guard block > 0 else {
+            renderGate.reset()
+            return false
+        }
+        return renderGate.accept(block: block, age: BlendClock.now() - BlendClock.seconds(ticks: block))
+    }
+
     func play() {
+        renderGate.reset()
         dsp.setSpeed(Double(player.defaultRate))
         player.playImmediately(atRate: player.defaultRate)
     }
 
     func pause() {
+        renderGate.reset()
         player.pause()
     }
 
@@ -105,6 +122,7 @@ final class BlendPlayerDeck: BlendDeckControl {
     func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
         seekToken &+= 1
         let token = seekToken
+        renderGate.reset()
         setDip(true)
         let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
         let asked = ProcessInfo.processInfo.systemUptime
@@ -125,7 +143,10 @@ final class BlendPlayerDeck: BlendDeckControl {
                 // обработчик AVPlayerItem — не на главном потоке: время берём тут, всё остальное — на главном акторе
                 let ready = ProcessInfo.processInfo.systemUptime
                 Task { @MainActor in
-                    self?.endDip(token)
+                    if let self, self.seekToken == token {
+                        self.renderGate.reset()
+                        self.endDip(token)
+                    }
                     done(finished ? ready - asked : nil)
                 }
             }
@@ -139,6 +160,9 @@ final class BlendPlayerDeck: BlendDeckControl {
             done(nil)
             return
         }
+        seekToken &+= 1
+        let token = seekToken
+        renderGate.reset()
         // `load` уже поставил элемент на эту секунду: перемотка не нужна, только прогрев
         if abs(currentTime - sec) < 0.001 {
             prerollIfPossible()
@@ -150,7 +174,7 @@ final class BlendPlayerDeck: BlendDeckControl {
         item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             let ready = ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
-                guard let self else {
+                guard let self, self.seekToken == token else {
                     done(nil)
                     return
                 }
@@ -184,6 +208,7 @@ final class BlendPlayerDeck: BlendDeckControl {
 
     /// Дек отпущен: обычный звук и никаких шагов громкости.
     func stop() {
+        renderGate.reset()
         seekToken &+= 1
         let wasDipped = dipped
         dipped = false

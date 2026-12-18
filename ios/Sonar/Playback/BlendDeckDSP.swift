@@ -91,6 +91,7 @@ final class BlendDeckDSP: @unchecked Sendable {
         var next = 0
         var prepares = 0
         var unprepares = 0
+        var latestPCMBlock: UInt64 = 0
         /// Скорость дека (`AVPlayer.rate`), которую главный поток передал сюда: тап стоит до растяжки времени, и на
         /// 0,5× блоки приходят вдвое реже (`noteBlock`).
         var speed = 1.0
@@ -204,6 +205,9 @@ final class BlendDeckDSP: @unchecked Sendable {
         monitor.withLock { $0.speed = value }
     }
 
+    /// Nonempty AudioTap block, in the same monotonic clock as BlendClock.
+    var latestPCMBlock: UInt64 { monitor.withLock { $0.latestPCMBlock } }
+
     /// Забрать накопленное монитором рендера (главный поток): дырки по порядку и счётчики графа. Кольцо очищается.
     /// Значения копируются под замком (звуковой поток пишет туда же), массив собирается уже вне замка.
     func takeRenderReport() -> BlendRenderReport {
@@ -236,7 +240,10 @@ final class BlendDeckDSP: @unchecked Sendable {
     func noteBlock(frames: Int) {
         let now = mach_absolute_time()
         let previous = lastBlockTicks
-        let speed = monitor.withLockIfAvailable { $0.speed } ?? speedSeen
+        let speed = monitor.withLockIfAvailable { state in
+            if frames > 0 { state.latestPCMBlock = now }
+            return state.speed
+        } ?? speedSeen
         let slowest = max(0.25, min(speed, speedSeen))
         let expected = lastBlockSec * max(1, 1 / slowest)
         lastBlockTicks = now
@@ -255,7 +262,10 @@ final class BlendDeckDSP: @unchecked Sendable {
     }
 
     func prepare(sampleRate rate: Double, channels count: Int, maxFrames: Int) {
-        monitor.withLock { $0.prepares &+= 1 }
+        monitor.withLock {
+            $0.prepares &+= 1
+            $0.latestPCMBlock = 0
+        }
         lastBlockTicks = 0
         sampleRate = rate > 0 ? rate : 44100
         channels = min(max(0, count), Self.maxChannels)
@@ -276,7 +286,10 @@ final class BlendDeckDSP: @unchecked Sendable {
     }
 
     func unprepare() {
-        monitor.withLock { $0.unprepares &+= 1 }
+        monitor.withLock {
+            $0.unprepares &+= 1
+            $0.latestPCMBlock = 0
+        }
         lastBlockTicks = 0
         ready = false
     }

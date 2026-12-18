@@ -28,6 +28,23 @@ protocol BlendTimer: AnyObject {
     func cancel()
 }
 
+/// Evidence must be newer than the first observation of this active play/seek
+/// generation. A preroll callback or an advancing player clock isn't enough.
+struct BlendRenderGate {
+    private var baseline: UInt64?
+
+    mutating func reset() { baseline = nil }
+
+    mutating func accept(block: UInt64, age: Double) -> Bool {
+        guard let baseline else {
+            self.baseline = block
+            return false
+        }
+        // Staying in AVPlayer's .playing isn't evidence once callbacks stop.
+        return block > baseline && (0...0.25).contains(age)
+    }
+}
+
 /// Дек плеера глазами контроллера: элемент со временем и скоростью плюс цепочка сведения.
 @MainActor
 protocol BlendDeckControl: AnyObject {
@@ -36,6 +53,8 @@ protocol BlendDeckControl: AnyObject {
     /// Скорость без смены высоты (у связанного трека — как пластинка).
     var preservesPitch: Bool { get set }
     var isPaused: Bool { get }
+    /// Fresh nonempty PCM from this generation, not just play() or an AVPlayer seek.
+    func outputConfirmed() -> Bool
     func play()
     func pause()
     /// Новая программа кривых (nil — дек снова обычный).
@@ -67,6 +86,8 @@ protocol BlendHost: AnyObject {
     func promote(_ deck: any BlendDeckControl, listenedMs: Double)
     /// Дек больше не нужен: остановить (хвост эха уже отзвучал или срезан рампой).
     func release(_ deck: any BlendDeckControl)
+    /// Retire the blend, reusing a ready item at zero when the host can.
+    func preparePlainNext(_ deck: any BlendDeckControl)
     /// Выравниватель громкости не трогает деки, пока идёт переход.
     func hold(_ on: Bool)
     /// Каждый тик контроллера (50 мс): хозяин пишет журнал перехода сам, не чаще, чем нужно.
@@ -83,6 +104,7 @@ protocol BlendHost: AnyObject {
 }
 
 extension BlendHost {
+    func preparePlainNext(_ deck: any BlendDeckControl) { release(deck) }
     func blendNote(_ text: String) { CrashLog.note(text) }
     func blendEvent(_ name: String, _ extra: String) {}
     func blendDisabledRemotely() -> Bool { false }
@@ -135,6 +157,10 @@ final class BlendController {
     static let minLeadSec = 1.5
     /// Стартовая оценка задержки старта `play()` → первый рост времени (дальше — замер, `startLatencySec`).
     static let playLeadSec = 0.25
+    /// Deadline to abandon an unconfirmed start. Never used as evidence.
+    static let outputWaitSec = 0.9
+    /// Ignore one missed observation; a sustained loss must restore A before handoff.
+    static let outputLossGraceSec = 0.45
     static let minTrackMs = 60_000.0
     static let phaseSeekMs = 120.0
     /// После перемотки B столько секунд фазу перемоткой не трогаем: в AVPlayer перемотка асинхронная и глушит звук,
@@ -239,6 +265,7 @@ final class BlendController {
         var lastNow: Double
         var settleFrom: Double?
         var paused = false
+        var pausedAt = 0.0
         var bWasPlaying = false
         var seeks = 0
         var promoteAt = 0.0
@@ -249,6 +276,8 @@ final class BlendController {
         var seeking = false
         /// B реально поехал (время файла пошло) — до этого фазу не меряем: после `play()` время ещё стоит.
         var bRolling = false
+        var outgoingProgramStarted = false
+        var missingOutputSince: Double?
         var measuring = false
         var playAt = 0.0
         var cuePos = 0.0
@@ -353,6 +382,8 @@ final class BlendController {
     func pause() {
         guard let l = live, !l.paused, l.settleFrom == nil else { return }
         l.paused = true
+        l.pausedAt = host.now()
+        l.missingOutputSince = nil
         stopTimer()
         l.bWasPlaying = l.deckB != nil && !l.promoted && l.deckB?.isPaused == false
         if l.bWasPlaying { l.deckB?.pause() }
@@ -366,7 +397,13 @@ final class BlendController {
         l.measuring = false
         l.watchA = Watch()
         l.watchB = Watch()
-        if l.bWasPlaying { l.deckB?.play() }
+        if l.bWasPlaying, let b = l.deckB {
+            l.bStartedAt += max(0, l.lastNow - l.pausedAt)
+            l.playAt = l.lastNow
+            l.cuePos = b.currentTime
+            l.bRolling = false
+            b.play()
+        }
         loop()
     }
 
@@ -388,22 +425,27 @@ final class BlendController {
             deckB.blendRamp(.gain(0, seconds: Self.cancelSec))
             later(Self.cancelSec) { [weak self] in self?.host.release(deckB) }
         }
-        pair.deckA.blendRamp(.values(pair.curves.rest, seconds: Self.cancelSec))
-        setRate(pair.deckA, pair.rateA, immediate: true)
+        restoreOutgoing(pair, l)
         reset()
     }
 
-    /// «Сразу к B»: false — B ещё не играет (тогда переход отменён) или уже текущий.
+    /// Only a still-rendering B may take over. End of A must fall through to
+    /// the ordinary queue path once, not wait for an old transition.
     @discardableResult
-    func finishNow() -> Bool {
+    func finishNow(naturalEnd: Bool = false) -> Bool {
         if live?.promoted == true { return false }
-        guard live?.bPlaying == true else {
-            cancel()
+        guard promote() else {
+            if naturalEnd { fallBackToPlainNext("нет_вывода_B") } else { cancel() }
             return false
         }
-        promote()
         wrapUp(Self.cancelSec)
         return true
+    }
+
+    /// The outgoing item was still current when a route/interruption changed.
+    func invalidateHandoff(_ reason: String) {
+        guard let l = live, !l.promoted else { return }
+        fallBackToPlainNext(reason)
     }
 
     /// Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу.
@@ -468,6 +510,9 @@ final class BlendController {
 
     /// Переход идёт (B играет или уже текущий).
     var isActive: Bool { started() }
+
+    // Async host loading must not install a deck for an abandoned preroll.
+    var generation: Int { token }
 
     func failedFor(_ a: String, _ b: String) -> Bool {
         failed == "\(a)>\(b)"
@@ -602,10 +647,8 @@ final class BlendController {
         }
         event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=1")
         l.deckB = deck
-        pair.deckA.blendStart(
-            BlendDeckProgram(curves: pair.curves, side: .a, gainMul: pair.gainMul, map: .a(pair.plan, pair.anA)),
-            echoDelaySec: pair.curves.echoDelaySec
-        )
+        // B can be cued without touching A's gain or filters. Late or
+        // unsupported playback still leaves A in its original program.
         deck.blendStart(
             BlendDeckProgram(curves: pair.curves, side: .b, gainMul: pair.gainMul, map: .b(pair.plan, pair.anB)),
             echoDelaySec: pair.curves.echoDelaySec
@@ -641,7 +684,7 @@ final class BlendController {
         }
         let secPerBar = advance(pair, l, now: now)
         if !l.paused { progress(pair, l, now: now) }
-        if !l.promoted { syncA(pair, bar: l.bar) }
+        if l.outgoingProgramStarted && !l.promoted { syncA(pair, bar: l.bar) }
         if !l.paused && !l.promoted { watchStall(&l.watchA, "A", pair.deckA, l, now: now) }
         guard let deckB = l.deckB else { return }
         if !l.bPlaying {
@@ -652,20 +695,50 @@ final class BlendController {
             if due { startB(pair, deckB, secPerBar: secPerBar) }
         }
         guard let after = live else { return }
-        if after.bPlaying && !after.crossfadeStarted && after.bar >= 0 {
+        if after.bPlaying && !after.promoted && !after.outgoingProgramStarted {
+            let inTime = now - after.bStartedAt < Self.outputWaitSec && after.bar < pair.curves.promoteBar
+            if !inTime {
+                fallBackToPlainNext("нет_вывода_B")
+                return
+            }
+            if !after.seeking && deckB.outputConfirmed() {
+                pair.deckA.blendStart(
+                    BlendDeckProgram(curves: pair.curves, side: .a, gainMul: pair.gainMul,
+                                     map: .a(pair.plan, pair.anA)),
+                    echoDelaySec: pair.curves.echoDelaySec
+                )
+                after.outgoingProgramStarted = true
+            }
+        } else if after.outgoingProgramStarted && !after.promoted {
+            // No evidence is expected while we deliberately seek the quiet deck.
+            if after.seeking || deckB.outputConfirmed() {
+                after.missingOutputSince = nil
+            } else if let since = after.missingOutputSince {
+                if now - since >= Self.outputLossGraceSec {
+                    fallBackToPlainNext("потерян_вывод_B")
+                    return
+                }
+            } else {
+                after.missingOutputSince = now
+            }
+        }
+        if after.outgoingProgramStarted && !after.crossfadeStarted && after.bar >= 0 {
             after.crossfadeStarted = true
             event("TRANSITION_CROSSFADE_STARTED", "bar=\(String(format: "%.2f", after.bar))")
         }
         if after.bPlaying && !after.bRolling && !after.seeking { checkRolling(after, deckB, now: now) }
         if after.bPlaying && phase == .prerolling && after.bar >= min(0, pair.bStartBar) { phase = .running }
-        if after.bPlaying && !after.promoted && after.bRolling {
+        if after.outgoingProgramStarted && !after.promoted && after.bRolling {
             syncB(pair, deckB, bar: after.bar, secPerBar: secPerBar)
             if let l = live {
                 // во время перемотки время B стоит по делу — окно остановок начинаем заново
                 if l.seeking { l.watchB = Watch() } else { watchStall(&l.watchB, "B", deckB, l, now: now) }
             }
         }
-        if after.bPlaying && !after.promoted && after.bar >= pair.curves.promoteBar { promote() }
+        if after.bPlaying && !after.promoted && after.bar >= pair.curves.promoteBar, !promote() {
+            fallBackToPlainNext("нет_вывода_B")
+            return
+        }
         if let end = live, end.promoted, end.settleFrom == nil, end.bar >= pair.curves.endBar {
             wrapUp(Self.aRestSec)
         }
@@ -827,9 +900,6 @@ final class BlendController {
                 let next = startLatencySec * (1 - w) + measured * w
                 startLatencySec = BlendMath.clamp(next, Self.startLatencyMin, Self.startLatencyMax)
             }
-        } else if waited > 1.0 {
-            // дек так и не поехал (буфер): дальше как обычно, замер не трогаем
-            l.bRolling = true
         }
     }
 
@@ -945,8 +1015,10 @@ final class BlendController {
 
     /// B стал текущим: плеер принимает играющий дек; A догорает по кривой и освобождается через 300 мс — а у «Эха»
     /// (`promoteBar < endBar`) его отпускает `wrapUp`: хвост эха A ещё звучит, пауза через 300 мс его оборвала бы.
-    private func promote() {
-        guard let pair, let l = live, let deckB = l.deckB else { return }
+    @discardableResult
+    private func promote() -> Bool {
+        guard let pair, let l = live, let deckB = l.deckB, !l.paused, !l.promoted,
+              l.outgoingProgramStarted, !l.seeking, deckB.outputConfirmed() else { return false }
         let deckA = pair.deckA
         event("TRANSITION_PROMOTING_STARTED", "bar=\(String(format: "%.2f", l.bar))")
         event("PROMOTE_STARTED", "listened_ms=\(Int(((host.now() - l.bStartedAt) * 1000).rounded()))")
@@ -963,6 +1035,26 @@ final class BlendController {
         if pair.curves.promoteBar >= pair.curves.endBar {
             later(Self.cancelSec) { [weak self] in self?.releaseA(l, deckA) }
         }
+        return true
+    }
+
+    private func restoreOutgoing(_ pair: Pair, _ l: Live) {
+        guard l.outgoingProgramStarted else { return }
+        pair.deckA.blendRamp(.values(pair.curves.rest, seconds: Self.cancelSec))
+        setRate(pair.deckA, pair.rateA, immediate: true)
+    }
+
+    private func fallBackToPlainNext(_ reason: String) {
+        guard let pair, let l = live, !l.promoted else { return }
+        failed = pair.pairKey
+        flushStalls(l)
+        fail(reason)
+        restoreOutgoing(pair, l)
+        let deck = l.deckB
+        reset()
+        phase = .fallback
+        if let deck { host.preparePlainNext(deck) }
+        onFallback?(Self.stat(of: pair.plan, pair.anA, pair.anB))
     }
 
     private func releaseA(_ l: Live, _ deckA: any BlendDeckControl) {
@@ -1031,7 +1123,10 @@ final class BlendController {
 
     @discardableResult
     private func drop() -> Bool {
-        if let deckB = live?.deckB { host.release(deckB) }
+        if let l = live {
+            if let pair, !l.promoted { restoreOutgoing(pair, l) }
+            if let deckB = l.deckB { host.release(deckB) }
+        }
         // план сбросили до передачи дека — провал; после (переход дошёл, ждём отпускания A) — это не провал (как ПК `drop`)
         if let l = live, l.settleFrom == nil, !l.promoted { fail("сброс_плана") }
         reset()
