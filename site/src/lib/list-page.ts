@@ -84,10 +84,10 @@ export function parseList(raw: unknown): ListSnapshot | null {
   }
 }
 
-/** Трек снимка → данные страницы трека. Играет ли SoundCloud целиком — не знаем, считаем, что да (как ПК). */
+/** Трек снимка → данные страницы трека. Играет ли SoundCloud целиком — не знаем: не обещаем полное воспроизведение. */
 export function trackShare(t: ListTrack, by?: string): ShareData {
   const ids = { [t.service]: t.id } as ShareData['ids']
-  const play = pickPlay(ids, true)
+  const play = pickPlay(ids, false)
   return {
     t: t.title,
     a: t.artist,
@@ -101,7 +101,10 @@ export function trackShare(t: ListTrack, by?: string): ShareData {
 }
 
 /** Ссылка строки — на страницу трека этого же сайта (относительная). */
-export function trackHref(t: ListTrack, lang: string, by?: string): string {
+export function trackHref(t: ListTrack, lang: string, by?: string, code?: string): string {
+  if (code && /^[0-9A-Za-z]{7}$/.test(code) && validId(t.service, t.id)) {
+    return `/${lang === 'ru' ? '' : lang + '/'}t/${code}/${t.service}:${t.id}`
+  }
   return shareUrl(trackShare(t, by), lang, '')
 }
 
