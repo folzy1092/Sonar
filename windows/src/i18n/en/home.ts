@@ -1,5 +1,8 @@
 // Английский словарь (home).
 export default {
+  'Sonar Mix · По твоему вкусу': 'Sonar Mix · For you',
+  'Sonar Mix · {mode}': 'Sonar Mix · {mode}',
+  'Новые релизы': 'New releases',
   'Продолжено с {device}': 'Continued from {device}',
   'Перенесена часть очереди: ещё {n} {word} на {device}': 'Queue partly moved: {n} more {word} on {device}',
   '{n} {word} в очереди': '{n} {word} in queue',

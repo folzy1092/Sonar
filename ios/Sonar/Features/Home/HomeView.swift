@@ -1,11 +1,14 @@
 import SwiftUI
+import UIKit
 
 /// Главная (`IMG_6764`, `IMG_6765`, `photo_5`): знак Sonar и колокольчик, поле точек Sonar Mix,
-/// заголовок с вопросом под время суток и большая кнопка, подборки «Для вас» и «Открытия» (мозаика из
+/// приветствие по местному времени и большая кнопка, подборки «Для вас» и «Открытия» (мозаика из
 /// четырёх обложек), «Недавнее» страницами по четыре трека, «Релизы». Данные — `HomeFeed` и
 /// `PlayHistory` (на телефоне, без сервера).
 struct HomeView: View {
     var active: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var clockEpoch = 0
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
@@ -138,7 +141,7 @@ struct HomeView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(Self.question(Date()))
+                greeting
                     .sonarFont(.body)
                     .foregroundStyle(Theme.textSecondary)
                     .lineSpacing(2)
@@ -196,14 +199,43 @@ struct HomeView: View {
         engine.isWave && engine.waveSeed == nil && engine.isPlaying
     }
 
-    /// «Что включим этим утром?» — по времени суток.
-    static func question(_ date: Date) -> String {
-        let hour = Calendar.current.component(.hour, from: date)
+    @ViewBuilder
+    private var greeting: some View {
+        if active, scenePhase == .active, router.depth(.home) == 0, !showModes, !showUpdate {
+            TimelineView(.everyMinute) { clock in greetingText(clock.date) }
+                .id(clockEpoch)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    clockEpoch &+= 1
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSSystemTimeZoneDidChange)) { _ in
+                    clockEpoch &+= 1
+                }
+        } else {
+            greetingText(Date())
+        }
+    }
+
+    private func greetingText(_ date: Date) -> Text {
+        let local = SettingsStore.shared.string(LookKey.profileName).trimmingCharacters(in: .whitespacesAndNewlines)
+        let account = AccountStore.shared.user?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = local.isEmpty ? account : local
+        let hello = t(Self.greetingKey(Calendar.autoupdatingCurrent.component(.hour, from: date)))
+        var title = AttributedString(hello)
+        if !name.isEmpty {
+            title += AttributedString(", ")
+            var accent = AttributedString(name)
+            accent.foregroundColor = Theme.accent
+            title += accent
+        }
+        return Text(title)
+    }
+
+    static func greetingKey(_ hour: Int) -> String {
         switch hour {
-        case 5 ..< 12: return "Что включим\nэтим утром?"
-        case 12 ..< 18: return "Что включим\nэтим днём?"
-        case 18 ..< 23: return "Что включим\nэтим вечером?"
-        default: return "Что включим\nэтой ночью?"
+        case 5 ..< 12: "Доброе утро"
+        case 12 ..< 18: "Добрый день"
+        case 18 ..< 23: "Добрый вечер"
+        default: "Доброй ночи"
         }
     }
 
