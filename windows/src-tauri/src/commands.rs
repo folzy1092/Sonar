@@ -1066,6 +1066,9 @@ pub struct WaveRequest {
   /// Режим волны (`wave::MODES`), по умолчанию «своя».
   #[serde(default)]
   mode: Option<String>,
+  discovery: Option<String>,
+  track_language: Option<String>,
+  genre: Option<String>,
   /// Смещение часового пояса (`Date.getTimezoneOffset()`) — для времени суток.
   #[serde(default)]
   tz_min: Option<i64>,
@@ -1355,7 +1358,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     };
     let (_, min_plays_unknown) = crate::wave::familiarity(&mode, req.seed.is_some(), 0);
     let raw = store.setting("wave.discovery").ok().flatten();
-    let discovery = crate::wave_discovery::Discovery::from_setting(raw.as_ref().and_then(|v| v.as_str()));
+    let discovery = crate::wave_discovery::Discovery::from_setting(req.discovery.as_deref().or_else(|| raw.as_ref().and_then(|v| v.as_str())));
     // экран «Вкус»: «Больше» / «Меньше» — в оценку, «Никогда» — в фильтр
     let (artist_pref, never_artists) = crate::wave::artist_prefs(store.setting("wave.artist_prefs").ok().flatten().as_ref());
     let filter = Filter {
@@ -1391,7 +1394,10 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     taste.own_moods = store.all_track_moods().unwrap_or_default();
     let language = store.setting("wave.track_language").ok().flatten();
     let genre = store.setting("wave.genre").ok().flatten();
-    let style = crate::wave_style::Policy::new(language.as_ref().and_then(|v| v.as_str()), genre.as_ref().and_then(|v| v.as_str()));
+    let style = crate::wave_style::Policy::new(
+      req.track_language.as_deref().or_else(|| language.as_ref().and_then(|v| v.as_str())),
+      req.genre.as_deref().or_else(|| genre.as_ref().and_then(|v| v.as_str())),
+    );
     (seeds, taste, filter, platform, fav_artists, style)
   };
 

@@ -230,12 +230,13 @@ class MyWave(
         val taste = inputs.taste(liked).copy(artistPref = prefs.pref, ownMoods = inputs.moods())
         val bySeed = session.seed != null
         val familiar = WaveMath.familiarity(mode, bySeed)
+        val selectedDiscovery = inputs.discovery()
         var filter = WaveFilter(
             recent = inputs.playedRefs(RECENT_DAYS),
             banned = inputs.disliked(),
             exclude = session.served + listOfNotNull(session.seed?.ref),
             pausedArtists = session.paused,
-            discovery = inputs.discovery(),
+            discovery = selectedDiscovery,
             fresh = fresh.mapTo(HashSet()) { it.ref },
             minPlaysUnknown = familiar.minPlays,
             neverArtists = prefs.never,
@@ -257,7 +258,7 @@ class MyWave(
                 it.available && it.ref !in filter.banned && it.ref !in filter.exclude && !filter.isNever(it)
             }.distinctBy { it.ref }.toList()
             val originals = if (style.needsLyrics) inputs.waveOriginals(possible.mapTo(HashSet()) { it.ref }) else emptyMap()
-            if (gen != generation || style != inputs.style()) throw CancellationException("настройки волны изменились")
+            if (gen != generation || style != inputs.style() || selectedDiscovery != inputs.discovery()) throw CancellationException("настройки волны изменились")
             val evidence = possible.mapNotNull { track ->
                 val original = originals[track.ref]?.let { styleMemo.assess(track.ref, it) } ?: WaveStyle.Language.Unknown
                 style.rank(track.ref, track.tags.orEmpty(), original)?.let { track.ref to it }
@@ -268,7 +269,7 @@ class MyWave(
         filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
         val rankedPool = pool + forgotten
         val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random)
-        if (out.isEmpty() && style.active) throw WaveError("Мало совпадений. Попробуй другой язык или жанр")
+        if (out.isEmpty() && style.active) throw WaveError(WaveOptionsStore.NO_MATCH)
         for (track in out) session = session.serve(track)
         if (out.isNotEmpty()) telemetry?.mixServed(statMode, out.size)
         freshShort = if (mode == WaveMode.Fresh) {

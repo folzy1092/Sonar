@@ -16,6 +16,7 @@
   import SonarCharts from '../components/SonarCharts.svelte'
   import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
+  import WaveOptionsButton from './WaveOptionsButton.svelte'
   import type { Album } from '../lib/api'
   import { openRef, router } from '../app/router.svelte'
   import type { IconName } from '../components/icons'
@@ -40,6 +41,7 @@
   const part = DAYPART_TEXT[partId]
   const phrase = heroPhrase(partId)
   let moodsOpen = $state(false)
+  let optionsOpen = $state(false)
 
   /** Клик мимо всплывашки настроений — закрыть (открывается и закрывается только кликом). */
   function outside(node: HTMLElement, close: () => void) {
@@ -136,10 +138,11 @@
         aria-label={t('Настроение Sonar Mix')}
         title={t('Настроение Sonar Mix')}
         aria-expanded={moodsOpen}
-        onclick={() => (moodsOpen = !moodsOpen)}
+        onclick={() => { optionsOpen = false; moodsOpen = !moodsOpen }}
       >
         <Icon name="adjustments" size={18} />
       </button>
+      <WaveOptionsButton bind:open={optionsOpen} onOpen={() => (moodsOpen = false)} />
       {#if moodsOpen}
         <div class="moods" role="dialog" aria-label={t('Настроение Sonar Mix')} use:outside={() => (moodsOpen = false)} transition:pop>
           <b>{t('Какое настроение?')}</b>

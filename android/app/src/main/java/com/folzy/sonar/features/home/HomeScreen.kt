@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,6 +67,7 @@ import com.folzy.sonar.features.onboarding.onboardingTip
 import com.folzy.sonar.features.stats.RecapInvite
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.wave.WaveState
+import com.folzy.sonar.playback.wave.WaveOptionsStore
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ReleaseCard
@@ -247,6 +249,7 @@ private fun HomeList(
                 modifier = Modifier.padding(top = WaveTop),
             )
         }
+        item(key = "wave-filter-notice") { WaveFilterNotice(player) }
         item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
         item(key = "friends") { FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop)) }
         // вход в «Сообщество»: сам прячется без входа и в офлайне
@@ -257,6 +260,19 @@ private fun HomeList(
         item(key = "mixes") { Mixes(player, onOpenMix, Modifier.padding(top = MixesTop)) }
         item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = RecentTop)) }
         item(key = "releases") { Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop)) }
+    }
+}
+
+@Composable
+private fun WaveFilterNotice(player: PlayerController) {
+    val options = SonarApp.waveMixOptions
+    val choice by options.choices.collectAsState()
+    val error by remember(player) { player.state.map { it.error }.distinctUntilChanged() }.collectAsState(null)
+    if (!choice.filtered || error != t(WaveOptionsStore.NO_MATCH)) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter, vertical = Sp.s2)) {
+        Text(text = t(WaveOptionsStore.NO_MATCH), style = TypeScale.body.style(), color = Theme.textSecondary)
+        Text(text = t("Сбросить фильтры"), color = Theme.text,
+            modifier = Modifier.pressable(role = Role.Button, onClick = options::resetFilters).padding(vertical = Sp.s2))
     }
 }
 

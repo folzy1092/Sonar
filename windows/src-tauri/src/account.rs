@@ -450,6 +450,9 @@ fn after_forget(db: &Mutex<Store>) {
   if let Err(e) = db.lock().unwrap_or_else(|e| e.into_inner()).snapshot_clear(None) {
     log::warn!("аккаунт: снимки плеера при выходе не стёрлись: {e}");
   }
+  if let Err(e) = db.lock().unwrap_or_else(|e| e.into_inner()).forget_wave_choices() {
+    log::warn!("аккаунт: настройки Sonar Mix при выходе не стёрлись: {e}");
+  }
   crate::actions::clear();
   crate::crashlog::dismiss();
   let _ = crate::secrets::delete(USER);

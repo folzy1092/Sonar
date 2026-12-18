@@ -346,6 +346,9 @@ export const DEFAULTS = {
   /** Вкус по артистам (Плеер → Вкус, меню трека): ключ — имя в нижнем регистре, `never` — не ставить в Sonar Mix и
    *  похожие, `more` / `less` — признак оценки волны (`wave.rs` `artist_prefs`). Ядро — `lib/artist-prefs-core.ts`. */
   'wave.artist_prefs': {} as ArtistPrefs,
+  'wave.discovery': 'medium' as 'low' | 'medium' | 'high',
+  'wave.track_language': 'any' as 'any' | 'en' | 'ru',
+  'wave.genre': 'any' as 'any' | 'rap',
   /** Закрытые крестиком подсказки «Может, чаще?» на экране «Вкус»: `<вид>:<ключ артиста>` → когда закрыли (мс);
    *  не показываются 30 дней (`lib/taste-shades.ts` `tasteHints`). */
   'wave.taste_hidden': {} as Record<string, number>,

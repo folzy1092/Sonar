@@ -21,6 +21,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.playback.wave.WaveOptionsStore
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.wave.WaveMode
@@ -142,6 +145,7 @@ fun WaveModeSheet(player: PlayerController, onDismiss: () -> Unit) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
             )
+            MixOptionsRows()
             DoneButton(
                 onClick = {
                     if (picked != player.waveMode) player.setWaveMode(picked)
@@ -149,6 +153,50 @@ fun WaveModeSheet(player: PlayerController, onDismiss: () -> Unit) {
                 },
                 modifier = Modifier.padding(top = Sp.s5),
             )
+        }
+    }
+}
+
+@Composable
+private fun MixOptionsRows() {
+    val store = SonarApp.waveMixOptions
+    val picked by store.choices.collectAsState()
+    Column(Modifier.padding(top = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        MixChoices("Сколько нового?", picked.discovery,
+            listOf("low" to "Свой круг", "medium" to "Вперемешку", "high" to "Открытия")) {
+            store.set(WaveOptionsStore.DISCOVERY, it)
+        }
+        val hint = when (picked.discovery) {
+            "low" -> "В основном те, кого ты уже слушаешь"
+            "high" -> "Больше новых имён и смежных жанров"
+            else -> "Привычные исполнители и немного открытий"
+        }
+        Text(text = t(hint), color = Theme.textSecondary, style = TypeScale.body.style())
+        MixChoices("Язык треков", picked.language, listOf("any" to "Любой язык", "en" to "Английский", "ru" to "Русский")) {
+            store.set(WaveOptionsStore.LANGUAGE, it)
+        }
+        MixChoices("Жанр", picked.genre, listOf("any" to "Любой жанр", "rap" to "Рэп и хип-хоп")) {
+            store.set(WaveOptionsStore.GENRE, it)
+        }
+        if (picked.filtered) {
+            Text(text = t("Фильтры сработают при следующем подборе."), color = Theme.textSecondary, style = TypeScale.body.style())
+            Text(text = t("Сбросить фильтры"), color = Theme.text,
+                modifier = Modifier.pressable(role = Role.Button, onClick = store::resetFilters).padding(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun MixChoices(title: String, current: String, choices: List<Pair<String, String>>, select: (String) -> Unit) {
+    Text(t(title), color = Theme.text, style = TypeScale.body.style(FontWeight.SemiBold))
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for ((key, label) in choices) {
+            val checked = current == key
+            Text(text = (if (checked) "✓  " else "    ") + t(label), color = Theme.text,
+                style = TypeScale.body.style(),
+                modifier = Modifier.fillMaxWidth().pressable(role = Role.RadioButton, onClick = { select(key) })
+                    .semantics { selected = checked }.background(Theme.raised, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp))
         }
     }
 }

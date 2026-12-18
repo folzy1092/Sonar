@@ -572,6 +572,12 @@ impl Store {
     Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
   }
 
+  pub fn forget_wave_choices(&self) -> Result<()> {
+    self.db.execute("DELETE FROM settings WHERE user_id = ?1 AND key IN ('wave.discovery','wave.track_language','wave.genre')", [LOCAL_USER])?;
+    self.backup_settings();
+    Ok(())
+  }
+
   pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
     let rev = self.next_rev()?;
     self.db.execute(

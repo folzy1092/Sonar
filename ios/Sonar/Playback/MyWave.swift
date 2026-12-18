@@ -753,7 +753,8 @@ final class MyWave {
         let startSession = sessionId
         let accountID = AccountStore.shared.user?.id
         let settings = SettingsStore.shared
-        let style = WaveStyle.Policy(settings.string("wave.track_language"), settings.string("wave.genre"))
+        let style = WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre))
+        let discovery = WaveDiscovery(settings.string(MixOptions.discovery))
         let liked = library.liked
         let likeRefs = liked.map(\.ref)
         let mode = session.mode
@@ -820,7 +821,7 @@ final class MyWave {
             banned: library.disliked,
             exclude: session.served,
             pausedArtists: session.paused,
-            discovery: WaveDiscovery(SettingsStore.shared.string("wave.discovery")),
+            discovery: discovery,
             fresh: Set(fresh.map(\.ref)),
             minPlaysUnknown: familiar.minPlays,
             neverArtists: prefs.never
@@ -852,14 +853,15 @@ final class MyWave {
             filter.evidence = evidence
         }
         guard !Task.isCancelled, sessionId == startSession, accountID == AccountStore.shared.user?.id,
-              style == WaveStyle.Policy(settings.string("wave.track_language"), settings.string("wave.genre"))
+              style == WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre)),
+              discovery == WaveDiscovery(settings.string(MixOptions.discovery))
         else { throw CancellationError() }
         let forgotten = WaveMath.pickLiked(likedPool, taste: taste, session: session, filter: filter,
                                             playedMonth: playedMonth, k: share, noise: noise)
         filter.forgotten = Set(forgotten.map(\.ref))
         candidates += forgotten
         let out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise)
-        if out.isEmpty, style.active { throw ServiceError(message: "Мало совпадений. Попробуй другой язык или жанр") }
+        if out.isEmpty, style.active { throw ServiceError(message: MixOptions.noMatch) }
         for track in out { session.serve(track) }
         if !out.isEmpty { telemetry?.mixServed(mode: statMode, n: out.count) }
         let forgottenRefs = Set(forgotten.map(\.ref))

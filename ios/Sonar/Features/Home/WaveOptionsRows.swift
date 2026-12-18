@@ -1,0 +1,87 @@
+import SwiftUI
+
+enum MixOptions {
+    static let discovery = "wave.discovery"
+    static let language = "wave.track_language"
+    static let genre = "wave.genre"
+    static let noMatch = "Мало совпадений. Попробуй другой язык или жанр"
+    static let keys = [discovery, language, genre]
+
+    static func normalize(_ key: String, _ value: String) -> String {
+        switch key {
+        case discovery: value == "low" || value == "high" ? value : "medium"
+        case language: value == "en" || value == "ru" ? value : "any"
+        case genre: value == "rap" ? value : "any"
+        default: "any"
+        }
+    }
+
+    @MainActor static func resetFilters(_ store: SettingsStore = .shared) {
+        store.set(language, .string("any"))
+        store.set(genre, .string("any"))
+    }
+}
+
+struct WaveOptionsRows: View {
+    private let settings = SettingsStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            row("Сколько нового?", MixOptions.discovery, [("low", "Свой круг"), ("medium", "Вперемешку"), ("high", "Открытия")])
+            Text(t(discoveryHint))
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+            row("Язык треков", MixOptions.language, [("any", "Любой язык"), ("en", "Английский"), ("ru", "Русский")])
+            row("Жанр", MixOptions.genre, [("any", "Любой жанр"), ("rap", "Рэп и хип-хоп")])
+            if choice(MixOptions.language) != "any" || choice(MixOptions.genre) != "any" {
+                Text(t("Фильтры сработают при следующем подборе."))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                Button(t("Сбросить фильтры")) { MixOptions.resetFilters(settings) }
+                    .buttonStyle(PressableStyle(scale: 0.96))
+            }
+        }
+        .padding(.top, 16)
+    }
+
+    private func choice(_ key: String) -> String {
+        MixOptions.normalize(key, settings.string(key))
+    }
+
+    private var discoveryHint: String {
+        switch choice(MixOptions.discovery) {
+        case "low": "В основном те, кого ты уже слушаешь"
+        case "high": "Больше новых имён и смежных жанров"
+        default: "Привычные исполнители и немного открытий"
+        }
+    }
+
+    private func row(_ title: String, _ key: String, _ options: [(String, String)]) -> some View {
+        let current = choice(key)
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(t(title)).font(.subheadline.weight(.semibold))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) { buttons(key, current, options) }
+                VStack(alignment: .leading, spacing: 4) { buttons(key, current, options) }
+            }
+        }
+    }
+
+    @ViewBuilder private func buttons(_ key: String, _ current: String, _ options: [(String, String)]) -> some View {
+        ForEach(options.indices, id: \.self) { i in
+            let (value, label) = options[i]
+            let active = current == value
+            Button {
+                settings.set(key, .string(value))
+            } label: {
+                Label(t(label), systemImage: active ? "checkmark" : "circle")
+                    .font(.subheadline)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 40)
+                    .background(Theme.raised, in: Capsule())
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            .accessibilityAddTraits(active ? .isSelected : [])
+        }
+    }
+}
