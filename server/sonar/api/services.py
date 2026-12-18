@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from ..db import now_ms, tx
 from ..events import Device
-from ..onboarding_artists import service_changed
+from ..onboarding_artists import invalidate_credentials
 from .auth import body
 from .deps import device
 from .errors import ApiError
@@ -99,8 +99,8 @@ async def put_credentials(request: Request, dev: Device = Depends(device)):
     with tx(st.con):
         for svc, fields, name in plan:
             if fields is None:
-                st.con.execute("DELETE FROM service_accounts WHERE user_id = ? AND service = ?", (dev.user_id, svc))
-                service_changed(st.con, dev.user_id, _SOURCE[svc], False)
+                removed = st.con.execute("DELETE FROM service_accounts WHERE user_id = ? AND service = ?", (dev.user_id, svc)).rowcount
+                invalidate_credentials(st.con, dev.user_id, _SOURCE[svc], deleted=bool(removed))
                 continue
             blob = st.accounts.fernet.encrypt(json.dumps(fields, separators=(",", ":"), sort_keys=True).encode())
             st.con.execute(
@@ -116,6 +116,6 @@ async def delete_service(service: str, request: Request, dev: Device = Depends(d
     con = request.app.state.con
     svc = service_key(service)
     with tx(con):
-        con.execute("DELETE FROM service_accounts WHERE user_id = ? AND service = ?", (dev.user_id, svc))
-        service_changed(con, dev.user_id, _SOURCE[svc], False)
+        removed = con.execute("DELETE FROM service_accounts WHERE user_id = ? AND service = ?", (dev.user_id, svc)).rowcount
+        invalidate_credentials(con, dev.user_id, _SOURCE[svc], deleted=bool(removed))
     return Response(status_code=204)

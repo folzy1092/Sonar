@@ -22,10 +22,12 @@ async def get_artists(request: Request, dev: Device = Depends(device)):
 @router.put("/service")
 async def confirm_service(request: Request, dev: Device = Depends(device)):
     data = await body(request)
-    if set(data) != {"source", "connected"}:
+    if set(data) != {"source", "connected", "expectedGeneration"}:
         raise _bad()
     try:
-        return gate.service_changed(request.app.state.con, dev.user_id, data["source"], data["connected"])
+        return gate.service_changed(request.app.state.con, dev.user_id, data["source"], data["connected"], data["expectedGeneration"])
+    except gate.ServiceChanged:
+        raise ApiError(409, "starter_service_changed", "Подключенный сервис изменился. Обнови выбор артистов") from None
     except gate.InvalidSelection:
         raise _bad() from None
 
@@ -33,10 +35,10 @@ async def confirm_service(request: Request, dev: Device = Depends(device)):
 @router.put("")
 async def choose_artists(request: Request, dev: Device = Depends(device)):
     data = await body(request)
-    if set(data) != {"artists"}:
+    if "artists" not in data or set(data) - {"artists", "connectionGeneration"}:
         raise _bad()
     try:
-        return gate.decide(request.app.state.con, dev.user_id, data["artists"])
+        return gate.decide(request.app.state.con, dev.user_id, data["artists"], data.get("connectionGeneration"))
     except gate.InvalidSelection:
         raise _bad() from None
     except gate.ServiceChanged:

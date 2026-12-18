@@ -95,6 +95,7 @@ CREATE TABLE onboarding_artists (
   user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','selected','skipped')),
   services_json  TEXT NOT NULL DEFAULT '[]', -- порядок явно подтверждённых и ещё подключённых сервисов; очищаем при решении
+  generations_json TEXT NOT NULL DEFAULT '{}', -- ревизии подтверждения/отключения по источнику, без данных аккаунтов сервиса; очищаем при решении
   artists_json   TEXT NOT NULL DEFAULT '[]'  -- только ref, имя и источник, до двух. Отдельно от лайков и явных предпочтений
 );
 CREATE TABLE service_accounts (

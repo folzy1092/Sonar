@@ -26,14 +26,16 @@ class ServiceChanged(ValueError):
 
 
 def _row(con: sqlite3.Connection, uid: str) -> sqlite3.Row | None:
-    return con.execute("SELECT status, services_json, artists_json FROM onboarding_artists WHERE user_id = ?", (uid,)).fetchone()
+    return con.execute("SELECT status, services_json, artists_json, generations_json FROM onboarding_artists WHERE user_id = ?", (uid,)).fetchone()
 
 
 def _view(row: sqlite3.Row | None) -> dict:
     if row is None:
-        return {"status": "legacy", "pendingService": None, "artists": []}
+        return {"status": "legacy", "pendingService": None, "connectionGeneration": None, "serviceGenerations": {}, "artists": []}
     services = json.loads(row["services_json"])
+    generations = json.loads(row["generations_json"])
     return {"status": row["status"], "pendingService": services[0] if services else None,
+            "connectionGeneration": generations.get(services[0], 0) if services else None, "serviceGenerations": generations,
             "artists": json.loads(row["artists_json"])}
 
 
@@ -41,21 +43,43 @@ def state(con: sqlite3.Connection, uid: str) -> dict:
     return _view(_row(con, uid))
 
 
-def service_changed(con: sqlite3.Connection, uid: str, source: str, connected: bool) -> dict:
-    if not isinstance(source, str) or source not in SOURCES or type(connected) is not bool:
+def _revision(value: object) -> bool:
+    # Matches exactly representable client integers on all three platforms. Booleans are not revisions.
+    return type(value) is int and 0 <= value < 2**53
+
+
+def service_changed(con: sqlite3.Connection, uid: str, source: str, connected: bool, expected: object) -> dict:
+    if not isinstance(source, str) or source not in SOURCES or type(connected) is not bool or not _revision(expected):
         raise InvalidSelection
+    return _service_update(con, uid, source, connected, expected)
+
+
+def invalidate_credentials(con: sqlite3.Connection, uid: str, source: str, *, deleted: bool) -> None:
+    # A real credentials deletion is authoritative. A clearing PATCH for a never-connected service is not an auth event.
+    _service_update(con, uid, source, False, None, deleted=deleted)
+
+
+def _service_update(con: sqlite3.Connection, uid: str, source: str, connected: bool, expected: int | None, *, deleted: bool = False) -> dict:
     with tx(con):
         row = _row(con, uid)
         if row is None or row["status"] != "pending":
             return _view(row)
         services = json.loads(row["services_json"])
+        generations = json.loads(row["generations_json"])
+        rev = generations.get(source, 0)
+        if expected is not None and rev != expected:
+            raise ServiceChanged
         if connected and source not in services:
             services.append(source)
         elif not connected and source in services:
             services.remove(source)
-        else:
+        elif expected is None and not deleted:
             return _view(row)
-        con.execute("UPDATE onboarding_artists SET services_json=? WHERE user_id=?", (json.dumps(services), uid))
+        # Re-login to a different provider account can have the very same source.
+        # Disconnect while the previous login is in flight must also invalidate it.
+        generations[source] = rev + 1
+        con.execute("UPDATE onboarding_artists SET services_json=?, generations_json=? WHERE user_id=?",
+                    (json.dumps(services), json.dumps(generations), uid))
         return state(con, uid)
 
 
@@ -85,15 +109,16 @@ def _artists(values: object) -> list[dict]:
     return ret
 
 
-def decide(con: sqlite3.Connection, uid: str, values: object) -> dict:
+def decide(con: sqlite3.Connection, uid: str, values: object, generation: object = None) -> dict:
     with tx(con):
         current = state(con, uid)
         if current["status"] != "pending":
             return current  # a retry or the losing device receives the winner, never its stale local draft
         artists = _artists(values)
-        if any(artist["source"] != current["pendingService"] for artist in artists):
+        if artists and (not _revision(generation) or generation != current["connectionGeneration"]
+                        or any(artist["source"] != current["pendingService"] for artist in artists)):
             raise ServiceChanged
-        con.execute("UPDATE onboarding_artists SET status=?, services_json='[]', artists_json=? WHERE user_id=?",
+        con.execute("UPDATE onboarding_artists SET status=?, services_json='[]', generations_json='{}', artists_json=? WHERE user_id=?",
                     ("selected" if artists else "skipped", json.dumps(artists, ensure_ascii=False), uid))
         return state(con, uid)
 
