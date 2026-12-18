@@ -23,7 +23,7 @@ Android). Выпуск, деплой и рассылки не делались.
 
 ## Проверки
 - ПК `npm run check` 0, `npm test` 2651; Android `testDebugUnitTest assembleDebug`, `node --test` 19/19; сервер
-  `pytest` 2519 passed после слияния веток. iOS — только CI (Swift проверен `swiftc -parse` и мини-сборкой чистых типов).
+  `pytest` 2519 passed после слияния веток. iOS CI зелёный на `d6a9a35f` (до этого упали два теста из влитых веток: нет es/de/pl для подписей умных плейлистов, тест часов дека B не ждал, пока B поедет — починено). Локальный Xcode 27.3 не собирает `AudioTap.swift` (`Unmanaged<MTAudioProcessingTap>` — новый SDK), на CI собирается; при переходе CI на новый Xcode всплывёт.
 - `DMLiveTest.burstOfEventsFromUnknownThreadsReloadsListOnceMore` (Android) иногда падает сам по себе — к этим правкам
   не относится.
 
