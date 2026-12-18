@@ -177,6 +177,14 @@ impl YouTube<'_> {
     Ok((playlist, tracks))
   }
 
+  pub async fn playlist_first(&self, list_id: &str, limit: usize) -> Result<(ServicePlaylist, Vec<Track>)> {
+    let browse = if list_id == "likes" { parse::LIKES_BROWSE_ID.to_owned() } else { format!("VL{list_id}") };
+    let first = self.post("browse", json!({"browseId": browse})).await?;
+    let (playlist, mut tracks, _) = parse::playlist_page(&first, list_id)?;
+    tracks.truncate(limit);
+    Ok((playlist, tracks))
+  }
+
   /// Очередь «радио» по треку (`RDAMVM<id>`) — похожие треки.
   pub async fn similar(&self, video_id: &str) -> Result<Vec<Track>> {
     let body = json!({

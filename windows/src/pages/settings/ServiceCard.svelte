@@ -20,6 +20,8 @@
   // интерфейс: после успеха поля очищаются, ошибку показываем ту, что вернул Rust.
   import SourceIcon from '../../components/SourceIcon.svelte'
   import { t } from '../../lib/i18n.svelte'
+  import { account } from '../../lib/account.svelte'
+  import { firstArtists } from '../../lib/first-artists.svelte'
   import { api, errorText, type ServiceState, type ServiceStatus } from '../../lib/api'
   import { ICONS } from '../../lib/service-icons'
   import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
@@ -92,7 +94,10 @@
     lock = { ...lock, waiting: info.id }
     err = null
     try {
-      onchange(await api.loginService(info.key))
+      const id = account.user?.id ?? null
+      const next = await api.loginService(info.key)
+      if (next.connected) firstArtists.serviceEvent(id, info.id, true)
+      onchange(next)
     } catch (e) {
       err = errorText(e)
     } finally {
@@ -105,7 +110,11 @@
     lock = { ...lock, busy: info.id }
     err = null
     try {
-      onchange(await api.connectServiceKey(info.id, { ...values }))
+      const id = account.user?.id ?? null
+      const next = await api.connectServiceKey(info.id, { ...values })
+      // An anonymous SoundCloud client ID alone is not a successful sign-in.
+      if (next.connected && (info.id !== 'sc' || Boolean(values.oauth_token?.trim()))) firstArtists.serviceEvent(id, info.id, true)
+      onchange(next)
       values = blankValues()
     } catch (e2) {
       err = errorText(e2)
@@ -119,14 +128,19 @@
 
   /** Отключить и стереть вход на сайте сервиса. `true` — всё стёрто; ошибка — тост с причиной (что именно упало — по статусу). */
   async function wipe(): Promise<boolean> {
+    const id = account.user?.id ?? null
     try {
       await api.disconnectService(info.key)
+      firstArtists.serviceEvent(id, info.id, false)
       onchange(DISCONNECTED)
       return true
     } catch (e) {
       // ключи могли уже стереться, а вход на сайте — нет: показываем то, что есть на самом деле
       const real = await api.servicesStatus().then((s) => statusOf(s, info)).catch(() => null)
-      if (real) onchange(real)
+      if (real) {
+        if (!real.connected) firstArtists.serviceEvent(id, info.id, false)
+        onchange(real)
+      }
       const reason = errorText(e)
       toast.show(siteLoginWipeFailed(real)
         ? t('Не удалось стереть вход на сайте: {reason}', { reason })

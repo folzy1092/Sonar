@@ -1,4 +1,5 @@
 mod account;
+mod first_artists;
 mod app_icon;
 mod app_open;
 mod artist_graph;
@@ -271,6 +272,10 @@ pub fn run() {
       update_commands::signed_update_download,
       update_commands::signed_update_install,
       account::account_status,
+      first_artists::starter_artists_state,
+      first_artists::starter_artists_service,
+      first_artists::starter_artists_commit,
+      first_artists::starter_artists_likes,
       account::account_ping,
       account::account_login,
       account::account_register,
