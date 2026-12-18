@@ -71,6 +71,8 @@ class ClipSession {
   constructor() {
     // медиаклавиши, пульт, мини-плеер и быстрое окно спрашивают режим клипа первым (`player.command`)
     player.commandHook = (cmd) => this.handles(cmd)
+    // медиапанель Windows показывает состояние видео, иначе её кнопка «играть» при идущем клипе ничего не делает
+    player.mediaPlayingHook = () => (this.driving ? this.video.want : null)
     this.ctl.subscribe(v => {
       this.view = v
       const key = v.kind === 'video' ? `${v.ref}|${v.video.id}` : null
@@ -79,11 +81,13 @@ class ClipSession {
         this.introSec = key ? this.intro[key] ?? 0 : 0
       }
       this.video.setActive(this.ctl.driving)
-      this.driving = this.ctl.driving
+      if (this.driving !== this.ctl.driving) { this.driving = this.ctl.driving; player.refreshMedia() }
     })
     this.video.subscribe(() => {
       this.videoPlaying = this.video.playing
-      this.videoWant = this.video.want
+      const want = this.video.want
+      if (this.videoWant !== want && this.driving) { this.videoWant = want; player.refreshMedia() }
+      else this.videoWant = want
       this.videoDurationMs = Math.round(this.video.durationSec * 1000)
     })
   }

@@ -192,3 +192,17 @@ describe('склейка: ручная пауза не запускает муз
     expect(spies.play).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('медиапанель Windows в режиме клипа', () => {
+  it('пока источник — видео, «играет» — состояние видео, а не музыки на паузе', async () => {
+    const key = await drive()
+    expect(player.playing).toBe(false)
+    expect(player.mediaPlayingHook?.()).toBe(true)
+    clips.video.onState(key, YT_PAUSED)
+    expect(player.mediaPlayingHook?.()).toBe(false)
+  })
+
+  it('без клипа — своё состояние плеера', () => {
+    expect(player.mediaPlayingHook?.()).toBeNull()
+  })
+})

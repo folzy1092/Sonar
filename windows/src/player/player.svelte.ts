@@ -824,6 +824,11 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
+  /** Пока источник — видео, «играет» для медиапанели Windows — состояние видео (музыка там на паузе); null — своё. */
+  mediaPlayingHook: (() => boolean | null) | null = null
+
+  /** Перечитать медиапанель Windows (режим клипа: видео встало или пошло). */
+  refreshMedia() { this.updateMedia() }
 
   /** Команда пользователя «извне» панели плеера: сначала режим клипа, потом сам плеер. */
   command(cmd: PlayerCommand): void | Promise<void> {
@@ -1504,7 +1509,7 @@ class Player {
               album: t.album?.title,
               cover_url: t.cover_url,
               duration_ms: Math.round(this.durationMs),
-              playing: this.playing,
+              playing: this.mediaPlayingHook?.() ?? this.playing,
               position_ms: Math.round(this.positionMs),
               rate: this.audio?.playbackRate ?? 1,
             }
