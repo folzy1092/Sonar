@@ -30,6 +30,10 @@ final class ChromeStateTests: XCTestCase {
 
     func testDeepLinks() {
         XCTAssertEqual(DeepLink(URL(string: "sonar://track/sc:123")!), .track("sc:123"))
+        for bad in ["sonar://track/sc:123/extra", "sonar://track/local:3", "sonar://track/yt:short",
+                    "sonar://track/sc:123?extra=1", "sonar://track:12/sc:123", "sonar://someone@track/sc:123"] {
+            XCTAssertNil(DeepLink(URL(string: bad)!))
+        }
         XCTAssertEqual(DeepLink(URL(string: "sonar://user/folzy")!), .user("folzy"))
         XCTAssertNil(DeepLink(URL(string: "https://try-sonar.ru")!))
     }

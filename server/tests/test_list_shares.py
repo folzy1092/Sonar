@@ -30,7 +30,7 @@ def snap(**over):
 @pytest.fixture
 def site(tmp_path):
     root = tmp_path / "site"
-    for d in ("p", "en/p"):
+    for d in ("p", "en/p", "t", "en/t"):
         (root / d).mkdir(parents=True)
         (root / d / "index.html").write_text(HEAD, encoding="utf-8")
     (root / "index.html").write_text("<h1>главная</h1>", encoding="utf-8")
@@ -46,6 +46,22 @@ def api(con, tmp_path, site, monkeypatch):
     c = TestClient(create_app(con, Settings(data_dir=data), site=site), base_url="http://testserver")
     token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
     return c, {"Authorization": f"Bearer {token}"}
+
+
+def test_public_snapshot_track_is_compact_stable_and_scoped(api, con):
+    c, h = api
+    code = c.post("/api/share", headers=h, json=snap()).json()["code"]
+    before = con.total_changes
+    for _ in range(2):
+        data = c.get(f"/api/share/p/{code}/track/ym:123").json()
+        assert data["ids"] == {"ym": "123"} and data["t"] == "Star Shopping" and data["d"] == 142
+        page = c.get(f"/en/t/{code}/ym:123")
+        assert page.status_code == 200 and 'og:title" content="Star Shopping — Lil Peep' in page.text
+        assert f"https://try-sonar.ru/en/t/{code}/ym:123" in page.text
+    for ref in ("sc:123", "ym:999", "sp:short", "local:1"):
+        assert c.get(f"/api/share/p/{code}/track/{ref}").status_code == 404
+        assert c.get(f"/en/t/{code}/{ref}").status_code == 404
+    assert con.total_changes == before
 
 
 def test_normalize_drops_foreign_tracks_and_junk():

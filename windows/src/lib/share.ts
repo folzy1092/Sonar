@@ -1,5 +1,7 @@
 // «Поделиться» треком: ссылка на страницу сайта `try-sonar.ru/t/#…` (docs/SPACE_SHARE_PROMPT.md §3).
 // Формат — `share-link.ts` (копия файла сайта, байт в байт); здесь — сборка данных из трека и двойников.
+import { invoke } from '@tauri-apps/api/core'
+import { isTauri } from './tauri'
 import type { ShareTwins, Track } from './api'
 import { isShareService, pickPlay, scPath, shareBody, shareUrl, shortUrl, validCover, validId, type ShareData, type ShareService } from './share-link'
 
@@ -93,8 +95,9 @@ export async function quickShareLink(
   const cachedUrl = cached ? shortUrl(cached, lang) : null
   if (cachedUrl) return { url: cachedUrl, short: true }
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
   const deadline = new Promise<null>((ok) => {
-    timer = setTimeout(() => ok(null), wait)
+    timer = setTimeout(() => { timedOut = true; ok(null) }, wait)
   })
   try {
     // код кладём в кэш и когда он пришёл после таймаута: повторное «Скопировать» отдаст короткую сразу
@@ -108,6 +111,8 @@ export async function quickShareLink(
     const code = await Promise.race([codeP, deadline])
     const url = code ? shortUrl(code, lang) : null
     if (url) return { url, short: true }
+    const reason = !who.userId ? 'signed-out' : !getCode ? 'offline-or-unavailable' : timedOut ? 'timeout' : 'error'
+    if (isTauri) void invoke('log_frontend', { level: 'info', message: 'share: long link / ' + reason }).catch(() => {})
     const twins = await Promise.race([twinsP, deadline])
     return { url: shareUrl(shareData(track, twins) ?? data, lang), short: false }
   } finally {

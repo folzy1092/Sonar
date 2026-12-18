@@ -143,7 +143,9 @@ object ReleaseNotices {
         if (DMCore.link(first.kind, first.value) != raw) return null
         return when (first.kind) {
             SonarLink.Kind.ALBUM -> ReleaseLink(ReleaseLink.Kind.Album, first.value)
-            SonarLink.Kind.TRACK -> ReleaseLink(ReleaseLink.Kind.Track, first.value)
+            SonarLink.Kind.TRACK -> if (com.folzy.sonar.core.share.ShareLinkCodec.validId(
+                first.value.substringBefore(':'), first.value.substringAfter(':', "")
+            )) ReleaseLink(ReleaseLink.Kind.Track, first.value) else null
             else -> null
         }
     }
