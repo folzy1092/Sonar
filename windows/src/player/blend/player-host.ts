@@ -8,7 +8,7 @@ import { api, type StreamUrl, type Track, type TrackSound } from '../../lib/api'
 import { settings } from '../../lib/settings.svelte'
 import { tempo } from '../tempo.svelte'
 import type { BlendAnalysis } from './analysis'
-import type { BlendEventInfo, BlendHost, BlendSettings, OwnSound } from './controller.svelte'
+import type { BlendEventInfo, BlendHost, BlendSettings, BlendVocalSnapshot, OwnSound } from './controller.svelte'
 import { restDeck } from './automation'
 import type { DeckChain } from './deck-chain'
 import { blendRatings } from './ratings.svelte'
@@ -27,6 +27,7 @@ export interface HostSide {
   otherDeck(): HTMLAudioElement | null
   chain(el: HTMLAudioElement): DeckChain | undefined
   analysis(ref: string): BlendAnalysis | null
+  vocals?(ref: string): BlendVocalSnapshot | undefined
   /** B стал текущим; вернуть hls.js прежнего дека, чтобы хост освободил его вместе с деком. */
   promote(el: HTMLAudioElement, hls: Hls | null, stream: StreamUrl, track: Track, listenedMs: number): Hls | null
   hold(on: boolean): void
@@ -59,6 +60,8 @@ export function currentBlendSettings(): BlendSettings {
     cut: settings.get('audio.blend_cut'),
     tempo: settings.get('audio.blend_tempo'),
     key: settings.get('audio.blend_key'),
+    timing: settings.get('audio.blend_timing'),
+    startBefore: settings.get('audio.blend_start_before'),
   })
   return { ...base, ratings: blendRatings.balance }
 }
@@ -198,6 +201,7 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     },
     settings: currentBlendSettings,
     analysis: (ref) => side.analysis(ref),
+    vocals: (ref) => side.vocals?.(ref),
     sound: async (ref) => {
       // не текущие значения: у A может быть свой звук, а B его не получит (tempo.trackChanged вернёт общий)
       const cur = tempo.nextSound

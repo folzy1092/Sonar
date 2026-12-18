@@ -13,7 +13,7 @@ import { Leveler } from './leveler'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import type { BlendAnalysis } from './blend/analysis'
-import { BlendController } from './blend/controller.svelte'
+import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
@@ -233,6 +233,7 @@ class Player {
 
   /** Готовый анализ трека для сведения — подставляет `blend/analyze.svelte.ts` (без него — кроссфейд). */
   blendAnalysisOf: (ref: string) => BlendAnalysis | null = () => null
+  blendVocalsOf: (ref: string) => BlendVocalSnapshot | undefined = () => undefined
   /** Идёт переход сведения: скоростью и тоном дек управляет контроллер, не меню скорости. */
   private blendHeld = false
   private readonly blendHost = createBlendHost({
@@ -240,6 +241,7 @@ class Player {
     otherDeck: () => this.decks.find((d) => d !== this.audio) ?? null,
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
+    vocals: (ref) => this.blendVocalsOf(ref),
     promote: (el, hls, s, track, listenedMs) => this.adoptDeck(el, hls, s, track, listenedMs),
     hold: (on) => {
       this.blendHeld = on

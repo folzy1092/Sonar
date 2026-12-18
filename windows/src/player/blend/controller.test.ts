@@ -11,6 +11,7 @@ import {
   BlendController,
   type BlendEventInfo,
   type BlendSettings,
+  type BlendVocalSnapshot,
   type MediaLike,
   startBar,
 } from './controller.svelte'
@@ -174,11 +175,13 @@ function setup(over: Setup = {}) {
     loads: 0,
     events: [] as Ev[],
   }
+  let vocal: BlendVocalSnapshot | undefined
   const ctl = new BlendController<Track, Deck>({
     now: clock,
     nyquist: NYQUIST,
     settings: () => ({ ...BLEND_DEFAULTS, type: 'bass', ...over.settings }),
     analysis: (ref) => analyses.get(ref) ?? null,
+    vocals: (ref) => ref === 'a' ? vocal : undefined,
     sound: async () => over.soundB ?? { rate: 1, pitch: 0, linked: false },
     load: (_t, startSec) => {
       log.loads++
@@ -271,6 +274,7 @@ function setup(over: Setup = {}) {
     /** Как `remoteFlags.off('blend')` у хоста плеера. */
     setRemotelyOff: (v: boolean) => (remotelyOff = v),
     setNext: (ref: string) => (nextRef = ref),
+    setVocal: (v: BlendVocalSnapshot | undefined) => { vocal = v },
   }
 }
 
@@ -805,5 +809,37 @@ describe('BlendController', () => {
     await s.advance(0.2)
     expect(stalls()).toHaveLength(2)
     expect(Number(/ms=(\d+)/.exec(stalls()[1].extra)![1])).toBeGreaterThanOrEqual(300)
+  })
+})
+
+describe('musical timing inputs', () => {
+  it('updates the plan when synchronized evidence improves but does not touch a running transition', async () => {
+    const s = setup({ settings: { type: 'smooth', timing: { mode: 'auto' }, cutSec: 30, lengthSec: 6 } })
+    await s.advance(STEP)
+    expect(s.ctl.next?.plan.timingReason).toBeUndefined()
+    const first = s.ctl.next!.plan.outMs
+    s.setVocal({ revision: 1, timing: { confidence: 0.9, spans: [{ startMs: 91_000, endMs: 94_000, role: 'main' }] } })
+    await s.advance(STEP)
+    expect(s.ctl.next?.plan.timingReason).toBe('afterVocal')
+    expect(s.ctl.next!.plan.outMs).toBeLessThan(first)
+    await s.toPreroll()
+    await s.until(() => s.ctl.started(), 10)
+    const running = s.ctl.current
+    s.setVocal(undefined)
+    await s.advance(STEP)
+    expect(s.ctl.current).toBe(running)
+    expect(s.log.loads).toBe(1)
+  })
+
+  it('uses the original late window if all preferred starts have already passed', async () => {
+    const settings = { type: 'smooth' as const, cutSec: 45, lengthSec: 6 }
+    const original = setup({ settings })
+    const requested = setup({ settings: { ...settings, timing: { mode: 'startBefore', seconds: 45 } } })
+    for (const s of [original, requested]) {
+      s.deckA.el.currentTime = 100
+      await s.advance(STEP)
+    }
+    expect(requested.ctl.next?.plan).toEqual(original.ctl.next?.plan)
+    expect(requested.ctl.next?.plan.outMs).toBeGreaterThan(100_000)
   })
 })

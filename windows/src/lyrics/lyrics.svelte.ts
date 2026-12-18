@@ -5,6 +5,8 @@ import { untrack } from 'svelte'
 import { listen } from '@tauri-apps/api/event'
 import { api, type Track } from '../lib/api'
 import { player } from '../player/player.svelte'
+import { vocalTimingOf } from '../player/blend/vocal-cues'
+import type { BlendVocalSnapshot } from '../player/blend/controller.svelte'
 import { lang, t } from '../lib/i18n.svelte'
 import { toast } from '../lib/toast.svelte'
 import { isTauri } from '../lib/tauri'
@@ -99,11 +101,29 @@ class LyricsStore {
   private contentEpoch = 0
   private translationEpoch = 0
   private started = false
+  private vocalSnapshot?: { ref: string; data: Lyrics; offset: number; durationMs: number; result?: BlendVocalSnapshot }
+  private vocalRevision = 0
+
+  private blendVocals(ref: string): BlendVocalSnapshot | undefined {
+    const { data, offset, status } = this
+    const track = player.current
+    if (status !== 'ready' || !data?.isSynced || this.ref !== ref || track?.ref !== ref) return
+    const durationMs = player.durationMs || track.duration_ms
+    const saved = this.vocalSnapshot
+    if (saved?.ref === ref && saved.data === data && saved.offset === offset && saved.durationMs === durationMs) {
+      return saved.result
+    }
+    const timing = vocalTimingOf(data, offset, durationMs)
+    const result = timing ? { revision: ++this.vocalRevision, timing } : undefined
+    this.vocalSnapshot = { ref, data, offset, durationMs, result }
+    return result
+  }
 
   /** Один раз из App: следит за текущим треком и грузит его текст. */
   init() {
     if (this.started) return
     this.started = true
+    player.blendVocalsOf = (ref) => this.blendVocals(ref)
     void this.loadSettings()
     if (isTauri) {
       // фоновая перепроверка в Rust нашла синхронный текст вместо текста без времени (аудит п. 9)
