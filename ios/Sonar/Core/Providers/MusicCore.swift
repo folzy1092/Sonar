@@ -361,6 +361,54 @@ actor MusicCore {
         }
     }
 
+    // MARK: - Региональные подборки Sonar Mix
+
+    /// Only the already connected SoundCloud account, not the ordinary guest/relogin fallback.
+    func regionalWaveAccount() -> String? {
+        guard let soundCloud, soundCloud.creds.oauthToken?.isEmpty == false else { return nil }
+        return soundCloud.account.uid
+    }
+
+    /// Fetch only from exact, hand-picked public artist profiles using the existing authorized client.
+    func regionalWaveCatalog(_ region: WaveDiscovery, providerAccount: String) async throws -> [RegionalWaveItem] {
+        guard !OfflineFlag.isOn, !region.profiles.isEmpty, let stored = soundCloud,
+              regionalWaveAccount() == providerAccount else {
+            throw ServiceError(message: "Для подборки сцены подключи SoundCloud")
+        }
+        let client = SoundCloud(clientId: stored.creds.clientId, oauthToken: stored.creds.oauthToken,
+                                session: URLSession(configuration: Net.configuration()))
+        defer { client.session.finishTasksAndInvalidate() }
+        let batches = await concurrentMap(region.profiles, limit: 3) { profile in
+            let url = "https://soundcloud.com/\(profile)"
+            let user = try await client.resolve(url)
+            guard user["kind"].string == "user", user["permalink"].string?.lowercased() == profile,
+                  let id = user["id"].int, id > 0 else { return (profile, 0, [JSONValue]()) }
+            async let recent = try? client.userTracks(String(id), limit: 10)
+            async let catalog = try? client.topTracks(String(id), limit: 8)
+            let (published, popular) = await (recent, catalog)
+            return (profile, id, (published ?? []) + (popular ?? []))
+        }
+        try Task.checkCancellation()
+        guard !OfflineFlag.isOn, regionalWaveAccount() == providerAccount, soundCloud?.creds == stored.creds else {
+            throw CancellationError()
+        }
+        var items: [RegionalWaveItem] = []
+        for (profile, id, rows) in batches.compactMap({ $0 }) {
+            var seen = Set<String>()
+            for raw in rows {
+                guard raw["user"]["id"].int == id, id > 0,
+                      ["ALLOW", "MONETIZE"].contains(raw["policy"].string ?? ""),
+                      raw["streamable"].bool != false, !SoundCloud.isSnippet(raw),
+                      let track = keep([raw]).first, track.available, track.durationMs > 0,
+                      seen.insert(track.ref).inserted else { continue }
+                let release = raw["release_date"].string
+                let upload = raw["created_at"].string
+                items.append(RegionalWaveItem(profile: profile, track: track, release: release, upload: upload))
+            }
+        }
+        return items
+    }
+
     // MARK: - Поиск
 
     func search(_ query: String, in service: Service, limit: Int = 30) async throws -> [Track] {

@@ -104,6 +104,14 @@ final class PlaybackEngine {
     private(set) var waveSeed: Track?
     /// Режим волны (настройка `wave.mode`).
     private(set) var waveMode: WaveMode = .own
+    /// Региональная подборка — локальный эксперимент; новый аккаунт/запуск всегда начинается «По вкусу».
+    private(set) var waveDiscovery: WaveDiscovery = .initial
+
+    var isSelectedMyWave: Bool {
+        guard !queueEnded, current != nil else { return false }
+        if waveDiscovery == .taste { return isWave && waveSeed == nil }
+        return WaveDiscovery.region(context: contextTitle) == waveDiscovery
+    }
     /// Текущий трек идёт потоком HLS — эквалайзер и нормализация на нём не звучат (AVFoundation).
     private(set) var isHLS = false
     /// Таймер сна (nil — выключен).
@@ -205,6 +213,8 @@ final class PlaybackEngine {
     // `MyWave.init` (CI 4537cf9).
     @ObservationIgnored private lazy var wave: MyWave = makeWave()
     @ObservationIgnored private var waveMoreLoading = false
+    @ObservationIgnored private var regionalWaveIntent = 0
+    @ObservationIgnored private var regionalWaveCache = RegionalWaveCache()
 
     private func makeWave() -> MyWave {
         let log: WaveEventLog? = WaveEventLog.shared
@@ -393,6 +403,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        regionalWaveIntent &+= 1
         Journal.shared.action(.pause)
         loadIntent = .paused
         pausedOutsideRoom = true
@@ -1363,7 +1374,7 @@ final class PlaybackEngine {
     /// «Авто похожие»: до конца очереди меньше трёх треков — дописать похожие (повтор трека — не надо).
     private func topUpAutoplay() {
         // офлайн: похожие и волна — из сети, не добираем; в комнате очередь только общая
-        guard !OfflineFlag.isOn, !inRoom else { return }
+        guard !OfflineFlag.isOn, !inRoom, WaveDiscovery.region(context: contextTitle) == nil else { return }
         if isWave {
             topUpWave()
             return
@@ -1457,12 +1468,90 @@ final class PlaybackEngine {
     /// Sonar Mix: сиды из Любимых и недавнего, похожие SoundCloud и Яндекса, учится на лайках и
     /// пропусках, без 👎, бесконечно догружается. Уже играет — пауза / продолжить.
     func playMyWave() {
+        if waveDiscovery != .taste {
+            if isSelectedMyWave, !inRoom, !RemoteControl.shared.isActive {
+                toggle()
+            } else {
+                startRegionalWave(waveDiscovery)
+            }
+            return
+        }
         if RemoteControl.shared.forwardWave() { return }
         if isWave, waveSeed == nil, current != nil {
             toggle()
             return
         }
         startWave(seed: nil)
+    }
+
+    /// Выбор не запускает и не перестраивает музыку. Применится к следующему нажатию на Sonar Mix.
+    func setWaveDiscovery(_ choice: WaveDiscovery) {
+        guard choice != waveDiscovery else { return }
+        waveDiscovery = choice
+        regionalWaveIntent &+= 1
+    }
+
+    private var regionalWaveLease: RegionalWaveLease {
+        RegionalWaveLease(choice: waveDiscovery, appAccount: snapAccount, queue: queueId, intent: regionalWaveIntent)
+    }
+
+    private func allowsRegionalWave(_ lease: RegionalWaveLease) -> Bool {
+        lease.canPublish(against: regionalWaveLease, offline: OfflineFlag.isOn,
+                         inRoom: inRoom, remote: RemoteControl.shared.isActive)
+    }
+
+    private func startRegionalWave(_ choice: WaveDiscovery) {
+        guard !waveLoading, choice != .taste else { return }
+        guard !OfflineFlag.isOn else {
+            message = t("Подборка сцены недоступна офлайн")
+            return
+        }
+        guard !inRoom, !RemoteControl.shared.isActive else {
+            message = t("Региональная подборка пока доступна только на этом iPhone")
+            return
+        }
+        let lease = regionalWaveLease
+        waveLoading = true
+        Task {
+            defer { self.waveLoading = false }
+            do {
+                let core = MusicCore.shared
+                let provider = await core.regionalWaveAccount()
+                guard self.allowsRegionalWave(lease) else { return }
+                guard let provider else {
+                    throw ServiceError(message: "Для подборки сцены подключи SoundCloud")
+                }
+                let scope = RegionalWaveScope(choice: choice, appAccount: lease.appAccount, providerAccount: provider)
+                let now = Date()
+                let catalog: [RegionalWaveItem]
+                if let cached = self.regionalWaveCache.lookup(scope, now: now, offline: OfflineFlag.isOn) {
+                    catalog = cached
+                } else {
+                    catalog = try await core.regionalWaveCatalog(choice, providerAccount: provider)
+                }
+                let currentProvider = await core.regionalWaveAccount()
+                guard self.allowsRegionalWave(lease), currentProvider == provider else { return }
+
+                let fetchedAt = Date()
+                if self.regionalWaveCache.lookup(scope, now: fetchedAt, offline: OfflineFlag.isOn) == nil {
+                    self.regionalWaveCache.store(catalog, scope: scope, now: fetchedAt)
+                }
+                let today = WaveMath.today(fetchedAt)
+                let filters = ArtistPrefs.split(SettingsStore.shared.artistPrefs)
+                let picks = RegionalWavePlan.lineup(catalog, region: choice, today: today,
+                    disliked: LibraryStore.shared.disliked, neverArtists: filters.never, profileOrder: choice.profiles.shuffled())
+                guard !picks.isEmpty else {
+                    throw ServiceError(message: "Для этой сцены пока нет доступных треков SoundCloud")
+                }
+                if self.shuffle { self.shuffle = false }
+                self.play(picks.map(\.track), at: 0, context: choice.context, mix: true)
+                self.waveReasons = Dictionary(uniqueKeysWithValues: picks.map { ($0.track.ref, $0.reason(today: today)) })
+            } catch is CancellationError {
+                return
+            } catch {
+                if self.allowsRegionalWave(lease) { self.message = t(error.localizedDescription) }
+            }
+        }
     }
 
     /// «Волна по треку»: он первым, дальше — похожие на него (стиль держится всю сессию).
@@ -1476,7 +1565,7 @@ final class PlaybackEngine {
         guard mode != waveMode else { return }
         waveMode = mode
         SettingsStore.shared.set("wave.mode", .string(mode.rawValue))
-        if isWave { startWave(seed: waveSeed) }
+        if isWave && (waveSeed != nil || waveDiscovery == .taste) { startWave(seed: waveSeed) }
     }
 
     private func startWave(seed: Track?) {
@@ -1487,10 +1576,14 @@ final class PlaybackEngine {
             return
         }
         waveLoading = true
+        let initialDiscovery = waveDiscovery
+        let initialAccount = snapAccount
         Task {
             defer { self.waveLoading = false }
             do {
                 let list = try await self.wave.start(seed: seed, mode: self.waveMode)
+                guard initialAccount == self.snapAccount,
+                      seed != nil || initialDiscovery == self.waveDiscovery else { return }
                 // волна по треку при пульте: список собран здесь, играет ПК
                 if RemoteControl.shared.forward(list, from: 0) { return }
                 if self.shuffle { self.shuffle = false }
@@ -1815,7 +1908,7 @@ final class PlaybackEngine {
     /// «Почему этот трек» для меню трека «⋮»: у трека волны — всегда, тумблер строки в плеере не важен
     /// (в меню человек спрашивает сам).
     func waveWhy(for track: Track) -> String? {
-        guard isWave else { return nil }
+        guard isWave || WaveDiscovery.region(context: contextTitle) != nil else { return nil }
         return waveReasons[track.ref]
     }
 
@@ -1978,6 +2071,7 @@ final class PlaybackEngine {
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
     private func touch() {
         restoredUntouched = false
+        regionalWaveIntent &+= 1
     }
 
     /// Запомнить, что играет: при смене трека и паузе сразу, во время игры — раз в 10 с.
@@ -1992,6 +2086,8 @@ final class PlaybackEngine {
     /// Вышли из аккаунта (`AccountStore.signedOut`): звук стоп, очередь в памяти пуста, снимки стёрты (на фоне), запоздалая
     /// запись старого аккаунта не воскреснет (`SnapshotWriter`). Следующему пользователю очередь не достаётся.
     func accountSignedOut() {
+        setWaveDiscovery(.taste)
+        regionalWaveCache.clear()
         snapAccount = PlaybackSnapshotStore.localAccount
         snapshotWriter.switchAccount(erase: .all)
         dropQueueInMemory()
@@ -2002,6 +2098,10 @@ final class PlaybackEngine {
     /// другой пользователь — стоп, очередь и снимки прежнего прочь.
     func accountChanged(to next: String) {
         let prev = snapAccount
+        if next != prev {
+            setWaveDiscovery(.taste)
+            regionalWaveCache.clear()
+        }
         switch AccountChange.decide(prev: prev, next: next) {
         case .none:
             return

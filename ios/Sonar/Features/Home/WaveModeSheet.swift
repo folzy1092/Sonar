@@ -9,32 +9,57 @@ struct WaveModeSheet: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(\.dismiss) private var dismiss
     @State private var picked: WaveMode = .own
+    @State private var pickedDiscovery: WaveDiscovery = .taste
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(t("Настроения"))
+            Text(t("Подборка Sonar Mix"))
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.leading, 4)
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(Array(WaveMode.allCases.enumerated()), id: \.element) { index, mode in
-                    tile(mode)
-                        .cascade(index)
+            Picker(t("Подборка Sonar Mix"), selection: $pickedDiscovery) {
+                ForEach(WaveDiscovery.allCases) { choice in
+                    Text(t(choice.title)).tag(choice)
                 }
             }
-            .padding(.top, 14)
-            Text(t(picked.subtitle))
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.textSecondary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 18)
-                .id(picked)
-                .transition(.opacity)
+            .pickerStyle(.segmented)
+            .padding(.top, 10)
+
+            if pickedDiscovery == .taste {
+                Text(t("Настроения"))
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.leading, 4)
+                    .padding(.top, 14)
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(Array(WaveMode.allCases.enumerated()), id: \.element) { index, mode in
+                        tile(mode).cascade(index)
+                    }
+                }
+                .padding(.top, 14)
+                Text(t(picked.subtitle))
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 18)
+                    .id(picked)
+                    .transition(.opacity)
+            } else {
+                Text(t("Подборка артистов сцены из SoundCloud, не чарт. Понадобится подключить SoundCloud."))
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.top, 18)
+                Text(t("Выбор применится при следующем запуске Sonar Mix. Сейчас музыка не поменяется."))
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.top, 10)
+            }
             Spacer(minLength: 16)
             Button {
-                if picked != engine.waveMode { engine.setWaveMode(picked) }
+                engine.setWaveDiscovery(pickedDiscovery)
+                if pickedDiscovery == .taste, picked != engine.waveMode { engine.setWaveMode(picked) }
                 dismiss()
             } label: {
                 Text(t("Готово"))
@@ -50,7 +75,10 @@ struct WaveModeSheet: View {
         .padding(.top, 30)
         .padding(.bottom, 12)
         .animation(Motion.spring, value: picked)
-        .onAppear { picked = engine.waveMode }
+        .onAppear {
+            picked = engine.waveMode
+            pickedDiscovery = engine.waveDiscovery
+        }
     }
 
     private func tile(_ mode: WaveMode) -> some View {

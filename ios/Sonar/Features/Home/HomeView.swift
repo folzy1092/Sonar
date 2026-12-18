@@ -64,7 +64,7 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showModes) {
             WaveModeSheet()
-                .presentationDetents([.height(440)])
+                .presentationDetents([.height(560), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
@@ -142,11 +142,13 @@ struct HomeView: View {
                     .sonarFont(.body)
                     .foregroundStyle(Theme.textSecondary)
                     .lineSpacing(2)
-                if engine.waveMode != .own {
+                if engine.waveDiscovery != .taste || engine.waveMode != .own {
                     Button { showModes = true } label: {
                         HStack(spacing: 6) {
-                            SonarIcon(WaveModeSheet.icon(engine.waveMode), filled: true, size: 15)
-                            Text(t(engine.waveMode.title))
+                            if engine.waveDiscovery == .taste {
+                                SonarIcon(WaveModeSheet.icon(engine.waveMode), filled: true, size: 15)
+                            }
+                            Text(t(engine.waveDiscovery == .taste ? engine.waveMode.title : engine.waveDiscovery.title))
                                 .sonarFont(.small, weight: .semibold)
                         }
                         .foregroundStyle(Theme.accent)
@@ -193,7 +195,7 @@ struct HomeView: View {
 
     /// Играет именно Sonar Mix (не «Волна по треку»).
     private var myWavePlaying: Bool {
-        engine.isWave && engine.waveSeed == nil && engine.isPlaying
+        engine.isSelectedMyWave && engine.isPlaying
     }
 
     /// «Что включим этим утром?» — по времени суток.
