@@ -1,11 +1,7 @@
 <script lang="ts">
   import { repeatIcon, repeatLabel, shuffleLabel } from './repeat-ui'
-  // Полноэкранный плеер (PLATFORMS.md): фон — «текущая»
-  // обложка в WebGL (ArtBackdrop, движется только во время игры); колонкой обложка (❤ и 👎 на ней), название, исполнитель с аватаром,
-  // ползунок, кнопки; громкость — тонкая полоска внизу. Нашёлся текст — колонка уходит влево,
-  // справа караоке. Правый клик в любом месте — меню (размер, вид, синхронизация, смещение).
-  // Вид: обложка и текст / только обложка / только текст (тогда сверху плашка с треком).
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
+  import { fullscreenIdle } from './full-player-idle'
   import { cubicOut } from 'svelte/easing'
   import { fade } from 'svelte/transition'
   import Icon from '../components/Icon.svelte'
@@ -60,12 +56,23 @@
   )
   const moreTitle = $derived(dlNote ? `${t('Меню трека')} · ${dlNote}` : t('Меню трека'))
 
-  /** Т: текст рядом с обложкой ⇄ только обложка; «только текст» из меню текста тоже выключается в обложку. */
-  function toggleLyrics() {
-    lyrics.setView(lyrics.shown ? 'cover' : 'both')
+  let menuAt = $state<{ x: number; y: number } | null>(null)
+  let menuTrigger = $state<HTMLElement | null>(null)
+  let root = $state<HTMLDivElement>()
+
+  function closeMenu(restoreFocus = false) {
+    menuAt = null
+    if (restoreFocus && menuTrigger?.isConnected) menuTrigger.focus({preventScroll:true})
+    menuTrigger = null
   }
 
-  let menuAt = $state<{ x: number; y: number } | null>(null)
+  function showMenuButton(e: MouseEvent & {currentTarget: HTMLButtonElement}) {
+    if (menuAt) { closeMenu(); return }
+    const rect = e.currentTarget.getBoundingClientRect()
+    menuTrigger = e.currentTarget
+    menuAt = {x:rect.left, y:rect.bottom+4}
+  }
+
   /** Кнопка скорости в углу — плашка «Свой звук» открывает её всплывашку. */
   let speed: SpeedButton | undefined = $state()
 
@@ -75,20 +82,16 @@
     openRef(ref)
   }
 
-  /** Меню — только когда у трека есть текст (решение владельца 2026-11-15): без текста правый
-   *  клик ничего не открывает. */
   const hasLyrics = $derived(lyrics.status === 'ready' && !!lyrics.data?.lines.length)
 
   function openMenu(e: MouseEvent) {
+    if (e.defaultPrevented) return
     e.preventDefault()
-    if (!hasLyrics) return
+    if (!track || ignoreClick) return
+    menuTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
     menuAt = { x: e.clientX, y: e.clientY }
   }
 
-  // текст пропал (сменился трек без текста) — меню закрыть
-  $effect(() => {
-    if (!hasLyrics) menuAt = null
-  })
   // меню закрыли без выбора — строка под правым кликом больше не подсказка для «Выбрать строки»
   $effect(() => {
     if (!menuAt) lyricPick.hint = null
@@ -126,7 +129,7 @@
 
   onMount(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || menuAt || card) return
+      if (e.key !== 'Escape' || menuAt || card || otherPopover || trackMenu.target) return
       if (lyricPick.on) lyricPick.cancel()
       else lyrics.close()
     }
@@ -142,23 +145,105 @@
     if (!track) lyrics.close()
   })
 
-  // Курсор ушёл с окна — кнопки окна, ❤/👎 на обложке, управление и громкость плавно
-  // прячутся, остаются обложка, название, таймлайн и текст; курсор вернулся — показываются.
   let away = $state(false)
+  let selected = $state(false)
+  let pointerHeld = $state(false)
+  let keyboardFocus = $state(false)
+  let otherPopover = $state(false)
+  let scrubbing = $state(false)
+  let ignoreClick = false
+  let lastPosition: [number, number] | null = null
+  const idle = fullscreenIdle(hidden => { away = hidden })
+
+  $effect(() => {
+    idle.allow(player.playing && !player.loading && !menuAt && !card && !trackMenu.target && !lyricPick.on &&
+      !selected && !pointerHeld && !keyboardFocus && !otherPopover && !scrubbing)
+  })
+
+  onMount(() => {
+    const node = root
+    const focused = () => {
+      const current = document.activeElement
+      keyboardFocus = current instanceof HTMLElement && !!node?.contains(current) &&
+        !!current.closest('.fullscreen-control') && current.matches(':focus-visible')
+    }
+    const selection = () => {
+      const sel = window.getSelection()
+      selected = !!(sel && !sel.isCollapsed && node?.contains(sel.anchorNode))
+    }
+    const popover = () => { otherPopover = !!node?.querySelector('.speed-slot [aria-expanded="true"]') }
+    const changed = new MutationObserver(popover)
+    if (node) changed.observe(node, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-expanded']})
+    const afterFocus = () => queueMicrotask(focused)
+    const release = () => { pointerHeld = false; scrubbing = false }
+    const key = (e: KeyboardEvent) => {
+      const wasHidden = away
+      idle.input()
+      afterFocus()
+      if (wasHidden && e.key === 'Tab') {
+        e.preventDefault()
+        void tick().then(() => {
+          const targets = node?.querySelectorAll<HTMLButtonElement>('.fullscreen-control button:not(:disabled)')
+          if (targets?.length) targets[e.shiftKey ? targets.length - 1 : 0].focus()
+        })
+      }
+    }
+
+    document.addEventListener('focusin',afterFocus)
+    document.addEventListener('focusout',afterFocus)
+    document.addEventListener('selectionchange',selection)
+    window.addEventListener('keydown',key,true)
+    window.addEventListener('pointerup',release,true)
+    window.addEventListener('pointercancel',release,true)
+    window.addEventListener('blur',release)
+    return () => {
+      idle.stop()
+      changed.disconnect()
+      document.removeEventListener('focusin',afterFocus)
+      document.removeEventListener('focusout',afterFocus)
+      document.removeEventListener('selectionchange',selection)
+      window.removeEventListener('keydown',key,true)
+      window.removeEventListener('pointerup',release,true)
+      window.removeEventListener('pointercancel',release,true)
+      window.removeEventListener('blur',release)
+    }
+  })
+
+  function move(e: PointerEvent) {
+    if (lastPosition?.[0] === e.clientX && lastPosition[1] === e.clientY) return
+    lastPosition = [e.clientX, e.clientY]
+    idle.input()
+  }
+
+  function pointerDown(e: PointerEvent) {
+    ignoreClick = away
+    pointerHeld = true
+    if (ignoreClick) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    idle.input()
+  }
+
+  function revealClick(e: MouseEvent) {
+    if (!ignoreClick) return
+    ignoreClick = false
+    e.preventDefault()
+    e.stopPropagation()
+  }
 </script>
 
-<svelte:document onmouseleave={() => (away = true)} onmouseenter={() => (away = false)} />
-
-<div class="fs" data-fx-overlay class:away onmousemove={() => (away = false)} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
+<div class="fs" data-fx-overlay class:away bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
+  onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
   <ArtBackdrop />
   {#if settings.get('player.visualizer_full')}
     <!-- спектр звука тихо лежит на дне, за управлением и текстом (Плеер → Вид) -->
-    <div class="viz" transition:fade={{ duration: 400 }}><Wave height={140} color="rgba(255, 255, 255, 0.09)" fps={30} /></div>
+    <div class="viz fullscreen-control bottom-control" transition:fade={{ duration: 400 }}><Wave height={140} color="rgba(255, 255, 255, 0.09)" fps={30} /></div>
   {/if}
 
-  <header data-tauri-drag-region>
+  <header data-tauri-drag-region={away ? undefined : ""}>
     <!-- «чёлки» по углам, как у главного окна: слева — свернуть, справа — кнопки окна -->
-    <div class="notch left">
+    <div class="notch left fullscreen-control top-control" inert={away}>
       <button class="collapse" aria-label={t('Свернуть')} title={t('Свернуть')} onclick={() => lyrics.close()}>
         <Icon name="chevronDown" size={20} />
       </button>
@@ -175,7 +260,7 @@
         </div>
       {/if}
     </div>
-    <div class="win"><div class="notch right"><WindowControls history={false} /></div></div>
+    <div class="win fullscreen-control top-control" inert={away}><div class="notch right"><WindowControls history={false} /></div></div>
   </header>
 
   <div class="body" class:text={withText && withCover} class:only-text={!withCover}>
@@ -207,10 +292,10 @@
           >
         {/if}
       </p>
-      <OwnSoundChip onopen={() => speed?.show()} />
+      <div class="own-slot fullscreen-control bottom-control" inert={away}><OwnSoundChip onopen={() => speed?.show()} /></div>
       <WhyLine {track} />
 
-      <div class="seek"><SeekBar /></div>
+      <div class="seek fullscreen-control bottom-control" inert={away}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
 
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
@@ -235,7 +320,7 @@
 
   <!-- одна раскладка во всех видах (PACK_3 §3, порядок — controls-layout.ts): слева трек, по центру транспорт,
        справа громкость, текст и звук; переключение Т ничего не двигает -->
-  <footer>
+  <footer class="fullscreen-control bottom-control" inert={away}>
     <div class="group left">
       {#if track}{#each trackGroup as b (b)}{@render control(b)}{/each}{/if}
     </div>
@@ -325,12 +410,12 @@
     {:else if b === 'lyrics'}
       <button
         class="g-btn"
-        class:on={lyrics.shown}
-        aria-label={t('Текст песни')}
-        aria-pressed={lyrics.shown}
-        title={lyrics.status === 'none' ? t('Текста нет') : t('Текст песни')}
-        disabled={!hasLyrics && lyrics.status !== 'loading'}
-        onclick={toggleLyrics}
+        class:on={!!menuAt}
+        aria-label={t('Вид и текст')}
+        aria-expanded={!!menuAt}
+        aria-haspopup="dialog"
+        title={t('Вид и текст')}
+        onclick={showMenuButton}
       >
         <Icon name="lyrics" size={18} />
       </button>
@@ -340,7 +425,7 @@
   {/snippet}
 
   {#if menuAt}
-    <LyricsMenu x={menuAt.x} y={menuAt.y} onclose={() => (menuAt = null)} />
+    <LyricsMenu x={menuAt.x} y={menuAt.y} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />
@@ -811,7 +896,7 @@
     background: rgba(255, 255, 255, 0.14);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
   }
-  .col > :global(.own) {
+  .own-slot > :global(.own) {
     margin-top: 10px;
   }
   .volume {
@@ -846,29 +931,19 @@
     display: grid;
     place-items: center;
   }
-  /* курсор вне окна — прячем управление */
-  .win,
-  .notch.left,
-  .transport,
-  .group,
-  .volume {
-    transition:
-      opacity 0.35s var(--ease),
-      transform 0.35s var(--ease);
+  .fullscreen-control {
+    transition: opacity 140ms var(--ease), transform 140ms var(--ease);
   }
-  .away .win,
-  .away .notch.left,
-  .away .transport,
-  .away .group.left,
-  .away .volume,
-  .away .speed-slot:not(:has(:global(.open))) {
+  .away, .away :global(*) { cursor: none; }
+  .away .fullscreen-control {
     opacity: 0;
     pointer-events: none;
+    transition-duration: 300ms;
   }
-  .away :is(.transport, .group) {
-    transform: translateY(6px);
+  .away .top-control { transform: translateY(-6px); }
+  .away .bottom-control { transform: translateY(6px); }
+  @media (prefers-reduced-motion: reduce) {
+    .away .top-control, .away .bottom-control { transform: none; }
   }
-  .away .speed-slot:has(:global(.open)) {
-    transform: none;
-  }
+  :global(.no-motion) .away :is(.top-control, .bottom-control) { transform: none; }
 </style>

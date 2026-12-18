@@ -854,6 +854,7 @@ pub async fn lyrics(
   track: Track,
   refresh: Option<bool>,
 ) -> Res<lyrics::cache::Snapshot> {
+  use lyrics::cache::RefreshOutcome;
   let refresh = refresh == Some(true);
   let (before, job) = {
     let store = db.0.lock().unwrap();
@@ -864,7 +865,7 @@ pub async fn lyrics(
       // Даже офлайн ручной поиск отменяет прежний незаконченный поиск.
       let job = lyrics::cache::begin(&store, &track.ref_, true).expect("ручной поиск получает новый запрос");
       if offline {
-        return Ok(before);
+        return Ok(before.for_refresh(true, RefreshOutcome::Error));
       }
       (before, job)
     } else {
@@ -896,33 +897,39 @@ pub async fn lyrics(
     }
   };
 
-  let found = match lyrics::server::ask(&core.http(), &db.0, &track).await {
-    lyrics::server::Own::Found(own) => Ok(Some(own)),
+  let (found, unavailable) = match lyrics::server::ask(&core.http(), &db.0, &track).await {
+    lyrics::server::Own::Found(own) => (Ok(Some(own)), false),
     _ if lyrics::cache::uses_provider_fallback(before.lyrics.as_ref()) && !crate::offline::is_on() => {
-      lyrics::fetch_track(&core.http(), &track, refresh).await
+      (lyrics::fetch_track(&core.http(), &track, refresh).await, false)
     }
-    _ => Ok(None),
+    lyrics::server::Own::Unknown => (Ok(None), lyrics::server::asks_server(&track.ref_)),
+    lyrics::server::Own::Missing => (Ok(None), false),
   };
-  if crate::offline::is_on() {
-    return lyrics::cache::fallback(&db.0.lock().unwrap(), &track.ref_).map_err(err);
+  if crate::offline::is_on() || (refresh && unavailable) {
+    return lyrics::cache::fallback(&db.0.lock().unwrap(), &track.ref_)
+      .map(|latest| latest.for_refresh(refresh, RefreshOutcome::Error)).map_err(err);
   }
   let found = match found {
     Ok(value) => value,
     Err(e) => {
       let latest = lyrics::cache::fallback(&db.0.lock().unwrap(), &track.ref_).map_err(err)?;
-      return if latest.lyrics.is_some() { Ok(latest) } else { Err(err(e)) };
+      return if refresh || latest.lyrics.is_some() {
+        Ok(latest.for_refresh(refresh, RefreshOutcome::Error))
+      } else {
+        Err(err(e))
+      };
     }
   };
   let miss = found.is_none() && before.lyrics.is_none();
-  let (snapshot, changed) =
-    lyrics::cache::finish(&db.0.lock().unwrap(), &track.ref_, &job, found, miss).map_err(err)?;
+  let (snapshot, changed, outcome) =
+    lyrics::cache::finish_with_outcome(&db.0.lock().unwrap(), &track.ref_, &job, found, miss).map_err(err)?;
   if changed {
     emit_lyrics_snapshot(&app, &track.ref_, &snapshot);
   }
   if miss && snapshot.lyrics.is_none() && lyrics::cache::owns(&db.0.lock().unwrap(), &track.ref_, &job) {
     lyrics::server::report_miss(&core.http(), &db.0, &track);
   }
-  Ok(snapshot)
+  Ok(snapshot.for_refresh(refresh, outcome))
 }
 
 pub(crate) fn emit_lyrics_snapshot(app: &tauri::AppHandle, track_ref: &str, snapshot: &lyrics::cache::Snapshot) {
