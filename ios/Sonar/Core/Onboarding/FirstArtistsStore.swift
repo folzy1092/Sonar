@@ -201,6 +201,11 @@ final class FirstArtistsStore {
         return ServiceChange(id: id, source: source, revision: max(latest, pending), serial: eventSerial)
     }
 
+    func cancelServiceChange(_ change: ServiceChange?) {
+        guard let change, change.id == accountID, changes[change.source] == change.serial else { return }
+        changes[change.source] = nil
+    }
+
     func serviceEvent(_ change: ServiceChange?, connected: Bool) {
         guard let change, change.id == AccountStore.shared.user?.id, change.id == accountID,
               changes[change.source] == change.serial else { return }
