@@ -178,7 +178,7 @@ impl YouTube<'_> {
   }
 
   /// Очередь «радио» по треку (`RDAMVM<id>`) — похожие треки.
-  pub async fn similar(&self, video_id: &str) -> Result<Vec<Track>> {
+  async fn radio_panel(&self, video_id: &str) -> Result<serde_json::Value> {
     let body = json!({
       "videoId": video_id,
       "playlistId": format!("RDAMVM{video_id}"),
@@ -186,7 +186,18 @@ impl YouTube<'_> {
       "enablePersistentPlaylistPanel": true,
       "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
     });
-    Ok(parse::next_tracks(&self.post("next", body).await?, video_id))
+    self.post("next", body).await
+  }
+
+  pub async fn similar(&self, video_id: &str) -> Result<Vec<Track>> {
+    Ok(parse::next_tracks(&self.radio_panel(video_id).await?, video_id))
+  }
+
+  pub async fn shared_track(&self, video_id: &str) -> Result<Track> {
+    let panel = self.radio_panel(video_id).await?;
+    let wanted = format!("yt:{video_id}");
+    parse::find_all(&panel, "playlistPanelVideoRenderer").into_iter().filter_map(parse::track_from_panel)
+      .find(|t| t.ref_ == wanted).ok_or_else(|| anyhow::anyhow!("Трек не найден"))
   }
 
   /// Плейлисты библиотеки (нужен вход), без «Понравившихся».

@@ -27,6 +27,7 @@ mod import_link;
 mod launch_marker;
 mod track_cache;
 mod mini;
+mod track_links;
 mod net;
 mod now_push;
 mod offline;
@@ -64,7 +65,11 @@ pub fn run() {
   tauri::Builder::default()
     // Только одно окно Sonar: повторный запуск сразу завершается, а уже открытое окно
     // разворачивается и выходит вперёд. Плагин должен стоять первым.
-    .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
+    .manage(track_links::Inbox::new(std::env::args_os().skip(1).filter_map(|s| s.into_string().ok())))
+    .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+      track_links::offer(app, args.into_iter().skip(1));
+      tray::show_main(app);
+    }))
     // Автообновление по дате выпуска или назначению владельца канала.
     .plugin(
       tauri_plugin_updater::Builder::new()
@@ -259,6 +264,7 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      track_links::take_shared_track,
       build_info::app_build,
       launch_marker::reliability_context,
       launch_marker::reliability_previous,

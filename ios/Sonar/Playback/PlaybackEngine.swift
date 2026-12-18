@@ -336,13 +336,78 @@ final class PlaybackEngine {
 
     // MARK: - Очередь
 
+    /// One exact public-link handoff, ephemeral and never persisted. The existing resolver applies
+    /// downloads, offline mode, stitching and user-pinned providers; the AVURLAsset verifies media before queue mutation.
+    struct SharedItem {
+        let ref: String
+        let playable: MusicCore.Playable
+        let item: AVPlayerItem
+        var local: Bool {
+            switch playable.source {
+            case let .file(url, _), let .hls(url, _): return url.isFileURL
+            }
+        }
+    }
+
+    func prepareShared(_ track: Track) async throws -> SharedItem? {
+        let playable = try await Self.source(for: track, fresh: false, blend: blendOn)
+        try Task.checkCancellation()
+        let item = makeItem(playable.source)
+        guard try await item.asset.load(.isPlayable) else { return nil }
+        return SharedItem(ref: track.ref, playable: playable, item: item)
+    }
+
+    /// A snapshot cannot recreate a live session. Let the listener choose from the record's menu instead.
+    var sharedSessionProtected: Bool {
+        inRoom || blend.isActive || blend.phase == .prerolling || outgoing != nil ||
+            isWave || waveLoading || walk != nil || walkMoreLoading || isMix || isRecapQueue ||
+            recapHolding || RemoteControl.shared.isActive || BlendPartyStore.shared.isActive
+    }
+
+    /// Do not navigate until the exact AV item is ready. If the decoder refuses the prepared
+    /// media, restore the previous queue/position. A newer user action or account always wins.
+    @ObservationIgnored private var provisionalItem: AVPlayerItem?
+
+    func playShared(_ track: Track, prepared: SharedItem, context: String) async -> Bool {
+        guard !sharedSessionProtected, prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
+        let owner = AccountStore.shared.user?.id, before = currentSnapshot(), wasPlaying = isPlaying
+        provisionalItem = prepared.item
+        defer { if provisionalItem === prepared.item { provisionalItem = nil } }
+        let oldWave = isWave, oldMix = isMix, oldSeed = waveSeed, oldReasons = waveReasons
+        play([track], at: 0, context: context, tapped: true, prepared: prepared)
+        guard current?.ref == track.ref else { return false }
+        let queue = queueId, intent = intentGeneration
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
+            if OfflineMode.shared.isOn && !prepared.local { break }
+            if current?.ref == track.ref, currentItem === prepared.item, currentItem?.status == .readyToPlay {
+                provisionalItem = nil
+                saveSnapshot(force: true)
+                return true
+            }
+            if lastFailedRef == track.ref { break }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
+        if let snapshot = before {
+            tracks = snapshot.tracks; order = snapshot.order; pos = snapshot.pos; contextTitle = snapshot.context
+            shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoRefs = Set(snapshot.autoRefs)
+            isWave = oldWave; isMix = oldMix; waveSeed = oldSeed; waveReasons = oldReasons
+            queueId += 1; deadQueue = ""; lastFailedRef = nil
+            if let current { pendingStart = (current.ref, snapshot.position) }
+            load(autoplay: wasPlaying)
+        } else { dropQueueInMemory() }
+        return false
+    }
+
     /// Играть список с трека index. context — откуда («Поиск», «Любимые»…). tapped — нажали на трек в
     /// списке: с выключенным «Добавлять следующие» (`queue.add_following`) играет только он (дальше —
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
-    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false) {
+    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false, prepared: SharedItem? = nil) {
         Journal.shared.action(.play)
         guard list.indices.contains(index) else { return }
-        touch()
+        if prepared == nil { touch() } else { restoredUntouched = false }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
             play([list[index]], at: 0, context: context, mix: mix)
             return
@@ -368,7 +433,7 @@ final class PlaybackEngine {
         deadQueue = ""
         order = QueueMath.makeOrder(length: list.count, current: index, shuffle: shuffle)
         pos = shuffle ? 0 : index
-        load(autoplay: true)
+        load(autoplay: true, prepared: prepared)
     }
 
     func toggle() {
@@ -891,8 +956,8 @@ final class PlaybackEngine {
     }
 
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
-    private func load(autoplay: Bool, fresh: Bool = false) {
-        if autoplay { touch() }
+    private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil) {
+        if autoplay { restoredUntouched = false }
         queueEnded = false
         guard let wanted = current else { return }
         // волна без сети: этого трека на телефоне нет — сразу к ближайшему подкачанному
@@ -944,7 +1009,10 @@ final class PlaybackEngine {
         let operation = Journal.shared.action(.load)
         Task {
             do {
-                let playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn)
+                let incoming = prepared.flatMap { $0.ref == track.ref ? $0 : nil }
+                let playable: MusicCore.Playable
+                if let incoming { playable = incoming.playable }
+                else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn) }
                 guard token == self.loadToken else {
                     Journal.shared.action(.cancel, op: operation)
                     return
@@ -952,7 +1020,7 @@ final class PlaybackEngine {
                 let source = playable.source
                 Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
                 self.announce(playable.via, ref: track.ref)
-                let item = self.makeItem(source)
+                let item = incoming?.item ?? self.makeItem(source)
                 self.quality = Self.label(source)
                 self.isHLS = Self.streamsHLS(source)
                 self.player.removeAllItems()
@@ -1028,6 +1096,7 @@ final class PlaybackEngine {
                         }
                         self.nowPlaying.update()
                     case .failed:
+                        if item === self.provisionalItem { self.lastFailedRef = self.current?.ref; return }
                         if let deck = self.blendDecks[ObjectIdentifier(item)], self.blend.onDeckError(deck) { return }
                         guard let track = self.current else { return }
                         if !self.retried {
@@ -1087,6 +1156,7 @@ final class PlaybackEngine {
 
     private func failed(_ track: Track, _ error: Error) {
         lastFailedRef = track.ref
+        if provisionalItem != nil { return }
         if RemovedTracks.isRemoved(ref: track.ref, error: error) { RemovedTracks.shared.mark(track.ref, true) }
         // в итогах молча: неоткрывшийся трек топа заменяет следующий
         if !isRecapQueue {
@@ -1971,18 +2041,21 @@ final class PlaybackEngine {
     /// Что писать в снимок: итоги идут своей очередью — в файл тогда то, что играло до них (закрыли приложение — вернётся оно).
     private func snapshotToPersist() -> PlaybackSnapshot? {
         // «При запуске: ничего» — снимков не ведём
-        guard RestoreMode.current(SettingsStore.shared) != .none else { return nil }
+        guard provisionalItem == nil, RestoreMode.current(SettingsStore.shared) != .none else { return nil }
         return isRecapQueue ? recapBefore : currentSnapshot()
     }
 
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
+    @ObservationIgnored private(set) var intentGeneration = 0
     private func touch() {
+        provisionalItem = nil
+        intentGeneration &+= 1
         restoredUntouched = false
     }
 
     /// Запомнить, что играет: при смене трека и паузе сразу, во время игры — раз в 10 с.
     private func saveSnapshot(force: Bool = false) {
-        guard force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
+        guard provisionalItem == nil, force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
         lastSnapshot = Date()
         snapshotWriter.schedule()
         // в итогах на сервер ничего не уходит (как на ПК)

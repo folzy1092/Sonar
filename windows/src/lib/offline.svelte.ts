@@ -38,13 +38,13 @@ class Offline {
         this.port = p
       })
       .catch((e) => console.warn('офлайн: порт локального сервера не прочитался', e))
-    void this.refresh()
+    const initialRefs = this.refresh()
     this.hideDeadImages()
     this.watchNetwork()
     onOfflineChanged((on) => this.apply(on))
     onOfflineIndexChanged(() => void this.refresh())
     onLocalFilesChanged(() => void this.refresh())
-    this.started = Promise.all([flag, port]).then(() => undefined)
+    this.started = Promise.all([flag, port, initialRefs]).then(() => undefined)
     return this.started
   }
 

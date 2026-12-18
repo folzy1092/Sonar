@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback
 
+import kotlinx.coroutines.withTimeoutOrNull
 import android.os.Handler
 import android.os.Looper
 import com.folzy.sonar.SonarApp
@@ -77,6 +78,35 @@ object PlaybackCommands {
         // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
         post { it.startQueue(tracks, index, context) }
+    }
+
+    internal var intentGeneration = 0L
+        private set
+    internal fun userActed() { intentGeneration++ }
+    /** UI and service operations both run on the main looper. */
+    internal fun isSettled(ref: String) = service?.hasProvisional(ref) != true
+    internal fun sessionProtected() = forwarder?.isActive == true || service?.sharedSessionProtected == true
+
+    /** Do not keep a stale link alive while the service starts. A cancelled waiter is harmless. */
+    internal suspend fun shared(track: Track, audio: SharedAudio, intent: Long): Boolean {
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        try {
+            post { service ->
+                if (!result.isActive) return@post
+                if (intent != intentGeneration || !audio.allowed(track.ref, SonarApp.account.user?.id,
+                        com.folzy.sonar.core.net.OfflineFlag.isOn) || sessionProtected()) {
+                    result.complete(false)
+                } else service.startShared(track, audio, result)
+            }
+            return withTimeoutOrNull(15_000L) { result.await() } ?: false
+        } finally {
+            // Posting only against this instance of the deferred cannot cancel a later click.
+            if (!result.isCompleted) {
+                result.cancel()
+                if (onMain()) service?.finishShared(result, false)
+                else poster { service?.finishShared(result, false) }
+            }
+        }
     }
 
     /**

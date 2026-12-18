@@ -331,7 +331,7 @@ actor MusicCore {
     }
 
     /// YouTube Music: с cookie, если подключён, иначе гостем.
-    private func youTubeClient() -> YouTube {
+    func youTubeClient() -> YouTube {
         YouTube(creds: youtube?.creds)
     }
 

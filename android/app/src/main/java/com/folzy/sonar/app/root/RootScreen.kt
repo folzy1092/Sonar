@@ -1,6 +1,7 @@
 package com.folzy.sonar.app.root
 
 import com.folzy.sonar.Action
+import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.Actions
 
 import androidx.activity.compose.BackHandler
@@ -321,6 +322,7 @@ private fun RootContent(
     }
     // тап по уведомлению «Новинки исполнителей» (`sonar://album|track/<ref>`): альбом открывается, трек играет — из сохранённой
     // ленты (`ReleaseNotifier`). Ссылку забираем в конце: `take` меняет ключ эффекта и оборвал бы его на середине
+    var deferredTrack by remember { mutableStateOf<Pair<String?, com.folzy.sonar.core.model.Track>?>(null) }
     val releaseLink by ReleaseLinkInbox.pending.collectAsState()
     LaunchedEffect(releaseLink) {
         val link = releaseLink ?: return@LaunchedEffect
@@ -330,7 +332,46 @@ private fun RootContent(
                 playerOpen = false
                 nav.push(tab, Route.Album(link.ref, title))
             }
-            ReleaseLink.Kind.Track -> ReleaseNotifier.track(rootContext, link.ref)?.let { player.play(listOf(it), 0, t("Новинки")) }
+            ReleaseLink.Kind.Track -> {
+                val local = SonarApp.offline
+                val owner = SonarApp.account.user?.id
+                val intent = com.folzy.sonar.playback.PlaybackCommands.intentGeneration
+                val track = try {
+                    if (local.isOn) local.availableTracks.firstOrNull { it.ref == link.ref }
+                    else player.state.value.queue.firstOrNull { it.ref == link.ref && it.available }
+                        ?: ReleaseNotifier.track(rootContext, link.ref)
+                        ?: SonarApp.music.sharedTrack(link.ref)
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+                val commands = com.folzy.sonar.playback.PlaybackCommands
+                fun latest() = ReleaseLinkInbox.pending.value == link && owner == SonarApp.account.user?.id &&
+                    intent == commands.intentGeneration
+                val current = player.state.value.current?.ref == link.ref && commands.isSettled(link.ref)
+                val prepared = if (!current && !commands.sessionProtected() && track != null && track.ref == link.ref && track.available) {
+                    try { com.folzy.sonar.playback.prepareSharedAudio(track, owner) }
+                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (_: Exception) { null }
+                } else null
+                if (ReleaseLinkInbox.pending.value != link) return@LaunchedEffect
+                if (owner != SonarApp.account.user?.id || intent != com.folzy.sonar.playback.PlaybackCommands.intentGeneration) {
+                    ReleaseLinkInbox.take(link)
+                    return@LaunchedEffect
+                }
+                val state = player.state.value
+                if (track != null && track.ref == link.ref && track.available && commands.sessionProtected()) {
+                    deferredTrack = owner to track
+                } else if (current && state.current?.ref == link.ref && commands.isSettled(link.ref)) {
+                    if (!state.isPlaying && !state.isLoading) player.toggle()
+                    playerOpen = true
+                } else {
+                    val ok = track != null && prepared != null && player.playShared(track, prepared, intent)
+                    if (latest()) {
+                        if (ok) playerOpen = true
+                        else if (track != null && track.available && commands.sessionProtected()) deferredTrack = owner to track
+                        else toast(rootContext, t("Трек не найден"))
+                    }
+                }
+            }
         }
         ReleaseLinkInbox.take(link)
     }
@@ -374,6 +415,12 @@ private fun RootContent(
         onAddToQueue = player::addToQueue,
         onOpenChanged = { menuOpen = it },
     ) {
+        val linkMenu = com.folzy.sonar.ui.components.LocalTrackMenu.current
+        LaunchedEffect(deferredTrack) {
+            val (owner, target) = deferredTrack ?: return@LaunchedEffect
+            if (owner == SonarApp.account.user?.id) linkMenu?.open(target, null)
+            deferredTrack = null
+        }
         Box(modifier.fillMaxSize().background(Theme.background)) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
             NavHost(

@@ -20,12 +20,24 @@ enum DeepLink: Equatable {
     case play(PlayTarget)
     case remotePair(RemotePairLink)
 
+    @MainActor private static var opening: Task<Void, Never>?
+
     init?(_ url: URL) {
         guard url.scheme?.lowercased() == "sonar", let host = url.host()?.lowercased() else { return nil }
         let value = url.pathComponents.dropFirst().joined(separator: "/")
         guard !value.isEmpty else { return nil }
         switch host {
-        case "track": self = .track(value)
+        case "track":
+            guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil,
+                  c.percentEncodedPath.hasPrefix("/") else { return nil }
+            // Existing iOS notifications may percent-encode the single service separator.
+            // Decode only the separator; service and ID still have to match the strict public-ref grammar.
+            let ref = String(c.percentEncodedPath.dropFirst()).replacingOccurrences(of: "%3A", with: ":", options: .caseInsensitive)
+            let parts = ref.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, parts.joined(separator: ":") == ref,
+                  ShareLinkCodec.validID(String(parts[0]), String(parts[1])) else { return nil }
+            self = .track(ref)
         case "album": self = .album(value)
         case "auth": self = .auth(value)
         case "user": self = .user(value)
@@ -46,21 +58,52 @@ enum DeepLink: Equatable {
     @MainActor
     static func handle(_ url: URL, router: Router, chrome: ChromeState) {
         guard let link = DeepLink(url) else { return }
+        let previous = opening
+        previous?.cancel()
         switch link {
         case let .album(ref):
             router.push(.album(ref: ref, title: ""), on: chrome.tab, chrome: chrome)
         case let .track(ref):
-            if let track = ReleaseNotifier.shared.track(ref) {
-                PlaybackEngine.shared.play([track], at: 0, context: t("Новинки"))
-                return
-            }
-            Task { @MainActor in
-                guard let track = await MusicCore.shared.track(ref: ref) else {
+            let owner = AccountStore.shared.user?.id
+            let engine = PlaybackEngine.shared
+            let intent = engine.intentGeneration
+            opening = Task { @MainActor in
+                // Finish any rollback before inspecting the current queue. A superseded
+                // provisional track is not an already-playing recording for this click.
+                await previous?.value
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
+                let local = OfflineMode.shared
+                let known = local.isOn ? local.availableTracks.first(where: { $0.ref == ref }) :
+                    (engine.tracks.first { $0.ref == ref && $0.available } ?? ReleaseNotifier.shared.track(ref))
+                let track: Track?
+                if let known { track = known }
+                else if !local.isOn { track = await MusicCore.shared.track(ref: ref) }
+                else { track = nil }
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
+                if let track, track.ref == ref, track.available, engine.sharedSessionProtected {
+                    router.showMenu(track); return
+                }
+                let same = engine.current?.ref == ref
+                let prepared: PlaybackEngine.SharedItem?
+                if !same, let track, track.ref == ref, track.available, !Task.isCancelled {
+                    prepared = try? await engine.prepareShared(track)
+                } else { prepared = nil }
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
+                guard let track, track.ref == ref, track.available,
+                      (same && engine.current?.ref == ref) || (prepared != nil && (!local.isOn || prepared?.local == true)) else {
                     router.say(t("Не получилось открыть трек: подключи сервис, откуда им поделились"))
                     return
                 }
-                PlaybackEngine.shared.play([track], at: 0, context: t("Поделились"))
-                router.showMenu(track)
+                if engine.sharedSessionProtected { router.showMenu(track); return }
+                if engine.current?.ref != ref {
+                    guard let prepared, await engine.playShared(track, prepared: prepared, context: t("Поделились")) else {
+                        if !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration { router.say(t("Трек не найден")) }
+                        return
+                    }
+                } else if !engine.isPlaying && !engine.isLoading { engine.resume() }
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, engine.current?.ref == ref else { return }
+                router.trackMenu = nil
+                router.playerOpen = true
             }
         case let .auth(code):
             // вход с другого устройства / из бота — окно подтверждения (работает, только когда включён сервер)
