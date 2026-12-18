@@ -1,0 +1,80 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+
+const deps = vi.hoisted(() => ({
+  player: {
+    context: 'favorites',
+    current: { ref: 'seed' },
+    order: [0, 1],
+    upNext: [{ ref: 'old' }],
+    fixedTempoPlaying: 150,
+    fixedTempoSeedRate: vi.fn(async (_ref: string) => 1),
+    launchFixedTempo: vi.fn(async (_seed: unknown, _next: unknown[], _sc: string, _title: string, _rate: number) => true),
+    endFixedTempo: vi.fn(),
+    addToQueue: vi.fn(),
+  },
+  analysis: vi.fn(async (ref: string, _priority?: string) => ({ ref, bpm: 150, bpmConf: 0.9, gridStable: true,
+    bars: { energy: [0.7], low: [0.6], onsets: [0.5], mid: [0.5] } })),
+  api: { cacheTracks: vi.fn(async (_item: unknown) => {}) },
+  candidates: vi.fn(async (_seed: unknown, _exclude: string[], _sid: string) => [{ ref: 'a' }, { ref: 'b' }]),
+  offline: { on: false, allows: (_t: unknown) => true },
+}))
+vi.mock('../player.svelte', () => ({ player: deps.player }))
+vi.mock('../my-wave.svelte', () => ({ wave: { seedCandidates: deps.candidates } }))
+vi.mock('./analyze.svelte', () => ({ blendAnalysis: { request: deps.analysis, peek: () => undefined } }))
+vi.mock('../../lib/offline.svelte', () => ({ offline: deps.offline }))
+vi.mock('../../lib/account.svelte', () => ({ account: { user: { id: 'owner' }, signedIn: true } }))
+vi.mock('../../lib/api', () => ({ api: deps.api }))
+
+const { fixedTempoWave } = await import('./fixed-tempo-wave.svelte')
+const seed = { ref: 'seed' } as never
+
+beforeEach(() => {
+  fixedTempoWave.stop()
+  deps.offline.on = false
+  deps.player.context = 'favorites'
+  deps.player.current.ref = 'seed'
+  deps.player.order = [0, 1]
+  deps.player.upNext = [{ ref: 'old' }]
+  vi.clearAllMocks()
+  deps.player.launchFixedTempo.mockImplementation(async (_seed, items, scope) => {
+    deps.player.context = scope
+    deps.player.upNext = items as { ref: string }[]
+    return true
+  })
+})
+
+it('launches with only verified candidates; leaving releases the speed override', async () => {
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('active')
+  expect(deps.player.launchFixedTempo).toHaveBeenCalledWith(
+    seed, [{ ref: 'a' }, { ref: 'b' }], expect.stringMatching(/^tempo:/), 'Tempo', 1)
+  expect(fixedTempoWave.bpm).toBe(150)
+  fixedTempoWave.stop()
+  expect(deps.player.endFixedTempo).toHaveBeenCalledTimes(1)
+  expect(fixedTempoWave.bpm).toBeNull()
+})
+
+it('preserves the original queue on no matches and does not request anything when offline', async () => {
+  deps.candidates.mockResolvedValueOnce([])
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('no-matches')
+  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+  expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+  deps.offline.on = true
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('offline')
+  expect(deps.candidates).toHaveBeenCalledTimes(1)
+})
+
+it('does not replace a queue edited while candidates were loading', async () => {
+  deps.candidates.mockImplementationOnce(async () => {
+    deps.player.order = [1, 0]
+    return [{ ref: 'a' }]
+  })
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('idle')
+  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+})
+
+it('rejects a different seed without probes, recommended candidates or queue mutation', async () => {
+  expect(await fixedTempoWave.start({ ref: 'other' } as never, 'Tempo')).toBe('start-seed')
+  expect(deps.candidates).not.toHaveBeenCalled()
+  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+  expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+})

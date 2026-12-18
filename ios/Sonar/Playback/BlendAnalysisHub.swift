@@ -14,8 +14,12 @@ final class BlendAnalysisHub {
     private(set) var tick = 0
 
     @ObservationIgnored var trackOf: @MainActor (String) -> Track? = { _ in nil }
+    @ObservationIgnored private var candidates: [String: (track: Track, count: Int)] = [:]
     @ObservationIgnored private lazy var queue = BlendAnalyzeQueue(
-        deps: BlendAnalysisStore.deps(track: { [weak self] ref in self?.trackOf(ref) }),
+        deps: BlendAnalysisStore.deps(track: { [weak self] ref in
+            guard let self else { return nil }
+            return self.trackOf(ref) ?? (self.canPrepareTempo ? self.candidates[ref]?.track : nil)
+        }),
         onChange: { [weak self] in self?.tick += 1 }
     )
 
@@ -46,6 +50,26 @@ final class BlendAnalysisHub {
     /// Сет-билдер: тот же низкий приоритет, что у сета, и ответ по каждому треку (прогресс «7 из 23»).
     func requestLow(_ ref: String, done: @escaping @MainActor (BlendAnalysis?) -> Void) {
         queue.request(ref, priority: .party, done: done)
+    }
+
+    var canPrepareTempo: Bool {
+        !OfflineFlag.isOn && (!SettingsStore.shared.bool(DownloadStore.wifiOnlyKey) || NetworkStatus.shared.isUnmetered)
+    }
+
+    /// The recommendation is visible to the analyst only until its current request finishes.
+    func prepareTempo(_ track: Track) async -> BlendAnalysis? {
+        if let hit = peek(track.ref) { return hit }
+        guard canPrepareTempo, !Task.isCancelled else { return nil }
+        let ref = track.ref
+        candidates[ref] = (track, (candidates[ref]?.count ?? 0) + 1)
+        return await withCheckedContinuation { result in
+            requestLow(ref) { [weak self] analysis in
+                if let self, let entry = self.candidates[ref] {
+                    self.candidates[ref] = entry.count > 1 ? (entry.track, entry.count - 1) : nil
+                }
+                result.resume(returning: analysis)
+            }
+        }
     }
 
     /// Сет: пул — с низким приоритетом, после текущего и следующего.

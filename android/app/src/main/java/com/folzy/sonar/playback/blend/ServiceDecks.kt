@@ -12,6 +12,7 @@ import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendLogLimiter
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
+import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
@@ -85,6 +86,7 @@ internal interface DecksHost {
     /** Идёт загрузка текущего трека. */
     val isLoading: Boolean
     val blendOn: Boolean
+    val tempoTarget: BlendFixedTempoTarget? get() = null
 
     /** Сведение отключено дистанционно (`RemoteFlags`): контроллер доигрывает уже слышный B, новых планов нет. */
     val blendDisabledRemotely: Boolean get() = false
@@ -278,7 +280,7 @@ internal class ServiceDecks(
                 a = track.ref, b = next?.ref, deckA = main,
                 posMs = positionMs.toDouble(), durMs = durationMs.toDouble(),
                 enabled = on && !host.endOfTrack && outgoing == null,
-                rateA = rate, linkedA = linked,
+                rateA = rate, linkedA = linked, tempoTarget = host.tempoTarget,
             ),
         )
     }

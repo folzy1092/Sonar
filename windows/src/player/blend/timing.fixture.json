@@ -1,0 +1,62 @@
+{
+  "vocalEnd": {
+    "startMs": 178000,
+    "endMs": 180000
+  },
+  "fade": [
+    0.45,
+    0.36,
+    0.33,
+    0.28,
+    0.23,
+    0.17,
+    0.11,
+    0.08
+  ],
+  "cases": [
+    {
+      "name": "Loud coda",
+      "mode": "auto",
+      "vocals": true,
+      "expectedReason": "afterVocal",
+      "outMs": 184000,
+      "endAMs": 200000
+    },
+    {
+      "name": "Fade before weak rhythm",
+      "mode": "auto",
+      "fade": true,
+      "expectedReason": "beforeFade"
+    },
+    {
+      "name": "A late drop vetoes the coda",
+      "mode": "auto",
+      "vocals": true,
+      "lateDrop": true,
+      "expectedReason": null
+    },
+    {
+      "name": "Long quiet intro does not replace the first track",
+      "mode": "auto",
+      "fade": true,
+      "longIntro": true,
+      "expectedReason": null
+    },
+    {
+      "name": "Manual start is measured in playback seconds",
+      "mode": "startBefore",
+      "seconds": 20.8,
+      "rateA": 1.25,
+      "cut": 10,
+      "expectedReason": "requestedStart",
+      "outMs": 198000
+    },
+    {
+      "name": "Prior cut limit is unchanged",
+      "mode": "cutLimit",
+      "vocals": true,
+      "fade": true,
+      "expectedReason": null
+    }
+  ]
+}

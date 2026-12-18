@@ -43,15 +43,25 @@ final class BlendViewTests: XCTestCase {
         XCTAssertEqual([c.outMs, c.inMs], [plans[0].outMs, plans[0].inMs])
     }
 
+    func testPreparedDurationAndOverlapAreNotInferredFromBarCount() throws {
+        let c = try XCTUnwrap(planCard(input {
+            $0.next?.durationMs = 12_500
+            $0.next?.overlapMs = 6250
+        }))
+        XCTAssertEqual(c.sec, 12.5)
+        XCTAssertEqual(c.overlapMs, 6250)
+        XCTAssertEqual(c.endAMs, plans[0].endAMs)
+    }
+
     func testOwnRateShortensSeconds() throws {
         let fast = try XCTUnwrap(planCard(input { $0.rateA = 2 }))
         let normal = try XCTUnwrap(planCard(input()))
         XCTAssertEqual(fast.sec, normal.sec / 2, accuracy: 0.05)
     }
 
-    func testUnknownKeyIsDash() throws {
+    func testUnknownKeyIsAbsent() throws {
         let c = try XCTUnwrap(planCard(input { $0.anB = BlendFixtures.track("b", key: nil) }))
-        XCTAssertEqual(c.keyB, "—")
+        XCTAssertNil(c.keyB)
     }
 
     func testStateOrder() {

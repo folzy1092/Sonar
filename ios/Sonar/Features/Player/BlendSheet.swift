@@ -183,18 +183,32 @@ struct BlendSheet: View {
         Text(head)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Theme.text)
-        Text(t("выход из «{a}» на {at}, вход в «{b}» с {from}", [
-            "a": engine.current?.title ?? "", "at": FullPlayerView.time(plan.outMs / 1000),
-            "b": engine.upNext.first?.title ?? "", "from": FullPlayerView.time(plan.inMs / 1000),
-        ]))
-        .font(.system(size: 13))
-        .foregroundStyle(Theme.textSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-        Text(t("темп {a} → {b} · тон {ka} → {kb}", [
-            "a": "\(plan.tempoA)", "b": "\(plan.tempoB)", "ka": plan.keyA, "kb": plan.keyB,
-        ]))
-        .font(.system(size: 13).monospacedDigit())
-        .foregroundStyle(Theme.textSecondary)
+        let titleA = engine.current?.title ?? ""
+        let titleB = engine.upNext.first?.title ?? ""
+        let spanA = FullPlayerView.time(plan.outMs / 1000) + "–" + FullPlayerView.time(plan.endAMs / 1000)
+        let startB = t("с {time}", ["time": FullPlayerView.time(plan.inMs / 1000)])
+        Text("\(titleA): \(spanA)\n\(titleB): \(startB)")
+            .font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if let overlap = plan.overlapMs, overlap > 0 {
+            Text(t("Звучат вместе") + ": " + t("{n} с", ["n": String(format: "%.1f", overlap / 1000)]))
+        }
+        if let reason = plan.reason {
+            switch reason {
+            case .afterVocal: Text(t("После вокала"))
+            case .beforeFade: Text(t("До затухания"))
+            case .requestedStart: Text(t("По выбранному времени"))
+            }
+        }
+        if plan.tempoA > 0 && plan.tempoB > 0 {
+            Text(t("Темп треков") + ": \(plan.tempoA) / \(plan.tempoB) BPM")
+                .font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+        }
+        if let a = plan.keyA, let b = plan.keyB {
+            Text(t("Тональности") + ": \(a) / \(b)")
+        } else if let key = plan.keyA ?? plan.keyB {
+            Text(t("Тональность «{track}»", ["track": plan.keyA == nil ? titleB : titleA]) + ": " + key)
+        }
     }
 
     // MARK: - Вид, длина, срез, тональность
@@ -222,7 +236,19 @@ struct BlendSheet: View {
                     }
                 }
             }
-            cutRuler(current.cutSec)
+            Picker(t("Момент перехода"), selection: Binding(get: { settings.string("audio.blend_timing") }, set: {
+                cutDrag = nil
+                settings.set("audio.blend_timing", .string($0))
+            })) {
+                Text(t("Авто")).tag("auto")
+                Text(t("Начать за…")).tag("startBefore")
+                Text(t("Пропустить до…")).tag("cutLimit")
+            }.pickerStyle(.menu)
+            switch current.timing {
+            case .auto: EmptyView()
+            case .cutLimit: cutRuler(current.cutSec)
+            case .startBefore(let seconds): cutRuler(seconds, manual: true)
+            }
             Divider().overlay(Theme.line)
             BlendToggleRow(
                 title: t("Подгонять тональность"),
@@ -234,13 +260,13 @@ struct BlendSheet: View {
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private func cutRuler(_ stored: Double) -> some View {
+    private func cutRuler(_ stored: Double, manual: Bool = false) -> some View {
         let cut = cutDrag ?? stored
         let recommended = cut == BlendPrefs.cutRecommendedSec
         let n = ["n": "\(Int(cut))"]
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                label(t("Можно срезать"))
+                label((manual ? t("Начать за {n} с до конца", n) : t("Можно пропустить до {n} с", n)))
                 Spacer()
                 Text(recommended ? t("{n} с, рекомендуется", n) : t("{n} с", n))
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
@@ -248,12 +274,12 @@ struct BlendSheet: View {
                     .contentTransition(.numericText(value: cut))
             }
             // шаг 1 с, деление каждые 5, подпись каждые 15; двойной тап — рекомендуемые 16 с
-            DrumRuler(value: cut, range: 0 ... BlendPrefs.cutMaxSec, step: 1, medium: 5, major: 15,
+            DrumRuler(value: cut, range: (manual ? 1 : 0) ... BlendPrefs.cutMaxSec, step: 1, medium: 5, major: 15,
                       label: { "\(Int($0))" }, reset: BlendPrefs.cutRecommendedSec, height: 50,
                       onPreview: { cutDrag = $0 }) {
-                settings.set("audio.blend_cut", .int(Int($0.rounded())))
+                settings.set(manual ? "audio.blend_start_before" : "audio.blend_cut", .int(Int($0.rounded())))
             }
-            .accessibilityLabel(t("Можно срезать"))
+            .accessibilityLabel((manual ? t("Начать за {n} с до конца", n) : t("Можно пропустить до {n} с", n)))
         }
         .animation(Motion.spring, value: cut)
     }

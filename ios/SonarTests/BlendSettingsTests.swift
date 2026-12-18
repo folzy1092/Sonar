@@ -10,6 +10,17 @@ final class BlendSettingsTests: XCTestCase {
         BlendKeys(type: type, length: length, cut: cut, tempo: tempo, key: key)
     }
 
+    func testManualTimingUsesOwnLimitWithoutChangingCut() {
+        var input = keys(cut: 7)
+        input.timing = "startBefore"
+        input.startBefore = 99
+        let actual = BlendPrefs.blendSettings(input)
+        XCTAssertEqual(actual.timing, .startBefore(seconds: 45))
+        XCTAssertEqual(actual.cutSec, 7)
+        input.timing = "cutLimit"
+        XCTAssertEqual(BlendPrefs.blendSettings(input).timing, .cutLimit)
+    }
+
     func testDefaultsMatchSpec() {
         let s = BlendPrefs.blendSettings(keys())
         XCTAssertEqual(s, BlendSettings(type: .auto, lengthSec: 10, cutSec: 16, tempoTolPct: 8, keyShift: true))

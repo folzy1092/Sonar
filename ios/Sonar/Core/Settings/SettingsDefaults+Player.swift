@@ -16,6 +16,8 @@ extension SettingsDefaults {
             "audio.blend_type": .string(BlendType.auto.rawValue),
             "audio.blend_length": .int(10),
             "audio.blend_cut": .int(16),
+            "audio.blend_timing": .string("auto"),
+            "audio.blend_start_before": .int(16),
             "audio.blend_tempo": .int(8),
             "audio.blend_key": .bool(true),
             "audio.blend_debug": .bool(false),

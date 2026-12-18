@@ -29,6 +29,7 @@
   import { mini } from '../lib/mini.svelte'
   import Wave from '../player/Wave.svelte'
   import WhyLine from '../player/WhyLine.svelte'
+  import FixedTempoBadge from '../player/FixedTempoBadge.svelte'
   import { formatTime, player } from '../player/player.svelte'
   import { playsFromLabel, qualityLabel } from '../lib/fallback'
   import { library } from '../lib/library.svelte'
@@ -152,6 +153,7 @@
         {#key playsFrom}<p class="plays-from">{playsFrom}</p>{/key}
       {/if}
       <WhyLine {track} />
+      <FixedTempoBadge />
       <NextUp line />
     </div>
 
@@ -266,7 +268,7 @@
           </div>
         {:else if row.kind === 'switch'}
           <!-- как «Autoplay related tracks» в SoundCloud: после очереди — похожие, они ниже тумблера -->
-          <div class="auto">
+          <div class="auto queue-autoplay">
             <Switch title={t('Авто похожие')} hint={autoplay.on ? (autoplay.loading && !queue.auto.length ? t('Подбираю похожие…') : t('После очереди играют похожие треки')) : t('Очередь доиграет и остановится')} on={autoplay.on} onchange={(v) => autoplay.set(v)} />
           </div>
         {:else if row.kind === 'divider'}

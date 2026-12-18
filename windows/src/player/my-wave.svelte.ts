@@ -234,6 +234,11 @@ class Wave {
     await player.playList(list, 0, WAVE_CONTEXT, seed ? t('Sonar Mix по «{title}»', { title: seed.title }) : t('Sonar Mix'))
   }
 
+  /** A separate Wave session can verify playable candidates without changing this Wave or the current queue. */
+  seedCandidates(seed: Track, exclude: string[], sid: string): Promise<Track[]> {
+    return api.wavePortion({ seed, exclude, n: 12, ...ctx(sid) })
+  }
+
   get mode(): WaveMode {
     return settings.get('wave.mode')
   }

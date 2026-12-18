@@ -118,6 +118,7 @@ data class BlendConsider(
     val enabled: Boolean,
     val rateA: Double,
     val linkedA: Boolean,
+    val tempoTarget: BlendFixedTempoTarget? = null,
 )
 
 data class BlendCurrent(val from: String, val to: String, val plan: TransitionPlan)
@@ -129,6 +130,8 @@ data class BlendNext(
     /** Место в топе планировщика, с 1. */
     val rank: Int,
     val total: Int,
+    val durationMs: Double? = null,
+    val overlapMs: Double? = null,
 )
 
 data class BlendDone(

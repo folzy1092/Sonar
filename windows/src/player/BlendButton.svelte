@@ -7,7 +7,7 @@
   import BlendRate from './BlendRate.svelte'
   import Ruler from '../components/Ruler.svelte'
   import Switch from '../components/settings/Switch.svelte'
-  import { t } from '../lib/i18n.svelte'
+  import { lang, t } from '../lib/i18n.svelte'
   import { indicator } from '../lib/indicator'
   import { pop, scale, slide } from '../lib/motion'
   import { settings } from '../lib/settings.svelte'
@@ -16,7 +16,7 @@
   import { blendRatings } from './blend/ratings.svelte'
   import { party } from './blend/party.svelte'
   import { BLEND_LENGTHS, BLEND_TYPES, blendSettings, CUT_MAX_SEC, CUT_RECOMMENDED_SEC } from './blend/settings'
-  import { buttonLabel, cardFor, KIND_TEXT, LENGTH_TEXT } from './blend/view'
+  import { buttonLabel, cardFor, KIND_TEXT, LENGTH_TEXT, type TimingReason } from './blend/view'
   import { formatTime, player } from './player.svelte'
   import { tempo } from './tempo.svelte'
 
@@ -37,6 +37,8 @@
       type: settings.get('audio.blend_type'),
       length: settings.get('audio.blend_length'),
       cut: settings.get('audio.blend_cut'),
+      timing: settings.get('audio.blend_timing'),
+      startBefore: settings.get('audio.blend_start_before'),
       tempo: settings.get('audio.blend_tempo'),
       key: settings.get('audio.blend_key'),
     }),
@@ -57,7 +59,7 @@
       stateA: refA ? blendAnalysis.state(refA) : 'none',
       stateB: refB ? blendAnalysis.state(refB) : 'none',
       failed: !!refA && !!refB && player.blend.failedFor(refA, refB),
-      next: next && { from: next.from.ref, to: next.to.ref, plan: next.plan, rank: next.rank, total: next.total },
+      next: next && { ...next, from: next.from.ref, to: next.to.ref },
       anA: refA ? (blendAnalysis.peek(refA) ?? null) : null,
       anB: refB ? (blendAnalysis.peek(refB) ?? null) : null,
       rateA: tempo.rate,
@@ -69,9 +71,17 @@
     repeat: 'Повтор трека: сведение не работает',
     last: 'Последний трек, перехода не будет',
     counting: 'Считаю следующий трек…',
-    'no-analysis': 'Нет анализа, будет кроссфейд',
-    'no-plan': 'Нет подходящего момента, будет кроссфейд',
+    'no-analysis': 'Нет анализа для сведения',
+    'no-plan': 'Не удалось подготовить переход',
     waiting: 'Подбираю момент…',
+  }
+
+  const TIMING_TEXT: Record<TimingReason, string> = {
+    afterVocal: 'После вокала', beforeFade: 'До затухания', requestedStart: 'По выбранному времени',
+  }
+  function timeUnit(ms: number, precision = 1) {
+    return ms < 1000 && ms > 0 ? t('{ms} мс', {ms: Math.round(ms)}) :
+      t('{n} с', {n: (ms / 1000).toLocaleString(lang(), {maximumFractionDigits:precision})})
   }
 
   function place() {
@@ -156,8 +166,24 @@
         {/each}
       </div>
 
+      <label class="label">{t('Момент перехода')}
+        <select value={opts.timing?.mode ?? 'auto'} onchange={(e) => {
+          const mode = e.currentTarget.value
+          if (mode === 'auto' || mode === 'cutLimit' || mode === 'startBefore') settings.set('audio.blend_timing', mode)
+        }}>
+          <option value="auto">{t('Авто')}</option>
+          <option value="startBefore">{t('Начать за…')}</option>
+          <option value="cutLimit">{t('Пропустить до…')}</option>
+        </select>
+      </label>
+      {#if opts.timing?.mode === 'startBefore'}
+        <span class="label">{t('Начать за {n} с до конца', {n:opts.timing.seconds})}</span>
+        <Ruler value={opts.timing.seconds} min={1} max={CUT_MAX_SEC} step={1} reset={16} major={5} px={6}
+          onchange={(v) => settings.set('audio.blend_start_before', Math.round(v))} />
+      {:else if opts.timing?.mode === 'cutLimit'}
       <div class="cut">
-        <span class="label">{t('Можно срезать')}</span>
+        <span class="label">{t('Можно пропустить до {n} с', {n: opts.cutSec})}</span>
+        <small class="cut-hint">{t('В конце первого и начале второго трека')}</small>
         <Ruler
           value={opts.cutSec}
           min={0}
@@ -174,6 +200,7 @@
         </div>
       </div>
 
+      {/if}
       <Switch
         title={t('Подгонять тональность')}
         hint={t('Сдвигает тон следующего трека на время перехода, если тональности не дружат')}
@@ -188,18 +215,30 @@
             <div class="card">
               {#if card.state === 'plan'}
                 <b>
-                  {t(KIND_TEXT[card.kind].name)} · {card.sync ? t('бит в бит') : t('без бита')} · {t('{n} с', { n: card.sec })} ·
+                  {t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)} ·
                   {t('момент {rank} из {total}', { rank: card.rank, total: card.total })}
                 </b>
-                <span>
-                  {t('выход из «{a}» на {at}, вход в «{b}» с {from}', {
-                    a: a?.title ?? '',
-                    at: formatTime(card.outMs),
-                    b: b?.title ?? '',
-                    from: formatTime(card.inMs),
-                  })}
-                </span>
-                <span>{t('темп {a} → {b} · тон {ka} → {kb}', { a: card.tempoA, b: card.tempoB, ka: card.keyA, kb: card.keyB })}</span>
+                <span>{card.sync ? t('бит в бит') : t('Без синхронизации')}{#if card.timingReason} · {t(TIMING_TEXT[card.timingReason])}{/if}</span>
+                <dl class="plan-list">
+                  <div><dt title={a?.title}>{a?.title}</dt><dd>{formatTime(card.outMs)}–{formatTime(card.endAMs)}</dd></div>
+                  <div><dt title={b?.title}>{b?.title}</dt><dd>{t('с {time}', {time:formatTime(card.inMs)})}</dd></div>
+                  {#if card.overlapMs != null && card.overlapMs > 0}
+                    <div><dt>{t('Звучат вместе')}</dt><dd>{timeUnit(card.overlapMs)}</dd></div>
+                  {/if}
+                  {#if card.cutOutMs > 0}<div><dt>{t('Пропустим в конце первого')}</dt><dd>{timeUnit(card.cutOutMs)}</dd></div>{/if}
+                  {#if card.cutInMs > 0}<div><dt>{t('Пропустим в начале второго')}</dt><dd>{timeUnit(card.cutInMs)}</dd></div>{/if}
+                  {#if card.tempoA > 0 && card.tempoB > 0}
+                    <div><dt>{t('Темп треков')}</dt><dd>{card.tempoA} / {card.tempoB} BPM</dd></div>
+                  {/if}
+                  {#if card.keyA && card.keyB}
+                    <div><dt>{t('Тональности')}</dt><dd>{card.keyA} / {card.keyB}</dd></div>
+                  {:else if card.keyA || card.keyB}
+                    <div><dt title={(card.keyA ? a : b)?.title}>{t('Тональность «{track}»', {track:(card.keyA ? a : b)?.title ?? ''})}</dt><dd>{card.keyA ?? card.keyB}</dd></div>
+                  {/if}
+                  {#if card.shift !== 0}
+                    <div><dt>{t('Сдвиг тона второго трека')}</dt><dd>{t('{n} пт', {n: card.shift.toLocaleString(lang(), {signDisplay:'always'})})}</dd></div>
+                  {/if}
+                </dl>
               {:else}
                 <span>{t(STATE_TEXT[card.state])}</span>
               {/if}
@@ -220,6 +259,11 @@
 </div>
 
 <style>
+  .cut-hint { display: block; color: var(--text-2); margin: 3px 0 5px; font-size: calc(12px * var(--fs,1)); }
+  .plan-list { display: grid; gap: 5px; margin: 2px 0 0; }
+  .plan-list div { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+  .plan-list dt { min-width: 0; overflow-wrap: anywhere; }
+  .plan-list dd { margin: 0; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .wrap {
     position: relative;
   }

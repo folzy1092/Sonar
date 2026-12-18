@@ -13,8 +13,9 @@ import { Leveler } from './leveler'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import type { BlendAnalysis } from './blend/analysis'
-import { BlendController } from './blend/controller.svelte'
+import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
+import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
@@ -167,7 +168,7 @@ class Player {
    *  (`remote-flags.svelte.ts`). Флаг только гасит функцию: настройка не меняется, идущий переход контроллер доводит сам
    *  (`consider` для начатого перехода не смотрит на `enabled`), музыка не останавливается. */
   get blendOn(): boolean {
-    return (settings.get('audio.blend') || isPartyContext(this.context)) && !remoteFlags.off('blend')
+    return (settings.get('audio.blend') || isPartyContext(this.context) || this.fixedTempoPlaying !== null) && !remoteFlags.off('blend')
   }
 
   /** Активный «дек» — тот, что сейчас звучит и управляется. Реактивный: тексту песни нужно знать,
@@ -233,6 +234,29 @@ class Player {
 
   /** Готовый анализ трека для сведения — подставляет `blend/analyze.svelte.ts` (без него — кроссфейд). */
   blendAnalysisOf: (ref: string) => BlendAnalysis | null = () => null
+  blendVocalsOf: (ref: string) => BlendVocalSnapshot | undefined = () => undefined
+  private fixedTempo = $state.raw<{ scope: string; target: FixedTempoTarget } | null>(null)
+
+  private get scopedTempoTarget(): FixedTempoTarget | undefined {
+    return this.fixedTempo?.scope === this.context ? this.fixedTempo?.target : undefined
+  }
+
+  get fixedTempoPlaying(): number | null {
+    return this.current && this.tempoRateFor(this.current.ref) !== undefined ? this.scopedTempoTarget?.bpm ?? null : null
+  }
+
+  private tempoRateFor(ref: string): number | undefined {
+    const target = this.scopedTempoTarget
+    const a = target && this.blendAnalysisOf(ref)
+    return a ? fixedTempoRate(target, a) : undefined
+  }
+
+  endFixedTempo(): void {
+    const active = !!this.scopedTempoTarget
+    this.fixedTempo = null
+    if (active) this.applySpeed(true)
+  }
+
   /** Идёт переход сведения: скоростью и тоном дек управляет контроллер, не меню скорости. */
   private blendHeld = false
   private readonly blendHost = createBlendHost({
@@ -240,6 +264,7 @@ class Player {
     otherDeck: () => this.decks.find((d) => d !== this.audio) ?? null,
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
+    vocals: (ref) => this.blendVocalsOf(ref),
     promote: (el, hls, s, track, listenedMs) => this.adoptDeck(el, hls, s, track, listenedMs),
     hold: (on) => {
       this.blendHeld = on
@@ -416,6 +441,7 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.fixedTempo = null
     this.blend.abort()
     this.hls?.destroy()
     this.hls = null
@@ -495,6 +521,7 @@ class Player {
     this.finishPlay()
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
+    if (this.fixedTempo?.scope !== context) this.fixedTempo = null
     this.context = context
     this.contextTitle = title
     this.autoRefs = new Set()
@@ -508,7 +535,7 @@ class Player {
   settledRef(ref: string) { return this.current?.ref === ref && this.provisionalRef !== ref }
   get sharedSessionProtected() {
     return this.crossing || this.blend.started() || this.blend.phase === 'prerolling' ||
-      !!this.context?.startsWith('tempo:') || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
+      !!this.scopedTempoTarget || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
       this.context === 'wave' || this.context === 'artist-walk'
   }
 
@@ -536,6 +563,44 @@ class Player {
       } else this.resetQueueAudio()
       return false
     } finally { clearTimeout(timer); this.provisionalRef = null }
+  }
+
+  /** Current media rate avoids a jump when the seed is already playing. */
+  async fixedTempoSeedRate(ref: string): Promise<number> {
+    if (this.current?.ref === ref && this.audio) return this.audio.playbackRate
+    return (await this.blendHost.sound(ref)).rate
+  }
+
+  async launchFixedTempo(seed: Track, upcoming: Track[], scope: string, title: string, seedRate: number): Promise<boolean> {
+    if (!scope.startsWith('tempo:') || this.loading || this.crossing || this.blend.started() || isRoomContext(this.context)) return false
+    const media = this.audio
+    if (this.current?.ref !== seed.ref || !media || this.ended || media.error || media.readyState < 2 || this.provisionalRef) return false
+    const analysis = this.blendAnalysisOf(seed.ref)
+    const target = analysis && makeFixedTempoTarget(analysis, seedRate)
+    if (!target || !offline.allows(seed)) return false
+    const { tracks } = playableQueue([seed, ...upcoming], 0, (track) => {
+      if (!offline.allows(track)) return false
+      const a = this.blendAnalysisOf(track.ref)
+      return !!a && fixedTempoRate(target, a) !== undefined
+    })
+    if (tracks.length < 2 || tracks[0].ref !== seed.ref) return false
+    this.fixedTempo = { scope, target }
+    this.shuffle = false
+    // Keep the live media element, clock, play/pause state and current listening entry.
+    this.touch()
+    this.blend.cancel()
+    this.endFade()
+    const currentEntryId = this.syncedIds()[this.order[this.pos]]
+    this.tracks = [this.current, ...tracks.slice(1)]
+    this.entryIds = [currentEntryId, ...this.freshIds(tracks.length - 1)]
+    this.order = this.tracks.map((_, i) => i)
+    this.pos = 0
+    this.context = scope
+    this.contextTitle = title
+    this.autoRefs = new Set()
+    this.applySpeed(true)
+    this.saveState()
+    return true
   }
 
   /** «Перемешать»: включить перемешивание и начать со случайного трека. */
@@ -667,7 +732,7 @@ class Player {
     const p = nextPos(this.pos, this.order.length, this.repeatMode, manual)
     const last = this.current
     this.finishPlay(manual)
-    if (p === null && last && this.onQueueEnd?.(last)) return
+    if (p === null && last && !this.scopedTempoTarget && this.onQueueEnd?.(last)) return
     if (p === null) {
       this.pause()
       this.seek(0)
@@ -825,6 +890,7 @@ class Player {
       this.entryIds = snap.entryIds.length === snap.tracks.length ? snap.entryIds.slice() : this.freshIds(snap.tracks.length)
       this.order = snap.order.slice()
       this.pos = snap.pos
+      if (this.fixedTempo?.scope !== snap.context) this.fixedTempo = null
       this.context = snap.context
       this.contextTitle = snap.contextTitle
       this.autoRefs = new Set(snap.autoRefs)
@@ -869,18 +935,21 @@ class Player {
     if (this.blendHeld) return
     // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
     const inRoom = this.roomRate !== null && isRoomContext(this.context)
-    const rate = inRoom ? (this.roomRate as number) : tempo.rate
+    const currentTempo = !inRoom && this.current ? this.tempoRateFor(this.current.ref) : undefined
+    const rate = inRoom ? (this.roomRate as number) : (currentTempo ?? tempo.rate)
     const el = this.audio
     // идущий выезд (конец сведения) не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
     const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
     // тон и базовая скорость — и при `keep`: связь тона могли переключить, пока выезд ещё идёт
-    syncSpeedFlags(el, inRoom || !tempo.linked, rate)
+    syncSpeedFlags(el, inRoom || currentTempo !== undefined || !tempo.linked, rate)
     if (step !== 'keep') {
       this.endGlide(false)
       if (step === 'glide') this.startGlide(el, rate)
       else if (el.playbackRate !== rate) el.playbackRate = rate
     }
-    void this.chains.get(this.audio)?.setUserPitch(inRoom || tempo.linked ? 1 : pitchRatio(tempo.pitch))
+    const userPitch = currentTempo === undefined ? (tempo.linked ? 0 : tempo.pitch)
+      : pitchAtUserRate(tempo.linked, tempo.rate, tempo.pitch)
+    void this.chains.get(this.audio)?.setUserPitch(inRoom ? 1 : pitchRatio(userPitch))
   }
 
   /** Идущий выезд скорости после сведения (`rate-glide.ts`): дек, цель и таймер шагов. */
@@ -1130,13 +1199,18 @@ class Player {
     const cur = this.current
     if (cur && chain) {
       const deckA = { el: a, chain }
-      const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn, rateA: tempo.rate, linkedA: tempo.linked }
+      const rate = this.tempoRateFor(cur.ref)
+      const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn,
+        rateA: rate ?? tempo.rate, linkedA: rate === undefined && tempo.linked,
+        tempoTarget: rate === undefined ? undefined : this.scopedTempoTarget }
       if (this.blend.consider(c)) return
     }
     const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
     const span = cf > 0 ? cf * 1000 : blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
     if (!span || p === null || !next) return
-    const left = dur - ms
+    // A media clock at 2× consumes two file seconds per wall second of the fade.
+    const heard = this.scopedTempoTarget && Number.isFinite(a.playbackRate) && a.playbackRate > 0 ? a.playbackRate : 1
+    const left = (dur - ms) / heard
     if (left < span + 6000 && this.warmedFor !== next.ref) {
       this.warmedFor = next.ref
       void api.streamUrl(next.ref, next).catch(() => {})
@@ -1500,6 +1574,7 @@ class Player {
   }
 
   private resetQueueAudio() {
+    this.fixedTempo = null
     this.blend.abort()
     this.endFade()
     this.endGlide(false)

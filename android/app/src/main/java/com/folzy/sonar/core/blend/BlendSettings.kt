@@ -16,6 +16,7 @@ data class BlendSettings(
     val keyShift: Boolean,
     /** Перевес 👍/👎 по видам за 60 дней (§8.6): «Авто» реже берёт вид с минусом. */
     val ratings: Map<BlendKind, Double> = emptyMap(),
+    val timing: BlendTiming = BlendTiming.Auto,
 ) {
     companion object {
         /** Значения по умолчанию из §7.3. */
@@ -28,6 +29,8 @@ object BlendKeyNames {
     const val ENABLED = "audio.blend"
     const val TYPE = "audio.blend_type"
     const val LENGTH = "audio.blend_length"
+    const val TIMING = "audio.blend_timing"
+    const val START_BEFORE = "audio.blend_start_before"
     const val CUT = "audio.blend_cut"
     const val TEMPO = "audio.blend_tempo"
     const val KEY = "audio.blend_key"
@@ -41,6 +44,8 @@ data class BlendKeys(
     val cut: Any? = null,
     val tempo: Any? = null,
     val key: Any? = null,
+    val timing: Any? = null,
+    val startBefore: Any? = null,
 )
 
 /** «Переход между треками». */
@@ -68,6 +73,11 @@ object BlendPrefs {
             cutSec = BlendMath.clamp(BlendMath.jsRound(number(k.cut) ?: CUT_RECOMMENDED_SEC), 0.0, CUT_MAX_SEC),
             tempoTolPct = BlendMath.clamp(BlendMath.jsRound(number(k.tempo) ?: 8.0), 0.0, TEMPO_TOL_MAX_PCT),
             keyShift = k.key != false,
+            timing = when (k.timing) {
+                "startBefore" -> BlendTiming.StartBefore(BlendMath.jsRound(number(k.startBefore) ?: 16.0).coerceIn(1.0, CUT_MAX_SEC))
+                "cutLimit" -> BlendTiming.CutLimit
+                else -> BlendTiming.Auto
+            },
         )
     }
 

@@ -92,8 +92,19 @@ describe('cardFor', () => {
     expect(planOf(input({ rateA: 2 })).sec).toBeCloseTo(planOf(input()).sec / 2, 1)
   })
 
-  it('тональность не найдена — прочерк', () => {
-    expect(planOf(input({ anB: track('b', null) })).keyB).toBe('—')
+  it('выбранные точки, реальные срезы и примененный сдвиг не вычисляются из значения настройки', () => {
+    const next = { from:'a', to:'b', rank:2, total:4,
+      plan:{...plans[0], outMs:155000, endAMs:168100, inMs:1800, cutOutMs:1900, cutInMs:1800, shift:-1, timingReason:'afterVocal' as const} }
+    expect(planOf(input({ next }))).toMatchObject({
+      outMs:155000, endAMs:168100, inMs:1800, cutOutMs:1900, cutInMs:1800, shift:-1, rank:2, timingReason:'afterVocal',
+    })
+    expect(planOf(input({ next: {...next, plan:{...next.plan, cutOutMs:0, cutInMs:0, shift:0, timingReason:undefined}} })))
+      .toMatchObject({cutOutMs:0,cutInMs:0,shift:0,timingReason:undefined})
+  })
+
+  it('отсутствие тональности не превращается в пару из прочерков', () => {
+    expect(planOf(input({ anB: track('b', null) }))).toMatchObject({ keyA:'8A', keyB:null })
+    expect(planOf(input({ anA: track('a', null), anB: track('b', null) }))).toMatchObject({ keyA:null, keyB:null })
   })
 
   it('порядок состояний: выкл → тишина → повтор → последний → провал → нет анализа', () => {

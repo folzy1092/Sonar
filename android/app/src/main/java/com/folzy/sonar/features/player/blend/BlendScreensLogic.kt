@@ -10,6 +10,7 @@ import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendRatingView
+import com.folzy.sonar.core.blend.BlendTimingReason
 import com.folzy.sonar.core.blend.BlendType
 import com.folzy.sonar.core.blend.BlendView
 import com.folzy.sonar.core.blend.ModeValues
@@ -31,26 +32,37 @@ object BlendScreensLogic {
 
     // MARK: - «Следующий переход»
 
-    /** Три строки плана: «Вид · бит в бит · 8 с · момент 1 из 3», «выход из … на …», «темп … → … · тон … → …». */
-    data class PlanLines(val head: String, val route: String, val tempoKey: String)
+    /** Показываем только данные подготовленной пары; отсутствующий тон не заменяем прочерком. */
+    data class PlanLines(val head: String, val route: String, val detail: List<String>)
 
-    fun planLines(plan: BlendView.PlanCard, fromTitle: String, toTitle: String): PlanLines =
-        PlanLines(
-            head = listOf(
-                t(BlendView.kindText(plan.kind).name),
-                if (plan.sync) t("бит в бит") else t("без бита"),
-                t("{n} с", mapOf("n" to number(plan.sec))),
-                t("момент {rank} из {total}", mapOf("rank" to plan.rank.toString(), "total" to plan.total.toString())),
-            ).joinToString(" · "),
-            route = t(
-                "выход из «{a}» на {at}, вход в «{b}» с {from}",
-                mapOf("a" to fromTitle, "at" to time(plan.outMs), "b" to toTitle, "from" to time(plan.inMs)),
-            ),
-            tempoKey = t(
-                "темп {a} → {b} · тон {ka} → {kb}",
-                mapOf("a" to plan.tempoA.toString(), "b" to plan.tempoB.toString(), "ka" to plan.keyA, "kb" to plan.keyB),
-            ),
-        )
+    fun planLines(plan: BlendView.PlanCard, fromTitle: String, toTitle: String): PlanLines {
+        val head = listOf(
+            t(BlendView.kindText(plan.kind).name), if (plan.sync) t("бит в бит") else t("Без синхронизации"),
+            t("{n} с", mapOf("n" to number(plan.sec))),
+            t("момент {rank} из {total}", mapOf("rank" to plan.rank.toString(), "total" to plan.total.toString())),
+        ).joinToString(" · ")
+        val startB = t("с {time}", mapOf("time" to time(plan.inMs)))
+        val route = "$fromTitle: ${time(plan.outMs)}–${time(plan.endAMs)}\n$toTitle: $startB"
+        val detail = buildList {
+            plan.overlapMs?.takeIf { it > 0 }?.let {
+                add(t("Звучат вместе") + ": " + t("{n} с", mapOf("n" to number((it / 100).roundToInt() / 10.0))))
+            }
+            plan.reason?.let { add(t(when (it) {
+                BlendTimingReason.AFTER_VOCAL -> "После вокала"
+                BlendTimingReason.BEFORE_FADE -> "До затухания"
+                BlendTimingReason.REQUESTED_START -> "По выбранному времени"
+            })) }
+            if (plan.tempoA > 0 && plan.tempoB > 0) add(t("Темп треков") + ": ${plan.tempoA} / ${plan.tempoB} BPM")
+            if (plan.keyA != null && plan.keyB != null) {
+                add(t("Тональности") + ": ${plan.keyA} / ${plan.keyB}")
+            } else {
+                (plan.keyA ?: plan.keyB)?.let { key ->
+                    add(t("Тональность «{track}»", mapOf("track" to if (plan.keyA != null) fromTitle else toTitle)) + ": $key")
+                }
+            }
+        }
+        return PlanLines(head, route, detail)
+    }
 
     /** `%g` как на iPhone: «6», «7.5». */
     fun number(value: Double): String = if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()

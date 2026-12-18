@@ -96,8 +96,11 @@ enum BlendView {
         var inMs: Double
         var tempoA: Int
         var tempoB: Int
-        var keyA: String
-        var keyB: String
+        var keyA: String?
+        var keyB: String?
+        var endAMs: Double
+        var overlapMs: Double?
+        var reason: BlendTimingReason?
     }
 
     enum Card: Hashable {
@@ -151,15 +154,16 @@ enum BlendView {
         return PlanCard(
             kind: p.kind,
             sync: p.sync,
-            sec: BlendMath.jsRound(Double(p.bars) * BlendPlanner.barMs(anA) / max(rateA, 0.01) / 100) / 10,
+            sec: BlendMath.jsRound((n.durationMs ?? (Double(p.bars) * BlendPlanner.barMs(anA) / max(rateA, 0.01))) / 100) / 10,
             rank: n.rank,
             total: n.total,
             outMs: p.outMs,
             inMs: p.inMs,
             tempoA: BlendMath.jsRoundInt(p.tempoA),
             tempoB: BlendMath.jsRoundInt(p.tempoB),
-            keyA: BlendCamelot.name(anA.key),
-            keyB: BlendCamelot.name(anB.key)
+            keyA: anA.key.flatMap { (0..<24).contains($0) ? BlendCamelot.name($0) : nil },
+            keyB: anB.key.flatMap { (0..<24).contains($0) ? BlendCamelot.name($0) : nil },
+            endAMs: p.endAMs, overlapMs: n.overlapMs, reason: p.timingReason
         )
     }
 }

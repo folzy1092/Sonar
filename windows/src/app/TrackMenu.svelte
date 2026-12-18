@@ -18,6 +18,7 @@
   import { fly } from '../lib/motion'
   import { bindMenuLayout } from './track-menu-layout'
   import { wave } from '../player/my-wave.svelte'
+  import { fixedTempoWave } from '../player/blend/fixed-tempo-wave.svelte'
   import { waveWhyText } from '../lib/wave-why'
   import { t, lang } from '../lib/i18n.svelte'
   import { downloads } from '../lib/downloads.svelte'
@@ -190,6 +191,19 @@
     trackMenu.close()
   }
 
+  async function startFixedTempo(track: Track) {
+    toast.show(t('Ищу треки в этом темпе…'))
+    const status = await fixedTempoWave.start(track, t('В темпе трека'))
+    if (status === 'offline') toast.show(t('Нет сети для подбора по темпу'))
+    else if (status === 'start-seed') toast.show(t('Сначала включи этот трек, затем выбери режим темпа.'))
+    else if (status === 'no-grid') toast.show(t('Не удалось определить ритм трека'))
+    else if (status === 'no-matches') toast.show(t('Нет треков, которые подходят по темпу'))
+    else if (status === 'unsafe') toast.show(t('Сейчас режим не включился. Попробуй ещё раз.'))
+    else if (status === 'failed') toast.show(t('Не удалось запустить подбор по темпу'))
+    else if (status === 'active') toast.show(fixedTempoWave.bpm == null ? t('В темпе трека') :
+      t('В темпе трека · {bpm} BPM', {bpm: Math.round(fixedTempoWave.bpm)}))
+  }
+
   /** «Отправить другу»: личный тред (есть — тот же) и сообщение с карточкой трека (docs/DM.md);
    *  открытый чат с другим другом не переключается. */
   async function sendToFriend(username: string, name: string, track: Track) {
@@ -354,6 +368,13 @@
       {/if}
       {#if canWave}
         {@render item('bolt', t('Sonar Mix по треку'), () => wave.start(opened.track))}
+      {/if}
+      {#if fixedTempoWave.active}
+        {@render item('x', t('Выйти из режима темпа'), () => fixedTempoWave.stop())}
+      {:else if fixedTempoWave.status === 'loading'}
+        {@render item('x', t('Отменить подбор по темпу'), () => fixedTempoWave.stop())}
+      {:else if canWave && !offline.on}
+        {@render item('waveform', t('В темпе трека'), () => void startFixedTempo(opened.track))}
       {/if}
       {#if isMissingLocal(opened.track)}
         {@const query = servicesQuery(opened.track)}

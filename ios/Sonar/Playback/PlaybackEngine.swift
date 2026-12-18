@@ -78,6 +78,21 @@ final class PlaybackEngine {
     private(set) var shuffle = false
     /// Скорость 0.5–2× (тон не меняется — `.timeDomain`; связан со скоростью — `.varispeed`).
     private(set) var rate: Float = 1
+    private var fixedTempo: (queue: Int, target: BlendFixedTempoTarget)?
+
+    private var scopedTempoTarget: BlendFixedTempoTarget? {
+        guard let fixedTempo, fixedTempo.queue == queueId, !inRoom else { return nil }
+        return fixedTempo.target
+    }
+
+    private var currentTempoRate: Double? {
+        guard let target = scopedTempoTarget, let ref = current?.ref, let a = BlendAnalysisHub.shared.peek(ref) else { return nil }
+        return target.rate(for: a)
+    }
+
+    var fixedTempoActive: Bool { scopedTempoTarget != nil }
+    var fixedTempoBpm: Double? { currentTempoRate == nil ? nil : scopedTempoTarget?.bpm }
+    fileprivate var effectiveRate: Float { currentTempoRate.map(Float.init) ?? rate }
     /// Свой тон в полутонах −12…+12, когда не связан со скоростью (`AudioTap` — только файлы, не HLS).
     private(set) var pitch: Double = 0
     /// Тон едет вместе со скоростью — slowed / sped up (сам AVPlayer, работает и на HLS).
@@ -359,7 +374,7 @@ final class PlaybackEngine {
 
     /// A snapshot cannot recreate a live session. Let the listener choose from the record's menu instead.
     var sharedSessionProtected: Bool {
-        inRoom || blend.isActive || blend.phase == .prerolling || outgoing != nil ||
+        scopedTempoTarget != nil || inRoom || blend.isActive || blend.phase == .prerolling || outgoing != nil ||
             isWave || waveLoading || walk != nil || walkMoreLoading || isMix || isRecapQueue ||
             recapHolding || RemoteControl.shared.isActive || BlendPartyStore.shared.isActive
     }
@@ -436,6 +451,116 @@ final class PlaybackEngine {
         load(autoplay: true, prepared: prepared)
     }
 
+    struct TempoRequestContext: Equatable {
+        let queue: Int
+        let position: Int
+        let ref: String?
+        let account: String
+        let playing: Bool
+        let interaction: UInt64
+    }
+
+    var tempoRequestContext: TempoRequestContext {
+        .init(queue: queueId, position: pos, ref: current?.ref, account: snapAccount, playing: isPlaying, interaction: tempoInteraction)
+    }
+
+    func tempoSeedRate(_ ref: String) -> Double {
+        current?.ref == ref && currentItem != nil && !queueEnded
+            ? Double(player.defaultRate)
+            : LibraryStore.shared.sound(for: ref)?.rate ?? 1
+    }
+
+    /// Prepare a separate seed radio: unplayed candidates never count as listens or impressions.
+    func prepareFixedTempo(from seed: Track) async -> String? {
+        let start = tempoRequestContext
+        let hub = BlendAnalysisHub.shared
+        let rate = tempoSeedRate(seed.ref)
+        func stillCurrent() -> Bool {
+            !Task.isCancelled && start == tempoRequestContext && !OfflineFlag.isOn &&
+                !inRoom && !isRecapQueue && !RemoteControl.shared.isActive &&
+                abs(rate - tempoSeedRate(seed.ref)) < 0.0001
+        }
+        guard !OfflineFlag.isOn else { return "Нет сети для подбора по темпу" }
+        guard current?.ref == seed.ref else { return "Сначала включи этот трек, затем выбери режим темпа." }
+        guard stillCurrent(), hub.canPrepareTempo else { return "Сейчас режим не включился. Попробуй ещё раз." }
+        guard let a = await hub.prepareTempo(seed), let target = BlendFixedTempoTarget(a, effectiveRate: rate)
+        else { return "Не удалось определить ритм трека" }
+        guard stillCurrent() else { return nil }
+        let picker = MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared,
+                            log: nil, telemetry: nil, random: { Double.random(in: 0 ..< 1) })
+        do {
+            let pool = try await picker.start(seed: seed, mode: waveMode)
+            var seen = Set([seed.ref])
+            var ready: [Track] = []
+            for candidate in pool.filter({ $0.available && $0.ref != seed.ref }).prefix(12) {
+                guard stillCurrent(), hub.canPrepareTempo else { return nil }
+                guard seen.insert(candidate.ref).inserted, !LibraryStore.shared.isDisliked(candidate.ref),
+                      let probe = await hub.prepareTempo(candidate), target.rate(for: probe) != nil else { continue }
+                ready.append(candidate)
+                if ready.count == 3 { break }
+            }
+            guard stillCurrent() else { return nil }
+            guard let next = ready.first else { return "Нет треков, которые подходят по темпу" }
+            // Even a cached beat grid doesn't prove that a track is still playable.
+            for track in [seed, next] where current?.ref != track.ref {
+                guard stillCurrent() else { return nil }
+                _ = try await MusicCore.shared.playable(track, pin: LibraryStore.shared.source(for: track.ref))
+            }
+            guard stillCurrent() else { return nil }
+            return launchFixedTempo(seed: seed, checked: ready, title: t("В темпе трека"))
+                ? "В темпе трека" : "Сейчас режим не включился. Попробуй ещё раз."
+        } catch { return stillCurrent() ? "Не удалось запустить подбор по темпу" : nil }
+    }
+
+    /// The caller runs Mix/analysis before requesting a queue. The current item is never reloaded if it is the seed.
+    @discardableResult
+    func launchFixedTempo(seed: Track, checked candidates: [Track], title: String) -> Bool {
+        guard !isLoading, outgoing == nil, !blendHold, !blend.isActive, !isRecapQueue, !inRoom, !RemoteControl.shared.isActive,
+              !OfflineFlag.isOn, seed.available, let analysis = BlendAnalysisHub.shared.peek(seed.ref)
+        else { return false }
+        guard current?.ref == seed.ref, let item = currentItem, player.currentItem === item, item.status == .readyToPlay, provisionalItem == nil, !queueEnded else { return false }
+        guard let target = BlendFixedTempoTarget(analysis, effectiveRate: tempoSeedRate(seed.ref)) else { return false }
+        var seen = Set([seed.ref])
+        let eligible = candidates.filter { candidate in
+            guard candidate.available, seen.insert(candidate.ref).inserted,
+                  let a = BlendAnalysisHub.shared.peek(candidate.ref) else { return false }
+            return target.rate(for: a) != nil
+        }
+        guard !eligible.isEmpty else { return false }
+        let nextQueue = queueId + 1
+        fixedTempo = (nextQueue, target)
+        shuffle = false
+        touch()
+        blend.cancel()
+        dropPreload()
+        // Leave the active AVPlayer item, clock, play/pause state and current play-history record intact.
+        isWave = false
+        isMix = false
+        walk = nil
+        waveSeed = nil
+        waveReasons = [:]
+        tracks = [current ?? seed] + eligible
+        order = Array(tracks.indices)
+        pos = 0
+        contextTitle = title
+        queueId = nextQueue
+        autoRefs = []
+        deadQueue = ""
+        applyRate(rate, user: false)
+        applyTempo()
+        saveSnapshot(force: true)
+        return true
+    }
+
+    func endFixedTempo() {
+        let applied = scopedTempoTarget != nil
+        fixedTempo = nil
+        if applied {
+            applyRate(rate, user: blendHold)
+            applyTempo()
+        }
+    }
+
     func toggle() {
         isPlaying ? pause() : resume()
     }
@@ -452,7 +577,7 @@ final class PlaybackEngine {
         }
         if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         activateSession()
-        player.playImmediately(atRate: blendHold ? player.defaultRate : rate)
+        player.playImmediately(atRate: blendHold ? player.defaultRate : effectiveRate)
         blend.resume()
     }
 
@@ -619,11 +744,12 @@ final class PlaybackEngine {
             nowPlaying.update()
             return
         }
-        player.defaultRate = rate
+        let heard = effectiveRate
+        if abs(player.defaultRate - heard) > 1e-5 { player.defaultRate = heard }
         // монитор рендера ждёт блоки тапа реже на замедленном деке
-        currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }?.dsp.setSpeed(Double(rate))
+        currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }?.dsp.setSpeed(Double(heard))
         // элемента нет (идёт загрузка, а прежний ещё лежит в деке до ссылки) — rate запустил бы старый трек
-        if isPlaying, currentItem != nil { player.rate = rate }
+        if isPlaying, currentItem != nil, abs(player.rate - heard) > 1e-5 { player.rate = heard }
         nowPlaying.update()
     }
 
@@ -811,7 +937,9 @@ final class PlaybackEngine {
         // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
         let sub = SonarDeep.mine()
         let heard = SonarDeep.gatedSpace(space, sub)
-        AudioTap.params.updateEffects(pitchRatio: pitchLinked || inRoom ? 1 : TrackSound.pitchRatio(pitch),
+        let selectedPitch = currentTempoRate == nil ? (pitchLinked ? 0 : pitch)
+            : BlendFixedTempoTarget.userPitch(linked: pitchLinked, ownRate: Double(rate), pitch: pitch)
+        AudioTap.params.updateEffects(pitchRatio: inRoom ? 1 : TrackSound.pitchRatio(selectedPitch),
                                       reverb: SpaceParams.reverb(SonarDeep.gatedReverb(reverb, sub), space: heard), space: heard)
         guard !blendHold else { return }
         let algorithm = pitchAlgorithm
@@ -823,7 +951,7 @@ final class PlaybackEngine {
         if let item = preloaded?.item, item.audioTimePitchAlgorithm != algorithm { item.audioTimePitchAlgorithm = algorithm }
     }
 
-    private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom ? .varispeed : .timeDomain }
+    private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom && currentTempoRate == nil ? .varispeed : .timeDomain }
 
     /// «Следующим» / «В очередь».
     func enqueue(_ track: Track, next: Bool) {
@@ -1036,7 +1164,7 @@ final class PlaybackEngine {
                 self.saveSnapshot(force: true)
                 if self.loadIntent.autoplay, !self.holdForUpdate {
                     self.activateSession()
-                    self.player.playImmediately(atRate: self.rate)
+                    self.player.playImmediately(atRate: self.effectiveRate)
                 }
                 self.isLoading = false
                 self.nowPlaying.update(artworkFor: track)
@@ -1239,7 +1367,7 @@ final class PlaybackEngine {
            preloaded.item.status == .readyToPlay, order.indices.contains(preloaded.pos) {
             let next = tracks[order[preloaded.pos]]
             let span = Fades.overlapSpan(seconds: crossfade, outgoing: duration, incoming: Double(next.durationMs) / 1000)
-            if span > 0, (duration - seconds) / Double(max(rate, 0.5)) <= span {
+            if span > 0, (duration - seconds) / Double(max(effectiveRate, 0.5)) <= span {
                 startCrossfade(span: span)
             }
         }
@@ -1324,7 +1452,7 @@ final class PlaybackEngine {
         advance(to: next)
         player.volume = 0
         activateSession()
-        player.playImmediately(atRate: rate)
+        player.playImmediately(atRate: effectiveRate)
         isPlaying = true
         updateFades()
     }
@@ -1388,7 +1516,7 @@ final class PlaybackEngine {
             return
         case .replay:
             seek(to: 0)
-            player.playImmediately(atRate: rate)
+            player.playImmediately(atRate: effectiveRate)
             return
         case .advance:
             break
@@ -1402,7 +1530,7 @@ final class PlaybackEngine {
                 fadeIn = nil
                 advance(to: next)
                 activateSession()
-                player.playImmediately(atRate: rate)
+                player.playImmediately(atRate: effectiveRate)
                 isPlaying = true
             } else {
                 // AVQueuePlayer уже перешёл на подгруженный трек сам
@@ -1442,7 +1570,7 @@ final class PlaybackEngine {
             topUpWalk(walk)
             return
         }
-        guard !isRecapQueue, SettingsStore.shared.bool("general.similar_autoplay"), loopMode != .one, !autoplayLoading,
+        guard !isRecapQueue, scopedTempoTarget == nil, SettingsStore.shared.bool("general.similar_autoplay"), loopMode != .one, !autoplayLoading,
               order.count - pos - 1 < Autoplay.left else { return }
         let queue = order.map { tracks[$0] }
         let key = "\(queueId):\(queue.count)"
@@ -1706,7 +1834,7 @@ final class PlaybackEngine {
             // трек сменили во время звонка и он ещё грузится — в деке прежний элемент; запустит сама загрузка
             guard currentItem != nil else { return }
             pausedOutsideRoom = false
-            player.playImmediately(atRate: rate)
+            player.playImmediately(atRate: effectiveRate)
             updateFades()
         default:
             break
@@ -2047,9 +2175,11 @@ final class PlaybackEngine {
 
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
     @ObservationIgnored private(set) var intentGeneration = 0
+    @ObservationIgnored private var tempoInteraction: UInt64 = 0
     private func touch() {
         provisionalItem = nil
         intentGeneration &+= 1
+        tempoInteraction &+= 1
         restoredUntouched = false
     }
 
@@ -2092,6 +2222,7 @@ final class PlaybackEngine {
 
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
+        fixedTempo = nil
         restoredUntouched = false
         loadToken += 1
         loadIntent = .paused
@@ -2173,7 +2304,7 @@ extension PlaybackEngine: BlendHost {
     var blendOn: Bool { blendRequested && !blendRemotelyOff }
 
     /// Что выбрал пользователь: настройка `audio.blend` или сет. Флаг её не меняет — только перекрывает (`blendOn`).
-    var blendRequested: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive }
+    var blendRequested: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive || fixedTempoBpm != nil }
 
     /// Сведение отключено дистанционно (`RemoteFlags`): новый переход не начинается, идущий доигрывает.
     var blendRemotelyOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
@@ -2217,7 +2348,8 @@ extension PlaybackEngine: BlendHost {
             deckA: blendDeck(for: currentItem, on: player, hls: isHLS),
             posMs: seconds * 1000, durMs: duration * 1000,
             enabled: on && sleep?.isEndOfTrack != true && outgoing == nil,
-            rateA: Double(rate), linkedA: pitchLinked
+            rateA: Double(effectiveRate), linkedA: currentTempoRate == nil && pitchLinked,
+            tempoTarget: currentTempoRate == nil ? nil : scopedTempoTarget
         ))
     }
 
@@ -2355,7 +2487,7 @@ extension PlaybackEngine: BlendHost {
         }
         var settings = BlendPrefs.blendSettings(BlendKeys(
             type: raw("audio.blend_type"), length: raw("audio.blend_length"), cut: raw("audio.blend_cut"),
-            tempo: raw("audio.blend_tempo"), key: raw("audio.blend_key")
+            tempo: raw("audio.blend_tempo"), key: raw("audio.blend_key"), timing: raw("audio.blend_timing"), startBefore: raw("audio.blend_start_before")
         ))
         settings.ratings = BlendRatings.shared.balance
         return settings
@@ -2497,7 +2629,12 @@ extension PlaybackEngine: BlendHost {
         // буфер и роняет звук на сотни мс (журнал сборки 1352) — после промоута это был обрыв ~100 мс.
         let chosen = userRateInHold
         userRateInHold = false
-        if chosen {
+        if let locked = currentTempoRate {
+            // Do not write an AVPlayer rate on the audible promoted deck when it already matches the fixed target.
+            rateFromBlend = false
+            if abs(Double(player.defaultRate) - locked) > locked * BlendController.rateEpsRel { applyRate(rate, user: false) }
+            else { nowPlaying.update() }
+        } else if chosen {
             // человек сам менял скорость во время перехода — его действие, применяем как раньше
             applyRate(rate)
         } else if blendPromoted {
@@ -2600,7 +2737,7 @@ final class NowPlaying {
         let clock = LockScreenClock.state(
             status: deck.timeControlStatus,
             failed: deck.currentItem.map { $0.status == .failed } ?? true,
-            rate: engine.rate
+            rate: engine.fixedTempoBpm == nil || deck.rate <= 0 ? engine.effectiveRate : deck.rate
         )
         let deckTime = deck.currentTime().seconds
         let elapsed = engine.audibleIsCurrent || !deckTime.isFinite ? engine.position : deckTime
@@ -2611,7 +2748,7 @@ final class NowPlaying {
             MPMediaItemPropertyPlaybackDuration: engine.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.rate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.effectiveRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
         // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)

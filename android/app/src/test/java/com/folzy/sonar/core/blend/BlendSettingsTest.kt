@@ -17,6 +17,15 @@ class BlendSettingsTest {
     ): BlendKeys = BlendKeys(type, length, cut, tempo, key)
 
     @Test
+    fun manualTimingDoesNotChangeTrimLimit() {
+        val input = keys(cut = 7).copy(timing = "startBefore", startBefore = 99)
+        val actual = BlendPrefs.blendSettings(input)
+        assertEquals(BlendTiming.StartBefore(45.0), actual.timing)
+        assertEquals(7.0, actual.cutSec)
+        assertEquals(BlendTiming.CutLimit, BlendPrefs.blendSettings(input.copy(timing = "cutLimit")).timing)
+    }
+
+    @Test
     fun defaultsMatchSpec() {
         val s = BlendPrefs.blendSettings(keys())
         assertEquals(BlendSettings(BlendType.AUTO, lengthSec = 10.0, cutSec = 16.0, tempoTolPct = 8.0, keyShift = true), s)

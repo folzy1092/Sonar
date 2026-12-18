@@ -17,7 +17,7 @@ import org.junit.Test
 class BlendScreensLogicTest {
     private val plan = BlendView.PlanCard(
         kind = BlendKind.BASS, sync = true, sec = 8.0, rank = 1, total = 3, outMs = 185_000.0, inMs = 4_000.0,
-        tempoA = 128, tempoB = 126, keyA = "8A", keyB = "9A",
+        tempoA = 128, tempoB = 126, keyA = "8A", keyB = "9A", endAMs = 193_000.0, overlapMs = 6_000.0, reason = null,
     )
 
     @Test
@@ -36,8 +36,11 @@ class BlendScreensLogicTest {
         assertTrue(lines.head.contains("бит в бит"))
         assertTrue(lines.head.endsWith("момент 1 из 3"))
         assertTrue(lines.head.contains("8 с"))
-        assertEquals("выход из «Один» на 3:05, вход в «Два» с 0:04", lines.route)
-        assertEquals("темп 128 → 126 · тон 8A → 9A", lines.tempoKey)
+        assertEquals("Один: 3:05–3:13\nДва: с 0:04", lines.route)
+        assertEquals(listOf("Звучат вместе: 6 с", "Темп треков: 128 / 126 BPM", "Тональности: 8A / 9A"), lines.detail)
+        val missing = BlendScreensLogic.planLines(plan.copy(keyA = null, keyB = null, overlapMs = null), "Один", "Два")
+        assertEquals(listOf("Темп треков: 128 / 126 BPM"), missing.detail)
+        assertEquals("Тональность «Два»: 9A", BlendScreensLogic.planLines(plan.copy(keyA = null), "Один", "Два").detail.last())
     }
 
     @Test

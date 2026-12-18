@@ -13,6 +13,7 @@ struct BlendSettings: Hashable, Sendable {
     var keyShift: Bool
     /// Перевес 👍/👎 по видам за 60 дней (§8.6): «Авто» реже берёт вид с минусом.
     var ratings: [BlendKind: Double] = [:]
+    var timing: BlendTiming = .auto
 
     /// Значения по умолчанию из §7.3.
     static let defaults = BlendSettings(type: .auto, lengthSec: 10, cutSec: 16, tempoTolPct: 8, keyShift: true)
@@ -25,6 +26,8 @@ struct BlendKeys {
     var cut: Any?
     var tempo: Any?
     var key: Any?
+    var timing: Any? = nil
+    var startBefore: Any? = nil
 }
 
 /// «Переход между треками».
@@ -49,7 +52,8 @@ enum BlendPrefs {
             lengthSec: nearestLength(number(k.length) ?? 10),
             cutSec: BlendMath.clamp(BlendMath.jsRound(number(k.cut) ?? cutRecommendedSec), 0, cutMaxSec),
             tempoTolPct: BlendMath.clamp(BlendMath.jsRound(number(k.tempo) ?? 8), 0, tempoTolMaxPct),
-            keyShift: !isExplicitFalse(k.key)
+            keyShift: !isExplicitFalse(k.key),
+            timing: (k.timing as? String) == "startBefore" ? .startBefore(seconds: BlendMath.clamp((number(k.startBefore) ?? 16).rounded(), 1, cutMaxSec)) : ((k.timing as? String) == "cutLimit" ? .cutLimit : .auto)
         )
     }
 

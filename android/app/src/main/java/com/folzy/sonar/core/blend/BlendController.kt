@@ -29,13 +29,14 @@ internal class Pairing(
     val rateA: Double,
     val soundB: BlendSound,
     val plan: TransitionPlan,
+    val fixedTempo: Boolean = false,
 ) {
     val curves: BlendCurves = BlendMix.curvesFor(plan, BlendDeckAutomation.NYQUIST)
     val gainMul: Double = 10.0.pow(plan.gainDb / 20)
     val bStartBar: Double = BlendTimeline.startBar(plan, anB)
     val pairKey: String get() = "$a>$b"
 
-    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan)
+    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan, fixedTempo)
 }
 
 /** Идущий переход. Класс, как объект на ПК: отложенные дела держат его и после `reset()`. */
@@ -144,7 +145,7 @@ class BlendController(internal val host: BlendHost) {
         if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) return drop()
         val pairKey = "${c.a}>$b"
         if (failed == pairKey) return false
-        val key = "$pairKey|${c.rateA}|${c.linkedA}"
+        val key = "$pairKey|${c.rateA}|${c.linkedA}|${c.tempoTarget?.bpm ?: 0.0}"
         val settings = host.settings()
         val old = pair
         if (old != null && (old.key != key || old.settings != settings)) drop()
@@ -287,17 +288,27 @@ class BlendController(internal val host: BlendHost) {
     private fun prepare(c: BlendConsider, b: String, key: String, settings: BlendSettings): Boolean {
         val anA = host.analysis(c.a) ?: return false
         val anB = host.analysis(b) ?: return false
-        val soundB = host.sound(b)
+        val fixedRate = c.tempoTarget?.rate(anB)
+        if (c.tempoTarget != null && fixedRate == null) return false
+        val storedB = host.sound(b)
+        val soundB = if (fixedRate != null) BlendSound(
+            rate = fixedRate, linked = false,
+            pitch = BlendFixedTempoTarget.userPitch(storedB.linked, storedB.rate, storedB.pitch),
+        ) else storedB
         val opts = PlanOpts(
             type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
             tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
             rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
-            ratings = settings.ratings,
+            ratings = settings.ratings, timing = settings.timing,
         )
         options = BlendPlanner.plan(anA, anB, opts)
         val pairKey = "${c.a}>$b"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
-        val fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        var fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        if (fits.isEmpty() && settings.timing != BlendTiming.CutLimit) {
+            options = BlendPlanner.plan(anA, anB, opts.copy(timing = BlendTiming.CutLimit))
+            fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        }
         val pref = prefer
         val wanted = if (pref != null && pref.pairKey == pairKey) fits.firstOrNull { sameMoment(it, pref.plan) } else null
         val plan = wanted ?: fits.firstOrNull()
@@ -307,7 +318,7 @@ class BlendController(internal val host: BlendHost) {
             onFallback?.invoke(stat(null, anA, anB))
             return true
         }
-        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan))
+        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan, fixedTempo = fixedRate != null))
         phase = BlendPhase.PLANNED
         return true
     }
@@ -319,6 +330,8 @@ class BlendController(internal val host: BlendHost) {
             BlendNext(
                 from = it.a, to = it.b, plan = it.plan,
                 rank = max(0, options.indexOf(it.plan)) + 1, total = options.size,
+                durationMs = max(0.0, it.curves.endBar - minOf(0.0, it.bStartBar)) * BlendPlanner.barMs(it.anA) / max(it.rateA, 0.01),
+                overlapMs = max(0.0, it.curves.promoteBar - max(0.0, it.plan.inAtBar.toDouble())) * BlendPlanner.barMs(it.anA) / max(it.rateA, 0.01),
             )
         }
     }
