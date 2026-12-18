@@ -166,6 +166,7 @@ final class OnboardingStore {
     /// «Дальше» на шаге 2: новый аккаунт — подсказки сразу, старый — сначала предложение.
     func finishService() {
         guard held == .service, canContinue else { return }
+        FirstArtistsStore.shared.next()
         held = createdHere ? .tips : .tipsOffer
     }
 
@@ -177,6 +178,9 @@ final class OnboardingStore {
 
     /// Поток пройден или пропущен: больше не показывать.
     func finish() {
+        if !replay, FirstArtistsStore.shared.decision?.status == .pending {
+            Task { await FirstArtistsStore.shared.submit([]) }
+        }
         settings.set(OnboardingCore.doneKey, OnboardingCore.skipAll())
         replay = false
         held = nil

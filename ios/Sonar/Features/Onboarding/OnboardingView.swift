@@ -9,9 +9,16 @@ import SwiftUI
 /// Что сейчас на экране потока. `checking` — вошли, но шаг ещё не выбран (читаем сервисы или ждём первый синк).
 enum OnboardingScreen: Equatable {
     case account, service, checking
+    case artists(ServiceID)
 
     /// Какая из трёх точек сверху горит.
-    var dot: Int { self == .account ? 0 : 1 }
+    var dot: Int {
+        switch self {
+        case .account: 0
+        case .service, .checking: 1
+        case .artists: 2
+        }
+    }
 }
 
 struct OnboardingView: View {
@@ -20,20 +27,22 @@ struct OnboardingView: View {
     @State private var last: OnboardingScreen = .account
 
     private var store: OnboardingStore { .shared }
+    private var starter: FirstArtistsStore { .shared }
 
     private var screen: OnboardingScreen {
+        if let source = starter.source, Self.showArtists(store.step, requested: starter.requested) { return .artists(source) }
         switch store.step {
-        case .some(.account): .account
-        case .some(.service): .service
-        case .none: .checking
-        default: last
+        case .some(.account): return .account
+        case .some(.service): return .service
+        case .none: return .checking
+        default: return last
         }
     }
 
     var body: some View {
         let screen = screen
         VStack(spacing: 0) {
-            OnboardingDots(current: screen.dot)
+            OnboardingDots(current: screen.dot, total: starter.decision?.status == .pending ? 4 : 3)
                 .padding(.top, 14)
                 .padding(.bottom, 6)
             ZStack {
@@ -41,6 +50,8 @@ struct OnboardingView: View {
                 case .account: OnboardingAccountStep().transition(stepTransition)
                 case .service: OnboardingServiceStep().transition(stepTransition)
                 case .checking: OnboardingChecking().transition(.opacity)
+                case .artists(let source):
+                    FirstArtistsStep(source: source).id("\(starter.accountID ?? ""):\(source.rawValue)").transition(stepTransition)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -58,6 +69,11 @@ struct OnboardingView: View {
         .preferredColorScheme(ThemeStore.shared.colorScheme)
     }
 
+    static func showArtists(_ step: OnboardingCore.Step?, requested: Bool) -> Bool {
+        guard step != .account, step != nil else { return false }
+        return step != .service || requested
+    }
+
     /// Шаг уходит влево, следующий приходит справа; «Меньше движения» — только прозрачность.
     private var stepTransition: AnyTransition {
         reduceMotion
@@ -72,11 +88,11 @@ private struct OnboardingDots: View {
     let current: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    nonisolated static let total = 3
+    let total: Int
 
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(0 ..< Self.total, id: \.self) { index in
+            ForEach(0 ..< total, id: \.self) { index in
                 Capsule()
                     .fill(Theme.text.opacity(index == current ? 1 : (index < current ? 0.5 : 0.2)))
                     .frame(width: index == current && !reduceMotion ? 18 : 6, height: 6)
@@ -84,7 +100,7 @@ private struct OnboardingDots: View {
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Motion.spring, value: current)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(t("Шаг {n} из {total}", ["n": "\(current + 1)", "total": "\(Self.total)"]))
+        .accessibilityLabel(t("Шаг {n} из {total}", ["n": "\(current + 1)", "total": "\(total)"]))
     }
 }
 
@@ -142,14 +158,18 @@ final class OnboardingRefresher {
 /// при появлении и после входа или регистрации, когда пришли входы с другого устройства (`.servicesChanged`), когда
 /// выключили офлайн-режим. Бан и проверка сервера (`checkServer`) остаются в `RootView`.
 struct OnboardingPresenter: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(OfflineMode.self) private var offline
     /// Экран потока уже был на виду: пока шаг не выбран (`step == nil`), он остаётся, а не закрывается и открывается заново.
     @State private var shown = false
 
     func body(content: Content) -> some View {
         let step = OnboardingStore.shared.step
+        let starter = FirstArtistsStore.shared
+        let showArtists = !offline.isOn && scenePhase == .active && starter.source != nil
+            && OnboardingView.showArtists(step, requested: starter.requested)
         content
-            .fullScreenCover(isPresented: .constant(Self.isOpen(step, shown: shown))) {
+            .fullScreenCover(isPresented: .constant(!offline.isOn && (showArtists || Self.isOpen(step, shown: shown)))) {
                 OnboardingView()
             }
             .onChange(of: step, initial: true) { _, step in
@@ -159,8 +179,12 @@ struct OnboardingPresenter: ViewModifier {
                 default: shown = false
                 }
             }
-            .onChange(of: AccountStore.shared.signedIn, initial: true) { _, signedIn in
-                if signedIn { refresh() }
+            .onChange(of: AccountStore.shared.user?.id, initial: true) { _, id in
+                starter.selectAccount(id)
+                if id != nil { refresh() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { refresh() }
             }
             .onChange(of: offline.isOn) { _, on in
                 if !on { refresh() }
@@ -183,6 +207,7 @@ struct OnboardingPresenter: ViewModifier {
     private func refresh() {
         guard !offline.isOn else { return }
         OnboardingRefresher.shared.kick()
+        FirstArtistsStore.shared.refresh()
     }
 }
 
