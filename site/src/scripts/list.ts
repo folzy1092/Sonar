@@ -1,5 +1,5 @@
 // Живая часть /p/<код>: снимок плейлиста или альбома с сервера → шапка с коллажем и строки треков. Каждая строка —
-// ссылка на страницу трека (`/t/#…`), там плеер, текст и кнопки сервисов. Чистая логика — `lib/list-page.ts`.
+// короткая ссылка на трек из опубликованного снимка, там плеер, текст и кнопки сервисов. Чистая логика — `lib/list-page.ts`.
 import { pluralForm } from '../i18n/plural'
 import { collage, listAppLink, listCode, parseList, trackHref, type ListSnapshot } from '../lib/list-page'
 import { formatTime } from '../lib/track-page'
@@ -82,7 +82,7 @@ function header(root: HTMLElement, s: Strings, data: ListSnapshot): void {
   }
 }
 
-function rows(root: HTMLElement, s: Strings, data: ListSnapshot): void {
+function rows(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
   const list = $<HTMLOListElement>(root, '[data-rows]')!
   list.replaceChildren(
     ...data.tracks.map((t, i) => {
@@ -91,7 +91,7 @@ function rows(root: HTMLElement, s: Strings, data: ListSnapshot): void {
       else li.classList.add('is-late')
       const a = document.createElement('a')
       a.className = 'row'
-      a.href = trackHref(t, s.lang, data.by)
+      a.href = trackHref(t, s.lang, data.by, code)
       const num = document.createElement('span')
       num.className = 'row__num'
       num.textContent = String(i + 1)
@@ -117,8 +117,7 @@ function rows(root: HTMLElement, s: Strings, data: ListSnapshot): void {
   )
 }
 
-/** «Открыть в Sonar» — только где схема sonar:// есть (iPhone). Автопереход — один на вкладку, тот же ключ, что у
- *  трека: из строки плейлиста на страницу трека телефон второй раз в приложение не выкинет. */
+/** «Открыть в Sonar» — только где схема sonar:// есть (iPhone). Автопереход — один на вкладку для плейлиста. */
 function openInApp(root: HTMLElement, code: string): void {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   if (!ios) return
@@ -141,6 +140,6 @@ function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
   $(root, '[data-body]')!.hidden = false
   document.title = `${data.name}${data.artist ? ` — ${data.artist}` : ''} · Sonar`
   header(root, s, data)
-  rows(root, s, data)
+  rows(root, s, data, code)
   openInApp(root, code)
 }

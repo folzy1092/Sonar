@@ -86,6 +86,9 @@ def _cache_control(path: str, media_type: str | None, status: int) -> str:
 SHORT_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?t/([0-9A-Za-z]{7})/?$")
 
 
+LIST_TRACK_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?t/([0-9A-Za-z]{7})/((?:sc|ym|sp|yt):[a-zA-Z0-9_-]{1,22})/?$")
+
+
 # снимок плейлиста или альбома: /p/<код>, /en/p/<код> (list_shares.py)
 LIST_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?p/([0-9A-Za-z]{7})/?$")
 
@@ -108,13 +111,13 @@ def _missing_page(directory: Path, lang: str) -> Response:
     return HTMLResponse(_missing_html(directory, lang) or "Not found", status_code=404, headers={"Cache-Control": NO_CACHE})
 
 
-def _short_page(request: Request, directory: Path, lang: str, code: str) -> Response:
+def _short_page(request: Request, directory: Path, lang: str, code: str, ref: str | None = None) -> Response:
     """Страница трека сайта с Open Graph этого трека; нет такой ссылки — 404 сайта."""
-    data = shares.get(request.app.state.con, code)
+    data = list_shares.track_share(request.app.state.con, code, ref) if ref else shares.get(request.app.state.con, code)
     page = directory / ("t" if lang == "ru" else f"{lang}/t") / "index.html"
     if data is None or not page.is_file():
         return _missing_page(directory, lang)
-    html = shares.page(page.read_text("utf-8"), data, code, lang)
+    html = shares.page(page.read_text("utf-8"), data, f"{code}/{ref}" if ref else code, lang)
     return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
 
 
@@ -187,6 +190,9 @@ def install_site(app: FastAPI, directory: Path) -> None:
             # AdminGuard подменил путь на MISSING_PATH — редирект идёт по исходному, иначе `.missing` выдал бы разницу
             shown = request.scope.get("state", {}).get(ORIG_PATH_KEY, path)
             return RedirectResponse(f"https://{host.removeprefix('www.')}{shown}{query}", status_code=301)
+        item = LIST_TRACK_PATH.match(path) if mine else None
+        if item:
+            return _short_page(request, directory, item[1] or "ru", item[2], item[3])
         short = SHORT_PATH.match(path) if mine else None
         if short:
             return _short_page(request, directory, short.group(1) or "ru", short.group(2))

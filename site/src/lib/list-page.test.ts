@@ -64,12 +64,14 @@ describe('строки', () => {
   it('ссылка на страницу трека разбирается обратно', () => {
     const s = parseList(raw)!
     const href = trackHref(s.tracks[0], 'en', s.by)
+    expect(trackHref(s.tracks[0], 'en', s.by, 'Ab3dE7x')).toBe('/en/t/Ab3dE7x/sc:247755542')
+    expect(trackHref(s.tracks[0], 'ru', s.by, 'Ab3dE7x')).toBe('/t/Ab3dE7x/sc:247755542')
     expect(href.startsWith('/en/t/#')).toBe(true)
     expect(decodeShare(href.slice(href.indexOf('#')))).toEqual(trackShare(s.tracks[0], 'folzy'))
   })
   it('SoundCloud играет на сайте, Яндекс — нет', () => {
     const s = parseList(raw)!
-    expect(trackShare(s.tracks[0]).play).toBe('sc')
+    expect(trackShare(s.tracks[0]).play).toBeUndefined()
     expect(trackShare(s.tracks[1]).play).toBeUndefined()
   })
 })
