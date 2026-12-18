@@ -825,6 +825,14 @@ CREATE TABLE admin_sessions (
   created_at    INTEGER NOT NULL,
   expires_at    INTEGER NOT NULL                -- 12 ч
 );
+-- Квитанции успешно отправленных из админки форм выдачи/снятия подписки (1.2.0).
+-- Остаются до удаления пользователя, без TTL: повтор даже после перезапуска не меняет срок.
+-- Не содержат текст заметки, параметры оплаты или данные сессии. Это не очередь доставки уведомлений.
+CREATE TABLE admin_sub_receipts (
+  operation_key TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  fingerprint   TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE admin_audit (                      -- журнал действий админки
   id            INTEGER PRIMARY KEY,
   at            INTEGER NOT NULL,
