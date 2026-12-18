@@ -4,6 +4,7 @@
   import type { IconName } from '../components/icons'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { slide } from '../lib/motion'
   import { toMs } from './core/offset'
   import type { LyricsRefreshOutcome } from './core/types'
   import { lyricPick } from './lyric-pick.svelte'
@@ -11,6 +12,10 @@
 
   import LocalVideoControls from '../components/LocalVideoControls.svelte'
   import ManualClipLink from '../components/ManualClipLink.svelte'
+  import OffsetSlider from '../components/OffsetSlider.svelte'
+  import SonarSelect from '../components/SonarSelect.svelte'
+  import { deviceVideo } from '../lib/local-video/device.svelte'
+  import { clips } from '../lib/clips/session.svelte'
   let { x, y, opener, onclose, trackRef }: { trackRef?: string; x: number; y: number; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
   let el = $state<HTMLDivElement>()
   let list = $state<'style' | 'motion' | 'sync' | null>(null)
@@ -20,9 +25,7 @@
     { id: 'lyrics', icon: 'textLines', label: 'Только текст', short: 'Текст песни' },
   ]
   const sampleSize = { S: 15, M: 17, L: 20, XL: 24 }
-  const max = 2000
   const offsetMs = $derived(toMs(lyrics.offset))
-  const offsetLabel = $derived(offsetMs === 0 ? t('{ms} мс', {ms: 0}) : `${offsetMs > 0 ? '+' : '−'}${t('{ms} мс', {ms: Math.abs(offsetMs)})}`)
   const hasText = $derived(lyrics.status === 'ready')
   const syncMode = $derived(lyrics.hasWords && lyrics.mode === 'words' ? 'words' : 'lines')
   const feedback: Record<LyricsRefreshOutcome, string> = {
@@ -42,17 +45,21 @@
     lyrics.setOffset(ms / 1000)
   }
 
-  function chooseWithArrow(e: KeyboardEvent & {currentTarget: HTMLElement}) {
-    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
-    const options = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)')]
-    if (!options.length) return
-    const current = options.indexOf(document.activeElement as HTMLButtonElement)
-    const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1
-    const index = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1 : (current + step + options.length) % options.length
-    e.preventDefault(); e.stopPropagation()
-    options[index].focus()
-    options[index].click()
-  }
+  /** Открыт ли список `which`: один на меню, открыли другой — прошлый закрылся. */
+  const listOpen = (which: 'style' | 'motion' | 'sync') => ({
+    get: () => list === which,
+    set: (v: boolean) => { if (v) list = which; else if (list === which) list = null },
+  })
+  const styleList = listOpen('style'), motionList = listOpen('motion'), syncList = listOpen('sync')
+
+  let video = $state(false)
+  /** Что сейчас на фоне: клип YouTube этого трека, свой файл или ничего. */
+  const videoState = $derived.by(() => {
+    const v = clips.view
+    if (trackRef && v.kind === 'video' && v.ref === trackRef) return 'YouTube'
+    if (trackRef && deviceVideo.enabled && deviceVideo.entry(trackRef).file) return t('Свой файл')
+    return t('Выключено')
+  })
 
   function outside(e: PointerEvent) {
     if (el && !el.contains(e.target as Node) && !opener?.contains(e.target as Node)) onclose(false)
@@ -64,7 +71,7 @@
     if (!list) { onclose(true); return }
     const group = list
     list = null
-    void tick().then(() => el?.querySelector<HTMLButtonElement>(`[data-option="${group}"]`)?.focus())
+    void tick().then(() => el?.querySelector<HTMLButtonElement>(`[data-select="${group}"]`)?.focus())
   }
 
   $effect(() => {
@@ -99,19 +106,6 @@
 
 <svelte:window onpointerdowncapture={outside} onkeydowncapture={onKey} />
 
-{#snippet option(which: 'style' | 'motion' | 'sync', label: string, value: string)}
-  <button class="setting" data-option={which} aria-expanded={list === which} onclick={() => list = list === which ? null : which}>
-    <span>{label}</span><b>{value}</b><Icon name="chevronRight" size={14} />
-  </button>
-{/snippet}
-
-{#snippet pick(label: string, checked: boolean, action: () => void, disabled = false)}
-  <button class="choice" role="radio" aria-checked={checked} {disabled} onclick={action}>
-    {label}
-    {#if checked}<Icon name="check" size={16} />{/if}
-  </button>
-{/snippet}
-
 <div class="looks" bind:this={el} role="dialog" aria-label={t('Вид и текст')} tabindex="-1" oncontextmenu={e => e.preventDefault()}>
   <header>
     <strong>{t('Вид и текст')}</strong>
@@ -127,77 +121,78 @@
     </div>
 
     {#if trackRef}
-      <details class="clip-panel">
-        <summary>{t('Видео')}</summary>
-        {#key trackRef}
-          <LocalVideoControls {trackRef} />
-          <ManualClipLink {trackRef} onplay={() => onclose(false)} />
-        {/key}
-      </details>
+      <button class="line video-row" aria-expanded={video} aria-controls="lyrics-video" onclick={() => (video = !video)}>
+        <span class="ic"><Icon name="video" size={16} /></span>
+        <span class="name">{t('Видео')}</span>
+        <span class="v">{videoState}</span>
+        <span class="chev"><Icon name="chevronDown" size={14} /></span>
+      </button>
+      {#if video}
+        <div class="video-body" id="lyrics-video" transition:slide={{ duration: 200 }}>
+          {#key trackRef}
+            <LocalVideoControls {trackRef} />
+            <ManualClipLink {trackRef} onplay={() => onclose(false)} />
+          {/key}
+        </div>
+      {/if}
     {/if}
-    <div class="sample">
-      <span class="sample-line" title={lyrics.data?.lines[lyrics.line]?.text || t('Здесь появится строка песни')}
-        style:font-size="calc({sampleSize[lyrics.size]}px * var(--fs, 1))">{lyrics.data?.lines[lyrics.line]?.text || t('Здесь появится строка песни')}</span>
-      <button class="square" aria-label={t('Размер текста: меньше')} disabled={lyrics.size === lyricsSizes[0]} onclick={() => stepSize(-1)}><Icon name="minus" size={15} /></button>
-      <button class="square" aria-label={t('Размер текста: больше')} disabled={lyrics.size === lyricsSizes.at(-1)} onclick={() => stepSize(1)}><Icon name="plus" size={15} /></button>
-    </div>
 
-    {@render option('style', t('Стиль текста'), t(lyricsStyles[lyrics.style]))}
-    {#if list === 'style'}<div class="choices" role="radiogroup" tabindex="-1" onkeydown={chooseWithArrow} aria-label={t('Стиль текста')}>
-      {#each Object.entries(lyricsStyles) as [id, label] (id)}
-        {@render pick(t(label), lyrics.style === id, () => lyrics.setStyle(id as LyricsStyle))}
-      {/each}
-    </div>{/if}
-    {@render option('motion', t('Анимация'), t(lyricsAnimations[lyrics.animation]))}
-    {#if list === 'motion'}<div class="choices" role="radiogroup" tabindex="-1" onkeydown={chooseWithArrow} aria-label={t('Анимация')}>
-      {#each Object.entries(lyricsAnimations) as [id, label] (id)}
-        {@render pick(t(label), lyrics.animation === id, () => lyrics.setAnimation(id as LyricsAnimation))}
-      {/each}
-    </div>{/if}
-    {@render option('sync', t('Синхронизация'), t(syncMode === 'words' ? 'По словам' : 'По строкам'))}
-    {#if list === 'sync'}<div class="choices" role="radiogroup" tabindex="-1" onkeydown={chooseWithArrow} aria-label={t('Синхронизация')}>
-      {@render pick(t('По строкам'), syncMode === 'lines', () => lyrics.setMode('lines'))}
-      {@render pick(t('По словам'), syncMode === 'words', () => lyrics.setMode('words'), !lyrics.hasWords)}
-    </div>{/if}
+    <div class="group">
+      <div class="sample">
+        <span class="sample-line" title={lyrics.data?.lines[lyrics.line]?.text || t('Здесь появится строка песни')}
+          style:font-size="calc({sampleSize[lyrics.size]}px * var(--fs, 1))">{lyrics.data?.lines[lyrics.line]?.text || t('Здесь появится строка песни')}</span>
+        <button class="square" aria-label={t('Размер текста: меньше')} disabled={lyrics.size === lyricsSizes[0]} onclick={() => stepSize(-1)}><Icon name="minus" size={15} /></button>
+        <button class="square" aria-label={t('Размер текста: больше')} disabled={lyrics.size === lyricsSizes.at(-1)} onclick={() => stepSize(1)}><Icon name="plus" size={15} /></button>
+      </div>
 
-    <div class="offset">
-      <span>{t('Смещение')}</span>
-      <button class="square" aria-label={t('Смещение: меньше')} disabled={!hasText || offsetMs <= -max} onclick={() => adjust(offsetMs - 10)}><Icon name="minus" size={15} /></button>
-      <button class="offset-value" title={t('Сбросить смещение')} aria-label={t('Сбросить смещение')}
-        disabled={!hasText || offsetMs === 0} onclick={() => adjust(0)}>{offsetLabel}</button>
-      <button class="square" aria-label={t('Смещение: больше')} disabled={!hasText || offsetMs >= max} onclick={() => adjust(offsetMs + 10)}><Icon name="plus" size={15} /></button>
-      <input type="range" min={-max} max={max} step="10" value={offsetMs} disabled={!hasText} aria-label={t('Смещение текста, мс')}
-        aria-valuetext={offsetLabel} oninput={e => adjust(Number(e.currentTarget.value))}
-        onwheel={e => { if (!hasText) return; e.preventDefault(); adjust(offsetMs + (e.deltaY < 0 ? 10 : -10)) }} />
-    </div>
+      <SonarSelect label={t('Стиль текста')} name="style" value={lyrics.style} bind:open={styleList.get, styleList.set}
+        options={Object.entries(lyricsStyles).map(([id, label]) => ({ id: id as LyricsStyle, label: t(label) }))}
+        onchange={(v) => lyrics.setStyle(v)} />
+      <SonarSelect label={t('Анимация')} name="motion" value={lyrics.animation} bind:open={motionList.get, motionList.set}
+        options={Object.entries(lyricsAnimations).map(([id, label]) => ({ id: id as LyricsAnimation, label: t(label) }))}
+        onchange={(v) => lyrics.setAnimation(v)} />
+      <SonarSelect label={t('Синхронизация')} name="sync" value={syncMode} bind:open={syncList.get, syncList.set}
+        options={[
+          { id: 'lines', label: t('По строкам') },
+          { id: 'words', label: t('По словам'), disabled: !lyrics.hasWords, hint: lyrics.hasWords ? undefined : t('У этого текста нет разметки по словам') },
+        ]}
+        onchange={(v) => lyrics.setMode(v)} />
 
-    <div class="tools">
-      <button class="tool" aria-pressed={lyrics.translateOn} disabled={!hasText} title={t('Перевод строк на язык интерфейса')} onclick={() => lyrics.toggleTranslate()}>
-        <Icon name="language" size={15} />{lyrics.translating ? t('Перевожу…') : t(lyrics.translateOn ? 'Без перевода' : 'Перевести')}
+      <OffsetSlider label={t('Смещение')} sliderLabel={t('Смещение текста, мс')} value={offsetMs} disabled={!hasText} onchange={adjust} />
+
+      <button class="line" role="switch" aria-checked={lyrics.translateOn} disabled={!hasText} title={t('Перевод строк на язык интерфейса')}
+        onclick={() => lyrics.toggleTranslate()}>
+        <span class="name">{t('Перевод')}</span>
+        {#if lyrics.translating}<span class="v">{t('Перевожу…')}</span>{/if}
+        <i class="sw" class:on={lyrics.translateOn} aria-hidden="true"></i>
       </button>
-      <button class="tool" disabled={!hasText} onclick={() => { lyricPick.start(); onclose(false) }}>
-        <Icon name="photo" size={15} />{t('Карточка со строками')}
-      </button>
-      {#if lyrics.hasTranslit}<button class="tool" aria-pressed={lyrics.translitOn} onclick={() => lyrics.toggleTranslit()}>
-        <Icon name="letterT" size={15} />{t(lyrics.translitOn ? 'Без транслитерации' : 'Транслитерация')}
-      </button>{/if}
+      {#if lyrics.hasTranslit}
+        <button class="line" role="switch" aria-checked={lyrics.translitOn} onclick={() => lyrics.toggleTranslit()}>
+          <span class="name">{t('Транслитерация')}</span>
+          <i class="sw" class:on={lyrics.translitOn} aria-hidden="true"></i>
+        </button>
+      {/if}
     </div>
-    <button class="tool search" onclick={() => void lyrics.reload()}
-      aria-label={lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
-      aria-busy={lyrics.checking}
-      aria-disabled={!lyrics.canCheck || lyrics.checking || (!!lyrics.checkResult && lyrics.checkResult !== 'error')}>
-      <span class:spinning={lyrics.checking}><Icon name={lyrics.checkResult && ['found','current','text_updated','sync_updated'].includes(lyrics.checkResult) ? 'check' : 'refresh'} size={16} /></span>
-      <span role="status">{offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
-      {#if lyrics.checkResult === 'error' && !offline.on}<small>{t('Повторить')}</small>{/if}
-    </button>
-    {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
+
+    <div class="group actions">
+      <button class="line act" disabled={!hasText} onclick={() => { lyricPick.start(); onclose(false) }}>
+        <span class="ic"><Icon name="photo" size={16} /></span>
+        <span class="name">{t('Карточка со строками')}</span>
+      </button>
+      <button class="line act search" onclick={() => void lyrics.reload()}
+        aria-label={lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
+        aria-busy={lyrics.checking}
+        aria-disabled={!lyrics.canCheck || lyrics.checking || (!!lyrics.checkResult && lyrics.checkResult !== 'error')}>
+        <span class="ic" class:spinning={lyrics.checking}><Icon name={lyrics.checkResult && ['found','current','text_updated','sync_updated'].includes(lyrics.checkResult) ? 'check' : 'refresh'} size={16} /></span>
+        <span class="name" role="status">{offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
+        {#if lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
+      </button>
+      {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
+    </div>
   </div>
 </div>
 
 <style>
-  .clip-panel { padding: .5rem; border-block-end: 1px solid currentColor; }
-  .clip-panel > summary { cursor: pointer; font-weight: 600; }
-  .clip-panel[open] > summary { margin-bottom: .6rem; }
   .looks {
     position: fixed; z-index: 60; visibility: hidden; overflow: hidden;
     display: flex; flex-direction: column; width: min(328px, calc(100vw - 16px));
@@ -206,35 +201,80 @@
     color: var(--text); box-shadow: 0 16px 40px #0008;
     font-size: calc(13px * var(--fs, 1)); line-height: 1.35;
   }
-  header { display: flex; justify-content: space-between; align-items: center; padding: 5px 8px 5px 13px; flex: none; }
-  .scroll { padding: 4px 8px 8px; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
-  .views { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 2px; padding: 3px; border-radius: var(--radius-s); background: var(--plate); container-type: inline-size; }
-  .views button { display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; border-radius: var(--radius-s); color: var(--text-2); }
-  .views button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* фокус на самой панели (при открытии) — без рамки: она не кнопка */
+  .looks:focus-visible { outline: none; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px 4px 18px; flex: none; }
+  header strong { font-size: calc(14px * var(--fs, 1)); font-weight: 700; }
+  .scroll { display: grid; gap: var(--sp-2); padding: 4px 8px 8px; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+  .group { display: grid; gap: 2px; }
+  .views { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 2px; padding: 3px; border-radius: var(--radius-m); background: var(--plate); container-type: inline-size; }
+  .views button { display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; padding: 3px 4px; border-radius: var(--radius-s); color: var(--text-2); transition: background var(--fast) var(--ease), color var(--fast) var(--ease); }
+  .views :global(svg) { flex: none; }
+  /* подпись целиком: не влезла в строку — переносится, а не режется многоточием */
+  .views button span { min-width: 0; font-size: calc(12px * var(--fs, 1)); line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
   @container (max-width: 240px) { .views button span { display: none; } }
-  button[aria-pressed='true'] { background: var(--press); color: var(--text); }
-  .sample { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 3px; padding: 8px 0 7px 5px; }
+  .views button:hover:not([aria-pressed='true']) { background: var(--hover); color: var(--text); }
+  .views button[aria-pressed='true'] { background: var(--press); color: var(--text); }
+  .square { display: grid; min-width: 28px; min-height: 28px; place-content: center; border-radius: var(--radius-s); color: var(--text-2); transition: background var(--fast) var(--ease), color var(--fast) var(--ease); }
+  .square:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .square:disabled { opacity: .4; cursor: default; }
+  .sample { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 2px; min-height: 40px; padding: 2px 0 2px 10px; }
   .sample-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
-  .square { display: grid; min-width: 28px; min-height: 28px; place-content: center; border-radius: var(--radius-s); }
-  .setting, .choice, .tool { display: flex; align-items: center; width: 100%; gap: 6px; min-height: 34px; padding: 4px 6px; border-radius: var(--radius-s); text-align: left; }
-  .setting span { color: var(--text-2); }
-  .setting b { margin-left: auto; text-align: right; overflow-wrap: anywhere; }
-  .setting[aria-expanded='true'] :global(svg) { rotate: 90deg; }
-  .choices { border-left: 1px solid var(--border-strong); margin: 0 5px 3px; padding-left: 6px; }
-  .choice { justify-content: space-between; }
-  .choice[aria-checked='true'] { color: var(--text); background: var(--plate); }
-  button:hover:not(:disabled):not([aria-disabled='true']) { background: var(--hover); }
-  button:disabled, button[aria-disabled='true'] { opacity: .65; cursor: default; }
-  .offset { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto auto auto; gap: 3px; padding: 5px 6px 6px; color: var(--text-2); }
-  .offset-value { color: var(--text); font-variant-numeric: tabular-nums; min-height: 28px; padding: 0 3px; border-radius: var(--radius-s); }
-  .offset input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
-  .tools { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(126px,100%),1fr)); gap: 3px; padding-top: 5px; border-top: 1px solid var(--border); }
-  .search { margin-top: 5px; border-top: 1px solid var(--border); }
-  .search span:first-child { display: grid; }
-  .search small { margin-left: auto; }
+
+  /* строка меню: значок (если есть), название, значение справа, шеврон или переключатель — как у SonarSelect */
+  .line {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--sp-2);
+    width: 100%; min-height: 36px; padding: 6px 8px 6px 10px; border-radius: var(--radius-s); text-align: left;
+    transition: background var(--fast) var(--ease);
+  }
+  .line:has(> .ic) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .line:hover:not(:disabled):not([aria-disabled='true']) { background: var(--hover); }
+  .line:disabled, .line[aria-disabled='true'] { opacity: .5; cursor: default; }
+  .ic { display: grid; color: var(--text-2); }
+  .name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .v { color: var(--text-2); text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .chev { display: grid; color: var(--text-3); transition: rotate var(--normal) var(--ease); }
+  .video-row { background: var(--plate); }
+  .video-row[aria-expanded='true'] .chev { rotate: 180deg; }
+  .act .name { font-weight: 500; }
+  .search .v { font-size: calc(12px * var(--fs, 1)); }
+
+  /* переключатель — как settings/Switch, только компактнее для меню */
+  .sw { position: relative; width: 32px; height: 18px; border-radius: 999px; background: var(--surface-3); transition: background var(--normal) var(--ease); }
+  .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-2); transition: transform var(--normal) var(--ease), background var(--normal) var(--ease); }
+  .sw.on { background: var(--accent); }
+  .sw.on::after { transform: translateX(14px); background: var(--accent-ink); }
+
+  /* «Видео»: свои контролы файла и ссылки YouTube (LocalVideoControls, ManualClipLink) — в виде Sonar */
+  .video-body { display: grid; gap: var(--sp-3); margin-top: -4px; padding: 10px; border-radius: var(--radius-m); background: var(--plate); overflow-wrap: anywhere; }
+  .video-body :global(small) { font-size: calc(12px * var(--fs, 1)); line-height: 1.4; color: var(--text-3); }
+  .video-body :global(label) { font-size: calc(13px * var(--fs, 1)); font-weight: 600; color: var(--text); }
+  .video-body :global(button) {
+    min-height: 30px; padding: 4px 10px; border-radius: var(--radius-s); background: var(--hover);
+    font-size: calc(12px * var(--fs, 1)); font-weight: 600; color: var(--text); transition: background var(--fast) var(--ease);
+  }
+  .video-body :global(button:hover:not(:disabled)) { background: var(--press); }
+  .video-body :global(button:disabled) { opacity: .45; cursor: default; }
+  .video-body :global(input:is([type='url'], [type='number'])) {
+    min-height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-s); background: var(--hover);
+    color: var(--text); font-weight: 400; outline: none;
+  }
+  .video-body :global(input:is([type='url'], [type='number']):focus-visible) { box-shadow: inset 0 0 0 1px var(--text-3); }
+  .video-body :global(input::placeholder) { color: var(--text-3); }
+  .video-body :global(input[type='checkbox']) {
+    appearance: none; flex: none; position: relative; width: 32px; height: 18px; margin: 0; border-radius: 999px;
+    background: var(--surface-3); cursor: pointer; transition: background var(--normal) var(--ease);
+  }
+  .video-body :global(input[type='checkbox'])::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%;
+    background: var(--text-2); transition: transform var(--normal) var(--ease), background var(--normal) var(--ease);
+  }
+  .video-body :global(input[type='checkbox']:checked) { background: var(--accent); }
+  .video-body :global(input[type='checkbox']:checked)::after { transform: translateX(14px); background: var(--accent-ink); }
+
   .spinning { animation: turn .9s linear infinite; }
   @keyframes turn { to { rotate: 360deg; } }
   @media (prefers-reduced-motion: reduce) { .spinning { animation: none; } }
   :global(.no-motion) .spinning { animation: none; }
-  .src { margin: 5px 6px; color: var(--text-2); }
+  .src { margin: 2px 10px 0; font-size: calc(12px * var(--fs, 1)); color: var(--text-3); }
 </style>

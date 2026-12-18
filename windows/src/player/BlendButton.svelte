@@ -7,6 +7,7 @@
   import BlendRate from './BlendRate.svelte'
   import Ruler from '../components/Ruler.svelte'
   import Switch from '../components/settings/Switch.svelte'
+  import SonarSelect from '../components/SonarSelect.svelte'
   import { lang, t } from '../lib/i18n.svelte'
   import { indicator } from '../lib/indicator'
   import { pop, scale, slide } from '../lib/motion'
@@ -15,11 +16,12 @@
   import { blendAnalysis } from './blend/analyze.svelte'
   import { blendRatings } from './blend/ratings.svelte'
   import { party } from './blend/party.svelte'
-  import { BLEND_LENGTHS, BLEND_TYPES, blendSettings, CUT_MAX_SEC, CUT_RECOMMENDED_SEC } from './blend/settings'
+  import { BLEND_LENGTHS, BLEND_TYPES, blendSettings, CUT_MAX_SEC, CUT_RECOMMENDED_SEC, START_BEFORE_DEFAULT_SEC } from './blend/settings'
   import { buttonLabel, cardFor, KIND_TEXT, LENGTH_TEXT, type TimingReason } from './blend/view'
   import { formatTime, player } from './player.svelte'
   import { tempo } from './tempo.svelte'
 
+  const uid = $props.id()
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
   let down = $state(false)
@@ -83,6 +85,32 @@
     return ms < 1000 && ms > 0 ? t('{ms} мс', {ms: Math.round(ms)}) :
       t('{n} с', {n: (ms / 1000).toLocaleString(lang(), {maximumFractionDigits:precision})})
   }
+
+  type TimingMode = 'auto' | 'startBefore' | 'cutLimit'
+  const timingMode = $derived<TimingMode>(opts.timing?.mode ?? 'auto')
+  const startSec = $derived(opts.timing?.mode === 'startBefore' ? opts.timing.seconds : START_BEFORE_DEFAULT_SEC)
+  let timingOpen = $state(false)
+  let more = $state(false)
+  // полные названия в списке, на строке — коротко и с числом
+  const timingOptions = $derived<{ id: TimingMode; label: string; hint: string }[]>([
+    { id: 'auto', label: t('Авто'), hint: t('Сам находит момент после вокала или до затухания') },
+    { id: 'startBefore', label: t('Начать за {n} с до конца', { n: startSec }), hint: t('Ровно в заданное время, без подбора') },
+    { id: 'cutLimit', label: t('Можно пропустить до {n} с', { n: opts.cutSec }), hint: t('В конце первого и начале второго трека') },
+  ])
+  const timingShort = $derived(
+    timingMode === 'startBefore' ? t('{n} с до конца', { n: startSec }) : timingMode === 'cutLimit' ? t('Пропуск до {n} с', { n: opts.cutSec }) : t('Авто'),
+  )
+  /** Величина ручного режима: что подписать, границы, куда сбросить и куда записать. */
+  const manual = $derived(
+    timingMode === 'startBefore'
+      ? { name: t('До конца трека'), rec: false, value: startSec, min: 1, reset: START_BEFORE_DEFAULT_SEC,
+          set: (v: number) => settings.set('audio.blend_start_before', clampSec(v, 1)) }
+      : timingMode === 'cutLimit'
+        ? { name: t('Можно срезать'), rec: true, value: opts.cutSec, min: 0, reset: CUT_RECOMMENDED_SEC,
+            set: (v: number) => settings.set('audio.blend_cut', clampSec(v, 0)) }
+        : null,
+  )
+  const clampSec = (v: number, min: number) => Math.min(CUT_MAX_SEC, Math.max(min, Math.round(v)))
 
   function place() {
     if (!root) return
@@ -166,40 +194,52 @@
         {/each}
       </div>
 
-      <label class="label">{t('Момент перехода')}
-        <select value={opts.timing?.mode ?? 'auto'} onchange={(e) => {
-          const mode = e.currentTarget.value
-          if (mode === 'auto' || mode === 'cutLimit' || mode === 'startBefore') settings.set('audio.blend_timing', mode)
-        }}>
-          <option value="auto">{t('Авто')}</option>
-          <option value="startBefore">{t('Начать за…')}</option>
-          <option value="cutLimit">{t('Пропустить до…')}</option>
-        </select>
-      </label>
-      {#if opts.timing?.mode === 'startBefore'}
-        <span class="label">{t('Начать за {n} с до конца', {n:opts.timing.seconds})}</span>
-        <Ruler value={opts.timing.seconds} min={1} max={CUT_MAX_SEC} step={1} reset={16} major={5} px={6}
-          onchange={(v) => settings.set('audio.blend_start_before', Math.round(v))} />
-      {:else if opts.timing?.mode === 'cutLimit'}
-      <div class="cut">
-        <span class="label">{t('Можно пропустить до {n} с', {n: opts.cutSec})}</span>
-        <small class="cut-hint">{t('В конце первого и начале второго трека')}</small>
-        <Ruler
-          value={opts.cutSec}
-          min={0}
-          max={CUT_MAX_SEC}
-          step={1}
-          reset={CUT_RECOMMENDED_SEC}
-          major={5}
-          px={6}
-          onchange={(v) => settings.set('audio.blend_cut', Math.round(v))}
+      <div class="timing">
+        <SonarSelect
+          label={t('Момент перехода')}
+          name="timing"
+          value={timingMode}
+          display={timingShort}
+          options={timingOptions}
+          bind:open={timingOpen}
+          onchange={(mode) => settings.set('audio.blend_timing', mode)}
         />
-        <div class="cut-line">
-          {#key opts.cutSec}<span class="val">{t('{n} с', { n: opts.cutSec })}</span>{/key}
-          <small class:rec={opts.cutSec === CUT_RECOMMENDED_SEC}>{t('{n} с, рекомендуется', { n: CUT_RECOMMENDED_SEC })}</small>
-        </div>
       </div>
-
+      {#if manual}
+        <div class="param" transition:slide={{ duration: 200 }}>
+          <div class="param-head">
+            <span class="param-name">{manual.name}</span>
+            <div class="stepper" role="group" aria-label={manual.name}>
+              <button class="sq" aria-label={t('Меньше')} disabled={manual.value <= manual.min} onclick={() => manual.set(manual.value - 1)}>
+                <Icon name="minus" size={14} />
+              </button>
+              {#key manual.value}<span class="val">{t('{n} с', { n: manual.value })}</span>{/key}
+              <button class="sq" aria-label={t('Больше')} disabled={manual.value >= CUT_MAX_SEC} onclick={() => manual.set(manual.value + 1)}>
+                <Icon name="plus" size={14} />
+              </button>
+            </div>
+          </div>
+          <Ruler
+            label={manual.name}
+            valueText={t('{n} с', { n: manual.value })}
+            value={manual.value}
+            min={manual.min}
+            max={CUT_MAX_SEC}
+            step={1}
+            reset={manual.reset}
+            major={5}
+            px={6}
+            onchange={(v) => manual.set(v)}
+          />
+          {#if manual.rec}
+            <p class="param-hint">
+              <span>{t('В конце первого и начале второго трека')}</span>
+              <button class="rec" class:on={manual.value === manual.reset} disabled={manual.value === manual.reset} onclick={() => manual.set(manual.reset)}
+                >{t('{n} с, рекомендуется', { n: manual.reset })}</button
+              >
+            </p>
+          {/if}
+        </div>
       {/if}
       <Switch
         title={t('Подгонять тональность')}
@@ -214,33 +254,42 @@
           {#key card.state === 'plan' ? `${card.kind}:${card.outMs}:${card.inMs}` : card.state}
             <div class="card">
               {#if card.state === 'plan'}
-                <b>
-                  {t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)} ·
-                  {t('момент {rank} из {total}', { rank: card.rank, total: card.total })}
-                </b>
-                <span>{card.sync ? t('бит в бит') : t('Без синхронизации')}{#if card.timingReason} · {t(TIMING_TEXT[card.timingReason])}{/if}</span>
-                <dl class="plan-list">
-                  <div><dt title={a?.title}>{a?.title}</dt><dd>{formatTime(card.outMs)}–{formatTime(card.endAMs)}</dd></div>
-                  <div><dt title={b?.title}>{b?.title}</dt><dd>{t('с {time}', {time:formatTime(card.inMs)})}</dd></div>
-                  {#if card.overlapMs != null && card.overlapMs > 0}
-                    <div><dt>{t('Звучат вместе')}</dt><dd>{timeUnit(card.overlapMs)}</dd></div>
-                  {/if}
-                  {#if card.cutOutMs > 0}<div><dt>{t('Пропустим в конце первого')}</dt><dd>{timeUnit(card.cutOutMs)}</dd></div>{/if}
-                  {#if card.cutInMs > 0}<div><dt>{t('Пропустим в начале второго')}</dt><dd>{timeUnit(card.cutInMs)}</dd></div>{/if}
-                  {#if card.tempoA > 0 && card.tempoB > 0}
-                    <div><dt>{t('Темп треков')}</dt><dd>{card.tempoA} / {card.tempoB} BPM</dd></div>
-                  {/if}
-                  {#if card.keyA && card.keyB}
-                    <div><dt>{t('Тональности')}</dt><dd>{card.keyA} / {card.keyB}</dd></div>
-                  {:else if card.keyA || card.keyB}
-                    <div><dt title={(card.keyA ? a : b)?.title}>{t('Тональность «{track}»', {track:(card.keyA ? a : b)?.title ?? ''})}</dt><dd>{card.keyA ?? card.keyB}</dd></div>
-                  {/if}
-                  {#if card.shift !== 0}
-                    <div><dt>{t('Сдвиг тона второго трека')}</dt><dd>{t('{n} пт', {n: card.shift.toLocaleString(lang(), {signDisplay:'always'})})}</dd></div>
-                  {/if}
-                </dl>
+                <div class="plan-head">
+                  <b>{t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)}</b>
+                  <span>{t('момент {rank} из {total}', { rank: card.rank, total: card.total })}</span>
+                </div>
+                <div class="tracks">
+                  <div class="track"><span class="title">{a?.title}</span><span class="time">{formatTime(card.outMs)}–{formatTime(card.endAMs)}</span></div>
+                  <div class="track"><span class="title">{b?.title}</span><span class="time">{t('с {time}', { time: formatTime(card.inMs) })}</span></div>
+                </div>
+                <button class="more" aria-expanded={more} aria-controls="{uid}-more" onclick={() => (more = !more)}>
+                  {t('Подробнее')}<Icon name="chevronDown" size={14} />
+                </button>
+                {#if more}
+                  <div id="{uid}-more" class="details" transition:slide={{ duration: 200 }}>
+                    <p>{[card.sync ? t('бит в бит') : t('Без синхронизации'), card.timingReason && t(TIMING_TEXT[card.timingReason])].filter(Boolean).join(' · ')}</p>
+                    <dl class="plan-list">
+                      {#if card.overlapMs != null && card.overlapMs > 0}
+                        <div><dt>{t('Звучат вместе')}</dt><dd>{timeUnit(card.overlapMs)}</dd></div>
+                      {/if}
+                      {#if card.cutOutMs > 0}<div><dt>{t('Пропустим в конце первого')}</dt><dd>{timeUnit(card.cutOutMs)}</dd></div>{/if}
+                      {#if card.cutInMs > 0}<div><dt>{t('Пропустим в начале второго')}</dt><dd>{timeUnit(card.cutInMs)}</dd></div>{/if}
+                      {#if card.tempoA > 0 && card.tempoB > 0}
+                        <div><dt>{t('Темп треков')}</dt><dd>{card.tempoA} / {card.tempoB} BPM</dd></div>
+                      {/if}
+                      {#if card.keyA && card.keyB}
+                        <div><dt>{t('Тональности')}</dt><dd>{card.keyA} / {card.keyB}</dd></div>
+                      {:else if card.keyA || card.keyB}
+                        <div><dt>{t('Тональность «{track}»', { track: (card.keyA ? a : b)?.title ?? '' })}</dt><dd>{card.keyA ?? card.keyB}</dd></div>
+                      {/if}
+                      {#if card.shift !== 0}
+                        <div><dt>{t('Сдвиг тона второго трека')}</dt><dd>{t('{n} пт', { n: card.shift.toLocaleString(lang(), { signDisplay: 'always' }) })}</dd></div>
+                      {/if}
+                    </dl>
+                  </div>
+                {/if}
               {:else}
-                <span>{t(STATE_TEXT[card.state])}</span>
+                <span class="state">{t(STATE_TEXT[card.state])}</span>
               {/if}
             </div>
           {/key}
@@ -259,11 +308,6 @@
 </div>
 
 <style>
-  .cut-hint { display: block; color: var(--text-2); margin: 3px 0 5px; font-size: calc(12px * var(--fs,1)); }
-  .plan-list { display: grid; gap: 5px; margin: 2px 0 0; }
-  .plan-list div { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
-  .plan-list dt { min-width: 0; overflow-wrap: anywhere; }
-  .plan-list dd { margin: 0; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .wrap {
     position: relative;
   }
@@ -325,13 +369,15 @@
     bottom: calc(100% + 10px);
     z-index: 20;
     width: 340px;
-    padding: 6px 14px 12px;
-    border-radius: 20px;
+    max-width: calc(100vw - 24px);
+    padding: 6px 14px 14px;
+    border-radius: var(--radius-xl);
     background: color-mix(in srgb, var(--surface-1) 92%, var(--tint));
     border: 1px solid var(--border-strong);
     box-shadow: 0 22px 50px -12px rgba(0, 0, 0, 0.7);
     transform-origin: bottom right;
     overflow-y: auto;
+    overscroll-behavior: contain;
     scrollbar-width: thin;
   }
   .pop.down {
@@ -339,11 +385,13 @@
     bottom: auto;
     transform-origin: top right;
   }
+  /* заголовки групп — тише строк-настроек (Switch — 14/600), чтобы читалась иерархия */
   .label {
     display: block;
-    margin: 12px 0 6px;
-    font-size: calc(14px * var(--fs, 1));
-    font-weight: 700;
+    margin: 14px 0 8px;
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 600;
+    color: var(--text-2);
   }
   .pills {
     display: grid;
@@ -351,75 +399,232 @@
     gap: 4px;
   }
   .pills :global(.tab-ind.pill) {
-    border-radius: 9px;
+    border-radius: var(--radius-s);
     background: var(--text);
   }
   .pills button {
-    height: 30px;
-    border-radius: 9px;
+    min-height: 30px;
+    padding: 4px 6px;
+    border-radius: var(--radius-s);
     background: var(--plate);
     font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
+    line-height: 1.2;
     color: var(--text-2);
-    transition: color var(--normal) var(--ease);
+    overflow-wrap: anywhere;
+    transition:
+      color var(--normal) var(--ease),
+      background var(--fast) var(--ease);
   }
   .pills button:hover {
     color: var(--text);
+    background: var(--hover);
   }
   .pills button.on {
     background: transparent;
     color: var(--on-text);
   }
   .about {
-    margin: 6px 2px 0;
+    margin: 8px 2px 0;
     font-size: calc(12px * var(--fs, 1));
-    color: var(--text-2);
+    line-height: 1.4;
+    color: var(--text-3);
     animation: fade 180ms var(--ease);
   }
-  .cut-line {
+  /* строка выбора — во всю ширину панели, текст на одной линии с названиями переключателей */
+  .timing {
+    margin: 10px -8px 0;
+    --sel-fs: calc(14px * var(--fs, 1));
+    --sel-pad: 8px;
+    --sel-list-inset: 8px;
+  }
+  .param {
+    display: grid;
+    gap: 6px;
+    margin-top: 4px;
+    padding: 8px 10px 10px;
+    border-radius: var(--radius-m);
+    background: var(--plate);
+  }
+  .param-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-top: 6px;
+    gap: var(--sp-2);
+  }
+  .param-name {
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--text-2);
+  }
+  .stepper {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .sq {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .sq:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .sq:active:not(:disabled) {
+    background: var(--press);
+  }
+  .sq:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
   .val {
-    min-width: 64px;
-    padding: 5px 12px;
-    border-radius: 9px;
-    background: var(--plate);
+    min-width: 44px;
     text-align: center;
-    font-size: calc(13px * var(--fs, 1));
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     animation: fade 160ms var(--ease);
   }
-  .cut-line small {
+  .param-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 8px;
+    margin: 0;
     font-size: calc(12px * var(--fs, 1));
-    color: var(--text-2);
-    transition: color var(--normal) var(--ease);
+    line-height: 1.4;
+    color: var(--text-3);
   }
-  .cut-line small.rec {
+  .rec {
+    padding: 0;
+    color: var(--text-2);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+    font-size: inherit;
+  }
+  .rec:hover:not(:disabled) {
+    color: var(--text);
+  }
+  .rec.on {
     color: var(--accent);
+    text-decoration: none;
+    cursor: default;
   }
   .card {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 3px;
-    padding: 10px 12px;
-    border-radius: 12px;
+    gap: 10px;
+    padding: 12px 12px 6px;
+    border-radius: var(--radius-m);
     background: var(--plate);
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
     animation: fade 200ms var(--ease);
   }
-  .card b {
-    color: var(--text);
-    font-size: calc(13px * var(--fs, 1));
+  .card:has(> .state) {
+    padding-bottom: 12px;
   }
-  /* длинные названия переносятся, а не режутся многоточием (владелец, 2026-12-12) */
-  .card span {
+  .plan-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 8px;
+  }
+  .plan-head b {
+    color: var(--text);
+    font-size: calc(14px * var(--fs, 1));
+    font-weight: 700;
+  }
+  .plan-head span {
+    color: var(--text-3);
+  }
+  /* треки и их интервалы — главное в карточке; длинные названия переносятся, а не режутся (владелец, 2026-12-12) */
+  .tracks {
+    display: grid;
+    gap: 6px;
+  }
+  .track {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: var(--sp-3);
+  }
+  .title {
+    font-size: calc(13px * var(--fs, 1));
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .time {
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .more {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: 4px;
+    min-height: 28px;
+    margin: 0 -8px;
+    padding: 0 8px;
+    border-radius: var(--radius-s);
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 600;
+    color: var(--text-2);
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .more:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .more :global(svg) {
+    transition: rotate var(--normal) var(--ease);
+  }
+  .more[aria-expanded='true'] :global(svg) {
+    rotate: 180deg;
+  }
+  .details {
+    display: grid;
+    gap: 6px;
+    padding-bottom: 8px;
+  }
+  .details p {
+    margin: 0;
+    color: var(--text-2);
+  }
+  .plan-list {
+    display: grid;
+    gap: 5px;
+    margin: 0;
+  }
+  .plan-list div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .plan-list dt {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .plan-list dd {
+    margin: 0;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .state {
     overflow-wrap: anywhere;
     line-height: 1.35;
   }
@@ -434,11 +639,13 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 32px;
-    border-radius: 10px;
+    min-height: 32px;
+    padding: 4px 8px;
+    border-radius: var(--radius-s);
     background: var(--plate);
     font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
+    line-height: 1.2;
     color: var(--text);
     transition:
       background var(--fast) var(--ease),
