@@ -23,8 +23,11 @@ export interface Lyrics {
   lines: Line[]
 }
 
+export type LyricsRefreshOutcome = 'found' | 'current' | 'text_updated' | 'sync_updated' | 'missing' | 'retained' | 'error' | 'superseded'
+
 /** Снимок SQLite: версия позволяет не применить запоздавшее фоновое событие. */
 export interface LyricsSnapshot {
   lyrics: Lyrics | null
   revision: number
+  refresh_outcome?: LyricsRefreshOutcome
 }

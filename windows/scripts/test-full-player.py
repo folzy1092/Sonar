@@ -1,0 +1,143 @@
+"""Cloud Chromium smoke of the real FullPlayer and its lyrics menu.
+
+Install locked npm dependencies and Python Playwright, then run from windows/:
+CHROME_PATH=/path/to/chromium python scripts/test-full-player.py
+"""
+import os
+import re
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+HTML = """<!doctype html><meta charset="utf-8"><main></main><script type=module>
+import { mount } from 'svelte'
+import FullPlayer from '/src/player/FullPlayer.svelte'
+import '/src/app.css'
+import { player } from '/src/player/player.svelte'
+import { lyrics } from '/src/lyrics/lyrics.svelte'
+import { api } from '/src/lib/api'
+import { offline } from '/src/lib/offline.svelte'
+const t={ref:'sc:123',title:'Smoke test song',artist:'Test artist',artists:[],duration_ms:90000,album:null,cover_url:null,url:null,explicit:false,available:true}
+let resolve, lookup=0, toggles=0
+api.lyrics=()=>{lookup++;return new Promise(fn=>{resolve=fn})}
+api.lyricsOffset=async()=>0; api.setLyricsOffset=async()=>{}; api.lyricsAnnotations=async()=>[]; api.setSetting=async()=>{}
+player.toggle=()=>{toggles++}
+player.tracks=[t]; player.order=[0]; player.playing=true
+lyrics.status='none'; lyrics.ref=t.ref
+mount(FullPlayer,{target:document.querySelector('main')})
+window.fixture={player, lyrics, offline, lookup:()=>lookup, toggles:()=>toggles, respond:outcome=>resolve?.({
+  revision:2, refresh_outcome:outcome, lyrics:outcome==='found'?{source:'genius',isSynced:false,lines:[{time:0,duration:1,text:'A song line',isBackground:false}]}:null
+})}
+</script>"""
+
+
+def exercise(page, width, height):
+    page.set_viewport_size({'width':width, 'height':height})
+    fs=page.locator('.fs')
+    play=page.get_by_role('button',name='Пауза',exact=True)
+    view=page.get_by_role('button',name='Вид и текст',exact=True)
+    expect(play).to_be_visible()
+    rect=play.bounding_box()
+    page.mouse.move(rect['x']+8,rect['y']+8)
+    page.clock.run_for(2499)
+    expect(fs).not_to_have_class(re.compile('away'),timeout=200)
+    page.clock.run_for(5)
+    expect(fs).to_have_class(re.compile('away'),timeout=200)
+    assert page.locator('footer').evaluate('el=>el.inert')
+    expect(page.get_by_text('Smoke test song',exact=True).first).to_be_visible()
+    page.mouse.click(rect['x']+8,rect['y']+8)
+    assert page.evaluate('fixture.toggles()')==0
+    expect(fs).not_to_have_class(re.compile('away'),timeout=500)
+    view.click()
+    dialog=page.get_by_role('dialog',name='Вид и текст')
+    expect(dialog).to_be_visible()
+    page.clock.run_for(2600)
+    expect(fs).not_to_have_class(re.compile('away'),timeout=500)
+    if not page.evaluate("fixture.lyrics.status==='ready'"):
+        search=page.get_by_role('button',name='Найти текст заново')
+        search.evaluate('button=>{button.click();button.click()}')
+        expect(dialog.get_by_role('status')).to_have_text('Ищу текст…')
+        assert page.evaluate('fixture.lookup()')==1
+        page.evaluate("fixture.respond('found')")
+        page.wait_for_function("fixture.lyrics.status==='ready'")
+        expect(dialog.get_by_role('status')).to_have_text('Ищу текст…')
+        page.clock.run_for(310)
+        expect(dialog.get_by_role('status')).to_have_text('Текст найден')
+        page.clock.run_for(3001)
+        expect(search).to_be_visible()
+    dialog.get_by_role('button',name='Синхронизация',exact=False).click()
+    expect(dialog.get_by_role('radio',name='По словам')).to_be_disabled()
+    before=dialog.locator('.sample-line').evaluate('el=>getComputedStyle(el).fontSize')
+    dialog.get_by_role('button',name='Размер текста: меньше').click()
+    assert dialog.locator('.sample-line').evaluate('el=>getComputedStyle(el).fontSize') != before
+    offset=dialog.get_by_role('slider')
+    offset.focus(); page.keyboard.press('ArrowRight')
+    expect(offset).to_have_value('10')
+    dialog.get_by_role('button',name='Сбросить смещение').click()
+    expect(offset).to_have_value('0')
+    page.keyboard.press('Escape')
+    expect(dialog.get_by_role('radio',name='По словам')).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(dialog).to_have_count(0)
+    expect(view).to_be_focused()
+    page.clock.run_for(2700)
+    expect(fs).not_to_have_class(re.compile('away'),timeout=500)
+    page.evaluate('document.activeElement.blur();fixture.player.playing=false')
+    page.clock.run_for(2505)
+    expect(fs).not_to_have_class(re.compile('away'),timeout=500)
+    page.evaluate('fixture.player.playing=true')
+    page.clock.run_for(2505)
+    expect(fs).to_have_class(re.compile('away'),timeout=500)
+    page.keyboard.press('Tab')
+    expect(fs).not_to_have_class(re.compile('away'),timeout=500)
+
+
+def main():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0))
+        port=sock.getsockname()[1]
+    origin=f'http://127.0.0.1:{port}'
+    with tempfile.TemporaryDirectory(prefix='player-smoke-',dir=ROOT) as folder:
+        (Path(folder)/'index.html').write_text(HTML, encoding='utf8')
+        url=origin+'/'+Path(folder).name+'/index.html'
+        server=subprocess.Popen(['node','node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',str(port),'--strictPort'],cwd=ROOT)
+        try:
+            for _ in range(120):
+                if server.poll() is not None: raise RuntimeError('Vite exited')
+                try:
+                    with urlopen(url, timeout=1): break
+                except OSError: time.sleep(.2)
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(executable_path=os.getenv('CHROME_PATH'))
+                for width,height,motion in ((1280,720,'no-preference'), (1440,900,'no-preference'), (1920,1080,'reduce')):
+                    page=browser.new_page(locale='ru-RU',reduced_motion=motion)
+                    errors=[]
+                    page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
+                    page.add_init_script("""(() => {
+                      const get = HTMLCanvasElement.prototype.getContext
+                      HTMLCanvasElement.prototype.getContext = function(kind,...args) {
+                        return kind.startsWith('webgl') ? null : get.call(this,kind,...args)
+                      }
+                    })()""")
+                    page.on('pageerror',lambda error: errors.append(str(error)))
+                    page.clock.install()
+                    page.goto(url)
+                    page.wait_for_function('!!window.fixture')
+                    page.clock.pause_at(page.evaluate("Date.now()+100"))
+                    exercise(page,width,height)
+                    assert not errors, errors
+                    page.close()
+                browser.close()
+                print('PASS: FullPlayer/lyrics menu, 1280×720, 1440×900 and 1920×1080 with reduced motion, pointing/keyboard, no hidden hit, pause, offset, lookup and zero page errors')
+        finally:
+            server.terminate()
+            try: server.wait(timeout=5)
+            except subprocess.TimeoutExpired: server.kill();server.wait()
+
+
+if __name__=='__main__': main()
