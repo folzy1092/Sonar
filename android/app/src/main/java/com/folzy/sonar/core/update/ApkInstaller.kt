@@ -292,6 +292,10 @@ class ApkInstaller(
     private val signedOnly: Boolean = false,
     private val acceptDecision: (VerifiedSignedUpdate) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    /** Скачивание сборок «Только мне» с GitHub ([GithubApkDownloader]); `null` — такие сборки не ставятся. */
+    private val devDownloader: ApkDownloading? = null,
+    /** Сертификат APK с GitHub против установленного; `null` — проверить нечем, сборка не ставится. */
+    private val signerCheck: ApkSignerCheck? = null,
 ) {
     private val stageFlow = MutableStateFlow<InstallStage>(InstallStage.Idle)
     private var job: Job? = null
@@ -315,11 +319,17 @@ class ApkInstaller(
 
     fun start(release: UpdateRelease) {
         if (isRunning || isHandedOver) return
-        if (signedOnly && release.manifest.signed == null) {
+        val dev = release.manifest.github
+        if (dev != null && (dev.build != release.build || release.build <= installedBuild)) {
+            // откатов нет: с GitHub ставится только сборка новее установленной
+            stageFlow.value = InstallStage.Failed(GithubDevErrors.NO_BUILDS)
+            return
+        }
+        if (dev == null && signedOnly && release.manifest.signed == null) {
             stageFlow.value = InstallStage.Failed(UpdateChecker.SIGNATURE_FAILED)
             return
         }
-        if (signedOnly && release.build <= installedBuild) {
+        if (dev == null && signedOnly && release.build <= installedBuild) {
             // эта сборка уже стоит или старее установленной: решение устарело, подпись тут ни при чём
             stageFlow.value = InstallStage.Failed(UpdateChecker.DECISION_REPLACED)
             return
@@ -353,8 +363,11 @@ class ApkInstaller(
 
     private suspend fun run(url: String, release: UpdateRelease, self: Job) {
         try {
-            val signed = if (signedOnly) freshDecision(release) else null
-            val file = if (signed != null) {
+            val dev = release.manifest.github
+            val signed = if (signedOnly && dev == null) freshDecision(release) else null
+            val file = if (dev != null) {
+                devFile(dev) { received, total -> publish(self, InstallStage.Downloading(received, total)) }
+            } else if (signed != null) {
                 downloader.download(signed.downloadUrl, signed.build, signed.size) { received, total ->
                     publish(self, InstallStage.Downloading(received, total))
                 }
@@ -413,6 +426,27 @@ class ApkInstaller(
             withContext(io) { file.delete() }
             throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
         }
+    }
+
+    /**
+     * «Только мне»: файл с GitHub по разрешённым хостам, затем размер и SHA-256 против `digest` GitHub и сертификат APK
+     * против установленного Sonar. Не сошлось — файл удаляется, установщику ничего не передаётся.
+     */
+    private suspend fun devFile(artifact: GithubDevArtifact, onProgress: (Long, Long) -> Unit): File {
+        val downloader = devDownloader ?: throw ApkDownloadException(GithubDevErrors.VERIFY_FAILED)
+        val file = downloader.download(artifact.apkUrl, artifact.build, artifact.size, onProgress)
+        try {
+            withContext(io) { artifact.verifyApk(file) }
+        } catch (error: ApkDownloadException) {
+            withContext(io) { file.delete() }
+            throw error
+        }
+        val sameSigner = withContext(io) { runCatching { signerCheck?.sameSignerAsInstalled(file) }.getOrNull() == true }
+        if (!sameSigner) {
+            withContext(io) { file.delete() }
+            throw ApkDownloadException(GithubDevErrors.SIGNER_MISMATCH)
+        }
+        return file
     }
 
     private suspend fun freshDecision(release: UpdateRelease): VerifiedSignedUpdate {

@@ -173,7 +173,7 @@ class SignedUpdateVerifier internal constructor(
     }
 
     companion object {
-        private val ARTIFACT_FIELDS = setOf("platform", "id", "published_at", "size", "sha256")
+        internal val ARTIFACT_FIELDS = setOf("platform", "id", "published_at", "size", "sha256")
         private val DECISION_FIELDS = setOf(
             "platform", "artifact_id", "sha256", "channel", "audience", "mode", "mandatory", "revision", "expires_at", "url",
         )
@@ -217,7 +217,7 @@ class SignedUpdateVerifier internal constructor(
             return uri
         }
 
-        private fun keys(configured: List<String>): Map<String, Ed25519PublicKeyParameters> {
+        internal fun keys(configured: List<String>): Map<String, Ed25519PublicKeyParameters> {
             valid(configured.isNotEmpty(), "Пустой список ключей обновления")
             val trusted = mutableMapOf<String, Ed25519PublicKeyParameters>()
             for (encoded in configured) {
@@ -230,7 +230,7 @@ class SignedUpdateVerifier internal constructor(
             return trusted
         }
 
-        private fun verifyJws(token: String, purpose: String, keys: Map<String, Ed25519PublicKeyParameters>): Map<String, Any> =
+        internal fun verifyJws(token: String, purpose: String, keys: Map<String, Ed25519PublicKeyParameters>): Map<String, Any> =
             JwsObject(verifiedBody(token, purpose, keys)).parse()
 
         /** Заголовок, подпись и `typ` проверены; результат — текст данных (UTF-8) для разбора вызывающим. */
@@ -251,6 +251,32 @@ class SignedUpdateVerifier internal constructor(
             verifier.update(signed, 0, signed.size)
             valid(verifier.verifySignature(signature), "Неверная подпись обновления")
             return decodeUtf8(body)
+        }
+    }
+}
+
+/**
+ * Только подпись CI (`sonar-artifact.jws`): канал «Только мне» берёт сборки прямо с GitHub Releases, решения сервера там
+ * нет (docs/UPDATE_CHANNELS.md). Ключи — те же `SONAR_UPDATE_CI_PUBLIC_KEYS`, проверка подписи — общая с лентой.
+ */
+class CiArtifactVerifier internal constructor(artifactKeys: List<String>) {
+    private val trusted = SignedUpdateVerifier.keys(artifactKeys)
+
+    /** Подпись доверенным ключом CI и поля `platform`, `id`, `size`, `sha256` совпали с файлом; иначе [SignedUpdateException]. */
+    fun verify(token: String, platform: String, id: String, size: Long, sha256: String) {
+        val artifact = SignedUpdateVerifier.verifyJws(token.trim(), "sonar-artifact+jws", trusted)
+        valid(
+            artifact.keys == SignedUpdateVerifier.ARTIFACT_FIELDS && artifact.text("platform") == platform &&
+                artifact.text("id") == id && artifact.positiveLong("size") == size && artifact.text("sha256") == sha256,
+            "Подпись CI не соответствует сборке",
+        )
+    }
+
+    companion object {
+        /** Ключей CI нет — `null` (подпись не требуется); неверные ключи — [SignedUpdateException]. */
+        fun configuration(): CiArtifactVerifier? {
+            val keys = BuildConfig.SONAR_UPDATE_CI_PUBLIC_KEYS
+            return if (keys.isBlank()) null else CiArtifactVerifier(keys.split(','))
         }
     }
 }

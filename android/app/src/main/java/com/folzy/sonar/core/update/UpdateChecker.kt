@@ -17,7 +17,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 // Проверка обновлений (docs/SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено `update.auto_check`.
-// Спрашивает только сервер Sonar (канал `update.channel`, понижается до разрешённого `build_channels`). Нашлась новая сборка —
+// Источник — по каналу (docs/UPDATE_CHANNELS.md): «Для всех» и «Бета» — сервер Sonar, «Только мне» — напрямую GitHub Releases
+// ([DevUpdateSource], сервер не спрашивается). Канал `update.channel` понижается до последнего известного `build_channels`
+// ([BuildChannelsStore]); бета при каждой проверке заново читает права ([BetaRights]). Нашлась новая сборка —
 // всплывашка (один раз на сборку: запоминается при закрытии) и плашка «Доступно обновление» в настройках.
 // Зеркало: ios/Sonar/Update/UpdateChecker.swift — менять в обоих местах. Транспорт и хранилище — интерфейсами: логика
 // проверяется юнит-тестами на JVM без сети и без SharedPreferences.
@@ -74,6 +76,51 @@ class PrefsUpdateSettings(private val prefs: SharedPreferences) : UpdateSettings
     }
 }
 
+/**
+ * Последний известный список каналов аккаунта (`build_channels` из успешного `/me`): видимость «Только мне», пока сервер
+ * лежит. Хранится на устройстве (`update.build_channels`, с сервером не синкается), выход из аккаунта стирает.
+ */
+interface BuildChannelsStore {
+    /** `null` — списка ещё нет (не входили или первый запуск после обновления). */
+    val channels: StateFlow<List<String>?>
+
+    fun save(channels: List<String>?)
+
+    fun clear()
+}
+
+class PrefsBuildChannels(private val prefs: SharedPreferences) : BuildChannelsStore {
+    private val flow = MutableStateFlow(read())
+
+    override val channels: StateFlow<List<String>?> = flow.asStateFlow()
+
+    override fun save(channels: List<String>?) {
+        val list = channels.orEmpty().filter { it.isNotBlank() && ',' !in it }.distinct()
+        prefs.edit().putString(KEY, list.joinToString(",")).apply()
+        flow.value = list
+    }
+
+    override fun clear() {
+        prefs.edit().remove(KEY).apply()
+        flow.value = null
+    }
+
+    private fun read(): List<String>? = prefs.getString(KEY, null)?.split(',')?.filter { it.isNotBlank() }
+
+    companion object {
+        const val KEY = "update.build_channels"
+    }
+}
+
+/** Права на бету, прочитанные заново (`/me`) перед проверкой беты. */
+sealed interface BetaRights {
+    /** Ответ сервера: `build_channels` аккаунта; `null` — не вошли или поля нет. */
+    data class Known(val channels: List<String>?) : BetaRights
+
+    /** Сервер Sonar не ответил: проверить бету нельзя, на другой источник молча не переходим. */
+    data object Unreachable : BetaRights
+}
+
 /** Номер сборки, для которой всплывашку уже показывали. */
 interface UpdatePopupMemory {
     var shownBuild: Int
@@ -110,8 +157,15 @@ sealed interface UpdateStatus {
 
     data class Available(val release: UpdateRelease) : UpdateStatus
 
-    /** `reason` — русский ключ словаря, `params` — подстановки `{name}`; на экран — `text()`. */
-    data class Failed(val reason: String, val params: Map<String, String> = emptyMap()) : UpdateStatus {
+    /**
+     * `reason` — русский ключ словаря, `params` — подстановки `{name}`; на экран — `text()`. `standalone` — причина уже
+     * целая фраза («Не удалось проверить доступ к бете…»): экран показывает её без «Не удалось проверить:».
+     */
+    data class Failed(
+        val reason: String,
+        val params: Map<String, String> = emptyMap(),
+        val standalone: Boolean = false,
+    ) : UpdateStatus {
         fun text(): String = t(reason, params)
     }
 }
@@ -129,6 +183,10 @@ class UpdateChecker(
     private val verifier: () -> SignedUpdateVerifier? = { null },
     private val accountId: () -> String? = { null },
     private val acceptDecision: (VerifiedSignedUpdate, String?, String, Int) -> Unit = { _, _, _, _ -> },
+    /** Канал «Только мне»: GitHub Releases. `null` — источника нет (проверка честно не удаётся). */
+    private val dev: DevUpdateSource? = null,
+    /** Свежие права перед проверкой беты; `null` — берутся из [allowedChannels] (как в юнит-тестах ленты). */
+    private val betaRights: (suspend () -> BetaRights)? = null,
 ) {
     private val checking = AtomicBoolean(false)
     private val statusFlow = MutableStateFlow<UpdateStatus?>(null)
@@ -136,7 +194,11 @@ class UpdateChecker(
     private val lastCheckedFlow = MutableStateFlow<Long?>(null)
     private val archiveFlow = MutableStateFlow<List<UpdateHistoryEntry>?>(null)
     private val popupFlow = MutableStateFlow<UpdateRelease?>(null)
+    private val noticeFlow = MutableStateFlow<String?>(null)
     private var timer: Job? = null
+
+    /** «Что нового» канала «Только мне» из последней проверки — чтобы не спрашивать GitHub второй раз. */
+    @Volatile private var devArchive: List<UpdateHistoryEntry>? = null
 
     val status: StateFlow<UpdateStatus?> = statusFlow.asStateFlow()
     val isChecking: StateFlow<Boolean> = checkingFlow.asStateFlow()
@@ -149,6 +211,12 @@ class UpdateChecker(
     val popup: StateFlow<UpdateRelease?> = popupFlow.asStateFlow()
 
     val available: UpdateRelease? get() = (statusFlow.value as? UpdateStatus.Available)?.release
+
+    /**
+     * Пояснение к последней проверке — русский ключ словаря: [BETA_DENIED], если выбрана бета, а прав на неё нет
+     * (проверялся «Для всех», и сборка показывается как релиз). `null` — пояснять нечего.
+     */
+    val notice: StateFlow<String?> = noticeFlow.asStateFlow()
 
     /** Канал запроса: выбранный в настройках, но не выше разрешённого аккаунту. */
     fun channel(): String = UpdateChannels.channel(settings.channel, allowedChannels())
@@ -190,7 +258,45 @@ class UpdateChecker(
 
     /** `withHistory = false` — только сама сборка, без запроса истории («что изменилось» не заполняется). */
     private suspend fun fetchStatus(withHistory: Boolean = true): UpdateStatus {
-        val channel = channel()
+        val setting = settings.channel
+        var channel = channel()
+        var notice: String? = null
+        // бета (и «Только мне» без права на него, понижённый до беты) — права заново с сервера при каждой проверке
+        if (setting == "beta" || (setting == "dev" && channel != "dev")) {
+            when (val rights = betaRights?.invoke() ?: BetaRights.Known(allowedChannels())) {
+                BetaRights.Unreachable -> {
+                    noticeFlow.value = null
+                    return UpdateStatus.Failed(BETA_UNREACHABLE, standalone = true)
+                }
+                is BetaRights.Known -> {
+                    channel = UpdateChannels.channel(setting, rights.channels)
+                    if (setting == "beta" && channel == UpdateChannels.RELEASE) notice = BETA_DENIED
+                }
+            }
+        }
+        noticeFlow.value = notice
+        return if (channel == "dev") fetchDev(withHistory) else fetchServer(channel, withHistory)
+    }
+
+    /** «Только мне»: GitHub Releases, сервер Sonar не спрашивается. */
+    private suspend fun fetchDev(withHistory: Boolean): UpdateStatus {
+        val source = dev ?: return UpdateStatus.Failed(GithubDevErrors.UNAVAILABLE)
+        return when (val result = source.check(installedBuild)) {
+            is DevCheck.Failed -> UpdateStatus.Failed(result.reason, result.params)
+            is DevCheck.UpToDate -> {
+                devArchive = result.archive
+                UpdateStatus.UpToDate(null)
+            }
+            is DevCheck.Found -> {
+                devArchive = result.archive
+                val release = UpdateRules.release(result.manifest, installedBuild) ?: return UpdateStatus.UpToDate(result.manifest)
+                UpdateStatus.Available(if (withHistory) release.withChanges(result.changes) else release)
+            }
+        }
+    }
+
+    /** «Для всех» и «Бета»: лента сервера Sonar (подписанная, если вшиты ключи). */
+    private suspend fun fetchServer(channel: String, withHistory: Boolean): UpdateStatus {
         val scope = accountId()
         val trust = try {
             verifier()
@@ -269,7 +375,8 @@ class UpdateChecker(
             if (archiveFlow.value == null) archiveFlow.value = emptyList()
             return
         }
-        val entries = loadHistory(channel(), since = 0)
+        val channel = channel()
+        val entries = if (channel == "dev") devArchive ?: dev?.archive() else loadHistory(channel, since = 0)
         if (entries != null) {
             archiveFlow.value = entries.take(UpdateHistoryEntry.LIMIT)
         } else if (archiveFlow.value == null) {
@@ -295,6 +402,13 @@ class UpdateChecker(
 
         /** Включили офлайн-режим, пока шло обновление: файл остаётся, проверка решения — когда сеть вернётся. */
         const val OFFLINE = "Офлайн-режим: проверка выключена"
+
+        /** Выбрана бета, а у аккаунта её нет: проверен «Для всех» (docs/UPDATE_CHANNELS.md). */
+        const val BETA_DENIED = "Бета недоступна для этого аккаунта"
+
+        /** Права на бету не прочитать: сервер Sonar не ответил; на другой источник не переходим. */
+        const val BETA_UNREACHABLE = "Не удалось проверить доступ к бете: сервер Sonar не отвечает"
+
         /** Раз в 6 часов. */
         const val INTERVAL_MS = 6 * 60 * 60 * 1000L
         private const val NOT_FOUND = 404

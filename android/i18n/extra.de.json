@@ -394,5 +394,17 @@
  "Трек пропал из очереди": "Der Titel ist nicht mehr in der Warteschlange",
  "Не удалось скачать трек для анализа": "Der Titel ließ sich für die Analyse nicht laden",
  "Играет ПК: переходами управляет он": "Es spielt der PC: er steuert die Übergänge",
- "Открыть комнату": "Raum öffnen"
+ "Открыть комнату": "Raum öffnen",
+ "Релиз с сервера Sonar": "Releases vom Sonar-Server",
+ "Бета-сборки владельца, нужен доступ и сервер Sonar": "Beta-Builds des Inhabers, Zugang und Sonar-Server nötig",
+ "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Frische main-Builds direkt von GitHub, kein Sonar-Server nötig",
+ "Бета недоступна для этого аккаунта": "Beta ist für dieses Konto nicht verfügbar",
+ "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Beta-Zugang konnte nicht geprüft werden: Der Sonar-Server antwortet nicht",
+ "GitHub недоступен": "GitHub ist nicht erreichbar",
+ "GitHub ответил {code}": "GitHub antwortete {code}",
+ "Лимит запросов GitHub: повтори через {minutes} мин": "GitHub-Anfragelimit erreicht: In {minutes} Min. erneut versuchen",
+ "На GitHub нет подходящих сборок": "Keine passenden Builds auf GitHub",
+ "Сборка с GitHub не прошла проверку — файл не установлен": "Der GitHub-Build hat die Prüfung nicht bestanden, die Datei wurde nicht installiert",
+ "Сборка подписана другим ключом — файл не установлен": "Der Build ist mit einem anderen Schlüssel signiert, die Datei wurde nicht installiert",
+ "GitHub не ответил вовремя": "GitHub hat nicht rechtzeitig geantwortet"
 }

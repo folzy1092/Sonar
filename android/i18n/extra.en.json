@@ -394,5 +394,17 @@
  "Трек пропал из очереди": "The track left the queue",
  "Не удалось скачать трек для анализа": "Couldn’t download the track for analysis",
  "Играет ПК: переходами управляет он": "Playing on the PC: it controls the transitions",
- "Открыть комнату": "Open room"
+ "Открыть комнату": "Open room",
+ "Релиз с сервера Sonar": "Releases from the Sonar server",
+ "Бета-сборки владельца, нужен доступ и сервер Sonar": "Owner's beta builds, needs access and the Sonar server",
+ "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Fresh main builds straight from GitHub, no Sonar server needed",
+ "Бета недоступна для этого аккаунта": "Beta is not available for this account",
+ "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Couldn't check beta access: the Sonar server is not responding",
+ "GitHub недоступен": "GitHub is unavailable",
+ "GitHub ответил {code}": "GitHub responded {code}",
+ "Лимит запросов GitHub: повтори через {minutes} мин": "GitHub request limit reached: try again in {minutes} min",
+ "На GitHub нет подходящих сборок": "No suitable builds on GitHub",
+ "Сборка с GitHub не прошла проверку — файл не установлен": "The GitHub build failed verification, the file was not installed",
+ "Сборка подписана другим ключом — файл не установлен": "The build is signed with a different key, the file was not installed",
+ "GitHub не ответил вовремя": "GitHub didn't respond in time"
 }

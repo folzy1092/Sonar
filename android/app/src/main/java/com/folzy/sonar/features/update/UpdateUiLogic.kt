@@ -34,6 +34,13 @@ object UpdateUiLogic {
         else -> ChannelLook(t("Для всех"), t("Выпущенные сборки"))
     }
 
+    /** Откуда берутся сборки канала — строка под выбором канала (docs/UPDATE_CHANNELS.md). */
+    fun sourceLine(channel: String): String = when (channel) {
+        "dev" -> t("Свежие сборки main прямо с GitHub, сервер Sonar не нужен")
+        "beta" -> t("Бета-сборки владельца, нужен доступ и сервер Sonar")
+        else -> t("Релиз с сервера Sonar")
+    }
+
     /** Каналы плиток: слева самый открытый («Для всех»), справа самый ранний — как на iPhone. */
     fun channelTiles(allowed: List<String>?): List<String> = UpdateChannels.allowed(allowed).reversed()
 
@@ -45,7 +52,7 @@ object UpdateUiLogic {
             null -> t("Ещё не проверял")
             is UpdateStatus.UpToDate -> t("Актуальная версия")
             is UpdateStatus.Available -> t("Доступна {label}", mapOf("label" to status.release.label))
-            is UpdateStatus.Failed -> t("Не удалось проверить: {reason}", mapOf("reason" to status.text()))
+            is UpdateStatus.Failed -> if (status.standalone) status.text() else t("Не удалось проверить: {reason}", mapOf("reason" to status.text()))
         }
     }
 

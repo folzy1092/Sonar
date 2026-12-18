@@ -68,6 +68,11 @@ class AccountStore(
      * читает аккаунт, а аккаунт — стор потока; обращение случается уже при регистрации или выходе, когда оба созданы.
      */
     private val onboarding: () -> OnboardingHooks = { OnboardingHooks.None },
+    /**
+     * Свежий профиль с сервера (успешный `/me`, вход) или `null` при выходе: так обновления запоминают `build_channels`
+     * аккаунта на устройстве (docs/UPDATE_CHANNELS.md) и стирают их выходом.
+     */
+    private val onProfile: (AccountUser?) -> Unit = {},
 ) {
     private data class Core(
         val user: AccountUser? = null,
@@ -248,6 +253,7 @@ class AccountStore(
         // ожидание первого обмена — до «вошёл»: поток первого запуска читает его, как только увидит вход (не из асинхронного сборщика событий)
         onboarding().beginFirstSync()
         change { it.copy(user = result.user, banned = null, signingIn = false) }
+        onProfile(result.user)
         _events.tryEmit(SessionEvent.SignedIn(result.user))
     }
 
@@ -268,6 +274,7 @@ class AccountStore(
         com.folzy.sonar.Actions.clear()
         vault.clear()
         val before = change { it.copy(user = null, banned = ban ?: it.banned) }
+        onProfile(null)
         onboarding().reset()
         _devices.value = emptyList()
         _pendingApproval.value = null
@@ -313,6 +320,7 @@ class AccountStore(
         if (vault.token == null) return
         change { it.copy(user = me) }
         vault.saveUser(me, AccountUser.serializer())
+        onProfile(me)
     }
 
     suspend fun changePassword(old: String?, new: String) {

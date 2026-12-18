@@ -26,6 +26,7 @@ import com.folzy.sonar.core.account.AccountAPI
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.AccountStore
 import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.account.CredentialSwitch
 import com.folzy.sonar.core.account.CredentialSyncer
 import com.folzy.sonar.core.account.DeviceInfo
@@ -59,6 +60,13 @@ import com.folzy.sonar.core.update.PackageSessionInstaller
 import com.folzy.sonar.core.update.PrefsUpdatePopupMemory
 import com.folzy.sonar.core.update.PrefsUpdateSettings
 import com.folzy.sonar.core.update.SignedUpdateReplayStore
+import com.folzy.sonar.core.update.BetaRights
+import com.folzy.sonar.core.update.CiArtifactVerifier
+import com.folzy.sonar.core.update.GithubApkDownloader
+import com.folzy.sonar.core.update.GithubDevSource
+import com.folzy.sonar.core.update.OkHttpGithub
+import com.folzy.sonar.core.update.PackageSignerCheck
+import com.folzy.sonar.core.update.PrefsBuildChannels
 import com.folzy.sonar.core.update.SignedUpdateVerifier
 import com.folzy.sonar.core.flags.FeatureFlags
 import com.folzy.sonar.core.flags.FileFlagsStorage
@@ -233,6 +241,7 @@ class SonarApp : Application() {
             device = { DeviceInfo.current(this, it) },
             enabled = ::serverEnabled,
             onboarding = { onboardingStore },
+            onProfile = { user -> if (user == null) buildChannels.clear() else buildChannels.save(user.buildChannels) },
         )
     }
 
@@ -397,7 +406,7 @@ class SonarApp : Application() {
                 LaunchTelemetry.metadata(
                     versionName = BuildConfig.VERSION_NAME,
                     versionCode = BuildConfig.VERSION_CODE,
-                    channel = UpdateChannels.channel(updateSettings.channel, accountStore.user?.buildChannels),
+                    channel = UpdateChannels.channel(updateSettings.channel, knownBuildChannels()),
                     release = android.os.Build.VERSION.RELEASE,
                     smallestWidthDp = LaunchPlatform.smallestWidthDp(this),
                 )
@@ -518,6 +527,29 @@ class SonarApp : Application() {
      * канал берётся из `build_channels` аккаунта, поэтому к ленте идём, когда аккаунт уже прочитан.
      */
     val updateSettings: PrefsUpdateSettings by lazy { PrefsUpdateSettings(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
+
+    /**
+     * `build_channels` последнего успешного `/me` (docs/UPDATE_CHANNELS.md): «Только мне» виден, даже когда сервер лежит;
+     * выход стирает. Списка ещё нет (первый запуск после обновления) — профиль с диска.
+     */
+    val buildChannels: PrefsBuildChannels by lazy { PrefsBuildChannels(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
+    private fun knownBuildChannels(): List<String>? = buildChannels.channels.value ?: accountStore.user?.buildChannels
+
+    /** «Только мне»: GitHub без токенов и cookies, свои таймауты; сервер Sonar не участвует. */
+    private val githubHttp by lazy { OkHttpGithub(Http.client) }
+
+    /** Бета: права заново с сервера (`/me`) перед каждой проверкой; не ответил — проверка беты не удалась. */
+    private suspend fun betaRights(): BetaRights {
+        val store = accountStore
+        if (!store.signedIn) return BetaRights.Known(null)
+        return try {
+            store.refreshMe()
+            BetaRights.Known(store.user?.buildChannels)
+        } catch (_: ApiError) {
+            // 401 или бан уже закрыли сессию: прав нет; иначе сервер не ответил
+            if (store.user == null) BetaRights.Known(null) else BetaRights.Unreachable
+        }
+    }
     private val signedUpdateReplay by lazy { SignedUpdateReplayStore(this) }
     private val signedUpdateApi by lazy {
         ApiClient(
@@ -536,11 +568,13 @@ class SonarApp : Application() {
             settings = updateSettings,
             memory = PrefsUpdatePopupMemory(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
             installedBuild = BuildConfig.VERSION_CODE,
-            allowedChannels = { accountStore.user?.buildChannels },
+            allowedChannels = ::knownBuildChannels,
             lang = { I18n.lang.code },
             verifier = SignedUpdateVerifier::configuration,
             accountId = { accountStore.user?.id },
             acceptDecision = signedUpdateReplay::accept,
+            dev = GithubDevSource(githubHttp, CiArtifactVerifier::configuration, hasNetwork = { networkStatus.isOnline }),
+            betaRights = ::betaRights,
         )
     }
 
@@ -557,6 +591,8 @@ class SonarApp : Application() {
             acceptDecision = { verified ->
                 signedUpdateReplay.accept(verified, accountStore.user?.id, updateChecker.channel(), BuildConfig.VERSION_CODE)
             },
+            devDownloader = GithubApkDownloader(githubHttp, File(cacheDir, ApkFiles.DIRECTORY), hasNetwork = { networkStatus.isOnline }),
+            signerCheck = PackageSignerCheck(this),
         )
     }
 
@@ -1097,6 +1133,9 @@ class SonarApp : Application() {
 
         /** Настройки `update.*` (автопроверка, канал). */
         val updatePrefs: PrefsUpdateSettings get() = instance.updateSettings
+
+        /** Последний известный `build_channels` аккаунта (видимость каналов обновлений без сервера). */
+        val buildChannels: PrefsBuildChannels get() = instance.buildChannels
 
         /** Первый запуск: шаг потока, метка «создан здесь», подсказки. */
         val onboarding: OnboardingStore get() = instance.onboardingStore

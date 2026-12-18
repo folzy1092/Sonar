@@ -394,5 +394,17 @@
  "Трек пропал из очереди": "La pista salió de la cola",
  "Не удалось скачать трек для анализа": "No se pudo descargar la pista para analizarla",
  "Играет ПК: переходами управляет он": "Suena en el PC: él controla las transiciones",
- "Открыть комнату": "Abrir sala"
+ "Открыть комнату": "Abrir sala",
+ "Релиз с сервера Sonar": "Versiones desde el servidor de Sonar",
+ "Бета-сборки владельца, нужен доступ и сервер Sonar": "Compilaciones beta del propietario, requiere acceso y el servidor de Sonar",
+ "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Compilaciones recientes de main directamente desde GitHub, sin servidor de Sonar",
+ "Бета недоступна для этого аккаунта": "La beta no está disponible para esta cuenta",
+ "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "No se pudo comprobar el acceso a la beta: el servidor de Sonar no responde",
+ "GitHub недоступен": "GitHub no está disponible",
+ "GitHub ответил {code}": "GitHub respondió {code}",
+ "Лимит запросов GitHub: повтори через {minutes} мин": "Límite de solicitudes de GitHub: inténtalo de nuevo en {minutes} min",
+ "На GitHub нет подходящих сборок": "No hay compilaciones adecuadas en GitHub",
+ "Сборка с GitHub не прошла проверку — файл не установлен": "La compilación de GitHub no pasó la verificación: el archivo no se instaló",
+ "Сборка подписана другим ключом — файл не установлен": "La compilación está firmada con otra clave: el archivo no se instaló",
+ "GitHub не ответил вовремя": "GitHub no respondió a tiempo"
 }

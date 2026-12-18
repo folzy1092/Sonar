@@ -68,6 +68,13 @@ class UpdateUiLogicTest {
     }
 
     @Test
+    fun `source line says where each channel takes its builds`() {
+        assertEquals("Релиз с сервера Sonar", UpdateUiLogic.sourceLine("release"))
+        assertEquals("Бета-сборки владельца, нужен доступ и сервер Sonar", UpdateUiLogic.sourceLine("beta"))
+        assertEquals("Свежие сборки main прямо с GitHub, сервер Sonar не нужен", UpdateUiLogic.sourceLine("dev"))
+    }
+
+    @Test
     fun `card header joins build version and date`() {
         val entry = UpdateHistoryEntry(15, "0.1.1", 1_796_515_200_000L, emptyList(), listOf("x"), emptyList())
 

@@ -51,7 +51,7 @@ import kotlinx.coroutines.launch
 
 // Профиль → «Обновления» (`UpdatesSettingsView.swift` iPhone, вкладка «Обновления» на ПК): версия и статус, «Проверять
 // автоматически», канал (только тем, кому сервер открыл больше одного — `build_channels`), «Что нового» по последним
-// выпускам канала. Сертификата и архива IPA на Android нет: ставится APK через системный установщик.
+// выпускам канала; под каналом — откуда берутся его сборки. Сертификата и архива IPA на Android нет: ставится APK через системный установщик.
 
 // 52 — плитка под значок: токена такого размера нет (Ctl.l = 48, разница 4dp)
 private val IconBadge = 52.dp
@@ -82,7 +82,9 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
     val stage by SonarApp.installer.stage.collectAsState()
     val archive by checker.archive.collectAsState()
     val accountState by SonarApp.account.state.collectAsState()
-    val allowed = (accountState as? AccountState.SignedIn)?.user?.buildChannels
+    val cachedChannels by SonarApp.buildChannels.channels.collectAsState()
+    // последний известный список (`/me`): «Только мне» не пропадает, пока сервер лежит
+    val allowed = cachedChannels ?: (accountState as? AccountState.SignedIn)?.user?.buildChannels
     var autoCheck by remember { mutableStateOf(prefs.autoCheck) }
     var channelSetting by remember { mutableStateOf(prefs.channel) }
     val scope = rememberCoroutineScope()
@@ -198,6 +200,7 @@ private fun ChannelPicker(allowed: List<String>?, current: String, onSelect: (St
                 ChannelTile(channel, selected = channel == current, onClick = { onSelect(channel) }, modifier = Modifier.weight(1f))
             }
         }
+        Text(UpdateUiLogic.sourceLine(current), style = TypeScale.meta.style(), color = Theme.textSecondary, modifier = Modifier.padding(start = Sp.s1))
     }
 }
 

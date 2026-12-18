@@ -183,6 +183,7 @@ internal fun StatusBlock() {
     val status by checker.status.collectAsState()
     val checking by checker.isChecking.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
+    val notice by checker.notice.collectAsState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
@@ -196,6 +197,8 @@ internal fun StatusBlock() {
             }
             Text(UpdateUiLogic.statusText(status, checking, offline), style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
         }
+        // выбрана бета без прав: проверялся «Для всех», сказать об этом прямо
+        notice?.takeIf { !checking }?.let { Text(t(it), style = TypeScale.small.style(), color = Theme.textSecondary) }
         if (!checking) {
             AuthSecondaryButton(
                 t("Проверить обновления"),
