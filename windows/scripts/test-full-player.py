@@ -21,6 +21,7 @@ import '/src/app.css'
 import { player } from '/src/player/player.svelte'
 import { lyrics } from '/src/lyrics/lyrics.svelte'
 import { api } from '/src/lib/api'
+import { tempo } from '/src/player/tempo.svelte'
 import { offline } from '/src/lib/offline.svelte'
 const t={ref:'sc:123',title:'Smoke test song',artist:'Test artist',artists:[],duration_ms:90000,album:null,cover_url:null,url:null,explicit:false,available:true}
 let resolve, lookup=0, toggles=0
@@ -29,8 +30,9 @@ api.lyricsOffset=async()=>0; api.setLyricsOffset=async()=>{}; api.lyricsAnnotati
 player.toggle=()=>{toggles++}
 player.tracks=[t]; player.order=[0]; player.playing=true
 lyrics.status='none'; lyrics.ref=t.ref
+tempo.hasTrack=true; tempo.rate=1.1; tempo.reverbOn=true; tempo.space=3
 mount(FullPlayer,{target:document.querySelector('main')})
-window.fixture={player, lyrics, offline, lookup:()=>lookup, toggles:()=>toggles, respond:outcome=>resolve?.({
+window.fixture={player, lyrics, offline, tempo, lookup:()=>lookup, toggles:()=>toggles, respond:outcome=>resolve?.({
   revision:2, refresh_outcome:outcome, lyrics:outcome==='found'?{source:'genius',isSynced:false,lines:[{time:0,duration:1,text:'A song line',isBackground:false}]}:null
 })}
 </script>"""
@@ -97,6 +99,48 @@ def exercise(page, width, height):
     expect(fs).not_to_have_class(re.compile('away'),timeout=500)
 
 
+def exercise_sound(page, locked):
+    fs=page.locator('.fs')
+    trigger=page.get_by_role('button',name='Скорость и тональность',exact=True)
+    trigger.click()
+    dialog=page.get_by_role('dialog',name='Скорость и тональность')
+    expect(dialog).to_be_focused()
+    page.clock.run_for(310)
+    assert dialog.evaluate("""n=>{const r=n.getBoundingClientRect();
+      return r.left>=7.99 && r.top>=7.99 && r.right<=innerWidth-7.99 && r.bottom<=innerHeight-7.99 }""")
+    page.evaluate('document.activeElement.blur()')
+    page.clock.run_for(2600)
+    expect(fs).not_to_have_class(re.compile('away'))
+    expect(dialog.get_by_role('switch',name=re.compile('Только для этого трека'))).to_be_visible()
+    expect(dialog.get_by_role('switch',name='Менять тон со скоростью')).to_be_visible()
+    keep=dialog.get_by_role('switch',name=re.compile('Сохранять скорость и тон'))
+    keep.click()
+    assert not page.evaluate('fixture.tempo.keep')
+    speed=dialog.get_by_role('slider',name='Скорость',exact=True)
+    speed.focus();page.keyboard.press('ArrowRight')
+    assert abs(page.evaluate('fixture.tempo.rate')-1.11)<1e-8
+    reset=dialog.get_by_role('button',name='Сбросить: Скорость')
+    reset.focus()
+    expect(reset.locator('.reset-note')).to_be_visible()
+    page.keyboard.press('Enter')
+    assert page.evaluate('fixture.tempo.rate')==1
+    reverb=dialog.get_by_role('switch',name=re.compile('Реверберация'))
+    if locked:
+        expect(reverb).to_be_disabled()
+        expect(dialog.get_by_role('slider',name='Реверберация')).to_have_count(0)
+        expect(dialog.get_by_role('radio',name='3D')).to_be_disabled()
+    else:
+        expect(reverb).to_be_enabled()
+        expect(dialog.get_by_role('slider',name='Реверберация')).to_have_count(1)
+        expect(dialog.get_by_role('radio',name='3D')).to_be_enabled()
+    dialog.get_by_role('button',name='Что значит D?').focus()
+    expect(dialog.get_by_role('tooltip')).to_be_visible()
+    page.keyboard.press('Escape')
+    page.clock.run_for(310)
+    expect(dialog).to_have_count(0)
+    expect(trigger).to_be_focused()
+
+
 def main():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
@@ -114,7 +158,7 @@ def main():
                 except OSError: time.sleep(.2)
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(executable_path=os.getenv('CHROME_PATH'))
-                for width,height,motion in ((1280,720,'no-preference'), (1440,900,'no-preference'), (1920,1080,'reduce')):
+                for width,height,motion in ((1024,576,'no-preference'), (1280,720,'no-preference'), (1440,900,'no-preference'), (1536,864,'no-preference'), (1920,1080,'reduce')):
                     page=browser.new_page(locale='ru-RU',reduced_motion=motion)
                     errors=[]
                     page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
@@ -124,16 +168,21 @@ def main():
                         return kind.startsWith('webgl') ? null : get.call(this,kind,...args)
                       }
                     })()""")
+                    locked=width in (1024,1440,1536)
+                    sub={'deep':not locked,'enforced':True,'tier':'free' if locked else 'deep'}
+                    source='export const mySubscription=()=>('+repr(sub).replace('True','true').replace('False','false')+');export const myPaidSubscription=mySubscription'
+                    page.route('**/src/lib/my-subscription.svelte.ts*', lambda route: route.fulfill(content_type='application/javascript',body=source))
                     page.on('pageerror',lambda error: errors.append(str(error)))
                     page.clock.install()
                     page.goto(url)
                     page.wait_for_function('!!window.fixture')
                     page.clock.pause_at(page.evaluate("Date.now()+100"))
                     exercise(page,width,height)
+                    exercise_sound(page,locked)
                     assert not errors, errors
                     page.close()
                 browser.close()
-                print('PASS: FullPlayer/lyrics menu, 1280×720, 1440×900 and 1920×1080 with reduced motion, pointing/keyboard, no hidden hit, pause, offset, lookup and zero page errors')
+                print('PASS: FullPlayer, lyrics and sound panels in five viewport sizes, 100/125% equivalents, reduced motion, keyboard, Deep locks, no hidden hits or page errors')
         finally:
             server.terminate()
             try: server.wait(timeout=5)
