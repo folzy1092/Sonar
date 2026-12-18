@@ -526,10 +526,10 @@
     z-index: 58; /* выше всплывашки обновления (55), ниже тостов (60) */
     padding: 6px;
     border-radius: var(--radius-l);
-    background: rgba(18, 18, 21, 0.96);
+    background: var(--surface-0-solid);
+    color: var(--text);
     border: 1px solid var(--border-strong);
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(var(--menu-blur, 16px));
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
@@ -576,7 +576,7 @@
     min-width: 0;
   }
   .why small {
-    color: var(--text-3);
+    color: var(--text-2);
     font-size: calc(11px * var(--fs, 1));
   }
   .meta {
@@ -593,7 +593,7 @@
   .meta > span,
   small {
     font-size: calc(12px * var(--fs, 1));
-    color: var(--text-3);
+    color: var(--text-2);
   }
   small b {
     color: var(--text-2);
@@ -656,13 +656,18 @@
   }
   .item .hint {
     margin-left: 8px;
-    color: var(--text-3);
+    color: var(--text-2);
     font-size: var(--fs-meta);
   }
   .item.selected,
   .item[aria-checked='true'] {
+    color: var(--text);
+  }
+  .item.selected > :global(svg:first-child),
+  .item[aria-checked='true'] > :global(svg:last-child) {
     color: var(--accent);
   }
+  .item:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
   .item.off {
     opacity: 0.5;
     cursor: default;
@@ -715,6 +720,6 @@
   .none {
     margin: 6px 10px 8px;
     font-size: calc(13px * var(--fs, 1));
-    color: var(--text-3);
+    color: var(--text-2);
   }
 </style>

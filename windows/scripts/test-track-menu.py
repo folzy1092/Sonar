@@ -26,6 +26,7 @@ import { dmLive } from '/src/lib/dm/dm-live.svelte'
 import { offline } from '/src/lib/offline.svelte'
 import { library } from '/src/lib/library.svelte'
 import { downloads } from '/src/lib/downloads.svelte'
+import { themeFrom, contrast } from '/src/theme/palette'
 const t={ref:'sc:123',title:'Title'.repeat(45),artist:'Artist'.repeat(20),artists:[],duration_ms:90000,album:null,cover_url:null,url:null,explicit:false,available:true}
 const trigger=document.querySelector('#trigger')
 Object.defineProperty(inbox,'usable',{get:()=>true}); Object.defineProperty(dmLive,'usable',{get:()=>true})
@@ -35,7 +36,10 @@ inbox.suggest=async()=>{ count++ }; dmLive.open=async()=>{ count++;return 'mock'
 library.load=async()=>{}
 mount(Menu,{target:document.querySelector('main')})
 trigger.onclick=()=>trackMenu.openAt({track:t},trigger)
-window.demo={offline,downloads,t,trackMenu,friends,finish:n=>{
+window.demo={theme:(light)=>{
+ const root=document.documentElement;root.classList.toggle('light',light)
+ Object.entries(themeFrom([91,145,213],'classic',light).vars).forEach(([k,v])=>root.style.setProperty(k,v))
+},contrast,offline,downloads,t,trackMenu,friends,finish:n=>{
  friends.trouble=n<0?'error':null;friends.list=n<0?null:Array.from({length:n},(_,i)=>({username:'mock'+i,display_name:'Friend #'+i})); finish?.()
 },count:()=>count}
 </script>"""
@@ -95,7 +99,20 @@ def main():
                 page.on('pageerror',lambda error: print(error,flush=True))
                 page.goto(url)
                 page.wait_for_function('!!window.demo')
-                for zoom in (1,1.25,1.5): exercise(page,zoom)
+                for light in (False, True):
+                    page.evaluate('light=>demo.theme(light)',light)
+                    for zoom in (1,1.25,1.5): exercise(page,zoom)
+                    page.locator('#trigger').click()
+                    expect(page.get_by_role('menu')).to_be_visible()
+                    values = page.evaluate("""() => {
+                      const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d',{willReadFrequently:true})
+                      const rgb=c=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3))}
+                      const menu=document.querySelector('[role=menu]'), bg=rgb(getComputedStyle(menu).backgroundColor)
+                      return ['.meta b','.meta span','.item'].map(q=>demo.contrast(bg,rgb(getComputedStyle(menu.querySelector(q)).color)))
+                    }""")
+                    assert min(values)>=4.5, (light,values)
+                    print('Classic', 'Light' if light else 'Dark', 'heading/secondary/item contrast:', [round(v,2) for v in values])
+                    page.keyboard.press('Escape')
                 page.evaluate('demo.friends.list=[]')
                 page.locator('#trigger').click()
                 share,send=page.locator('[data-open=share]'),page.locator('[data-open=send]')
