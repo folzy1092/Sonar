@@ -309,7 +309,7 @@ private fun WaveTitle(
     modifier: Modifier = Modifier,
 ) {
     val hour = localHour(tipActive)
-    val state by SonarApp.accountStore.state.collectAsState()
+    val state by SonarApp.account.state.collectAsState()
     val name = (state as? AccountState.SignedIn)?.user?.displayName.orEmpty().trim()
     val hello = t(HomeLogic.greeting(hour))
     val accent = Theme.accent
