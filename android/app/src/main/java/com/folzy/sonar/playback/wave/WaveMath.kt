@@ -310,6 +310,7 @@ object WaveMath {
             val artist = track.artistKey
             track.available && seen.add(track.ref) &&
                 track.ref !in filter.banned && track.ref !in filter.exclude &&
+                (filter.evidence == null || track.ref in filter.evidence) &&
                 (relaxed || track.ref !in filter.recent) &&
                 artist !in filter.pausedArtists && !filter.isNever(track) &&
                 (served[artist] ?: 0) < SESSION_ARTIST_CAP &&
@@ -329,6 +330,19 @@ object WaveMath {
         val scored = pool.map { it to score(it, taste, origin, session) + noise() * NOISE }
             .sortedByDescending { it.second }
             .map { it.first }
+        val raw = filter.discovery
+        if (raw != null) {
+            val ranked = scored.map { track ->
+                WaveDiscovery.Choice(
+                    track.ref, track.artistKey, origin.seedOf[track.ref], taste.isKnown(track),
+                    track.ref in filter.fresh, track.ref in filter.forgotten, filter.evidence?.get(track.ref) ?: 0,
+                )
+            }
+            return WaveDiscovery.fromSetting(raw).order(
+                ranked, n, served, session.servedArtists.takeLast(3).toSet(),
+                PORTION_ARTIST_CAP, SESSION_ARTIST_CAP, SEED_CAP,
+            ).map(scored::get)
+        }
         return arrange(scored, taste, origin, session, filter, n)
     }
 
@@ -390,6 +404,13 @@ object WaveMath {
         noise: () -> Double,
     ): List<Track> {
         var out = pick(candidates, taste, origin, session, filter, n, noise = noise)
+        if (filter.discovery != null) {
+            if (out.size < minOf(n, 3) && session.mode != WaveMode.Fresh) {
+                val retry = pick(candidates, taste, origin, session, filter, n, relaxed = true, noise = noise)
+                if (retry.size > out.size) out = retry
+            }
+            return out
+        }
         val open = filter.copy(maxUnknown = null)
         if (out.size < n / 2 && filter.maxUnknown != null) {
             out = pick(candidates, taste, origin, session, open, n, noise = noise)
@@ -414,6 +435,7 @@ object WaveMath {
         val served = session.servedCount
         val scored = liked.filter { t ->
             t.available && t.ref !in filter.banned && t.ref !in filter.exclude && t.ref !in playedMonth &&
+                (filter.evidence == null || t.ref in filter.evidence) &&
                 t.artistKey !in filter.pausedArtists && !filter.isNever(t) && (served[t.artistKey] ?: 0) < SESSION_ARTIST_CAP &&
                 (!session.mode.isMood || moodScore(session.mode, t, taste.ownMoods) > 0)
         }

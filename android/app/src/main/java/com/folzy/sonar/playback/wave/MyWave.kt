@@ -55,6 +55,18 @@ interface WaveInputs {
 
     /** ref исполнителей, на которых подписан пользователь. */
     fun followedArtists(): List<String>
+
+    fun starterArtists(): List<Pair<String, String>> = emptyList()
+
+    fun discovery(): String = "medium"
+
+    fun style() = WaveStyle.Policy("any", "any")
+
+    fun optionRevision(): Long = 0L
+
+    fun ownerId(): String? = null
+
+    suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = emptyMap()
 }
 
 /** Волна не смогла подобрать порцию. [ru] — русская строка для `t()`: переводит тот, кто показывает. */
@@ -79,6 +91,7 @@ class MyWave(
         private set
 
     private var generation = 0
+    private val styleMemo = WaveStyle.Memo()
 
     /** «Свежее»: новинки исполнителей держатся полчаса — не обходить всех на каждой порции. */
     private var freshCache: Pair<Long, List<DatedTrack>>? = null
@@ -154,6 +167,9 @@ class MyWave(
 
     private suspend fun portion(): List<Track> {
         val gen = generation
+        val optionsRevision = inputs.optionRevision()
+        val owner = inputs.ownerId()
+        val starterDecision = inputs.starterArtists()
         val liked = inputs.liked()
         val likeRefs = liked.map { it.ref }
         val mode = session.mode
@@ -179,7 +195,11 @@ class MyWave(
                 session.seed, session.good, likeRefs, inputs.finishedRefs(FINISHED_SEEDS), recent.map { it.ref }, mode, random,
             )
         }
-        if (seedRefs.isEmpty() && !freshOnly) {
+        val starters = if (session.seed == null && mode == WaveMode.Own) starterDecision
+            .filterNot { it.second.trim().lowercase() in prefs.never }.map { it.first }.distinct().take(2) else emptyList()
+        val onboarding = if (starters.isEmpty()) emptyList() else StarterWavePool.candidates(
+            source, starters, liked, inputs.allPlayedRefs().size, inputs.disliked(), prefs.never, session.served)
+        if (seedRefs.isEmpty() && !freshOnly && onboarding.isEmpty()) {
             throw WaveError("Sonar Mix пока не от чего оттолкнуться — лайкни или послушай пару треков.")
         }
         // знакомое в котёл: популярное 1–2 привычных артистов (у волны по треку — его артиста)
@@ -190,17 +210,18 @@ class MyWave(
                 WaveMath.favoriteArtistRefs(liked, recent, FAVORITE_ARTISTS), if (mode == WaveMode.Own || mode == WaveMode.Popular) 2 else 1, random,
             )
         }
-        val limit = WaveMath.similarLimit(mode)
+        val selectedDiscovery = inputs.discovery()
+        val limit = if (selectedDiscovery == "high") 40 else WaveMath.similarLimit(mode)
         val (similar, tops) = coroutineScope {
             val similarLists = async { mapLimited(seedRefs, PARALLEL) { source.similar(it, limit) } }
             val topLists = async { mapLimited(artists, PARALLEL) { source.artistTop(it, TOP_LIMIT) } }
             similarLists.await() to topLists.await()
         }
         // пока шёл подбор, волну запустили заново — эта порция уже не нужна
-        if (gen != generation) throw CancellationException("волна перезапущена")
+        if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId() || starterDecision != inputs.starterArtists()) throw CancellationException("волна перезапущена")
 
         var origin = WaveOrigin()
-        val candidates = mutableListOf<Track>()
+        val candidates = onboarding.toMutableList()
         val live = session.good.mapTo(HashSet()) { it.ref }
         for ((seed, list) in seedRefs.zip(similar)) {
             if (list == null) continue
@@ -220,30 +241,48 @@ class MyWave(
         }
         if (pool.isEmpty()) throw WaveError("Похожих треков не нашлось — попробуй лайкнуть что-нибудь ещё.")
 
-        val taste = inputs.taste(liked).copy(artistPref = prefs.pref, ownMoods = inputs.moods())
+        val taste = inputs.taste(liked).copy(starterRefs = starterDecision.mapTo(HashSet()) { it.first }, artistPref = prefs.pref, ownMoods = inputs.moods())
         val bySeed = session.seed != null
         val familiar = WaveMath.familiarity(mode, bySeed)
-        val filter = WaveFilter(
+        var filter = WaveFilter(
             recent = inputs.playedRefs(RECENT_DAYS),
             banned = inputs.disliked(),
             exclude = session.served + listOfNotNull(session.seed?.ref),
             pausedArtists = session.paused,
-            maxUnknown = familiar.maxUnknown,
+            discovery = selectedDiscovery,
+            fresh = fresh.mapTo(HashSet()) { it.ref },
             minPlaysUnknown = familiar.minPlays,
             neverArtists = prefs.never,
         )
-        var out = WaveMath.portion(pool, taste, origin, session, filter, noise = random)
         val share = WaveMath.likedShare(mode, bySeed)
+        var likedPool: List<Track> = emptyList()
+        var playedMonth: Set<String> = emptySet()
         if (share > 0) {
-            // свои теги под настроение — в пул «забытых любимых», даже если трек не в Любимых
             val likedRefs = liked.mapTo(HashSet()) { it.ref }
             val tagged = WaveMath.ownMoodRefs(taste.ownMoods, mode, filter.recent).toSet()
             val extra = recent.filter { it.ref in tagged && it.ref !in likedRefs }
-            // как на ПК: свои теги ограничены только недельным «недавно» (внутри `ownMoodRefs`), не месяцем
-            val playedMonth = inputs.playedRefs(FORGOTTEN_DAYS) - tagged
-            val forgotten = WaveMath.pickLiked(liked + extra, taste, session, filter, playedMonth, share, random)
-            out = WaveMath.insertLiked(out, forgotten)
+            // свои теги ограничены только недельным «недавно» (внутри ownMoodRefs), не месяцем
+            playedMonth = inputs.playedRefs(FORGOTTEN_DAYS) - tagged
+            likedPool = liked + extra
         }
+        val style = inputs.style()
+        if (style.active) {
+            val possible = (pool + likedPool.filter { it.ref !in playedMonth }).asSequence().filter {
+                it.available && it.ref !in filter.banned && it.ref !in filter.exclude && !filter.isNever(it)
+            }.distinctBy { it.ref }.toList()
+            val originals = if (style.needsLyrics) inputs.waveOriginals(possible.mapTo(HashSet()) { it.ref }) else emptyMap()
+            if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId() || starterDecision != inputs.starterArtists() || style != inputs.style() || selectedDiscovery != inputs.discovery()) throw CancellationException("настройки волны изменились")
+            val evidence = possible.mapNotNull { track ->
+                val original = originals[track.ref]?.let { styleMemo.assess(track.ref, it) } ?: WaveStyle.Language.Unknown
+                style.rank(track.ref, track.tags.orEmpty(), original)?.let { track.ref to it }
+            }.toMap()
+            filter = filter.copy(evidence = evidence)
+        }
+        val forgotten = WaveMath.pickLiked(likedPool, taste, session, filter, playedMonth, share, random)
+        filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
+        val rankedPool = pool + forgotten
+        val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random)
+        if (out.isEmpty() && style.active) throw WaveError(WaveOptionsStore.NO_MATCH)
         for (track in out) session = session.serve(track)
         if (out.isNotEmpty()) telemetry?.mixServed(statMode, out.size)
         freshShort = if (mode == WaveMode.Fresh) {

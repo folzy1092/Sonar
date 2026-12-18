@@ -222,6 +222,7 @@ fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
     val flowOpen = OnboardingFlowLogic.isOpen(step)
     // ссылка `sonar://play/…` (ярлык значка, кнопка виджета) ждёт, пока поток первого запуска открыт
     PlayLinkHost(player, flowOpen)
+    com.folzy.sonar.features.onboarding.StarterArtistsHost(onboarding)
     if (flowOpen) {
         OnboardingFlow(onboarding, step, modifier)
     } else {

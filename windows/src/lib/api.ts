@@ -675,6 +675,10 @@ export const api = {
     served_artists?: string[]
     n?: number
     mode?: string
+    discovery?: string
+    starter_artists?: { ref: string; name: string }[]
+    track_language?: string
+    genre?: string
     tz_min?: number
     /** Сессия волны — выданные треки пишутся в журнал `wave_events` под этим id. */
     session_id?: string

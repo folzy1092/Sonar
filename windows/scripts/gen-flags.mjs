@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const set = JSON.parse(readFileSync(require.resolve('@iconify-json/flag/icons.json'), 'utf8'))
 /** Код языка → флаг. */
-const LANGS = { ru: 'ru', en: 'gb', uk: 'ua', es: 'es', de: 'de', pl: 'pl' }
+const LANGS = { ru: 'ru', en: 'gb', us: 'us', uk: 'ua', es: 'es', de: 'de', pl: 'pl' }
 /** Испания — только полосы, без герба: в 18 px его не видно, а весит он 80 КБ. */
 const STRIPES_ONLY = new Set(['es'])
 const stripes = (body) => body.match(/<path [^>]*\/>/g).slice(0, 2).join('')

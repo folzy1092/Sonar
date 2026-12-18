@@ -62,10 +62,11 @@ data class Taste(
     val artistPref: Map<String, Double> = emptyMap(),
     /** Свои теги настроения трека (`LibraryStore.moods`) — волна верит им сильнее жанра. */
     val ownMoods: Map<String, List<String>> = emptyMap(),
+    val starterRefs: Set<String> = emptySet(),
 ) {
     /** Знакомый артист: лайкнут или его слушали (по любому из артистов трека). */
     fun isKnown(track: Track): Boolean =
-        track.artistKeys.any { it in likedArtists || (plays[it] ?: 0.0) > 0 }
+        track.artists.any { it.ref in starterRefs } || track.artistKeys.any { it in likedArtists || (plays[it] ?: 0.0) > 0 }
 
     /** Признак «Чаще / Реже» трека: «Чаще» любого из соавторов перебивает «Реже» (`wave.rs` `pref_of`). */
     fun pref(track: Track): Double {

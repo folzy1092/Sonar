@@ -248,6 +248,7 @@ final class AccountStore {
         // `privacy.*` — копия настроек аккаунта: стираем после того, как `SyncService` забыл журнал (иначе удаление ушло бы
         // на сервер); после входа pull вернёт настоящие. Android: `PrivacyStore.clear` в `SonarApp`.
         for key in PrivacyKey.all { settings.remove(key) }
+        for key in MixOptions.keys { settings.remove(key) }
     }
 
     /// Сервер сказал, что сессии больше нет: 401 — отозвана, 403 `account_banned` — аккаунт заблокирован (тогда ещё

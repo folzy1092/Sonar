@@ -29,6 +29,7 @@ struct PlaySignal: Codable, Equatable, Sendable {
 struct Taste: Sendable, Equatable {
     /// Артисты из Любимых.
     var likedArtists: Set<String> = []
+    var starterRefs: Set<String> = []
     /// Артист → плюсы с затуханием (прослушивание 0.4, дослушанное — ещё 0.6).
     var plays: [String: Double] = [:]
     /// Артист → минусы с затуханием (|оценка| пропуска).
@@ -45,7 +46,7 @@ struct Taste: Sendable, Equatable {
 
     /// Знакомый артист: лайкнут или его слушали (по любому из артистов трека).
     func isKnown(_ track: Track) -> Bool {
-        track.artistKeys.contains { likedArtists.contains($0) || (plays[$0] ?? 0) > 0 }
+        track.artists.contains { starterRefs.contains($0.ref) } || track.artistKeys.contains { likedArtists.contains($0) || (plays[$0] ?? 0) > 0 }
     }
 
     /// Признак «Чаще / Реже» трека: «Чаще» любого из соавторов перебивает «Реже» (`wave.rs` `pref_of`).

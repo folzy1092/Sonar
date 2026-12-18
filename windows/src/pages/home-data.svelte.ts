@@ -6,6 +6,11 @@ import { api, type Album, type ArtistRef, type ServiceStatus, type Track } from 
 import { seedArtists, similarRow } from '../lib/home-mixes'
 import { relatedLookup } from '../lib/artist-map/api'
 import { t } from '../lib/i18n.svelte'
+import { levelFor, levelOf } from '../lib/artist-prefs-core'
+import { settings } from '../lib/settings.svelte'
+import { account } from '../lib/account.svelte'
+import { firstArtists } from '../lib/first-artists.svelte'
+import { offline } from '../lib/offline.svelte'
 import { ACCOUNT_SERVICES, isLocalRef, statusOf } from '../lib/services'
 
 const TTL = 15 * 60_000
@@ -56,6 +61,9 @@ class Home {
 
   private releasesAt = 0
   private similarKey = ''
+  private similarAccount: string | null = null
+  private similarStarter = ''
+  private similarEpoch = 0
 
   async load() {
     this.loading = !this.recent.length
@@ -94,34 +102,50 @@ class Home {
     }
   }
 
-  /** «Похоже на»: по последним трекам трёх разных исполнителей; те же затравки — не перезапрашиваем. */
-  private async loadSimilar() {
-    const seeds = seedArtists(
-      this.recent.filter((x) => !isLocalRef(x.ref)),
-      SIMILAR_SEEDS,
-    )
-    const key = seeds.map((s) => s.track.ref).join('|')
-    if (!seeds.length || this.similarLoading || (this.similarKey === key && this.similar.length)) return
-    this.similarLoading = true
+  /** «Похоже на»: стартовые артисты только пока не хватает реальных затравок, не подменяют историю. */
+  async loadSimilar() {
+    if (offline.on) return
+    const id = account.user?.id ?? null
+    const terms = settings.get('wave.artist_prefs') ?? {}
+    const recent = seedArtists(this.recent.filter((x) => !isLocalRef(x.ref) && levelFor(terms, x) !== 'never'), SIMILAR_SEEDS)
+    const chosen = firstArtists.selected.filter((a) => levelOf(terms, a.name) !== 'never' && !recent.some((x) => x.artist.ref === a.ref))
+      .slice(0, Math.max(0, SIMILAR_SEEDS - recent.length))
+    const chosenKey = chosen.map((a) => a.ref).join('|')
+    const key = recent.map((s) => s.track.ref).join('|') + ':' + chosenKey
+    if (this.similarAccount === id && this.similarKey === key && (this.similar.length || this.similarLoading)) return
+    if (this.similarAccount !== id || this.similarStarter !== chosenKey) {
+      this.similar = []
+      this.similarArtists = []
+    }
+    const generation = ++this.similarEpoch
+    const current = () => generation === this.similarEpoch && id === (account.user?.id ?? null) && !offline.on
+    this.similarAccount = id
+    this.similarStarter = chosenKey
+    this.similarKey = key
+    this.similarLoading = Boolean(recent.length || chosen.length)
+    if (!this.similarLoading) return
     try {
+      const starters = chosen.length ? await firstArtists.samples(chosen).catch(() => []) : []
+      if (!current()) return
+      const seeds = [...recent, ...starters]
+      if (!seeds.length) return
       const names = seeds.map((s) => s.artist.name)
-      const [results, related] = await Promise.all([
+      const [results, related, disliked] = await Promise.all([
         Promise.allSettled(seeds.map((s) => api.similarTracks(s.track.ref, SIMILAR_PER_SEED))),
         relatedLookup(names),
+        api.dislikedRefs().catch(() => []),
       ])
-      const pools = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+      if (!current()) return
+      const pools = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value.filter((tr) => levelFor(terms, tr) !== 'never')] : []))
       this.similar = similarRow(
-        pools,
-        this.recent.map((x) => x.ref),
-        undefined,
-        names.flatMap(related),
+        pools, [...this.recent.map((x) => x.ref), ...disliked], undefined, names.flatMap(related),
       )
-      this.similarArtists = seeds.map((s) => s.artist)
-      this.similarKey = key
+      this.similarArtists = seeds.filter((_, n) =>
+        results[n]?.status === 'fulfilled' && results[n].value.length > 0).map((s) => s.artist)
     } catch {
-      this.similar = []
+      if (current()) this.similar = []
     } finally {
-      this.similarLoading = false
+      if (generation === this.similarEpoch) this.similarLoading = false
     }
   }
 }

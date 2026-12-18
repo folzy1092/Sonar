@@ -361,6 +361,13 @@ impl Spotify<'_> {
     self.paged(Op::LibraryTracks, max, |offset| json!({ "offset": offset, "limit": gql::PAGE }), gql::library_tracks).await
   }
 
+  pub async fn likes_first(&self, limit: usize) -> Result<Vec<Track>> {
+    let limit = limit.min(gql::PAGE as usize);
+    let (mut tracks, _, _) = gql::library_tracks(&self.query(Op::LibraryTracks, json!({ "offset": 0, "limit": limit })).await?);
+    tracks.truncate(limit);
+    Ok(tracks)
+  }
+
   /// Плейлисты библиотеки (папки раскрыты).
   pub async fn playlists(&self) -> Result<Vec<ServicePlaylist>> {
     let vars = |offset: u32| {

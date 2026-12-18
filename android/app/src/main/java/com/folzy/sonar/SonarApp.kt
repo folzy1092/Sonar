@@ -1,5 +1,7 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.core.onboarding.starterWire
+import com.folzy.sonar.core.onboarding.PersistentStarterEvents
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.app.SocialGraph
 import com.folzy.sonar.core.home.CapsuleStore
@@ -104,6 +106,8 @@ import com.folzy.sonar.core.sync.HttpSyncTransport
 import com.folzy.sonar.core.sync.LikesSyncAdapter
 import com.folzy.sonar.core.sync.PlaylistSyncAdapter
 import com.folzy.sonar.core.sync.PrivacySyncAdapter
+import com.folzy.sonar.core.sync.WaveOptionsSyncAdapter
+import com.folzy.sonar.playback.wave.WaveOptionsStore
 import com.folzy.sonar.core.sync.ProfileLookSyncAdapter
 import com.folzy.sonar.core.account.ProfileLookStore
 import com.folzy.sonar.core.sync.SyncAdapter
@@ -186,6 +190,7 @@ class SonarApp : Application() {
 
     /** Настройки `privacy.*` (Аккаунт → Приватность): в `SharedPreferences` "settings", с сервером едут синком (`PrivacySyncAdapter`). */
     val privacy: PrivacyStore by lazy { PrivacyStore(PrefsPrivacyPersistence(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))) }
+    private val waveOptions: WaveOptionsStore by lazy { WaveOptionsStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
 
     /** Оформление профиля с ПК (`profile.background`, `profile.color`): только читаем, едет синком (`ProfileLookSyncAdapter`). */
     val profileLook: ProfileLookStore by lazy { ProfileLookStore(File(filesDir, "profile_look.json")) }
@@ -235,6 +240,15 @@ class SonarApp : Application() {
      * Первый запуск (docs/ONBOARDING.md): на каком шаге человек, создан ли аккаунт в потоке, ждём ли первый обмен входами.
      * `onboarding.done` и `onboarding.tips` — в `SharedPreferences` "settings", с сервером не едут (`SyncPolicy.localPrefixes`).
      */
+    val starterArtistsStore by lazy {
+        com.folzy.sonar.core.onboarding.StarterArtists(apiClient.starterWire(), PersistentStarterEvents(getSharedPreferences("starter_artist_events", Context.MODE_PRIVATE)),
+            appScope, identity = {
+                val uid = accountStore.user?.id
+                val token = uid?.let(sessionVault::tokenFor)
+                if (uid != null && token != null) com.folzy.sonar.core.onboarding.StarterSession(uid, token) else null
+            }, online = { !OfflineFlag.isOn && accountStore.reachable.value })
+    }
+
     val onboardingStore: OnboardingStore by lazy {
         OnboardingStore(
             sources = LiveOnboardingSources(
@@ -587,11 +601,13 @@ class SonarApp : Application() {
                 library.onChange = onChange
                 playlists.onChange = onChange
                 privacy.onChange = onChange
+                waveOptions.onChange = onChange
             },
             detach = {
                 library.onChange = null
                 playlists.onChange = null
                 privacy.onChange = null
+                waveOptions.onChange = null
             },
             log = appJournal,
         )
@@ -606,6 +622,7 @@ class SonarApp : Application() {
             syncService.stopAndForget()
             // `privacy.*` — копия настроек аккаунта: движок уже отцеплен (onChange снят), стираем без отправки; после входа pull вернёт настоящие
             privacy.clear()
+            waveOptions.clear()
             profileLook.clear()
         }
     }
@@ -622,7 +639,7 @@ class SonarApp : Application() {
             DislikesSyncAdapter(library, artist, now),
             TrackPrefsSyncAdapter(library),
             PlaylistSyncAdapter(playlists, now),
-            PrivacySyncAdapter(privacy),
+            WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy)),
             ProfileLookSyncAdapter(profileLook),
         )
         return SyncEngine(
@@ -1004,6 +1021,8 @@ class SonarApp : Application() {
         /** Настройки приватности `privacy.*`. */
         val privacy: PrivacyStore get() = instance.privacy
 
+        val waveMixOptions: WaveOptionsStore get() = instance.waveOptions
+
         /** Оформление профиля с ПК: фон и цвет. */
         val profileLook: ProfileLookStore get() = instance.profileLook
 
@@ -1081,6 +1100,7 @@ class SonarApp : Application() {
 
         /** Первый запуск: шаг потока, метка «создан здесь», подсказки. */
         val onboarding: OnboardingStore get() = instance.onboardingStore
+        val starterArtists get() = instance.starterArtistsStore
 
         /** Друзья: список, заявки, «Сейчас слушают друзья», отношение, профиль и «Схожесть» друга. */
         val friends: FriendsStore get() = instance.social.friends

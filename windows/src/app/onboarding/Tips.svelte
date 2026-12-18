@@ -197,7 +197,7 @@
         <footer>
           <span class="count">{t('{n} из {total}', { n: position.n, total: position.total })}</span>
           <div class="buttons">
-            <button class="ghost" bind:this={skipBtn} onclick={() => onboarding.finish()}>{t('Пропустить')}</button>
+            <button class="ghost" bind:this={skipBtn} onclick={() => onboarding.finish(true)}>{t('Пропустить')}</button>
             <button class="primary" bind:this={nextBtn} onclick={advance}>{position.last ? t('Готово') : t('Дальше')}</button>
           </div>
         </footer>
