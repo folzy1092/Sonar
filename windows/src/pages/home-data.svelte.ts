@@ -16,22 +16,7 @@ const SIMILAR_SEEDS = 3
 const SIMILAR_PER_SEED = 16
 const WEEK = 7 * 24 * 3600_000
 
-/** Часть суток для приветствия и подборки. Подписи DAYPART_TEXT — ключи перевода, `t()` при показе. */
-export type Daypart = 'morning' | 'day' | 'evening' | 'night'
-
-export function daypart(hour: number): Daypart {
-  if (hour >= 5 && hour < 12) return 'morning'
-  if (hour >= 12 && hour < 18) return 'day'
-  if (hour >= 18 && hour < 23) return 'evening'
-  return 'night'
-}
-
-export const DAYPART_TEXT: Record<Daypart, { hello: string; mix: string }> = {
-  morning: { hello: 'Доброе утро', mix: 'Твоё утро' },
-  day: { hello: 'Добрый день', mix: 'Твой день' },
-  evening: { hello: 'Добрый вечер', mix: 'Твой вечер' },
-  night: { hello: 'Доброй ночи', mix: 'Твоя ночь' },
-}
+export { DAYPART_TEXT, daypart, type Daypart } from '../lib/home-clock'
 
 /** Релизы за последние 7 дней (по дате выхода `released`, `YYYY-MM-DD`), новые первыми. */
 export function weekReleases(list: Album[], now = Date.now()): Album[] {
