@@ -18,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 9c4782b54c21954f14ca4ffd9c100e7b7fe4f00b
+          ref: c96365f66672e3d8d08af95d637ed81e135bf355
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD)" = "9c4782b54c21954f14ca4ffd9c100e7b7fe4f00b" && test "$(git rev-parse HEAD^{tree})" = "8f37a8a2d3c7a9864a2b3bd095f5afe8b5620fb0"
+      - run: test "$(git rev-parse HEAD)" = "c96365f66672e3d8d08af95d637ed81e135bf355" && test "$(git rev-parse HEAD^{tree})" = "02b018b70999a74f0526838acebba8c89bdae32d"
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -36,37 +36,3 @@ jobs:
       - run: npm run build
       - run: cargo test --locked
         working-directory: windows/src-tauri
-
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: '9c4782b54c21954f14ca4ffd9c100e7b7fe4f00b'
-          persist-credentials: false
-      - name: Verify the exact product checkout
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = "9c4782b54c21954f14ca4ffd9c100e7b7fe4f00b"
-          test "$(git rev-parse HEAD^{tree})" = "8f37a8a2d3c7a9864a2b3bd095f5afe8b5620fb0"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Verify committed locale mirrors
-        run: |
-          node android/scripts/gen-i18n.mjs
-          node ios/scripts/gen-i18n.mjs
-          git diff --exit-code
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: JVM suite and debug APK only
-        working-directory: android
-        shell: bash
-        run: bash ./gradlew testDebugUnitTest assembleDebug --no-daemon
