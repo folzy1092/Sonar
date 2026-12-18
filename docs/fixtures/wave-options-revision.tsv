@@ -1,0 +1,8 @@
+# ticket at step expectFresh state...
+0 0 true own:low:any:any
+0 1 true own:low:any:any own:low:any:any
+0 1 false own:low:any:any own:low:en:any
+0 2 false own:low:any:any own:low:en:any own:low:any:any
+1 2 false own:low:en:any own:high:en:any own:low:en:any
+2 3 true own:low:en:any own:high:en:any own:low:en:any own:low:en:any
+0 2 false own:medium:any:any sad:medium:any:any own:medium:any:any

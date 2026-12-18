@@ -40,6 +40,7 @@ const player = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({
   wavePortion: vi.fn(async (..._args: any[]): Promise<unknown> => []),
   dislikedRefs: vi.fn(async () => []),
+  setSetting: vi.fn(async (..._args: unknown[]) => {}),
   waveFeedback: vi.fn(async (..._args: unknown[]) => {}),
 }))
 
@@ -49,10 +50,10 @@ vi.mock('../lib/telemetry.svelte', () => ({ telemetry }))
 vi.mock('./player.svelte', () => ({ player }))
 vi.mock('../lib/api', () => ({ api, errorText: (e: unknown) => String(e) }))
 vi.mock('../lib/toast.svelte', () => ({ toast: { show: () => {} } }))
-vi.mock('../lib/settings.svelte', () => ({ settings: { get: () => 'own', set: () => {} } }))
 vi.mock('../lib/library.svelte', () => ({ library: { isLiked: () => false } }))
 
 const { wave } = await import('./my-wave.svelte')
+const { settings } = await import('../lib/settings.svelte')
 
 const tr = (ref: string) =>
   ({ ref, title: ref, artist: `art-${ref}`, artists: [], album: null, duration_ms: 200_000, cover_url: null, url: null, explicit: false, available: true, plays: null, tags: null }) as never
@@ -74,6 +75,8 @@ beforeEach(async () => {
   telemetry.mixServed.mockClear()
   telemetry.mixEnded.mockClear()
   player.context = null
+  settings.set('wave.mode', 'own')
+  settings.set('wave.track_language', 'any')
   wave.init()
   vi.useRealTimers()
 })
@@ -104,6 +107,23 @@ describe('Sonar Mix: серия ранних пропусков', () => {
     await flush()
     expect(refs()).toHaveLength(10)
     expect(api.wavePortion).toHaveBeenCalledTimes(1)
+  })
+
+  it('не дописывает старую порцию, когда язык сменили и вернули в том же такте', async () => {
+    let late!: (v: unknown) => void
+    api.wavePortion
+      .mockResolvedValueOnce(batch('a'))
+      .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
+      .mockResolvedValueOnce(batch('new', 2))
+    await wave.start()
+    const stale = wave.more()
+    settings.set('wave.track_language', 'en')
+    settings.set('wave.track_language', 'any')
+    late(batch('stale', 2))
+    await stale
+    expect(refs()).toEqual(batch('a').map((track) => (track as { ref: string }).ref))
+    await wave.more()
+    expect(refs().slice(-2)).toEqual(['new0', 'new1'])
   })
 
   it('порция, запрошенная до пересборки, выбрасывается — не дописывается в очередь', async () => {

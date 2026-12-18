@@ -23,7 +23,7 @@ import { offline } from '../lib/offline.svelte'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext } from '../lib/rooms/room-context'
 import { telemetry } from '../lib/telemetry.svelte'
-import { WAVE_FILTER_EMPTY, waveChoiceKey, waveChoices } from '../lib/wave-controls'
+import { WAVE_FILTER_EMPTY, waveChoices } from '../lib/wave-controls'
 
 export const WAVE_CONTEXT = 'wave'
 
@@ -48,7 +48,6 @@ export type WaveMode = (typeof WAVE_MODES)[number]['id']
 
 /** Режим, часовой пояс и сессия — в каждый запрос порции (сессия нужна журналу `wave_events`). */
 const preferences = () => waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre'))
-const preferencesKey = () => (account.user?.id ?? '') + ':' + waveChoiceKey(settings.get('wave.mode'), preferences())
 function ctx(sid: string) {
   return { mode: settings.get('wave.mode'), ...preferences(), tz_min: new Date().getTimezoneOffset(), session_id: sid }
 }
@@ -99,6 +98,11 @@ class Wave {
   private previewSid = ''
   private previewFilter = ''
   private observedOptions = ''
+  private ownerRevision = $state(0)
+
+  private preferencesKey() {
+    return JSON.stringify([account.user?.id ?? null, this.ownerRevision, settings.waveOptionsRevision])
+  }
   /** Сессия играющей волны — id для `wave_events`. */
   private sid = ''
   private started = false
@@ -118,6 +122,7 @@ class Wave {
     if (this.started) return
     this.started = true
     account.onSignedOut(() => {
+      this.ownerRevision++
       settings.mirror('wave.discovery', 'medium')
       settings.mirror('wave.track_language', 'any')
       settings.mirror('wave.genre', 'any')
@@ -136,7 +141,7 @@ class Wave {
     }
     $effect.root(() => {
       $effect(() => {
-        const key = preferencesKey()
+        const key = this.preferencesKey()
         untrack(() => {
           if (this.observedOptions === key) return
           this.observedOptions = key
@@ -186,13 +191,13 @@ class Wave {
 
   /** Подобрать порцию заранее (главная), не чаще раза в 10 минут. */
   async prefetch(force = false) {
-    const key = preferencesKey()
+    const key = this.preferencesKey()
     if (offline.on || this.loading || (!force && this.previewFilter === key && this.preview.length && Date.now() - this.previewAt < 600_000)) return
     this.loading = true
     try {
       const sid = newSessionId()
       const tracks = await api.wavePortion({ exclude: [], paused_artists: [], ...ctx(sid) })
-      if (key !== preferencesKey()) return
+      if (key !== this.preferencesKey()) return
       this.preview = tracks
       this.previewFilter = key
       this.previewSid = sid
@@ -201,7 +206,7 @@ class Wave {
       this.error = null
       this.retries = 0
     } catch (e) {
-      if (key !== preferencesKey()) return
+      if (key !== this.preferencesKey()) return
       this.error = waveErrorText(e)
       // на старте сервисы могут ещё подключаться — пробуем ещё пару раз, чтобы главная не осталась пустой
       if (this.error !== t(WAVE_FILTER_EMPTY) && !this.covers.length && this.retries < 3) {
@@ -228,7 +233,7 @@ class Wave {
     this.freshNoted = false
     let tracks: Track[]
     let sid: string
-    const key = preferencesKey()
+    const key = this.preferencesKey()
     if (!seed && this.previewFilter === key && this.preview.length) {
       tracks = this.preview
       sid = this.previewSid
@@ -238,10 +243,10 @@ class Wave {
       this.loading = true
       try {
         tracks = await api.wavePortion({ seed: seed ?? null, ...ctx(sid) })
-        if (key !== preferencesKey()) return
+        if (key !== this.preferencesKey()) return
         this.error = null
       } catch (e) {
-        if (key !== preferencesKey()) return
+        if (key !== this.preferencesKey()) return
         this.error = waveErrorText(e)
         toast.show(this.error)
         return
@@ -307,7 +312,7 @@ class Wave {
 
   private async loadMore() {
     const epoch = this.epoch
-    const key = preferencesKey()
+    const key = this.preferencesKey()
     this.loading = true
     try {
       const tracks = await api.wavePortion({
@@ -321,14 +326,14 @@ class Wave {
         ...ctx(this.sid),
       })
       // очередь пересобрана или волна началась заново, пока шёл запрос, — порция подобрана под старое
-      if (player.context !== WAVE_CONTEXT || epoch !== this.epoch || key !== preferencesKey()) return
+      if (player.context !== WAVE_CONTEXT || epoch !== this.epoch || key !== this.preferencesKey()) return
       const fresh = tracks.filter((t) => !this.served.has(t.ref))
       for (const t of fresh) this.serve(t)
       this.noteFresh(fresh)
       if (fresh.length) await player.addToQueue(fresh, false)
       this.error = null
     } catch (e) {
-      if (key === preferencesKey()) this.error = waveErrorText(e)
+      if (key === this.preferencesKey()) this.error = waveErrorText(e)
     } finally {
       this.loading = false
     }

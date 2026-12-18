@@ -60,6 +60,10 @@ interface WaveInputs {
 
     fun style() = WaveStyle.Policy("any", "any")
 
+    fun optionRevision(): Long = 0L
+
+    fun ownerId(): String? = null
+
     suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = emptyMap()
 }
 
@@ -161,6 +165,8 @@ class MyWave(
 
     private suspend fun portion(): List<Track> {
         val gen = generation
+        val optionsRevision = inputs.optionRevision()
+        val owner = inputs.ownerId()
         val liked = inputs.liked()
         val likeRefs = liked.map { it.ref }
         val mode = session.mode
@@ -204,7 +210,7 @@ class MyWave(
             similarLists.await() to topLists.await()
         }
         // пока шёл подбор, волну запустили заново — эта порция уже не нужна
-        if (gen != generation) throw CancellationException("волна перезапущена")
+        if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId()) throw CancellationException("волна перезапущена")
 
         var origin = WaveOrigin()
         val candidates = mutableListOf<Track>()
@@ -258,7 +264,7 @@ class MyWave(
                 it.available && it.ref !in filter.banned && it.ref !in filter.exclude && !filter.isNever(it)
             }.distinctBy { it.ref }.toList()
             val originals = if (style.needsLyrics) inputs.waveOriginals(possible.mapTo(HashSet()) { it.ref }) else emptyMap()
-            if (gen != generation || style != inputs.style() || selectedDiscovery != inputs.discovery()) throw CancellationException("настройки волны изменились")
+            if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId() || style != inputs.style() || selectedDiscovery != inputs.discovery()) throw CancellationException("настройки волны изменились")
             val evidence = possible.mapNotNull { track ->
                 val original = originals[track.ref]?.let { styleMemo.assess(track.ref, it) } ?: WaveStyle.Language.Unknown
                 style.rank(track.ref, track.tags.orEmpty(), original)?.let { track.ref to it }

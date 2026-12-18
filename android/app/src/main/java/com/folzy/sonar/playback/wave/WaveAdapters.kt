@@ -22,6 +22,10 @@ class SonarWaveSource(private val core: () -> MusicCore = { SonarApp.music }) : 
 class SonarWaveInputs : WaveInputs {
     override fun discovery(): String = SonarApp.waveMixOptions.choices.value.discovery
 
+    override fun optionRevision(): Long = SonarApp.waveMixOptions.revision()
+
+    override fun ownerId(): String? = SonarApp.account.user?.id
+
     override fun style(): WaveStyle.Policy = SonarApp.waveMixOptions.choices.value.let { WaveStyle.Policy(it.language, it.genre) }
 
     override suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = SonarApp.lyrics.waveOriginals(refs)

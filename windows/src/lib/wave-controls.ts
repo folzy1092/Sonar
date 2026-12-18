@@ -25,3 +25,17 @@ export function waveChoices(discovery: unknown, language: unknown, genre: unknow
 export function waveChoiceKey(mode: string, value: ReturnType<typeof waveChoices>) {
   return [mode, value.discovery, value.track_language, value.genre].join(':')
 }
+
+/** A→B→A: старый A был запрошен раньше, даже если сам выбор снова совпадает. */
+export class WavePickRevision {
+  private key: string | null = null
+  private value = 0
+
+  observe(next: string): number {
+    if (this.key !== next) {
+      this.key = next
+      this.value++
+    }
+    return this.value
+  }
+}

@@ -12,7 +12,17 @@ data class MixOptions(val discovery: String = "medium", val language: String = "
 class WaveOptionsStore(private val prefs: SharedPreferences) {
     private val lock = Any()
     private val flow = MutableStateFlow(read())
+    private val revision = WavePickRevision().apply { observe(keyFor(flow.value)) }
     val choices = flow.asStateFlow()
+
+    fun revision(): Long = synchronized(lock) { revision.value }
+
+    private fun keyFor(c: MixOptions) = "${c.discovery}:${c.language}:${c.genre}"
+
+    private fun publish(options: MixOptions = read()) {
+        revision.observe(keyFor(options))
+        flow.value = options
+    }
 
     @Volatile
     var onChange: (() -> Unit)? = null
@@ -35,7 +45,7 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
             val value = normalize(key, raw)
             if (prefs.all[key] == value) return@synchronized false
             prefs.edit().putString(key, value).apply()
-            flow.value = read()
+            publish()
             true
         }
         if (changed) onChange?.invoke()
@@ -45,7 +55,7 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
         val changed = synchronized(lock) {
             if (!flow.value.filtered) return@synchronized false
             prefs.edit().putString(LANGUAGE, "any").putString(GENRE, "any").apply()
-            flow.value = read()
+            publish()
             true
         }
         if (changed) onChange?.invoke()
@@ -57,7 +67,7 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
             val editor = prefs.edit()
             if (raw == null) editor.remove(key) else editor.putString(key, normalize(key, raw))
             editor.apply()
-            flow.value = read()
+            publish()
         }
     }
 
@@ -66,7 +76,7 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
             val editor = prefs.edit()
             for (key in keys) editor.remove(key)
             editor.apply()
-            flow.value = MixOptions()
+            publish(MixOptions())
         }
     }
 

@@ -68,6 +68,8 @@ final class SettingsStore {
 
     private static let storageKey = "sonar.settings"
     private var values: [String: SettingValue]
+    private var wavePickRevision = WavePickRevision()
+    var waveOptionsRevision: UInt64 { wavePickRevision.value }
     @ObservationIgnored private let storage: UserDefaults
 
     init(storage: UserDefaults = .standard) {
@@ -78,6 +80,11 @@ final class SettingsStore {
         } else {
             values = [:]
         }
+        observeWaveSettings()
+    }
+
+    private func observeWaveSettings() {
+        wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { string($0) }.joined(separator: ":"))
     }
 
     func value(_ key: String) -> SettingValue? {
@@ -105,6 +112,7 @@ final class SettingsStore {
 
     func set(_ key: String, _ value: SettingValue) {
         values[key] = value
+        if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
         }
@@ -114,6 +122,7 @@ final class SettingsStore {
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).
     func reset() {
         values = [:]
+        observeWaveSettings()
         storage.removeObject(forKey: Self.storageKey)
     }
 
@@ -133,6 +142,7 @@ final class SettingsStore {
     func remove(_ key: String) {
         guard values[key] != nil else { return }
         values[key] = nil
+        if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
         }

@@ -753,6 +753,7 @@ final class MyWave {
         let startSession = sessionId
         let accountID = AccountStore.shared.user?.id
         let settings = SettingsStore.shared
+        let choiceRevision = settings.waveOptionsRevision
         let style = WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre))
         let discovery = WaveDiscovery(settings.string(MixOptions.discovery))
         let liked = library.liked
@@ -853,6 +854,7 @@ final class MyWave {
             filter.evidence = evidence
         }
         guard !Task.isCancelled, sessionId == startSession, accountID == AccountStore.shared.user?.id,
+              choiceRevision == settings.waveOptionsRevision,
               style == WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre)),
               discovery == WaveDiscovery(settings.string(MixOptions.discovery))
         else { throw CancellationError() }
