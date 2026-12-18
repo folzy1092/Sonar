@@ -974,6 +974,10 @@ class SonarApp : Application() {
     }
 
     companion object {
+        internal fun announceShared(ref: String, via: com.folzy.sonar.core.providers.FallbackVia?) {
+            instance.announcer.resolved(ref, via)?.let(instance::showToast)
+        }
+
         private const val TAG = "SonarApp"
         private const val COLLECTIONS_FILE = "collections.json"
         private const val PLAYER_SNAPSHOT_DIR = "player"

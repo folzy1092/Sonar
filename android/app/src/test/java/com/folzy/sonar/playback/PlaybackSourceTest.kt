@@ -62,6 +62,30 @@ class PlaybackSourceTest {
         assertEquals("FLAC", stream.quality)
     }
 
+    @Test fun preparedSharedSourceCannotCrossAccountsTracksOrOfflineBoundary() {
+        val online = SharedAudio("sc:123", "one", StreamSource.File("https://media.example.test/test", "test"), null)
+        assertTrue(online.allowed("sc:123", "one", false))
+        assertTrue(!online.allowed("sc:124", "one", false))
+        assertTrue(!online.allowed("sc:123", "two", false))
+        assertTrue(!online.allowed("sc:123", "one", true))
+        assertTrue(online.copy(source = StreamSource.File("file:/synthetic/demo", "test")).allowed("sc:123", "one", true))
+    }
+
+    @Test fun provisionalDecoderNeverRetriesOrSkipsAndOnlyItsOwnTagCanFinish() {
+        val first = SharedDecoderGate()
+        val second = SharedDecoderGate() // same media ID, fresh attempt
+        val outcomes = mutableListOf<Boolean>()
+        var ordinaryRetries = 0
+        fun event(tag: Any?, ready: Boolean) {
+            if (!second.consume(tag, ready) { outcomes += it }) ordinaryRetries++
+        }
+        event(first.tag, true); event(first.tag, false); event(null, true)
+        assertTrue(outcomes.isEmpty())
+        event(second.tag, false)
+        assertEquals(listOf(false), outcomes)
+        assertEquals(0, ordinaryRetries)
+    }
+
     private class FakeSources(val downloaded: Map<String, LocalAudio> = emptyMap(), val cached: Map<String, LocalAudio> = emptyMap()) : LocalSources {
         override fun downloaded(ref: String) = downloaded[ref]
 

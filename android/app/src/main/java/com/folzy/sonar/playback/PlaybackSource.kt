@@ -7,6 +7,7 @@ import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.playable
 import java.io.File
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
@@ -115,4 +116,39 @@ internal fun localFirst(
         SourcePick.Network -> network(track, fresh, safe, broken)
         SourcePick.Unavailable -> throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
     }
+}
+
+/** An in-memory result of the same download/cache/provider path as ordinary playback.
+ * Owned by one link, ref and account; it never enters a snapshot, Intent or IPC message.
+ */
+internal data class SharedAudio(
+    val ref: String,
+    val owner: String?,
+    val source: StreamSource,
+    val via: com.folzy.sonar.core.providers.FallbackVia?,
+) {
+    fun allowed(currentRef: String, currentOwner: String?, offline: Boolean): Boolean =
+        ref == currentRef && owner == currentOwner && (!offline || source.url.startsWith("file:"))
+}
+
+/** Unlike a media ID, this identity distinguishes consecutive decoder attempts for the same recording.
+ * While a shared handoff is pending no decoder event may enter the ordinary retry/skip path.
+ */
+internal class SharedDecoderGate {
+    val tag = Any()
+    fun consume(itemTag: Any?, ready: Boolean, finish: (Boolean) -> Unit): Boolean {
+        if (itemTag === tag) finish(ready)
+        return true
+    }
+}
+
+internal suspend fun prepareSharedAudio(track: Track, owner: String?): SharedAudio {
+    var via: com.folzy.sonar.core.providers.FallbackVia? = null
+    val resolver = localFirst({ wanted, fresh, safe, broken ->
+        val playable = SonarApp.music.playable(wanted, fresh = fresh, safe = safe, broken = broken,
+            pin = SonarApp.library.source(wanted.ref))
+        via = playable.via
+        playable.source
+    }, AppLocalSources)
+    return SharedAudio(track.ref, owner, resolver(track, false, false, false), via)
 }

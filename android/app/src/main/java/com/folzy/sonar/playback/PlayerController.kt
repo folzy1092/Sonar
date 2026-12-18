@@ -82,6 +82,12 @@ class PlayerController internal constructor(
         PlaybackService.commands.play(tracks, index, context)
     }
 
+    internal suspend fun playShared(track: Track, audio: SharedAudio, intent: Long): Boolean {
+        connect()
+        askNotificationsOnce()
+        return PlaybackService.commands.shared(track, audio, intent)
+    }
+
     fun toggle() = PlaybackService.commands.toggle()
 
     fun next() = PlaybackService.commands.next()

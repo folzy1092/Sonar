@@ -191,7 +191,7 @@ class YouTube(
     }
 
     /** Очередь «радио» по треку (`RDAMVM<id>`) — похожие треки. */
-    suspend fun similar(videoId: String): List<Track> {
+    private suspend fun radioPanel(videoId: String): JsonElement {
         requireVideoId(videoId)
         val body = mapOf(
             "videoId" to JsonPrimitive(videoId),
@@ -200,7 +200,14 @@ class YouTube(
             "enablePersistentPlaylistPanel" to JsonPrimitive(true),
             "tunerSettingValue" to JsonPrimitive("AUTOMIX_SETTING_NORMAL"),
         )
-        return YTParse.nextTracks(post("next", body), videoId)
+        return post("next", body)
+    }
+
+    suspend fun similar(videoId: String): List<Track> = YTParse.nextTracks(radioPanel(videoId), videoId)
+
+    suspend fun sharedTrack(videoId: String): Track? {
+        return YTParse.findAll(radioPanel(videoId), "playlistPanelVideoRenderer")
+            .asSequence().mapNotNull(YTParse::trackOfPanel).firstOrNull { it.ref == "yt:$videoId" }
     }
 
     /** Плейлисты библиотеки (нужен вход), без «Понравившихся». */

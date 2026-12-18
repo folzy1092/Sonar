@@ -315,7 +315,11 @@ class ShareLinkTest {
 
     @Test
     fun noServerMeansLongLinkRightAwayAndNoFailure() = runTest {
-        val link = ShareLinks(backgroundScope).quick(track, "ru", getCode = null, who = ShareWho(null))!!
+        val messages = mutableListOf<String>()
+        val links = ShareLinks(backgroundScope, note = { messages.add(it) })
+        val link = links.quick(track, "ru", getCode = null, who = ShareWho(null))!!
+        links.quick(track, "ru", getCode = null, who = alice)
+        assertEquals(listOf("signed-out", "offline-or-unavailable"), messages)
         assertEquals("https://try-sonar.ru/t/#$trackHash", link.url)
         assertEquals(ShareLinkKind.Long, link.kind)
     }
