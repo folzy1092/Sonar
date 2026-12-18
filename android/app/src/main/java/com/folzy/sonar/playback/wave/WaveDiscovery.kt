@@ -23,6 +23,7 @@ internal enum class WaveDiscovery(private val tenths: Int) {
         val known: Boolean,
         val fresh: Boolean,
         val forgotten: Boolean,
+        val evidence: Int = 0,
     )
 
     /** Совпадает с windows/src-tauri/src/wave_discovery.rs и WaveDiscovery.swift. */
@@ -55,7 +56,7 @@ internal enum class WaveDiscovery(private val tenths: Int) {
                     played >= artistCap || played + (served[track.artist] ?: 0) >= sessionCap
                 ) continue
                 val capped = track.seed?.let { (seeds[it] ?: 0) >= seedCap } ?: false
-                val score = (if (track.fresh) 0 else 8) + (if (track.known == wantUnknown) 4 else 0) +
+                val score = track.evidence * 16 + (if (track.fresh) 0 else 8) + (if (track.known == wantUnknown) 4 else 0) +
                     (if (capped) 2 else 0) + (if (track.forgotten == wantForgotten) 0 else 1)
                 if (score < bestScore) {
                     best = index

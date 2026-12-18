@@ -23,6 +23,7 @@ enum WaveDiscovery: Equatable, Sendable {
         let known: Bool
         let fresh: Bool
         let forgotten: Bool
+        var evidence: Int = 0
     }
 
     /// Совпадает с windows/src-tauri/src/wave_discovery.rs и WaveDiscovery.kt.
@@ -47,7 +48,7 @@ enum WaveDiscovery: Equatable, Sendable {
                       last != track.artist, played < artistCap, played + served[track.artist, default: 0] < sessionCap
                 else { continue }
                 let capped = track.seed.map { seeds[$0, default: 0] >= seedCap } ?? false
-                let score = (track.fresh ? 0 : 8) + (track.known == wantUnknown ? 4 : 0)
+                let score = track.evidence * 16 + (track.fresh ? 0 : 8) + (track.known == wantUnknown ? 4 : 0)
                     + (capped ? 2 : 0) + (track.forgotten == wantForgotten ? 0 : 1)
                 if best.map({ score < $0.score }) ?? true { best = (index, score) }
             }

@@ -33,6 +33,7 @@ pub struct Choice<'a> {
   pub known: bool,
   pub fresh: bool,
   pub forgotten: bool,
+  pub evidence: u8,
 }
 
 /// Кандидаты уже прошли запреты и отсортированы от лучшего к худшему.
@@ -69,7 +70,7 @@ pub fn order(
       })
       .min_by_key(|(_, track)| {
         let capped = track.seed.is_some_and(|s| seeds.get(s).copied().unwrap_or(0) >= seed_cap);
-        (!track.fresh, track.known == want_unknown, capped, track.forgotten != want_forgotten)
+        (track.evidence, !track.fresh, track.known == want_unknown, capped, track.forgotten != want_forgotten)
       });
     let Some((index, track)) = next else { break };
     used.insert(track.reference);
@@ -96,7 +97,7 @@ mod tests {
       let (count, familiar, unfamiliar, size, new) = (values[0], values[1], values[2], values[3], values[4]);
       let refs: Vec<_> = (0..familiar + unfamiliar).map(|i| i.to_string()).collect();
       let ranked: Vec<_> = refs.iter().enumerate().map(|(i, r)| Choice {
-        reference: r, artist: r, seed: None, known: i < familiar, fresh: false, forgotten: (1..=3).contains(&i),
+        reference: r, artist: r, seed: None, known: i < familiar, fresh: false, forgotten: (1..=3).contains(&i), evidence: 0,
       }).collect();
       let out = order(&ranked, Discovery::from_setting(Some(fields[0])), count, &HashMap::new(), &HashSet::new(), 2, 4, 4);
       assert_eq!(out.len(), size, "{line}");
@@ -111,13 +112,13 @@ mod tests {
   #[test]
   fn discovery_constraints_and_fresh_tier() {
     let ranked = [
-      Choice { reference: "a", artist: "A", seed: None, known: false, fresh: true, forgotten: false },
-      Choice { reference: "a", artist: "A", seed: None, known: false, fresh: true, forgotten: false },
-      Choice { reference: "b", artist: "B", seed: None, known: true, fresh: true, forgotten: false },
-      Choice { reference: "c", artist: "A", seed: None, known: false, fresh: true, forgotten: false },
-      Choice { reference: "d", artist: "D", seed: None, known: false, fresh: false, forgotten: false },
-      Choice { reference: "e", artist: "E", seed: None, known: false, fresh: true, forgotten: false },
-      Choice { reference: "f", artist: "F", seed: None, known: false, fresh: false, forgotten: false },
+      Choice { reference: "a", artist: "A", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "a", artist: "A", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "b", artist: "B", seed: None, known: true, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "c", artist: "A", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "d", artist: "D", seed: None, known: false, fresh: false, forgotten: false, evidence: 0 },
+      Choice { reference: "e", artist: "E", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "f", artist: "F", seed: None, known: false, fresh: false, forgotten: false, evidence: 0 },
     ];
     let out = order(&ranked, Discovery::High, 10, &HashMap::from([("E".into(), 4)]), &HashSet::from(["A"]), 2, 4, 4);
     assert_eq!(out, vec![2, 0, 4, 3, 6]);

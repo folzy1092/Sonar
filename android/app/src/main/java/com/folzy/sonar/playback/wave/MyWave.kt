@@ -57,6 +57,10 @@ interface WaveInputs {
     fun followedArtists(): List<String>
 
     fun discovery(): String = "medium"
+
+    fun style() = WaveStyle.Policy("any", "any")
+
+    suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = emptyMap()
 }
 
 /** Волна не смогла подобрать порцию. [ru] — русская строка для `t()`: переводит тот, кто показывает. */
@@ -81,6 +85,7 @@ class MyWave(
         private set
 
     private var generation = 0
+    private val styleMemo = WaveStyle.Memo()
 
     /** «Свежее»: новинки исполнителей держатся полчаса — не обходить всех на каждой порции. */
     private var freshCache: Pair<Long, List<DatedTrack>>? = null
@@ -235,20 +240,35 @@ class MyWave(
             minPlaysUnknown = familiar.minPlays,
             neverArtists = prefs.never,
         )
-        var rankedPool = pool
         val share = WaveMath.likedShare(mode, bySeed)
+        var likedPool: List<Track> = emptyList()
+        var playedMonth: Set<String> = emptySet()
         if (share > 0) {
-            // свои теги под настроение — в пул «забытых любимых», даже если трек не в Любимых
             val likedRefs = liked.mapTo(HashSet()) { it.ref }
             val tagged = WaveMath.ownMoodRefs(taste.ownMoods, mode, filter.recent).toSet()
             val extra = recent.filter { it.ref in tagged && it.ref !in likedRefs }
-            // как на ПК: свои теги ограничены только недельным «недавно» (внутри `ownMoodRefs`), не месяцем
-            val playedMonth = inputs.playedRefs(FORGOTTEN_DAYS) - tagged
-            val forgotten = WaveMath.pickLiked(liked + extra, taste, session, filter, playedMonth, share, random)
-            filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
-            rankedPool = pool + forgotten
+            // свои теги ограничены только недельным «недавно» (внутри ownMoodRefs), не месяцем
+            playedMonth = inputs.playedRefs(FORGOTTEN_DAYS) - tagged
+            likedPool = liked + extra
         }
+        val style = inputs.style()
+        if (style.active) {
+            val possible = (pool + likedPool.filter { it.ref !in playedMonth }).asSequence().filter {
+                it.available && it.ref !in filter.banned && it.ref !in filter.exclude && !filter.isNever(it)
+            }.distinctBy { it.ref }.toList()
+            val originals = if (style.needsLyrics) inputs.waveOriginals(possible.mapTo(HashSet()) { it.ref }) else emptyMap()
+            if (gen != generation || style != inputs.style()) throw CancellationException("настройки волны изменились")
+            val evidence = possible.mapNotNull { track ->
+                val original = originals[track.ref]?.let { styleMemo.assess(track.ref, it) } ?: WaveStyle.Language.Unknown
+                style.rank(track.ref, track.tags.orEmpty(), original)?.let { track.ref to it }
+            }.toMap()
+            filter = filter.copy(evidence = evidence)
+        }
+        val forgotten = WaveMath.pickLiked(likedPool, taste, session, filter, playedMonth, share, random)
+        filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
+        val rankedPool = pool + forgotten
         val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random)
+        if (out.isEmpty() && style.active) throw WaveError("Мало совпадений. Попробуй другой язык или жанр")
         for (track in out) session = session.serve(track)
         if (out.isNotEmpty()) telemetry?.mixServed(statMode, out.size)
         freshShort = if (mode == WaveMode.Fresh) {

@@ -167,6 +167,7 @@ struct WaveFilter: Sendable {
     var discovery: WaveDiscovery?
     var fresh: Set<String> = []
     var forgotten: Set<String> = []
+    var evidence: [String: Int]?
     /// Трек SoundCloud незнакомого артиста с меньшим числом прослушиваний не берём (случайные заливы).
     var minPlaysUnknown = 0
     /// Артисты «Никогда» (экран «Вкус»): ни их треков, ни соавторских — даже в ослабленном проходе.
@@ -497,6 +498,7 @@ enum WaveMath {
             let artist = track.artistKey
             return track.available && seen.insert(track.ref).inserted
                 && !filter.banned.contains(track.ref) && !filter.exclude.contains(track.ref)
+                && (filter.evidence == nil || filter.evidence?[track.ref] != nil)
                 && (relaxed || !filter.recent.contains(track.ref))
                 && !filter.pausedArtists.contains(artist) && !filter.isNever(track)
                 && (served[artist] ?? 0) < sessionArtistCap
@@ -521,7 +523,7 @@ enum WaveMath {
             let ranked = scored.map { track in
                 WaveDiscovery.Choice(reference: track.ref, artist: track.artistKey, seed: origin.seedOf[track.ref],
                                      known: taste.isKnown(track), fresh: filter.fresh.contains(track.ref),
-                                     forgotten: filter.forgotten.contains(track.ref))
+                                     forgotten: filter.forgotten.contains(track.ref), evidence: filter.evidence?[track.ref] ?? 0)
             }
             return discovery.order(ranked, count: n, served: served, tail: Set(session.servedArtists.suffix(3)),
                                    artistCap: 2, sessionCap: sessionArtistCap, seedCap: Self.seedCap).map { scored[$0] }
@@ -594,6 +596,7 @@ enum WaveMath {
         let served = session.servedCount
         let scored = liked.filter { t in
             t.available && !filter.banned.contains(t.ref) && !filter.exclude.contains(t.ref) && !playedMonth.contains(t.ref)
+                && (filter.evidence == nil || filter.evidence?[t.ref] != nil)
                 && !filter.pausedArtists.contains(t.artistKey) && !filter.isNever(t) && (served[t.artistKey] ?? 0) < sessionArtistCap
                 && (!session.mode.isMood || moodScore(session.mode, t, own: taste.ownMoods) > 0)
         }
@@ -638,6 +641,7 @@ final class MyWave {
     /// В последней порции «Свежего» есть добор не из новинок — плашку показать один раз за сессию.
     private var freshShort = false
     private var freshNoted = false
+    private var styleMemo = WaveStyle.Memo()
     /// Журнал выдач для синка; nil — не пишем (тесты подбора).
     private let log: WaveEventLog?
     /// Сессия журнала: новая на каждый `start`.
@@ -746,6 +750,10 @@ final class MyWave {
     }
 
     private func portion() async throws -> [Track] {
+        let startSession = sessionId
+        let accountID = AccountStore.shared.user?.id
+        let settings = SettingsStore.shared
+        let style = WaveStyle.Policy(settings.string("wave.track_language"), settings.string("wave.genre"))
         let liked = library.liked
         let likeRefs = liked.map(\.ref)
         let mode = session.mode
@@ -820,20 +828,38 @@ final class MyWave {
         if let seed = session.seed { filter.exclude.insert(seed.ref) }
         let noise = random
         let share = WaveMath.likedShare(mode, bySeed: bySeed)
-        var forgotten: [Track] = []
+        var likedPool: [Track] = []
+        var playedMonth = Set<String>()
         if share > 0 {
-            // свои теги под настроение — в пул «забытых любимых», даже если трек не в Любимых
             let likedRefs = Set(liked.map(\.ref))
             let tagged = Set(WaveMath.ownMoodRefs(taste.ownMoods, mode: mode, recent: filter.recent))
             let extra = history.recent.filter { tagged.contains($0.ref) && !likedRefs.contains($0.ref) }
-            // как на ПК: свои теги ограничены только недельным «недавно» (внутри `ownMoodRefs`), не месяцем
-            let playedMonth = history.playedRefs(withinDays: 30).subtracting(tagged)
-            forgotten = WaveMath.pickLiked(liked + extra, taste: taste, session: session, filter: filter,
-                                           playedMonth: playedMonth, k: share, noise: noise)
-            filter.forgotten = Set(forgotten.map(\.ref))
-            candidates += forgotten
+            // свои теги ограничены только недельным «недавно» (внутри ownMoodRefs), не месяцем
+            playedMonth = history.playedRefs(withinDays: 30).subtracting(tagged)
+            likedPool = liked + extra
         }
+        if style.active {
+            let possible = (candidates + likedPool.filter { !playedMonth.contains($0.ref) }).filter { track in
+                track.available && !filter.banned.contains(track.ref) && !filter.exclude.contains(track.ref) && !filter.isNever(track)
+            }
+            let originals = style.needsLyrics ? await LyricsStore.shared.waveOriginals(Set(possible.map(\.ref))) : [:]
+            var evidence: [String: Int] = [:]
+            var seen = Set<String>()
+            for track in possible where seen.insert(track.ref).inserted {
+                let original = originals[track.ref].map { styleMemo.assess(track.ref, $0) } ?? .unknown
+                evidence[track.ref] = style.rank(track.ref, track.tags ?? "", original)
+            }
+            filter.evidence = evidence
+        }
+        guard !Task.isCancelled, sessionId == startSession, accountID == AccountStore.shared.user?.id,
+              style == WaveStyle.Policy(settings.string("wave.track_language"), settings.string("wave.genre"))
+        else { throw CancellationError() }
+        let forgotten = WaveMath.pickLiked(likedPool, taste: taste, session: session, filter: filter,
+                                            playedMonth: playedMonth, k: share, noise: noise)
+        filter.forgotten = Set(forgotten.map(\.ref))
+        candidates += forgotten
         let out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise)
+        if out.isEmpty, style.active { throw ServiceError(message: "Мало совпадений. Попробуй другой язык или жанр") }
         for track in out { session.serve(track) }
         if !out.isEmpty { telemetry?.mixServed(mode: statMode, n: out.count) }
         let forgottenRefs = Set(forgotten.map(\.ref))

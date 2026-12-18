@@ -53,6 +53,29 @@ final class WaveTests: XCTestCase {
         for (x, y) in zip(out, out.dropFirst()) { XCTAssertNotEqual(x.artistKey, y.artistKey, "не два подряд") }
     }
 
+    func testStyleFiltersForgottenAndKeepsNovelty() {
+        let style = WaveStyle.Policy("en", "rap")
+        var candidates = (0..<20).map { makeTrack("sc:\($0)", "Artist \($0)") }
+        for i in candidates.indices { candidates[i].tags = "rap vocals:en" }
+        var wrong = makeTrack("sc:wrong", "Other")
+        wrong.tags = "rap vocals:ru"
+        var banned = makeTrack("sc:banned", "Blocked")
+        banned.tags = "rap vocals:en"
+        candidates += [wrong, banned]
+        let evidence = Dictionary(uniqueKeysWithValues: candidates.compactMap { track in
+            style.rank(track.ref, track.tags ?? "", .unknown).map { (track.ref, $0) }
+        })
+        let filter = WaveFilter(banned: [banned.ref], discovery: .high, forgotten: [wrong.ref, banned.ref], evidence: evidence)
+        var taste = Taste()
+        taste.likedArtists = Set((0..<10).map { "artist \($0)" })
+        let out = WaveMath.pick(candidates, taste: taste, origin: WaveOrigin(), session: WaveSession(), filter: filter, noise: zero)
+        XCTAssertEqual(out.count, 10)
+        XCTAssertEqual(out.filter { !taste.isKnown($0) }.count, 7)
+        XCTAssertFalse(out.contains { $0.ref == wrong.ref || $0.ref == banned.ref })
+        XCTAssertTrue(WaveMath.pickLiked([wrong, banned], taste: taste, session: WaveSession(), filter: filter,
+                                        playedMonth: [], k: 3, noise: zero).isEmpty)
+    }
+
     func testPickSkipsRecentUnlessRelaxed() {
         let cands = candidates(["A", "B"])
         let filter = WaveFilter(recent: ["sc:c0"])

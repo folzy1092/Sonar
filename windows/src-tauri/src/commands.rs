@@ -1275,7 +1275,7 @@ fn platform_service(platform: Option<&str>, has_ym: bool) -> ServiceId {
 }
 
 #[tauri::command]
-pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: WaveRequest) -> Res<Vec<serde_json::Value>> {
+pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>, req: WaveRequest) -> Res<Vec<serde_json::Value>> {
   crate::offline::guard()?;
   use crate::store::ServedEvent;
   use crate::wave::{artist_key, pick_with, tag_set, Filter, Origin, Rng, Session, PORTION};
@@ -1305,7 +1305,7 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
     }
   }
   let mode = req.mode.as_deref().filter(|m| crate::wave::MODES.contains(m)).unwrap_or("own").to_owned();
-  let (seeds, taste, filter, platform, fav_artists) = {
+  let (seeds, taste, filter, platform, fav_artists, style) = {
     let mut store = db.0.lock().unwrap();
     if !req.session.is_empty() {
       store.upsert_tracks(&req.session).map_err(err)?;
@@ -1389,7 +1389,10 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
     taste.scene = crate::artist_graph::scene_for(&store).unwrap_or_default();
     taste.artist_pref = artist_pref;
     taste.own_moods = store.all_track_moods().unwrap_or_default();
-    (seeds, taste, filter, platform, fav_artists)
+    let language = store.setting("wave.track_language").ok().flatten();
+    let genre = store.setting("wave.genre").ok().flatten();
+    let style = crate::wave_style::Policy::new(language.as_ref().and_then(|v| v.as_str()), genre.as_ref().and_then(|v| v.as_str()));
+    (seeds, taste, filter, platform, fav_artists, style)
   };
 
   let has_ym = core.has_yandex().await;
@@ -1508,17 +1511,26 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
   filter.fresh = fresh.iter().map(|t| t.ref_.clone()).collect();
   // свои забытые лайки (docs/WAVE.md 4.1): «Обычное» — 3 из 10, настроение — до 2, на места 2, 5, 8
   let k = crate::wave::liked_share(&mode, req.seed.is_some());
+  let pool = if k > 0 {
+    let store = db.0.lock().unwrap();
+    let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
+    // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
+    let tagged = crate::wave::own_mood_refs(&taste.own_moods, &mode, &filter.recent);
+    if !tagged.is_empty() {
+      pool.extend(store.tracks(&tagged).unwrap_or_default());
+    }
+    pool
+  } else { Vec::new() };
+  if style.active() {
+    let tracks: Vec<_> = cands.iter().chain(&pool)
+      .filter(|t| t.available && !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_) && !filter.is_never(t))
+      .map(|track| (track.ref_.clone(), track.tags.clone())).collect();
+    filter.evidence = Some(tauri::async_runtime::spawn_blocking(move || {
+      let state = app.state::<Db>();
+      wave_style_ranks(&state.0, style, &tracks)
+    }).await.map_err(err)?);
+  }
   if k > 0 {
-    let pool = {
-      let store = db.0.lock().unwrap();
-      let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
-      // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
-      let tagged = crate::wave::own_mood_refs(&taste.own_moods, &mode, &filter.recent);
-      if !tagged.is_empty() {
-        pool.extend(store.tracks(&tagged).unwrap_or_default());
-      }
-      pool
-    };
     let liked = crate::wave::pick_liked(pool, &taste, &session, &filter, &mode, k, &mut rng);
     filter.forgotten = liked.iter().map(|p| p.track.ref_.clone()).collect();
     cands.extend(liked.into_iter().map(|p| p.track));
@@ -1527,6 +1539,9 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
   if out.len() < n.min(3) && mode != "fresh" {
     let relaxed = pick_with(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
     if relaxed.len() > out.len() { out = relaxed; }
+  }
+  if out.is_empty() && style.active() {
+    return Err("Мало совпадений. Попробуй другой язык или жанр".into());
   }
   let tracks: Vec<Track> = out.iter().map(|p| p.track.clone()).collect();
   let mut store = db.0.lock().unwrap();
@@ -1581,6 +1596,40 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
       })
       .collect(),
   )
+}
+
+fn wave_style_ranks(
+  db: &Mutex<crate::store::Store>,
+  style: crate::wave_style::Policy,
+  tracks: &[(String, Option<String>)],
+) -> std::collections::HashMap<String, u8> {
+  use crate::wave_style::{Language, Memo};
+  use std::collections::{HashMap, HashSet};
+  static MEMO: std::sync::LazyLock<Mutex<Memo>> = std::sync::LazyLock::new(|| Mutex::new(Memo::default()));
+  let mut seen = HashSet::new();
+  let tracks: Vec<_> = tracks.iter().filter(|(reference, _)| seen.insert(reference.as_str())).collect();
+  let cached = if style.needs_lyrics() {
+    let store = db.lock().unwrap();
+    tracks.iter().map(|(r, _)| store.lyrics_cached(r).ok().flatten()).collect::<Vec<_>>()
+  } else { Vec::new() };
+  let mut memo = MEMO.lock().unwrap();
+  let mut out = HashMap::new();
+  for (i, (reference, tags)) in tracks.into_iter().enumerate() {
+    let original = cached.get(i).and_then(Option::as_ref)
+      .and_then(|row| crate::lyrics::cache::decode(Some(row)).lyrics)
+      .map(|lyrics| {
+        let mut timestamps = HashSet::new();
+        let lines: Vec<String> = lyrics.lines.iter()
+          .filter(|line| !line.is_background && !line.text.trim().is_empty())
+          .filter(|line| !lyrics.is_synced || timestamps.insert(((line.time * 1000.0).round() as i64, line.text.as_str())))
+          .take(300).map(|line| line.text.chars().take(500).collect()).collect();
+        memo.assess(reference, &lines)
+      }).unwrap_or(Language::Unknown);
+    if let Some(rank) = style.rank(reference, tags.as_deref().unwrap_or_default(), original) {
+      out.insert(reference.clone(), rank);
+    }
+  }
+  out
 }
 
 /// Кандидаты «Свежего» держатся полчаса: каждая порция не должна заново обходить всех исполнителей.

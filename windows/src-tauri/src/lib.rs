@@ -53,6 +53,7 @@ mod tray;
 mod update_commands;
 mod wave;
 mod wave_discovery;
+mod wave_style;
 mod zoom;
 
 use commands::{Db, StreamPort};

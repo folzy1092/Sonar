@@ -100,6 +100,20 @@ class LyricsStore(
     private val stateFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
     private val trackRefFlow = MutableStateFlow<String?>(null)
 
+    /** Только локальные оригиналы для волны; не запускаем поиск и не продлеваем срок хранения. */
+    suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = withContext(io) {
+        buildMap {
+            for (ref in refs) {
+                val lyrics = synchronized(lock) { memory[ref]?.lyrics } ?: cache.snapshot(ref) ?: pinned?.snapshot(ref) ?: continue
+                val seen = HashSet<Pair<Long, String>>()
+                put(ref, lyrics.lines.asSequence()
+                    .filter { !it.isBackground && it.text.isNotBlank() }
+                    .filter { !lyrics.synced || seen.add(kotlin.math.round(it.start * 1000).toLong() to it.text) }
+                    .take(300).map { it.text.take(500) }.toList())
+            }
+        }
+    }
+
     /** Текст для [trackRef]. */
     val state: StateFlow<LyricsState> = stateFlow.asStateFlow()
 

@@ -23,7 +23,13 @@ class SonarWaveSource(private val core: () -> MusicCore = { SonarApp.music }) : 
 class SonarWaveInputs(context: Context) : WaveInputs {
     private val appContext = context.applicationContext
 
-    override fun discovery(): String = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("wave.discovery", null) ?: "medium"
+    private val prefs = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    override fun discovery(): String = prefs.getString("wave.discovery", null) ?: "medium"
+
+    override fun style() = WaveStyle.Policy(prefs.getString("wave.track_language", null) ?: "any", prefs.getString("wave.genre", null) ?: "any")
+
+    override suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = SonarApp.lyrics.waveOriginals(refs)
 
     override fun liked(): List<Track> = SonarApp.library.liked.value
 

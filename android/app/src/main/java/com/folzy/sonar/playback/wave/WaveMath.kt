@@ -310,6 +310,7 @@ object WaveMath {
             val artist = track.artistKey
             track.available && seen.add(track.ref) &&
                 track.ref !in filter.banned && track.ref !in filter.exclude &&
+                (filter.evidence == null || track.ref in filter.evidence) &&
                 (relaxed || track.ref !in filter.recent) &&
                 artist !in filter.pausedArtists && !filter.isNever(track) &&
                 (served[artist] ?: 0) < SESSION_ARTIST_CAP &&
@@ -334,7 +335,7 @@ object WaveMath {
             val ranked = scored.map { track ->
                 WaveDiscovery.Choice(
                     track.ref, track.artistKey, origin.seedOf[track.ref], taste.isKnown(track),
-                    track.ref in filter.fresh, track.ref in filter.forgotten,
+                    track.ref in filter.fresh, track.ref in filter.forgotten, filter.evidence?.get(track.ref) ?: 0,
                 )
             }
             return WaveDiscovery.fromSetting(raw).order(
@@ -434,6 +435,7 @@ object WaveMath {
         val served = session.servedCount
         val scored = liked.filter { t ->
             t.available && t.ref !in filter.banned && t.ref !in filter.exclude && t.ref !in playedMonth &&
+                (filter.evidence == null || t.ref in filter.evidence) &&
                 t.artistKey !in filter.pausedArtists && !filter.isNever(t) && (served[t.artistKey] ?: 0) < SESSION_ARTIST_CAP &&
                 (!session.mode.isMood || moodScore(session.mode, t, taste.ownMoods) > 0)
         }
