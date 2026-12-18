@@ -242,3 +242,67 @@ describe('plan', () => {
     expect(plan(track('sc:a'), track('ym:b'), { ...OPTS, rateB: 0 })).toEqual([])
   })
 })
+
+describe('transition timing', () => {
+  const steadyB = () => track('sc:b', { bpm: 120, nBars: 120, energy: 0.8 })
+  const aCoda = () => {
+    const a = track('sc:a', { bpm: 120, nBars: 112, energy: 0.8, tailMs: 1000 })
+    return { ...a, phrases: [...a.phrases, { bar: 80, kind: 'body' as const }] }
+  }
+  const cue = {
+    confidence: 0.9,
+    spans: [
+      { startMs: 178_000, endMs: 180_000, role: 'main' as const },
+      { startMs: 187_000, endMs: 187_350, role: 'adlib' as const },
+    ],
+  }
+
+  it('prefers a stable, loud coda after the main vocals while obeying both cut caps', () => {
+    const a = aCoda()
+    const cut = 30
+    const plans = plan(a, steadyB(), { ...OPTS, type: 'smooth', lengthSec: 8, cutSec: cut, timing: { mode: 'auto' }, vocalsA: cue })
+    expect(plans[0]).toMatchObject({ timingReason: 'afterVocal', outMs: 184_000, endAMs: 200_000 })
+    expect(plans.every((p) => p.cutInMs <= cut * 1000 && p.cutOutMs <= cut * 1000)).toBe(true)
+  })
+
+  it('does not presume an instrumental coda without confirmed vocals or with a later verse or drop', () => {
+    const a = aCoda()
+    const opts = { ...OPTS, type: 'smooth' as const, lengthSec: 8, cutSec: 30, timing: { mode: 'auto' as const } }
+    const b = steadyB()
+    const original = plan(a, b, { ...opts, timing: { mode: 'cutLimit' } })
+    expect(plan(a, b, opts)).toEqual(original)
+    expect(plan(a, b, { ...opts, vocalsA: { ...cue, confidence: 0.74 } })).toEqual(original)
+    const verse = { ...cue, spans: [...cue.spans, { startMs: 213_000, endMs: 219_000, role: 'main' as const }] }
+    expect(plan(a, b, { ...opts, vocalsA: verse })).toEqual(original)
+    const drop = { ...a, phrases: [...a.phrases, { bar: 102, kind: 'drop' as const }] }
+    expect(plan(drop, b, { ...opts, vocalsA: cue })).toEqual(plan(drop, b, { ...opts, timing: { mode: 'cutLimit' } }))
+  })
+
+  it('aims at the overlap start in playback time; the setting does not widen either cut cap', () => {
+    const a = aCoda()
+    const b = steadyB()
+    const opts = { ...OPTS, type: 'smooth' as const, lengthSec: 8, cutSec: 10, rateA: 1.25, timing: { mode: 'startBefore' as const, seconds: 20.8 } }
+    const plans = plan(a, b, opts)
+    expect(plans[0]).toMatchObject({ timingReason: 'requestedStart', outMs: 198_000 })
+    expect(plans.every((p) => p.cutInMs <= 10_000 && p.cutOutMs <= 10_000)).toBe(true)
+    const unsteady = { ...a, gridStable: false }
+    expect(plan(unsteady, b, opts)).toEqual(plan(unsteady, b, { ...opts, timing: { mode: 'cutLimit' } }))
+  })
+
+  it('does not prioritize an early fade handoff into a long beatless intro', () => {
+    const a = aCoda()
+    a.bars.low.splice(-8, 8, ...[0.45, 0.36, 0.33, 0.28, 0.23, 0.17, 0.11, 0.08])
+    a.bars.onsets = [...a.bars.low]
+    const b = steadyB()
+    const opts = { ...OPTS, type: 'smooth' as const, lengthSec: 8, cutSec: 32, timing: { mode: 'auto' as const } }
+    expect(plan(a, b, opts)[0].timingReason).toBe('beforeFade')
+    b.bars.onsets.fill(0.01, 0, 30)
+    b.bars.low.fill(0.01, 0, 30)
+    expect(plan(a, b, opts)).toEqual(plan(a, b, { ...opts, timing: { mode: 'cutLimit' } }))
+  })
+
+  it('rejects invalid stored beat duration instead of looping forever', () => {
+    expect(plan({ ...aCoda(), beatMs: 0 }, steadyB(), OPTS)).toEqual([])
+    expect(plan({ ...aCoda(), durationMs: Infinity }, steadyB(), OPTS)).toEqual([])
+  })
+})
