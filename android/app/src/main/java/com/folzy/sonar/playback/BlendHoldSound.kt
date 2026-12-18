@@ -3,27 +3,26 @@ package com.folzy.sonar.playback
 import kotlin.math.abs
 
 // Скорость и тон дека после сведения: чистая логика без Android (бывшие `heldDeckSound` / `holdBaseline` /
-// `promotedInHold` из `PlaybackService`). Порт `PlaybackEngine.hold(false)` на iPhone: B доигрывает трек на темпе, на
-// котором его свели, и `PlaybackParameters` на единственном слышимом деке не пишется — каждая запись сливает цепочку
-// звука (дыра ~100 мс). Менять в двух местах: iPhone `PlaybackEngine.swift` и здесь.
+// `promotedInHold` из `PlaybackService`). B играет на временном коэффициенте перехода; после передачи дека он не
+// принимается как скорость пользователя (P0 2026-12-18: иначе следующий трек и план следующего перехода наследовали
+// 1.05 / 0.97 / 0.93), а плавно уходит к цели — это делает `BlendRateReturn`. Пока возврат идёт, `applySound` скорость
+// не пишет. Менять вместе с iPhone `PlaybackEngine.swift` (`hold(false)`) и ПК `player.svelte.ts` (`applySpeed(true)`).
 
 /** Что делать сервису после `holdRate(false)`. */
 internal enum class HoldOutcome {
-    /** Скорость дека принята как есть ([HoldResult.speed]): показать её (`SoundPrefs.adoptRate`), в плеер не писать. */
-    ADOPTED,
+    /** Дек пришёл с перехода: вернуть его скорость к цели плавно (`BlendRateReturn`, с [HoldResult.speed]). */
+    GLIDE,
 
     /** Дека не принимаем: пусть `applySound` решит, нужно ли писать (скорость разошлась — пишет). */
     WRITE,
-
-    /** Тон дека не совпал с тоном звука пользователя, а дек играет: не пишем, в журнал `pitch_mismatch`. */
-    MISMATCH_PLAYING,
 }
 
-internal data class HoldResult(val outcome: HoldOutcome, val speed: Double = 0.0)
+/** [pitchMismatch] — тон дека не тот, что звучал бы по звуку пользователя: возврат его поправит, в журнал `pitch_mismatch`. */
+internal data class HoldResult(val outcome: HoldOutcome, val speed: Double = 0.0, val pitchMismatch: Boolean = false)
 
 internal class BlendHoldSound {
-    // Скорость и тон, которые дек принял после сведения: состояние `SoundPrefs`, при котором они приняты. Пока оно не
-    // изменилось, скорость и тон не пишем. Сбрасывается на новом треке и при ручной смене скорости или тона.
+    // Звук пользователя, при котором идёт возврат скорости после сведения: пока он не изменился, `applySound` не пишет
+    // (скоростью правит возврат). Сбрасывается на новом треке и при ручной смене скорости или тона.
     private var held: SoundState? = null
 
     // B стал текущим во время перехода, и состояние `SoundPrefs` сразу после сброса скорости на новом треке
@@ -41,12 +40,12 @@ internal class BlendHoldSound {
         baseline = afterReset
     }
 
-    /** Новый трек — скорость 1×; принятая после сведения скорость дека больше не действует. */
+    /** Новый трек — скорость 1×; возврат прошлого дека больше не действует. */
     fun onNewTrack() {
         held = null
     }
 
-    /** Нужно ли `applySound` писать скорость и тон в плеер при состоянии [state]. Человек сменил звук — принятое снимается. */
+    /** Нужно ли `applySound` писать скорость и тон в плеер при состоянии [state]. Человек сменил звук — возврат снимается. */
     fun shouldWrite(state: SoundState): Boolean {
         val accepted = held
         if (accepted != null) {
@@ -57,12 +56,12 @@ internal class BlendHoldSound {
     }
 
     /**
-     * Удержание снято (`hold(false)`). [own] — звук пользователя сейчас, [deckSpeed] и [deckPitch] — что стоит в
-     * `PlaybackParameters` дека, [deckPlaying] — дек играет. Принимаем дек, только если он пришёл с перехода (промоут),
-     * не в комнате и человек не менял скорость и тон во время перехода; при этом тон дека должен быть тем, что звучал бы
-     * по звуку пользователя (`SoundMath.playbackParams`): иначе записать тон — наш долг, но не на играющем деке.
+     * Удержание снято (`hold(false)`). [own] — звук пользователя сейчас (цель), [deckSpeed] и [deckPitch] — что стоит в
+     * `PlaybackParameters` дека. Возврат — только если дек пришёл с перехода (промоут), не в комнате и человек не менял
+     * скорость и тон во время перехода (тогда его выбор пишет `applySound`). [own] при этом не меняется: временный
+     * коэффициент в `SoundPrefs` не попадает.
      */
-    fun release(own: SoundState, inRoom: Boolean, deckSpeed: Float, deckPitch: Float, deckPlaying: Boolean): HoldResult {
+    fun release(own: SoundState, inRoom: Boolean, deckSpeed: Float, deckPitch: Float): HoldResult {
         val wasPromoted = promoted
         promoted = false
         if (!wasPromoted || inRoom || baseline?.sameDeckSound(own) != true) {
@@ -71,18 +70,8 @@ internal class BlendHoldSound {
         }
         val speed = deckSpeed.toDouble().coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX)
         val wantPitch = SoundMath.playbackParams(speed, own.pitch, own.pitchLinked).second
-        if (abs(deckPitch - wantPitch) > PITCH_EPS) {
-            if (!deckPlaying) {
-                held = null
-                return HoldResult(HoldOutcome.WRITE)
-            }
-            // на играющем деке запись — обрыв звука: оставляем как есть до следующей смены звука человеком
-            held = own
-            return HoldResult(HoldOutcome.MISMATCH_PLAYING, speed)
-        }
-        // принятое состояние — до записи в `SoundPrefs`: подписчик на него может сработать сразу, внутри `adoptRate`
-        held = own.copy(rate = SoundMath.clampRate(speed), deckRate = speed)
-        return HoldResult(HoldOutcome.ADOPTED, speed)
+        held = own
+        return HoldResult(HoldOutcome.GLIDE, speed, pitchMismatch = abs(deckPitch - wantPitch) > PITCH_EPS)
     }
 
     private fun SoundState.sameDeckSound(other: SoundState): Boolean =

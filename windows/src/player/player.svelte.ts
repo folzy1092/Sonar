@@ -570,9 +570,10 @@ class Player {
     } finally { clearTimeout(timer); this.provisionalRef = null }
   }
 
-  /** Current media rate avoids a jump when the seed is already playing. */
+  /** Current media rate avoids a jump when the seed is already playing. Во время выезда после сведения — его цель:
+   *  временный коэффициент перехода не становится темпом сессии. */
   async fixedTempoSeedRate(ref: string): Promise<number> {
-    if (this.current?.ref === ref && this.audio) return this.audio.playbackRate
+    if (this.current?.ref === ref && this.audio) return this.glide?.el === this.audio ? this.glide.to : this.audio.playbackRate
     return (await this.blendHost.sound(ref)).rate
   }
 

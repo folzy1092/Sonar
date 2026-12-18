@@ -26,8 +26,9 @@ data class SoundState(
     val eqGains: List<Double> = EqMath.flat,
     val eqEnabled: Boolean = true,
     /**
-     * Точная скорость дека после сведения (B доигрывает на темпе перехода): [rate] — она же, округлённая до 0.01 для
-     * экрана, а план следующего перехода и параметры плеера берут [exactRate]. null — скорость выбрана человеком или 1×.
+     * Точная скорость дека, которую задаёт не человек: «В темпе трека» (`PlaybackService.effectiveSound`) и комната
+     * (`RoomSound`). Временный коэффициент сведения сюда не пишется никогда — после перехода дек сам возвращается к
+     * цели (`BlendRateReturn`). null — скорость выбрана человеком или 1×.
      */
     val deckRate: Double? = null,
 ) {
@@ -67,18 +68,6 @@ class SoundPrefs(private val store: SoundStore) {
     fun setRate(value: Double) {
         val rate = SoundMath.clampRate(value)
         mutableState.update { it.copy(rate = rate, deckRate = null) }
-    }
-
-    /**
-     * Скорость, с которой дек реально играет после сведения: B доигрывает на темпе перехода, экран и расчёт следующего
-     * перехода должны видеть её, а не 1×. Как `rate = player.defaultRate` в `PlaybackEngine.hold(false)` на iPhone: экран
-     * видит округлённую до 0.01, точная — в `deckRate`; никуда не пишется (скорость не хранится).
-     */
-    fun adoptRate(value: Double) {
-        mutableState.update {
-            val exact = value.coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX)
-            it.copy(rate = SoundMath.clampRate(exact), deckRate = exact)
-        }
     }
 
     /** Новый трек — скорость 1× (как `applyTrackSound` на iPhone). Не пишет в хранилище; при связи тон идёт за ней. */

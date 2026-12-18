@@ -267,7 +267,6 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-    // Скорость и тон дека после сведения (B доигрывает на темпе перехода): логика и её объяснение — в `BlendHoldSound`
     private data class FixedTempo(val scope: String, val title: String, val target: BlendFixedTempoTarget)
     private var fixedTempo: FixedTempo? = null
     private var restoreUserTempoOnRelease = false
@@ -285,7 +284,11 @@ class PlaybackService : MediaLibraryService() {
             pitch = BlendFixedTempoTarget.userPitch(own.pitchLinked, own.rate, own.pitch))
     }
 
+    // Скорость и тон дека после сведения: B играет на временном коэффициенте перехода и после передачи дека плавно
+    // возвращается к цели (`BlendHoldSound` — решает, `BlendRateReturn` — ведёт возврат); в `SoundPrefs` коэффициент не идёт
     private val holdSound = BlendHoldSound()
+    private val rateReturn = BlendRateReturn()
+    private var rateReturnJob: Job? = null
 
     /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
     private fun applySound(own: SoundState = SoundPrefs.of(this).state.value) {
@@ -293,24 +296,65 @@ class PlaybackService : MediaLibraryService() {
         fxByPlayer.values.forEach { it.applyEqualizer(state) }
         // скоростью дека правит сведение: пока идёт переход — не трогаем, потом `holdRate(false)` решает, что делать
         if (decks.holdingRate || (scopedFixedTempo != null && exo.currentMediaItem?.mediaId != currentTrack?.ref)) return
+        // возврат после сведения ещё идёт и человек звук не менял — скоростью правит возврат
         if (!holdSound.shouldWrite(state)) return
+        stopRateReturn()
         fxByPlayer.getValue(exo).apply(exo, state)
     }
 
-    /** Новый трек — скорость 1×; принятая после сведения скорость дека больше не действует. */
+    /** Новый трек — скорость 1×; возврат скорости прошлого дека больше не действует. */
     private fun resetTrackRate() {
         holdSound.onNewTrack()
+        stopRateReturn()
         SoundPrefs.of(this).resetRate()
     }
 
+    private fun nowSec(): Double = android.os.SystemClock.elapsedRealtime() / 1000.0
+
+    /** Возврат скорости после сведения: шаги по таймеру, пока не доедет до цели (`BlendRateReturn`). */
+    private fun startRateReturn(deckSpeed: Double) {
+        rateReturn.begin(deckSpeed, nowSec())
+        rateReturnJob?.cancel()
+        rateReturnJob = scope.launch {
+            while (isActive && rateReturn.active) {
+                delay(BlendRateReturn.STEP_MS)
+                val quiet = !decks.holdingRate && !decks.blend.isActive
+                rateReturn.step(nowSec(), heardSound().exactRate, quiet, exo.isPlaying)?.let(::writeDeckSpeed)
+            }
+        }
+    }
+
+    private fun stopRateReturn() {
+        rateReturn.cancel()
+        rateReturnJob?.cancel()
+        rateReturnJob = null
+    }
+
+    /** Дописать возврат сразу (следующий переход, перемотка): дек — на цели. */
+    private fun finishRateReturn() {
+        val target = rateReturn.finish(heardSound().exactRate) ?: return
+        rateReturnJob?.cancel()
+        rateReturnJob = null
+        writeDeckSpeed(target)
+    }
+
+    /** Скорость [speed] главному деку с тоном по звуку пользователя (связанный идёт за скоростью, свой — держится). */
+    private fun writeDeckSpeed(speed: Double) {
+        val sound = heardSound()
+        fxByPlayer.getValue(exo).apply(exo, sound.copy(deckRate = speed))
+    }
+
     /**
-     * Скоростью правит сведение (`hold`). `hold(false)` после промоута скорость и тон в плеер НЕ пишет: B доигрывает трек на
-     * темпе, на котором его свели (запись `PlaybackParameters` на единственном слышимом деке — обрыв звука), как iPhone
-     * `PlaybackEngine.hold(false)`. Человек сам менял скорость или тон во время перехода — применяем его выбор; переход
-     * сорван, A играет дальше — как раньше (`applySound` пишет, только если скорость разошлась).
+     * Скоростью правит сведение (`hold`). `hold(false)` после промоута временный коэффициент перехода не принимается как
+     * скорость пользователя: дек плавно возвращается к цели (`BlendRateReturn` — когда цепочка сведения успокоится, мелкими
+     * шагами: каждая запись `PlaybackParameters` сбрасывает цепочку). Человек сам менял скорость или тон во время
+     * перехода — применяем его выбор; переход сорван, A играет дальше — как раньше (`applySound` пишет, только если
+     * скорость разошлась), цель B к A не применяется.
      */
     internal fun holdRate(on: Boolean) {
         if (on) {
+            // следующий переход: незаконченный возврат — сразу к цели, дальше скоростью правит сведение
+            finishRateReturn()
             holdSound.onHold()
             return
         }
@@ -321,16 +365,12 @@ class PlaybackService : MediaLibraryService() {
             applySound()
             return
         }
-        val prefs = SoundPrefs.of(this)
         val params = exo.playbackParameters
-        val result = holdSound.release(prefs.state.value, inRoom, params.speed, params.pitch, exo.isPlaying)
-        when (result.outcome) {
-            // принимаем скорость дека как есть и показываем её: от неё считается следующий переход (`rateA`)
-            HoldOutcome.ADOPTED -> prefs.adoptRate(result.speed)
-            HoldOutcome.MISMATCH_PLAYING ->
-                decks.note("PITCH_MISMATCH", "reason=pitch_mismatch speed=${BlendTrace.fmt("%.3f", result.speed)} deck_pitch=${BlendTrace.fmt("%.3f", params.pitch.toDouble())}")
-            HoldOutcome.WRITE -> Unit
+        val result = holdSound.release(SoundPrefs.of(this).state.value, inRoom, params.speed, params.pitch)
+        if (result.pitchMismatch) {
+            decks.note("PITCH_MISMATCH", "reason=pitch_mismatch speed=${BlendTrace.fmt("%.3f", result.speed)} deck_pitch=${BlendTrace.fmt("%.3f", params.pitch.toDouble())}")
         }
+        if (result.outcome == HoldOutcome.GLIDE) startRateReturn(result.speed)
         applySound()
     }
 
@@ -414,9 +454,11 @@ class PlaybackService : MediaLibraryService() {
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
     }
 
+    /** Скорость, с которой играет сид «В темпе трека». Во время возврата после сведения — его цель: временный коэффициент
+     *  перехода не становится темпом сессии. */
     internal fun tempoSeedRate(ref: String): Double =
         if (currentTrack?.ref == ref && exo.currentMediaItem?.mediaId == ref && exo.playbackState != Player.STATE_ENDED)
-            exo.playbackParameters.speed.toDouble() else 1.0
+            (if (rateReturn.active) heardSound().exactRate else exo.playbackParameters.speed.toDouble()) else 1.0
 
     /** Candidate analysis belongs to the Wave caller; the service rechecks it before altering the queue. */
     internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String): Boolean {
@@ -593,6 +635,8 @@ class PlaybackService : MediaLibraryService() {
             restoredPositionMs = positionMs.coerceAtLeast(0)
             publish()
         } else {
+            // перемотка и так сбрасывает цепочку звука: незаконченный возврат скорости — сразу к цели
+            finishRateReturn()
             exo.seekTo(positionMs.coerceAtLeast(0))
         }
         snapshots.flush()
@@ -748,6 +792,8 @@ class PlaybackService : MediaLibraryService() {
         invalidatePreload()
         // новый трек обычным путём: сведение и второй дек — в покой (`blend.abort()` на iPhone)
         decks.onLoadCurrent()
+        // незаконченный возврат скорости после сведения — к цели сейчас, пока дек грузится (повтор того же трека его не сбрасывает)
+        finishRateReturn()
         if (newAttempt == Attempt.Plain) preloadFailedFor = null
         attempt = newAttempt
         // новый трек — скорость 1×; повтор со свежей ссылкой того же трека (`fresh`) не трогает, как `load(fresh:)` на iPhone

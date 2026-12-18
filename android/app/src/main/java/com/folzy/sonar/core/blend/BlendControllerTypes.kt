@@ -18,8 +18,8 @@ enum class BlendPhase { IDLE, PLANNED, PREROLLING, RUNNING, PROMOTING, FALLBACK 
 data class BlendSound(val rate: Double, val pitch: Double, val linked: Boolean) {
     /**
      * Множитель частоты своего тона для `PlaybackParameters.pitch` дека: связанный тон идёт за скоростью (его ставит
-     * `preservesPitch = false`), у несвязанного — свой. Совпадает с тем, что пишет `SoundFx.apply`, — тогда после
-     * передачи дека `holdRate(false)` честно принимает параметры дека.
+     * `preservesPitch = false`), у несвязанного — свой. Совпадает с тем, что пишет `SoundFx.apply`, — тогда тон дека
+     * совпадает с тоном пользователя, и возврат скорости после передачи (`BlendRateReturn`) не дёргает тон.
      */
     val pitchRatio: Double get() = if (linked) 1.0 else SoundMath.pitchRatio(pitch)
 

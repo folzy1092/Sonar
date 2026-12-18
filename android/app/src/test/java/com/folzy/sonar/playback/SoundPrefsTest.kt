@@ -166,34 +166,4 @@ class SoundPrefsTest {
         assertEquals(-12.0, gains[1])
         assertEquals(0.0, gains[2])
     }
-
-    /** После сведения экран видит скорость дека, округлённую до 0.01, а план следующего перехода — точную; в хранилище ничего. */
-    @Test
-    fun adoptRateShowsRoundedAndKeepsExactWithoutPersisting() {
-        val store = MemoryStore()
-        val prefs = SoundPrefs(store)
-        prefs.adoptRate(0.96774)
-        val state = prefs.state.value
-        assertEquals(0.97, state.rate)
-        assertEquals(0.96774, state.exactRate)
-        assertTrue(store.map.isEmpty())
-        // выбор человека или новый трек — снова обычная скорость
-        prefs.setRate(1.1)
-        assertEquals(1.1, prefs.state.value.exactRate)
-        prefs.adoptRate(0.9)
-        prefs.resetRate()
-        assertEquals(1.0, prefs.state.value.exactRate)
-    }
-
-    /** Отвязали тон после сведения: он берётся от точной скорости дека, а не от округлённой для экрана. */
-    @Test
-    fun unlinkingTakesPitchFromExactDeckRate() {
-        val prefs = SoundPrefs(MemoryStore())
-        prefs.setPitchLinked(true)
-        prefs.adoptRate(1.0449)
-        // экран: 1.04 → 0.7 пт; точная 1.0449 → 0.8 пт
-        prefs.setPitchLinked(false)
-        assertEquals(SoundMath.linkedSemitones(1.0449), prefs.state.value.pitch)
-        assertEquals(0.8, prefs.state.value.pitch)
-    }
 }
