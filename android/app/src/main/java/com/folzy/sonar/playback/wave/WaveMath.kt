@@ -292,7 +292,8 @@ object WaveMath {
     /**
      * Порция из [n]: без дублей и фильтрованных, не два одинаковых артиста подряд (и не тот, что только что звучал, первым),
      * ≤ 2 трека артиста в порции и ≤ 4 за сессию, ≤ 4 от одного сида (второй проход добирает без этого лимита). [relaxed] —
-     * разрешить слушанное за 7 дней.
+     * разрешить слушанное за 7 дней. Поверх — повторы исполнителей ([rules], по умолчанию окно сессии): сначала любой
+     * кандидат без повтора, потом ослабленный интервал, потом лимит окна. [onStats] — диагностика ослаблений.
      */
     fun pick(
         candidates: List<Track>,
@@ -303,6 +304,8 @@ object WaveMath {
         n: Int = PORTION,
         relaxed: Boolean = false,
         noise: () -> Double,
+        onStats: ((WaveRepeats.Stats) -> Unit)? = null,
+        rules: WaveRepeats.Repeats = session.repeats(),
     ): List<Track> {
         val served = session.servedCount
         val seen = HashSet<String>()
@@ -330,65 +333,83 @@ object WaveMath {
         val scored = pool.map { it to score(it, taste, origin, session) + noise() * NOISE }
             .sortedByDescending { it.second }
             .map { it.first }
+        val keys = scored.map(WaveRepeats::keys)
         val raw = filter.discovery
-        if (raw != null) {
-            val ranked = scored.map { track ->
+        val order = if (raw != null) {
+            val ranked = scored.mapIndexed { i, track ->
                 WaveDiscovery.Choice(
                     track.ref, track.artistKey, origin.seedOf[track.ref], taste.isKnown(track),
-                    track.ref in filter.fresh, track.ref in filter.forgotten, filter.evidence?.get(track.ref) ?: 0,
+                    track.ref in filter.fresh, track.ref in filter.forgotten, filter.evidence?.get(track.ref) ?: 0, keys[i],
                 )
             }
-            return WaveDiscovery.fromSetting(raw).order(
+            WaveDiscovery.fromSetting(raw).order(
                 ranked, n, served, session.servedArtists.takeLast(3).toSet(),
-                PORTION_ARTIST_CAP, SESSION_ARTIST_CAP, SEED_CAP,
-            ).map(scored::get)
+                PORTION_ARTIST_CAP, SESSION_ARTIST_CAP, SEED_CAP, rules,
+            )
+        } else {
+            arrange(scored, keys, rules, taste, origin, session, filter, n)
         }
-        return arrange(scored, taste, origin, session, filter, n)
+        if (onStats != null) {
+            val taken = order.toHashSet()
+            onStats(rules.audit(order.map(keys::get), keys.filterIndexed { i, _ -> i !in taken }))
+        }
+        return order.map(scored::get)
     }
 
-    /** Расстановка отсортированных кандидатов: лимиты артиста, сида и незнакомых, два прохода (с лимитом сида и без). */
+    /**
+     * Расстановка отсортированных кандидатов: лимиты артиста, сида и незнакомых; проходы — с лимитом сида, без него, потом
+     * с ослабленным интервалом повторов и с ослабленным лимитом окна. На место — наименьшая цена повтора, при равной —
+     * выше по рейтингу. Совпадает с `wave.rs` `arrange`.
+     */
     private fun arrange(
         scored: List<Track>,
+        keys: List<WaveRepeats.Keys>,
+        rules: WaveRepeats.Repeats,
         taste: Taste,
         origin: WaveOrigin,
         session: WaveSession,
         filter: WaveFilter,
         n: Int,
-    ): List<Track> {
+    ): List<Int> {
         val served = session.servedCount
-        val out = mutableListOf<Track>()
+        val out = mutableListOf<Int>()
+        val used = BooleanArray(scored.size)
         val perArtist = HashMap<String, Int>()
         val perSeed = HashMap<String, Int>()
         var unknown = 0
         val maxUnknown = filter.maxUnknown ?: Int.MAX_VALUE
         val tail = session.servedArtists.takeLast(3).toSet()
-        var pending = mutableListOf<Track>()
-        var queue: List<Track> = scored
-        for (capSeeds in listOf(true, false)) {
-            for (track in queue) {
-                pending.add(track)
-                while (true) {
-                    val index = pending.indexOfFirst { t ->
-                        val a = t.artistKey
-                        val count = perArtist[a] ?: 0
-                        !(out.isEmpty() && a in tail) &&
-                            (unknown < maxUnknown || taste.isKnown(t)) &&
-                            out.lastOrNull()?.artistKey != a &&
-                            count < PORTION_ARTIST_CAP &&
-                            count + (served[a] ?: 0) < SESSION_ARTIST_CAP &&
-                            (!capSeeds || origin.seedOf[t.ref]?.let { (perSeed[it] ?: 0) < SEED_CAP } ?: true)
+        for ((capSeeds, maxLevel) in listOf(true to 0, false to 0, false to 1, false to 2)) {
+            while (out.size < n) {
+                val chosen = out.map(keys::get)
+                val last = out.lastOrNull()?.let { scored[it].artistKey }
+                var best = -1
+                var bestCost = WaveRepeats.Cost(Int.MAX_VALUE)
+                for ((i, t) in scored.withIndex()) {
+                    if (used[i]) continue
+                    val a = t.artistKey
+                    val count = perArtist[a] ?: 0
+                    val fits = !(out.isEmpty() && a in tail) &&
+                        (unknown < maxUnknown || taste.isKnown(t)) &&
+                        last != a &&
+                        count < PORTION_ARTIST_CAP &&
+                        count + (served[a] ?: 0) < SESSION_ARTIST_CAP &&
+                        (!capSeeds || origin.seedOf[t.ref]?.let { (perSeed[it] ?: 0) < SEED_CAP } ?: true)
+                    if (!fits) continue
+                    val cost = rules.cost(chosen, keys[i])
+                    if (cost.level <= maxLevel && cost < bestCost) {
+                        best = i
+                        bestCost = cost
                     }
-                    if (index < 0) break
-                    val t = pending.removeAt(index)
-                    if (!taste.isKnown(t)) unknown += 1
-                    perArtist.merge(t.artistKey, 1, Int::plus)
-                    origin.seedOf[t.ref]?.let { perSeed.merge(it, 1, Int::plus) }
-                    out.add(t)
-                    if (out.size == n) return out
                 }
+                if (best < 0) break
+                val t = scored[best]
+                if (!taste.isKnown(t)) unknown += 1
+                perArtist.merge(t.artistKey, 1, Int::plus)
+                origin.seedOf[t.ref]?.let { perSeed.merge(it, 1, Int::plus) }
+                used[best] = true
+                out += best
             }
-            queue = pending
-            pending = mutableListOf()
         }
         return out
     }
@@ -402,22 +423,29 @@ object WaveMath {
         filter: WaveFilter,
         n: Int = PORTION,
         noise: () -> Double,
+        onStats: ((WaveRepeats.Stats) -> Unit)? = null,
     ): List<Track> {
-        var out = pick(candidates, taste, origin, session, filter, n, noise = noise)
+        // диагностика повторов — от того прохода, чья порция ушла в очередь
+        fun run(f: WaveFilter, relaxed: Boolean): Pair<List<Track>, WaveRepeats.Stats> {
+            var stats = WaveRepeats.Stats()
+            val out = pick(candidates, taste, origin, session, f, n, relaxed, noise, onStats?.let { { s: WaveRepeats.Stats -> stats = s } })
+            return out to stats
+        }
+        var (out, used) = run(filter, false)
         if (filter.discovery != null) {
             if (out.size < minOf(n, 3) && session.mode != WaveMode.Fresh) {
-                val retry = pick(candidates, taste, origin, session, filter, n, relaxed = true, noise = noise)
-                if (retry.size > out.size) out = retry
+                val retry = run(filter, true)
+                if (retry.first.size > out.size) {
+                    out = retry.first
+                    used = retry.second
+                }
             }
-            return out
+        } else {
+            val open = filter.copy(maxUnknown = null)
+            if (out.size < n / 2 && filter.maxUnknown != null) run(open, false).let { out = it.first; used = it.second }
+            if (out.size < 3) run(open, true).let { out = it.first; used = it.second }
         }
-        val open = filter.copy(maxUnknown = null)
-        if (out.size < n / 2 && filter.maxUnknown != null) {
-            out = pick(candidates, taste, origin, session, open, n, noise = noise)
-        }
-        if (out.size < 3) {
-            out = pick(candidates, taste, origin, session, open, n, relaxed = true, noise = noise)
-        }
+        onStats?.invoke(used)
         return out
     }
 

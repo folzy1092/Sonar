@@ -1,3 +1,4 @@
+use crate::wave::repeats::{Keys, Repeats};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,8 @@ impl Discovery {
 pub struct Choice<'a> {
   pub reference: &'a str,
   pub artist: &'a str,
+  /// Ключи повторов исполнителей (`wave_repeats.rs`).
+  pub keys: &'a Keys,
   pub seed: Option<&'a str>,
   pub known: bool,
   pub fresh: bool,
@@ -38,6 +41,9 @@ pub struct Choice<'a> {
 
 /// Кандидаты уже прошли запреты и отсортированы от лучшего к худшему.
 /// Доля задаёт цель, а не предел: при нехватке добираем из второй группы.
+/// Повторы исполнителей (`repeats`) — сразу после стиля: сначала кандидат без повтора, потом с ослабленным
+/// интервалом, потом с ослабленным лимитом окна (наименее повторяющийся). Прежние лимиты по главному артисту — как были.
+#[allow(clippy::too_many_arguments)]
 pub fn order(
   ranked: &[Choice<'_>],
   discovery: Discovery,
@@ -47,6 +53,7 @@ pub fn order(
   artist_cap: usize,
   session_cap: usize,
   seed_cap: usize,
+  repeats: &Repeats,
 ) -> Vec<usize> {
   let n = n.min(ranked.len());
   let mut out: Vec<usize> = Vec::with_capacity(n);
@@ -59,6 +66,7 @@ pub fn order(
     let want_unknown = discovery.target(out.len() + 1) > unknown;
     let want_forgotten = [2, 5, 8].iter().filter(|&&slot| slot <= out.len()).count() > forgotten;
     let last = out.last().map(|&i| ranked[i].artist);
+    let chosen: Vec<&Keys> = out.iter().map(|&i| ranked[i].keys).collect();
     let next = ranked.iter().enumerate()
       .filter(|(_, track)| {
         let count = artists.get(track.artist).copied().unwrap_or(0);
@@ -70,7 +78,7 @@ pub fn order(
       })
       .min_by_key(|(_, track)| {
         let capped = track.seed.is_some_and(|s| seeds.get(s).copied().unwrap_or(0) >= seed_cap);
-        (track.evidence, !track.fresh, track.known == want_unknown, capped, track.forgotten != want_forgotten)
+        (track.evidence, repeats.cost(&chosen, track.keys), !track.fresh, track.known == want_unknown, capped, track.forgotten != want_forgotten)
       });
     let Some((index, track)) = next else { break };
     used.insert(track.reference);
@@ -86,7 +94,10 @@ pub fn order(
 #[cfg(test)]
 mod tests {
   use super::{order, Choice, Discovery};
+  use crate::wave::repeats::{Keys, Repeats};
   use std::collections::{HashMap, HashSet};
+
+  static NONE: Keys = Keys { strong: Vec::new(), weak: Vec::new() };
 
   #[test]
   fn discovery_common_fixture() {
@@ -97,9 +108,9 @@ mod tests {
       let (count, familiar, unfamiliar, size, new) = (values[0], values[1], values[2], values[3], values[4]);
       let refs: Vec<_> = (0..familiar + unfamiliar).map(|i| i.to_string()).collect();
       let ranked: Vec<_> = refs.iter().enumerate().map(|(i, r)| Choice {
-        reference: r, artist: r, seed: None, known: i < familiar, fresh: false, forgotten: (1..=3).contains(&i), evidence: 0,
+        reference: r, artist: r, keys: &NONE, seed: None, known: i < familiar, fresh: false, forgotten: (1..=3).contains(&i), evidence: 0,
       }).collect();
-      let out = order(&ranked, Discovery::from_setting(Some(fields[0])), count, &HashMap::new(), &HashSet::new(), 2, 4, 4);
+      let out = order(&ranked, Discovery::from_setting(Some(fields[0])), count, &HashMap::new(), &HashSet::new(), 2, 4, 4, &Repeats::default());
       assert_eq!(out.len(), size, "{line}");
       assert_eq!(out.iter().filter(|&&i| i >= familiar).count(), new, "{line}");
       assert_eq!(out.iter().collect::<HashSet<_>>().len(), out.len(), "{line}");
@@ -112,15 +123,15 @@ mod tests {
   #[test]
   fn discovery_constraints_and_fresh_tier() {
     let ranked = [
-      Choice { reference: "a", artist: "A", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
-      Choice { reference: "a", artist: "A", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
-      Choice { reference: "b", artist: "B", seed: None, known: true, fresh: true, forgotten: false, evidence: 0 },
-      Choice { reference: "c", artist: "A", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
-      Choice { reference: "d", artist: "D", seed: None, known: false, fresh: false, forgotten: false, evidence: 0 },
-      Choice { reference: "e", artist: "E", seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
-      Choice { reference: "f", artist: "F", seed: None, known: false, fresh: false, forgotten: false, evidence: 0 },
+      Choice { reference: "a", artist: "A", keys: &NONE, seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "a", artist: "A", keys: &NONE, seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "b", artist: "B", keys: &NONE, seed: None, known: true, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "c", artist: "A", keys: &NONE, seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "d", artist: "D", keys: &NONE, seed: None, known: false, fresh: false, forgotten: false, evidence: 0 },
+      Choice { reference: "e", artist: "E", keys: &NONE, seed: None, known: false, fresh: true, forgotten: false, evidence: 0 },
+      Choice { reference: "f", artist: "F", keys: &NONE, seed: None, known: false, fresh: false, forgotten: false, evidence: 0 },
     ];
-    let out = order(&ranked, Discovery::High, 10, &HashMap::from([("E".into(), 4)]), &HashSet::from(["A"]), 2, 4, 4);
+    let out = order(&ranked, Discovery::High, 10, &HashMap::from([("E".into(), 4)]), &HashSet::from(["A"]), 2, 4, 4, &Repeats::default());
     assert_eq!(out, vec![2, 0, 4, 3, 6]);
   }
 }

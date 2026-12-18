@@ -100,6 +100,13 @@ class MyWave(
     private var freshShort = false
     private var freshNoted = false
 
+    /**
+     * Повторы исполнителей в последней порции: сколько мест пришлось ослабить, из них нехватка альтернатив (`short`) или
+     * их не пустили другие правила (`blocked`). Только в памяти — для отладки, никуда не отправляется.
+     */
+    var repeatStats = WaveRepeats.Stats()
+        private set
+
     /** Режим для суточной сводки: «волна по треку» — своим режимом `seed`, иначе настроение. */
     private val statMode: String get() = if (session.seed != null) "seed" else session.mode.raw
 
@@ -112,7 +119,8 @@ class MyWave(
         if (seed != null) {
             list.removeAll { it.ref == seed.ref }
             list.add(0, seed)
-            session = session.serve(seed)
+            // сид играет первым — и в истории повторов он первый
+            session = session.serve(seed).let { s -> s.copy(repeatHistory = s.repeatHistory.sortedBy { it.first != seed.ref }) }
             telemetry?.mixServed(statMode)
         }
         if (list.isEmpty()) throw WaveError("Sonar Mix пока нечего предложить")
@@ -281,7 +289,7 @@ class MyWave(
         val forgotten = WaveMath.pickLiked(likedPool, taste, session, filter, playedMonth, share, random)
         filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
         val rankedPool = pool + forgotten
-        val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random)
+        val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random) { repeatStats = it }
         if (out.isEmpty() && style.active) throw WaveError(WaveOptionsStore.NO_MATCH)
         for (track in out) session = session.serve(track)
         if (out.isNotEmpty()) telemetry?.mixServed(statMode, out.size)

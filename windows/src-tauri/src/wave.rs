@@ -9,6 +9,10 @@ use crate::store::Taste;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+#[path = "wave_repeats.rs"]
+pub mod repeats;
+use repeats::{Keys, Repeats};
+
 /// Порция волны.
 pub const PORTION: usize = 10;
 
@@ -618,6 +622,9 @@ pub struct Session {
   pub recent_artists: Vec<String>,
   /// Теги сессии с весом: треков, что зашли (дослушаны / лайкнуты), — плюс; пропущенных — минус.
   pub tags: HashMap<String, f64>,
+  /// Окно повторов исполнителей (docs/WAVE_ARTIST_REPEATS.md): ключи выданных треков по порядку и артист волны по
+  /// треку, к которому правило не применяется. По умолчанию включено, история пустая.
+  pub repeats: Repeats,
 }
 
 /// Артист не чаще стольких раз за сессию.
@@ -924,7 +931,9 @@ pub fn pick(
   pick_with(cands, taste, origin, session, filter, prefer, mode, n, relaxed, rng).into_iter().map(|p| p.track).collect()
 }
 
-/// То же, что [`pick`], но с признаками каждого выбранного трека (для `wave_events`).
+/// То же, что [`pick`], но с признаками каждого выбранного трека (для `wave_events`). Приложение зовёт
+/// [`pick_with_stats`].
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn pick_with(
   cands: Vec<Track>,
@@ -938,7 +947,26 @@ pub fn pick_with(
   relaxed: bool,
   rng: &mut Rng,
 ) -> Vec<Picked> {
-  if n == 0 { return Vec::new(); }
+  pick_with_stats(cands, taste, origin, session, filter, prefer, mode, n, relaxed, rng).0
+}
+
+/// [`pick_with`] плюс диагностика повторов исполнителей: сколько мест пришлось ослабить и почему
+/// (`repeats::Stats`). Правило окна (`session.repeats`) действует в обеих ветках отбора поверх прежних лимитов
+/// по главному артисту: сначала любой кандидат без повтора, потом ослабленный интервал, потом лимит.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_with_stats(
+  cands: Vec<Track>,
+  taste: &Taste,
+  origin: &Origin,
+  session: &Session,
+  filter: &Filter,
+  prefer: Option<&str>,
+  mode: &str,
+  n: usize,
+  relaxed: bool,
+  rng: &mut Rng,
+) -> (Vec<Picked>, repeats::Stats) {
+  if n == 0 { return (Vec::new(), repeats::Stats::default()); }
   let mut seen = HashSet::new();
   let mut pool: Vec<Track> = cands
     .into_iter()
@@ -980,13 +1008,16 @@ pub fn pick_with(
     })
     .collect();
   scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+  let keys: Vec<Keys> = scored.iter().map(|(_, p)| repeats::track_keys(&p.track)).collect();
+  let rules = &session.repeats;
 
-  if let Some(discovery) = filter.discovery {
+  let selected: Vec<usize> = if let Some(discovery) = filter.discovery {
     use crate::wave_discovery::{order, Choice};
     let names: Vec<_> = scored.iter().map(|(_, p)| artist_key(&p.track)).collect();
-    let ranked: Vec<_> = scored.iter().zip(&names).map(|((_, p), artist)| Choice {
+    let ranked: Vec<_> = scored.iter().zip(&names).zip(&keys).map(|(((_, p), artist), keys)| Choice {
       reference: &p.track.ref_,
       artist,
+      keys,
       seed: origin.seed_of.get(&p.track.ref_).map(String::as_str),
       known: p.features.known > 0.0,
       fresh: filter.fresh.contains(&p.track.ref_),
@@ -994,12 +1025,25 @@ pub fn pick_with(
       evidence: filter.evidence.as_ref().and_then(|ranks| ranks.get(&p.track.ref_)).copied().unwrap_or(0),
     }).collect();
     let tail = session.recent_artists.iter().rev().take(3).map(String::as_str).collect();
-    let selected = order(&ranked, discovery, n, &session.served, &tail, 2, SESSION_ARTIST_CAP, SEED_CAP);
-    let mut tracks: Vec<_> = scored.into_iter().map(|(_, p)| Some(p)).collect();
-    return selected.into_iter().filter_map(|index| tracks[index].take()).collect();
-  }
+    order(&ranked, discovery, n, &session.served, &tail, 2, SESSION_ARTIST_CAP, SEED_CAP, rules)
+  } else {
+    arrange(&scored, &keys, origin, session, filter, n)
+  };
+  let stats = {
+    let out: Vec<&Keys> = selected.iter().map(|&i| &keys[i]).collect();
+    let rest: Vec<&Keys> = (0..keys.len()).filter(|i| !selected.contains(i)).map(|i| &keys[i]).collect();
+    rules.audit(&out, &rest)
+  };
+  let mut tracks: Vec<_> = scored.into_iter().map(|(_, p)| Some(p)).collect();
+  (selected.into_iter().filter_map(|index| tracks[index].take()).collect(), stats)
+}
 
-  let mut out: Vec<Picked> = Vec::with_capacity(n);
+/// Ветка без настройки «Новое в волне»: по рейтингу, с лимитами артиста, сида и незнакомых. Проходы: с лимитом
+/// сида, без него, затем (только если мест не хватило) с ослабленным интервалом повторов и с ослабленным лимитом окна.
+/// Возвращает индексы `scored` по порядку выдачи.
+fn arrange(scored: &[(f64, Picked)], keys: &[Keys], origin: &Origin, session: &Session, filter: &Filter, n: usize) -> Vec<usize> {
+  let rules = &session.repeats;
+  let mut out: Vec<usize> = Vec::with_capacity(n);
   let mut per_artist: HashMap<String, usize> = HashMap::new();
   let mut per_seed: HashMap<String, usize> = HashMap::new();
   let seed_of = |p: &Picked| origin.seed_of.get(&p.track.ref_).cloned();
@@ -1007,41 +1051,40 @@ pub fn pick_with(
   let mut unknown = 0usize;
   // только что звучавшие артисты (хвост прошлой порции) — не первым треком новой
   let tail: Vec<&String> = session.recent_artists.iter().rev().take(3).collect();
-  // Кто сейчас не подходит (тот же артист, что предыдущий), ждёт следующего шанса — не теряется.
-  let mut pending: Vec<Picked> = Vec::new();
-  // Первый проход — с лимитом на сид; не хватило (один-два сида, волна по треку) — второй проход
-  // добирает порцию из отложенных уже без него.
-  let mut queue: Vec<Picked> = scored.into_iter().map(|x| x.1).collect();
-  for seed_cap in [true, false] {
-    for p in std::mem::take(&mut queue) {
-      pending.push(p);
-      loop {
-        let ok = |p: &Picked| {
+  let mut used = vec![false; scored.len()];
+  for (seed_cap, max_level) in [(true, 0u8), (false, 0), (false, 1), (false, 2)] {
+    while out.len() < n {
+      let chosen: Vec<&Keys> = out.iter().map(|&i| &keys[i]).collect();
+      let last = out.last().map(|&i| artist_key(&scored[i].1.track));
+      let best = (0..scored.len())
+        .filter(|&i| !used[i])
+        .filter(|&i| {
+          let p = &scored[i].1;
           let a = artist_key(&p.track);
           let just_played = out.is_empty() && tail.iter().any(|x| **x == a);
+          let count = per_artist.get(&a).copied().unwrap_or(0);
           !just_played
             && (unknown < max_unknown || p.features.known > 0.0)
-            && !out.last().is_some_and(|l| artist_key(&l.track) == a)
-            && per_artist.get(&a).copied().unwrap_or(0) < 2
-            && per_artist.get(&a).copied().unwrap_or(0) + session.served.get(&a).copied().unwrap_or(0) < SESSION_ARTIST_CAP
+            && last.as_ref() != Some(&a)
+            && count < 2
+            && count + session.served.get(&a).copied().unwrap_or(0) < SESSION_ARTIST_CAP
             && (!seed_cap || seed_of(p).is_none_or(|s| per_seed.get(&s).copied().unwrap_or(0) < SEED_CAP))
-        };
-        let Some(i) = pending.iter().position(ok) else { break };
-        let p = pending.remove(i);
-        if p.features.known == 0.0 {
-          unknown += 1;
-        }
-        *per_artist.entry(artist_key(&p.track)).or_insert(0) += 1;
-        if let Some(s) = seed_of(&p) {
-          *per_seed.entry(s).or_insert(0) += 1;
-        }
-        out.push(p);
-        if out.len() == n {
-          return out;
-        }
+        })
+        .map(|i| (rules.cost(&chosen, &keys[i]), i))
+        .filter(|(c, _)| c.level <= max_level)
+        .min();
+      let Some((_, i)) = best else { break };
+      let p = &scored[i].1;
+      if p.features.known == 0.0 {
+        unknown += 1;
       }
+      *per_artist.entry(artist_key(&p.track)).or_insert(0) += 1;
+      if let Some(s) = seed_of(p) {
+        *per_seed.entry(s).or_insert(0) += 1;
+      }
+      used[i] = true;
+      out.push(i);
     }
-    queue = std::mem::take(&mut pending);
   }
   out
 }
@@ -2031,3 +2074,7 @@ mod tests {
     assert!(out.is_empty());
   }
 }
+
+#[cfg(test)]
+#[path = "wave_repeats_sim_tests.rs"]
+mod repeats_sim_tests;

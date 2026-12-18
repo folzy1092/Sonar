@@ -239,6 +239,12 @@ fn first_artist(name: &str) -> String {
   MULTI_ARTIST.split(name).next().unwrap_or("").trim().to_string()
 }
 
+/// Части составного имени по тем же разделителям, что `first_artist` («A, B», «A & B», «A x B»); пустые — мимо.
+/// Волна берёт их только как «слабые» ключи повторов (`wave_repeats.rs`): имя целиком не режется.
+pub fn split_artists(name: &str) -> Vec<String> {
+  MULTI_ARTIST.split(name).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
 fn looks_like_artist(name: &str) -> bool {
   !name.is_empty()
     && name.chars().count() <= ARTIST_MAX

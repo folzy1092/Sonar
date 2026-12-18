@@ -220,6 +220,12 @@ struct WaveSession: Sendable {
     /// Артисты, пропущенные в сессии (до следующего плюса).
     var skippedArtists: Set<String> = []
     var series = SkipSeries()
+    /// Ключи повторов исполнителей выданных треков по порядку выдачи (`WaveRepeats`): один трек — одна группа, в том
+    /// числе уже стоящие в очереди; через границы порций. Хватает хвоста окна.
+    var repeatHistory: [(ref: String, keys: WaveRepeats.Keys)] = []
+
+    /// Сколько выданных треков помнит история повторов: окно плюс запас на возвраты из «Далее».
+    private static let historyKeep = 64
 
     var servedCount: [String: Int] {
         servedArtists.reduce(into: [:]) { $0[$1, default: 0] += 1 }
@@ -228,12 +234,23 @@ struct WaveSession: Sendable {
     mutating func serve(_ track: Track) {
         served.insert(track.ref)
         servedArtists.append(track.artistKey)
+        // один и тот же трек — одна группа: повторная выдача окно не сдвигает
+        if !repeatHistory.contains(where: { $0.ref == track.ref }) {
+            repeatHistory.append((track.ref, WaveRepeats.keys(track)))
+            if repeatHistory.count > Self.historyKeep { repeatHistory.removeFirst(repeatHistory.count - Self.historyKeep) }
+        }
     }
 
     /// Трек так и не прозвучал (пересборка «Далее») — вернуть в пул.
     mutating func unserve(_ track: Track) {
         served.remove(track.ref)
         if let i = servedArtists.lastIndex(of: track.artistKey) { servedArtists.remove(at: i) }
+        repeatHistory.removeAll { $0.ref == track.ref }
+    }
+
+    /// Окно повторов для следующей порции. Волна по треку: исполнители сида — её смысл, правило к ним не применяется.
+    func repeats() -> WaveRepeats.Repeats {
+        WaveRepeats.Repeats(history: repeatHistory.map { $0.keys }, exempt: seed.map { WaveRepeats.keys($0).all } ?? [])
     }
 
     /// Исход трека волны. Вернёт true, если пора пересобрать «Далее».
@@ -503,9 +520,12 @@ enum WaveMath {
 
     /// Порция из n: без дублей и фильтрованных, не два одинаковых артиста подряд (и не тот, что только
     /// что звучал, первым), ≤ 2 трека артиста в порции и ≤ 4 за сессию, ≤ 4 от одного сида (второй проход
-    /// добирает без этого лимита). relaxed — разрешить слушанное за 7 дней.
+    /// добирает без этого лимита). relaxed — разрешить слушанное за 7 дней. Поверх — повторы исполнителей (`rules`,
+    /// по умолчанию окно сессии): сначала любой кандидат без повтора, потом ослабленный интервал, потом лимит окна.
+    /// `onStats` — диагностика ослаблений.
     static func pick(_ candidates: [Track], taste: Taste, origin: WaveOrigin, session: WaveSession, filter: WaveFilter,
-                     n: Int = portion, relaxed: Bool = false, noise: () -> Double) -> [Track] {
+                     n: Int = portion, relaxed: Bool = false, noise: () -> Double,
+                     onStats: ((WaveRepeats.Stats) -> Void)? = nil, rules: WaveRepeats.Repeats? = nil) -> [Track] {
         let served = session.servedCount
         var seen = Set<String>()
         var pool = candidates.filter { track in
@@ -533,49 +553,65 @@ enum WaveMath {
             .sorted { $0.score > $1.score }
             .map(\.track)
 
+        let keys = scored.map { WaveRepeats.keys($0) }
+        let window = rules ?? session.repeats()
+        let order: [Int]
         if let discovery = filter.discovery {
-            let ranked = scored.map { track in
-                WaveDiscovery.Choice(reference: track.ref, artist: track.artistKey, seed: origin.seedOf[track.ref],
-                                     known: taste.isKnown(track), fresh: filter.fresh.contains(track.ref),
-                                     forgotten: filter.forgotten.contains(track.ref), evidence: filter.evidence?[track.ref] ?? 0)
+            let ranked = scored.indices.map { i in
+                let track = scored[i]
+                return WaveDiscovery.Choice(reference: track.ref, artist: track.artistKey, seed: origin.seedOf[track.ref],
+                                            known: taste.isKnown(track), fresh: filter.fresh.contains(track.ref),
+                                            forgotten: filter.forgotten.contains(track.ref),
+                                            evidence: filter.evidence?[track.ref] ?? 0, keys: keys[i])
             }
-            return discovery.order(ranked, count: n, served: served, tail: Set(session.servedArtists.suffix(3)),
-                                   artistCap: 2, sessionCap: sessionArtistCap, seedCap: Self.seedCap).map { scored[$0] }
+            order = discovery.order(ranked, count: n, served: served, tail: Set(session.servedArtists.suffix(3)),
+                                    artistCap: 2, sessionCap: sessionArtistCap, seedCap: Self.seedCap, repeats: window)
+        } else {
+            order = arrange(scored, keys: keys, rules: window, taste: taste, origin: origin, session: session, filter: filter, n: n)
         }
+        if let onStats {
+            let taken = Set(order)
+            onStats(window.audit(order.map { keys[$0] }, rest: keys.indices.filter { !taken.contains($0) }.map { keys[$0] }))
+        }
+        return order.map { scored[$0] }
+    }
 
-        var out: [Track] = []
+    /// Расстановка отсортированных кандидатов: лимиты артиста, сида и незнакомых; проходы — с лимитом сида, без него,
+    /// потом с ослабленным интервалом повторов и с ослабленным лимитом окна. На место — наименьшая цена повтора, при
+    /// равной — выше по рейтингу. Совпадает с `wave.rs` `arrange`.
+    private static func arrange(_ scored: [Track], keys: [WaveRepeats.Keys], rules: WaveRepeats.Repeats, taste: Taste,
+                                origin: WaveOrigin, session: WaveSession, filter: WaveFilter, n: Int) -> [Int] {
+        let served = session.servedCount
+        var out: [Int] = []
+        var used = Array(repeating: false, count: scored.count)
         var perArtist: [String: Int] = [:]
         var perSeed: [String: Int] = [:]
         var unknown = 0
         let maxUnknown = filter.maxUnknown ?? Int.max
         let tail = Set(session.servedArtists.suffix(3))
-        var pending: [Track] = []
-        var queue = scored
-        for capSeeds in [true, false] {
-            for track in queue {
-                pending.append(track)
-                while true {
-                    let index = pending.firstIndex { t in
-                        let a = t.artistKey
-                        let count = perArtist[a] ?? 0
-                        return !(out.isEmpty && tail.contains(a))
-                            && (unknown < maxUnknown || taste.isKnown(t))
-                            && out.last?.artistKey != a
-                            && count < 2
-                            && count + (served[a] ?? 0) < sessionArtistCap
-                            && (!capSeeds || origin.seedOf[t.ref].map { (perSeed[$0] ?? 0) < Self.seedCap } ?? true)
-                    }
-                    guard let index else { break }
-                    let t = pending.remove(at: index)
-                    if !taste.isKnown(t) { unknown += 1 }
-                    perArtist[t.artistKey, default: 0] += 1
-                    if let s = origin.seedOf[t.ref] { perSeed[s, default: 0] += 1 }
-                    out.append(t)
-                    if out.count == n { return out }
+        for (capSeeds, maxLevel) in [(true, 0), (false, 0), (false, 1), (false, 2)] {
+            while out.count < n {
+                let chosen = out.map { keys[$0] }
+                let last = out.last.map { scored[$0].artistKey }
+                var best: (cost: WaveRepeats.Cost, index: Int)?
+                for (i, t) in scored.enumerated() where !used[i] {
+                    let a = t.artistKey
+                    let count = perArtist[a] ?? 0
+                    let seedOK = !capSeeds || (origin.seedOf[t.ref].map { (perSeed[$0] ?? 0) < Self.seedCap } ?? true)
+                    guard !(out.isEmpty && tail.contains(a)), unknown < maxUnknown || taste.isKnown(t), last != a,
+                          count < 2, count + (served[a] ?? 0) < sessionArtistCap, seedOK
+                    else { continue }
+                    let cost = rules.cost(chosen, keys[i])
+                    if cost.level <= maxLevel, best.map({ cost < $0.cost }) ?? true { best = (cost, i) }
                 }
+                guard let index = best?.index else { break }
+                let t = scored[index]
+                if !taste.isKnown(t) { unknown += 1 }
+                perArtist[t.artistKey, default: 0] += 1
+                if let s = origin.seedOf[t.ref] { perSeed[s, default: 0] += 1 }
+                used[index] = true
+                out.append(index)
             }
-            queue = pending
-            pending = []
         }
         return out
     }
@@ -583,24 +619,37 @@ enum WaveMath {
     /// Порция с запасными проходами (как `wave_portion`): знакомого не хватило на половину — без лимита
     /// незнакомых; меньше трёх — и со слушанным за неделю.
     static func portion(_ candidates: [Track], taste: Taste, origin: WaveOrigin, session: WaveSession, filter: WaveFilter,
-                        n: Int = portion, noise: () -> Double) -> [Track] {
-        var out = pick(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n, noise: noise)
+                        n: Int = portion, noise: () -> Double, onStats: ((WaveRepeats.Stats) -> Void)? = nil) -> [Track] {
+        // диагностика повторов — от того прохода, чья порция ушла в очередь
+        var out = pickCounted(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n, relaxed: false, noise: noise)
         if filter.discovery != nil {
-            if out.count < min(n, 3), session.mode != .fresh {
-                let retry = pick(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n, relaxed: true, noise: noise)
-                if retry.count > out.count { out = retry }
+            if out.tracks.count < min(n, 3), session.mode != .fresh {
+                let retry = pickCounted(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n,
+                                        relaxed: true, noise: noise)
+                if retry.tracks.count > out.tracks.count { out = retry }
             }
-            return out
+        } else {
+            var open = filter
+            open.maxUnknown = nil
+            if out.tracks.count < n / 2, filter.maxUnknown != nil {
+                out = pickCounted(candidates, taste: taste, origin: origin, session: session, filter: open, n: n, relaxed: false, noise: noise)
+            }
+            if out.tracks.count < 3 {
+                out = pickCounted(candidates, taste: taste, origin: origin, session: session, filter: open, n: n, relaxed: true, noise: noise)
+            }
         }
-        var open = filter
-        open.maxUnknown = nil
-        if out.count < n / 2, filter.maxUnknown != nil {
-            out = pick(candidates, taste: taste, origin: origin, session: session, filter: open, n: n, noise: noise)
-        }
-        if out.count < 3 {
-            out = pick(candidates, taste: taste, origin: origin, session: session, filter: open, n: n, relaxed: true, noise: noise)
-        }
-        return out
+        onStats?(out.stats)
+        return out.tracks
+    }
+
+    /// `pick` вместе с диагностикой повторов этого прохода.
+    private static func pickCounted(_ candidates: [Track], taste: Taste, origin: WaveOrigin, session: WaveSession,
+                                    filter: WaveFilter, n: Int, relaxed: Bool,
+                                    noise: () -> Double) -> (tracks: [Track], stats: WaveRepeats.Stats) {
+        var stats = WaveRepeats.Stats()
+        let tracks = pick(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n, relaxed: relaxed,
+                          noise: noise, onStats: { stats = $0 })
+        return (tracks, stats)
     }
 
     /// «Забытые любимые»: лайки, что не играли 30 дней, лучшие по вкусу, артисты не повторяются.
@@ -648,6 +697,9 @@ final class MyWave {
     private let history: PlayHistory
     private let random: () -> Double
     private(set) var session = WaveSession()
+    /// Повторы исполнителей в последней порции: сколько мест пришлось ослабить, из них нехватка альтернатив (`short`)
+    /// или их не пустили другие правила (`blocked`). Только в памяти — для отладки, никуда не отправляется.
+    private(set) var repeatStats = WaveRepeats.Stats()
     /// «Почему этот трек» — ref → одна строка (`WaveReason`), для выданных в этой сессии.
     private(set) var reasons: [String: String] = [:]
     /// «Свежее»: новинки исполнителей держатся полчаса — не обходить всех на каждой порции.
@@ -689,6 +741,11 @@ final class MyWave {
             list.removeAll { $0.ref == seed.ref }
             list.insert(seed, at: 0)
             session.serve(seed)
+            // сид играет первым — и в истории повторов он первый
+            if let i = session.repeatHistory.firstIndex(where: { $0.ref == seed.ref }) {
+                let entry = session.repeatHistory.remove(at: i)
+                session.repeatHistory.insert(entry, at: 0)
+            }
             telemetry?.mixServed(mode: statMode)
             log?.served(sessionId: sessionId, mode: mode.rawValue, items: [(seed, "seed", nil)])
             reasons[seed.ref] = "С него началась волна"
@@ -894,7 +951,10 @@ final class MyWave {
                                             playedMonth: playedMonth, k: share, noise: noise)
         filter.forgotten = Set(forgotten.map(\.ref))
         candidates += forgotten
-        let out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise)
+        var stats = WaveRepeats.Stats()
+        let out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise,
+                                   onStats: { stats = $0 })
+        repeatStats = stats
         if out.isEmpty, style.active { throw ServiceError(message: MixOptions.noMatch) }
         for track in out { session.serve(track) }
         if !out.isEmpty { telemetry?.mixServed(mode: statMode, n: out.count) }

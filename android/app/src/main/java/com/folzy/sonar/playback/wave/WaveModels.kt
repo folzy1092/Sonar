@@ -156,6 +156,9 @@ data class SkipSeries(private val run: Int = 0, private val lastAtMs: Long? = nu
     }
 }
 
+/** Сколько выданных треков помнит история повторов: окно плюс запас на возвраты из «Далее». */
+private const val HISTORY_KEEP = 64
+
 /** Состояние одной сессии волны: что выдано, кто на паузе, что зашло и что нет. Неизменяемое. */
 data class WaveSession(
     /** «Волна по треку» — стиль держится всю сессию. */
@@ -171,21 +174,34 @@ data class WaveSession(
     /** Артисты, пропущенные в сессии (до следующего плюса). */
     val skippedArtists: Set<String> = emptySet(),
     val series: SkipSeries = SkipSeries(),
+    /**
+     * Ключи повторов исполнителей выданных треков по порядку выдачи ([WaveRepeats]): один трек — одна группа, в том числе
+     * уже стоящие в очереди; через границы порций. Хватает хвоста окна.
+     */
+    val repeatHistory: List<Pair<String, WaveRepeats.Keys>> = emptyList(),
 ) {
     /** Итог [ended]: новая сессия и «пора пересобрать „Далее“». */
     data class Ended(val session: WaveSession, val rebuild: Boolean)
 
     val servedCount: Map<String, Int> get() = servedArtists.groupingBy { it }.eachCount()
 
-    fun serve(track: Track): WaveSession =
-        copy(served = served + track.ref, servedArtists = servedArtists + track.artistKey)
+    fun serve(track: Track): WaveSession {
+        // один и тот же трек — одна группа: повторная выдача (предзагрузка, гонка порций) окно не сдвигает
+        val history = if (repeatHistory.any { it.first == track.ref }) repeatHistory
+        else (repeatHistory + (track.ref to WaveRepeats.keys(track))).takeLast(HISTORY_KEEP)
+        return copy(served = served + track.ref, servedArtists = servedArtists + track.artistKey, repeatHistory = history)
+    }
 
     /** Трек так и не прозвучал (пересборка «Далее») — вернуть в пул. */
     fun unserve(track: Track): WaveSession {
         val i = servedArtists.lastIndexOf(track.artistKey)
         val artists = if (i >= 0) servedArtists.filterIndexed { index, _ -> index != i } else servedArtists
-        return copy(served = served - track.ref, servedArtists = artists)
+        return copy(served = served - track.ref, servedArtists = artists, repeatHistory = repeatHistory.filter { it.first != track.ref })
     }
+
+    /** Окно повторов для следующей порции. Волна по треку: исполнители сида — её смысл, правило к ним не применяется. */
+    fun repeats(): WaveRepeats.Repeats =
+        WaveRepeats.Repeats(repeatHistory.map { it.second }, seed?.let { WaveRepeats.keys(it).all } ?: emptySet())
 
     /** Исход трека волны (`reward` — оценка исхода). `rebuild` — пора пересобрать «Далее». */
     fun ended(track: Track, reward: Double, manualSkip: Boolean, nowMs: Long): Ended {

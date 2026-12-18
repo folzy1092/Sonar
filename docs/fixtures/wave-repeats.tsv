@@ -1,0 +1,33 @@
+# Общий набор примеров повторов исполнителей волны (docs/WAVE_ARTIST_REPEATS.md). Читают тесты всех платформ:
+# windows/src-tauri/src/wave_repeats_tests.rs, android …/playback/wave/WaveRepeatsTest.kt, ios/SonarTests/WaveRepeatsTests.swift.
+# Поля — через TAB. «-» — пусто. Ключи — через «|», слабые (часть составного имени) — с «~»; порядок ключей не важен.
+# keys	ref	artist	artists	title	ожидаемые ключи
+# order	имя	история (треки через «;»)	исключения	кандидаты (через «;», по рейтингу)	n	ожидаемый порядок	ослаблен интервал	ослаблен лимит
+keys	sc:1	Русская Рэп-Сцена	-	OBLADAET - Трек	русская рэп-сцена|obladaet
+keys	sc:2	KILL ME, OBLADAET	-	Трек	kill me, obladaet|~kill me|~obladaet
+keys	sc:3	Другой feat. OBLADAET	-	Трек	другой|obladaet
+keys	ym:4	Другой	Другой|OBLADAET	Трек	другой|obladaet
+keys	ym:5	X	X	Трек (feat. OBLADAET)	x|obladaet
+keys	sc:6	Tyler, The Creator	-	EARFQUAKE	tyler, the creator|~tyler|~the creator
+keys	ym:7	Simon & Garfunkel	Simon & Garfunkel	The Boxer	simon & garfunkel|~simon|~garfunkel
+keys	ym:8	A	A	Love Is Here (OBLADAET Remix)	a
+keys	sc:9	Uploader	-	Track about OBLADAET	uploader
+keys	ym:10	Artist	Artist	Song - OBLADAET	artist
+keys	sc:11	Some Band	-	Creep - Live	some band
+keys	sc:12	juchen	-	gothviolence – не могу уснуть	juchen|gothviolence
+keys	sc:13	X	-	Трек feat. OBLADAET	x|obladaet
+keys	sc:14	x	-	My Feat Song	x
+keys	ym:15	A	A|a	Song	a
+keys	sc:16	  OBLADAET  	-	Трек	obladaet
+keys	yt:17	Channel	-	OBLADAET feat. Kizaru - Трек	channel|obladaet|kizaru
+keys	ym:18	A	A	Song (при участии Б)	a|б
+keys	sc:19	Smth	-	REMIX - A & B - TRACK	smth|a & b|~a|~b
+keys	ym:21	Oxxxymiron, Markul	Oxxxymiron|Markul	Song	oxxxymiron|markul
+keys	sc:22	Big   Baby  Tape	-	Gimme the Loot	big baby tape
+order	окно-и-интервал	-	-	x;x|a;x;b;c;d;e;f;g;h;i;j	10	0,3,4,5,1,6,7,8,9,10	0	0
+order	узкий-пул	-	-	x;x;x;a	4	0,3,1,2	1	1
+order	стык-пачек	x;a;b	-	x;c;d;e	4	1,0,2,3	0	0
+order	артист-волны	s|x;s;s	s	s;s;a	3	0,1,2	0	0
+order	часть-имени-подтверждена	obladaet	-	kill me, obladaet|~kill me|~obladaet;a	2	1,0	1	0
+order	часть-имени-без-подтверждения	a, b|~a|~b	-	b, c|~b|~c;d	2	0,1	0	0
+order	лимит-окна-через-стык	x;a;b;c;x;d;e;f;g	-	x;h	2	1,0	0	0

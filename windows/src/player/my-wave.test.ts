@@ -187,6 +187,43 @@ describe('Sonar Mix: серия ранних пропусков', () => {
   })
 })
 
+describe('Sonar Mix: история повторов исполнителей (docs/WAVE_ARTIST_REPEATS.md)', () => {
+  // Rust берёт окно повторов из хвоста `exclude`: это выданные треки сессии в порядке очереди, по одному на трек
+  it('exclude — порядок очереди через стык пачек, с пропущенными, без двойного учёта и без убранных пересборкой', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a', 4)).mockResolvedValueOnce(batch('b', 3)).mockResolvedValueOnce(batch('c', 3))
+    await wave.start()
+    await wave.more()
+    // пропуск — трек прозвучал, он остаётся в истории
+    skip()
+    // идущий запрос не ставит второй: предзагрузка учитывается один раз
+    await Promise.all([wave.more(), wave.more()])
+    const req = api.wavePortion.mock.calls[2][0]
+    expect(req.exclude).toEqual(['a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'b2'])
+    expect(api.wavePortion).toHaveBeenCalledTimes(3)
+    expect(refs()).toEqual([...req.exclude, 'c0', 'c1', 'c2'])
+  })
+
+  it('пересборка «Далее» убирает из истории только незвучавшие, порядок остальных — как в очереди', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 2))
+    await wave.start()
+    skip()
+    skip()
+    await flush()
+    expect(api.wavePortion.mock.calls[1][0].exclude).toEqual(['a0', 'a1', 'a2', 'a3'])
+    expect(refs()).toEqual(['a0', 'a1', 'a2', 'a3', 'b0', 'b1'])
+  })
+
+  it('волна по треку: сид первым и в истории, повторный старт — история заново', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a', 3)).mockResolvedValueOnce(batch('b', 2)).mockResolvedValueOnce(batch('c', 3)).mockResolvedValueOnce(batch('d', 2))
+    await wave.start(tr('seed'))
+    await wave.more()
+    expect(api.wavePortion.mock.calls[1][0].exclude).toEqual(['seed', 'a0', 'a1', 'a2'])
+    await wave.start()
+    await wave.more()
+    expect(api.wavePortion.mock.calls[3][0].exclude).toEqual(['c0', 'c1', 'c2'])
+  })
+})
+
 describe('Sonar Mix: журнал исходов (wave_events)', () => {
   it('порции одной сессии идут под одним id, исход каждого трека уходит в журнал с оценкой', async () => {
     api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 3))

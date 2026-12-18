@@ -1337,7 +1337,7 @@ fn starter_split<'a>(
 pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>, req: WaveRequest) -> Res<Vec<serde_json::Value>> {
   crate::offline::guard()?;
   use crate::store::ServedEvent;
-  use crate::wave::{artist_key, pick_with, tag_set, Filter, Origin, Rng, Session, PORTION};
+  use crate::wave::{artist_key, pick_with_stats, tag_set, Filter, Origin, Rng, Session, PORTION};
   let mut rng = Rng::new(crate::store::now_ms() as u64);
   // что зашло в сессии — свежие в конце; берём до трёх последних
   let live: Vec<String> = seedable(req.session.iter().rev().map(|t| t.ref_.clone()).collect()).into_iter().take(3).collect();
@@ -1364,8 +1364,18 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     }
   }
   let mode = req.mode.as_deref().filter(|m| crate::wave::MODES.contains(m)).unwrap_or("own").to_owned();
+  // История повторов исполнителей (docs/WAVE_ARTIST_REPEATS.md): `exclude` — выданные в сессии в порядке выдачи
+  // (`my-wave.svelte.ts` `served`, уже стоящие в очереди — тоже), хватает хвоста окна. Каждый трек — одна группа ключей.
+  let history_refs: Vec<String> = req.exclude.iter().rev().take(crate::wave::repeats::WINDOW - 1).rev().cloned().collect();
   let (seeds, taste, filter, platform, fav_artists, style) = {
     let mut store = db.0.lock().unwrap();
+    let known: std::collections::HashMap<String, Track> =
+      store.tracks(&history_refs).unwrap_or_default().into_iter().map(|t| (t.ref_.clone(), t)).collect();
+    // неизвестный трек — пустая группа, чтобы не сдвинуть окно
+    let history = history_refs.iter().map(|r| known.get(r).map(crate::wave::repeats::track_keys).unwrap_or_default()).collect();
+    // волна по треку: его исполнители — смысл волны, правило повторов к ним не применяется
+    let exempt = req.seed.as_ref().map(|s| { let k = crate::wave::repeats::track_keys(s); k.strong.into_iter().chain(k.weak).collect() }).unwrap_or_default();
+    session.repeats = crate::wave::repeats::Repeats::new(history, exempt);
     if !req.session.is_empty() {
       store.upsert_tracks(&req.session).map_err(err)?;
     }
@@ -1630,10 +1640,14 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     filter.forgotten = liked.iter().map(|p| p.track.ref_.clone()).collect();
     cands.extend(liked.into_iter().map(|p| p.track));
   }
-  let mut out = pick_with(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
+  let (mut out, mut repeats) = pick_with_stats(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
   if out.len() < n.min(3) && mode != "fresh" {
-    let relaxed = pick_with(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
-    if relaxed.len() > out.len() { out = relaxed; }
+    let relaxed = pick_with_stats(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
+    if relaxed.0.len() > out.len() { (out, repeats) = relaxed; }
+  }
+  // повторы исполнителей: только локальный журнал — нехватка альтернатив (`short`) или их не пустили другие правила (`blocked`)
+  if repeats.relaxed_gap + repeats.relaxed_cap > 0 {
+    log::info!("волна: повторы ослаблены — интервал {}, лимит {}, нехватка {}, не пустили правила {}", repeats.relaxed_gap, repeats.relaxed_cap, repeats.short, repeats.blocked);
   }
   if out.is_empty() && style.active() {
     return Err("Мало совпадений. Попробуй другой язык или жанр".into());
