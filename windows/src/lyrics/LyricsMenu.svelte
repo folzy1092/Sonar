@@ -9,7 +9,9 @@
   import { lyricPick } from './lyric-pick.svelte'
   import { lyrics, lyricsAnimations, lyricsSizes, lyricsStyles, type LyricsViewMode, type LyricsAnimation, type LyricsStyle } from './lyrics.svelte'
 
-  let { x, y, opener, onclose }: { x: number; y: number; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
+  import LocalVideoControls from '../components/LocalVideoControls.svelte'
+  import ManualClipLink from '../components/ManualClipLink.svelte'
+  let { x, y, opener, onclose, trackRef }: { trackRef?: string; x: number; y: number; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
   let el = $state<HTMLDivElement>()
   let list = $state<'style' | 'motion' | 'sync' | null>(null)
   const views: { id: LyricsViewMode; icon: IconName; label: string; short: string }[] = [
@@ -124,6 +126,15 @@
       {/each}
     </div>
 
+    {#if trackRef}
+      <details class="clip-panel">
+        <summary>{t('Видео')}</summary>
+        {#key trackRef}
+          <LocalVideoControls {trackRef} />
+          <ManualClipLink {trackRef} />
+        {/key}
+      </details>
+    {/if}
     <div class="sample">
       <span class="sample-line" title={lyrics.data?.lines[lyrics.line]?.text || t('Здесь появится строка песни')}
         style:font-size="calc({sampleSize[lyrics.size]}px * var(--fs, 1))">{lyrics.data?.lines[lyrics.line]?.text || t('Здесь появится строка песни')}</span>
@@ -184,6 +195,9 @@
 </div>
 
 <style>
+  .clip-panel { padding: .5rem; border-block-end: 1px solid currentColor; }
+  .clip-panel > summary { cursor: pointer; font-weight: 600; }
+  .clip-panel[open] > summary { margin-bottom: .6rem; }
   .looks {
     position: fixed; z-index: 60; visibility: hidden; overflow: hidden;
     display: flex; flex-direction: column; width: min(328px, calc(100vw - 16px));

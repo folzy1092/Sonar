@@ -1,10 +1,5 @@
 <script lang="ts">
-  // Кнопка-часы в плеере и меню «Скорость и тональность» (референс владельца 2026-11-16): готовые
-  // x0.8 … x1.35 с бегающей капсулой, «барабаны» скорости и питча (Ruler) с −/значение/+, «Связать
-  // скорость с питчем» (тогда питч двигает скорость: −2 st ≈ x0.89, лента доезжает плавно),
-  // «Сохранять для след. треков», «Реверберация» и её сила 0–100 %, «Пространство» 1D…16D (`space.ts`). Что-то настроено — кнопка
-  // подсвечена, на ней значение. Открывается и закрывается только кликом.
-  import { onMount } from 'svelte'
+  import { tick } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import { pop, slide } from '../lib/motion'
@@ -20,52 +15,87 @@
   /** Оплата включена, а Sonar Deep нет: реверб и пространство с 3D закрыты (docs/DEEP.md). */
   const locked = $derived(deepLocked(mySubscription()))
   let root: HTMLDivElement | undefined = $state()
-  /** Вверх не помещается (страница плеера — кнопка высоко) — открываемся вниз. */
+  let panel = $state<HTMLDivElement>()
+  let trigger = $state<HTMLButtonElement>()
   let down = $state(false)
-  /** Сколько места до края окна со стороны, куда открываемся, — всплывашка не вылезает за окно. */
   let room = $state(600)
+  let wide = $state(320)
+  let edge = $state(-8)
+  const spaceHelp = $props.id()
 
-  /** Открываемся туда, где места больше (страница плеера — кнопка высоко, нижний плеер — низко). */
   function place() {
     if (!root) return
     const r = root.getBoundingClientRect()
-    const above = r.top - 16
-    const below = window.innerHeight - r.bottom - 16
+    const area = window.visualViewport
+    const x = area?.offsetLeft ?? 0
+    const y = area?.offsetTop ?? 0
+    const right = x + (area?.width ?? innerWidth)
+    const bottom = y + (area?.height ?? innerHeight)
+    wide = Math.max(0, Math.min(320, right - x - 16))
+    const panelRight = Math.max(x + 8 + wide, Math.min(right - 8, r.right + 8))
+    edge = r.right - panelRight
+    const above = Math.max(0, r.top - y - 18)
+    const below = Math.max(0, bottom - r.bottom - 18)
     down = below > above
-    room = Math.max(220, down ? below : above)
+    room = Math.max(above, below)
   }
 
   function toggle() {
-    if (!open) place()
-    open = !open
+    if (open) open = false
+    else show()
   }
 
-  /** Открыть снаружи — клик по плашке «Свой звук» рядом с названием. */
   export function show() {
     if (open) return
     place()
     open = true
+    void tick().then(() => { if (open) panel?.focus({preventScroll:true}) })
+  }
+
+  function closeKey(e: KeyboardEvent) {
+    if (!open || e.key !== 'Escape') return
+    e.preventDefault(); e.stopImmediatePropagation()
+    open = false
+    trigger?.focus({preventScroll:true})
   }
 
   const fmtRate = (v: number) => `x${v.toFixed(2)}`
   const fmtPitch = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`
 
-  onMount(() => {
-    const outside = (e: MouseEvent) => {
-      if (open && root && !root.contains(e.target as Node)) open = false
+  $effect(() => {
+    if (!open || !root) return
+    const observer = new ResizeObserver(place)
+    observer.observe(root)
+    const area = window.visualViewport
+    window.addEventListener('resize',place)
+    window.addEventListener('scroll',place,true)
+    area?.addEventListener('resize',place)
+    area?.addEventListener('scroll',place)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize',place)
+      window.removeEventListener('scroll',place,true)
+      area?.removeEventListener('resize',place)
+      area?.removeEventListener('scroll',place)
     }
-    window.addEventListener('mousedown', outside, true)
-    return () => window.removeEventListener('mousedown', outside, true)
   })
+
+  function outside(e: PointerEvent) {
+    if (open && root && !root.contains(e.target as Node)) open = false
+  }
 </script>
 
-{#snippet drum(label: string, value: number, min: number, max: number, step: number, text: string, set: (v: number) => void, reset: number, major: number)}
+<svelte:window onpointerdowncapture={outside} onkeydowncapture={closeKey} />
+
+{#snippet drum(label: string, value: number, min: number, max: number, step: number, text: string, set: (v: number) => void, reset: number, major: number, visibleLabel = true)}
   <div class="sl">
-    <span class="sl-label">{label}</span>
-    <Ruler {value} {min} {max} {step} {reset} {major} px={6} onchange={set} />
+    {#if visibleLabel}<span class="sl-label">{label}</span>{/if}
+    <Ruler {label} valueText={text} {value} {min} {max} {step} {reset} {major} px={6} onchange={set} />
     <div class="sl-line">
       <button class="pm press" aria-label={t('{label}: меньше', { label })} onclick={() => set(value - step)}><Icon name="minus" size={15} /></button>
-      {#key text}<span class="val">{text}</span>{/key}
+      <button class="val" aria-label={t('Сбросить: {label}', {label})} title={t('Сбросить: {label}', {label})} onclick={() => set(reset)}>
+        {text}<span aria-hidden="true" class="reset-note">{t('Сбросить')}</span>
+      </button>
       <button class="pm press" aria-label={t('{label}: больше', { label })} onclick={() => set(value + step)}><Icon name="plus" size={15} /></button>
     </div>
   </div>
@@ -74,6 +104,7 @@
 <div class="wrap" bind:this={root}>
   <button
     class="speed"
+    bind:this={trigger}
     class:active={tempo.active}
     class:mine={tempo.perTrack}
     class:open
@@ -94,7 +125,8 @@
   </button>
 
   {#if open}
-    <div class="pop" class:down style:max-height="{room}px" role="dialog" aria-label={t('Скорость и тональность')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
+    <div class="pop" class:down bind:this={panel} style:max-height="{room}px" style:width="{wide}px" style:right="{edge}px"
+      role="dialog" aria-label={t('Скорость и тональность')} tabindex="-1" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
       <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
         {#each SPEED_PRESETS as p (p)}
           <button class:on={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
@@ -106,17 +138,17 @@
 
       <div class="switches">
         <Switch
-          title={t('Для этого трека')}
-          hint={t('Скорость, тон, реверб, пространство и эквалайзер: только у этого трека и на всех твоих устройствах')}
+          title={t('Только для этого трека')}
+          hint={t('На всех твоих устройствах')}
           on={tempo.perTrack}
           disabled={!tempo.hasTrack}
           onchange={(v) => tempo.setPerTrack(v)}
         />
-        <Switch title={t('Связать скорость с питчем')} hint={t('Режим винила / кассеты: скорость меняет высоту звука')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
-        <Switch title={t('Сохранять для след. треков')} hint={t('Иначе новый трек играет в x1.0')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
+        <Switch title={t('Менять тон со скоростью')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
+        <Switch title={t('Сохранять скорость и тон')} hint={t('Для следующих треков')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
         <Switch
           title={t('Реверберация ✦')}
-          hint={locked ? t('Только с Sonar Deep') : t('Атмосферное пространство и объёмная глубина')}
+          hint={locked ? t('Только с Sonar Deep') : undefined}
           on={tempo.reverbOn && !locked}
           disabled={locked}
           onchange={(v) => tempo.setReverbOn(v)}
@@ -125,14 +157,14 @@
 
       {#if tempo.reverbOn && !locked}
         <div class="rev" transition:slide={{ duration: 260 }}>
-          {@render drum(t('Реверберация'), Math.round(tempo.reverb * 100), 0, 100, 1, `${Math.round(tempo.reverb * 100)}%`, (v) => tempo.setReverb(v / 100), 35, 10)}
+          {@render drum(t('Реверберация'), Math.round(tempo.reverb * 100), 0, 100, 1, `${Math.round(tempo.reverb * 100)}%`, (v) => tempo.setReverb(v / 100), 35, 10, false)}
         </div>
       {/if}
 
       <div class="switches">
         <Switch
           title={t('Пространство ✦')}
-          hint={t('Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках')}
+          hint={t('Лучше в наушниках')}
           on={tempo.space > 0}
           onchange={(v) => tempo.setSpaceOn(v, locked ? DEEP_SPACE_FROM - 1 : Infinity)}
         />
@@ -150,6 +182,12 @@
                 title={locked && d >= DEEP_SPACE_FROM ? t('Только с Sonar Deep') : ''}
                 onclick={() => tempo.setSpace(d)}>{d}D</button>
             {/each}
+          </div>
+          <div class="space-help">
+            <button type="button" class="pm" aria-label={t('Что значит D?')} aria-describedby={spaceHelp}>
+              <Icon name="info" size={16} />
+            </button>
+            <span id={spaceHelp} role="tooltip">{t('Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках')}</span>
           </div>
         </div>
       {/if}
@@ -283,6 +321,7 @@
     margin-top: 6px;
   }
   .val {
+    position: relative;
     min-width: 76px;
     padding: 5px 12px;
     border-radius: 9px;
@@ -293,6 +332,17 @@
     font-variant-numeric: tabular-nums;
     animation: fade 160ms var(--ease);
   }
+  .reset-note {
+    display: none; position: absolute; z-index: 1;
+    top: 100%; left: 50%; translate: -50% 2px;
+    background: var(--surface-0-solid); color: var(--text);
+    border: 1px solid var(--border-strong); padding: 3px 6px; border-radius: var(--radius-s);
+  }
+  .val:focus-visible .reset-note { display: block; }
+  .space-help { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; }
+  .space-help .pm { flex: none; }
+  .space-help [role='tooltip'] { font-size: calc(12px * var(--fs, 1)); color: var(--text-2); visibility: hidden; }
+  .space-help:hover [role='tooltip'], .space-help:focus-within [role='tooltip'] { visibility: visible; }
   .pm {
     display: grid;
     place-items: center;
