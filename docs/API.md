@@ -1961,6 +1961,29 @@ finish — прослушано ≥ 90 % длины; трек сменился �
 
 Отмена — выключить `SONAR_LAUNCH_TELEMETRY_ENABLED` и перезапустить сервер: клиенты получают `503` и хранят очередь не дольше 14 суток; принятые данные удаляются плановой чисткой.
 
+## 5з. Клипы (1.2.0, SONAR_1_2_0 §3; `server/sonar/clips.py`, `api/clips.py`)
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| POST | `/clips/search` | `{title, artists[], duration_ms?}` → `{items: [{id, title, channel, duration_s, category\|null, embeddable: true, syndicated: true}], cached}` |
+
+- Вход обязателен (`401`). В теле — только `title` (1–200 знаков), `artists` (до 8 по 100 знаков) и `duration_ms`
+  (0…6 ч); любое другое поле — пути, история, токены, текст песни — `400 bad_request`. Клиент шлёт запрос только по
+  явному включению режима «Клипы» (и на следующий трек, пока режим включён и экран открыт), в офлайне не шлёт.
+- Сервер делает один `search.list` YouTube Data API v3 (`type=video`, `videoEmbeddable=true`, `videoSyndicated=true`,
+  до 8 результатов; строка — до трёх исполнителей и название) и один пакетный `videos.list`
+  (`part=contentDetails,status,snippet`) на все найденные id. Наружу — только `embeddable` и `public` ролики с известной
+  длительностью, без эфиров; порядок — как у поиска. Баллы и выбор клипа считает клиент (`windows/src/lib/clips/match.ts`).
+- Кэш в памяти процесса по нормализованному запросу (регистр, Unicode, пробелы, кавычки, тире) — 6 ч, до 500 запросов;
+  одинаковые запросы, пока первый идёт, ждут его. Ответ из кэша — `cached: true`, в лимит не считается. Походов в
+  YouTube — не больше 10 в минуту и 60 в сутки на пользователя, сверх — `429 clip_search_limit`.
+- Ключ — `SONAR_YOUTUBE_API_KEY` в `.env` сервера. Нет ключа или YouTube его не принял — `503 clip_search_unconfigured`
+  (клиент пишет «Поиск клипов не настроен» и оставляет ручную ссылку); квота кончилась (`quotaExceeded`,
+  `dailyLimitExceeded`) — `503 clip_search_quota`; сеть, 5xx или кривой ответ YouTube — `502 clip_search_unavailable`.
+  Ошибки не кэшируются.
+- Клиент ПК: `clip_search` в `src-tauri/src/commands.rs` (код ошибки `clip_search_*` уходит во фронт как есть),
+  `windows/src/lib/clips/session.svelte.ts`.
+
 ## 11. Админка (сделано 2026-11-22, адрес скрыт 2026-12-07)
 
 Серверные HTML-страницы (FastAPI + Jinja, без JS), не JSON API. Живут только на хосте `SONAR_ADMIN_HOST` и под путём

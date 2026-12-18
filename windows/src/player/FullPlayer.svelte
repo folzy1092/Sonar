@@ -42,6 +42,8 @@
   import { screenGroup, trackGroup, transport, type ControlButton } from './controls-layout'
 
   import LocalVideoBackdrop from '../components/LocalVideoBackdrop.svelte'
+  import ClipStage from '../components/ClipStage.svelte'
+  import { clips, clipTrack, useClipScreen } from '../lib/clips/session.svelte'
 
   let mediaRate = $state(1)
   $effect(() => {
@@ -59,6 +61,10 @@
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   const withText = $derived(lyrics.shown)
   const withCover = $derived(lyrics.coverShown)
+  /** Режим «Клипы»: экран клипа встаёт на место обложки, даже если обложка была скрыта ради текста. */
+  useClipScreen(() => clipTrack(track, shown))
+  const clipStaged = $derived(clips.staged)
+  const withCol = $derived(withCover || clipStaged)
   const dl = $derived(track && !isLocalRef(track.ref) ? downloads.stateOf(track.ref) : 'unsupported')
   const dlBusy = $derived(dl === 'queued' || dl === 'active')
   /** Подпись состояния скачивания на «⋯»: пусто, пока трек не качался (и у своих файлов). */
@@ -264,7 +270,7 @@
       </button>
     </div>
     <div class="center">
-      {#if !withCover && track}
+      {#if !withCol && track}
         <!-- «только текст»: сверху плашка с обложкой, названием и исполнителем -->
         <div class="pill" transition:fade={{ duration: 200 }}>
           <Cover url={track.cover_url} size={30} radius="50%" />
@@ -279,12 +285,18 @@
     <div class="win fullscreen-control top-control" inert={away}><div class="notch right"><WindowControls history={false} /></div></div>
   </header>
 
-  <div class="body" class:text={withText && withCover} class:only-text={!withCover}>
-    {#if withCover}
-    <section class="col" transition:fade={{ duration: 220 }}>
-      <div class="art">
-        <Cover url={track?.cover_url} size={640} radius="14px" />
-      </div>
+  <div class="body" class:text={withText && withCol} class:only-text={!withCol}>
+    {#if withCol}
+    <section class="col" class:clip={clipStaged && !withText} transition:fade={{ duration: 220 }}>
+      {#if clipStaged}
+        <!-- клип YouTube со своим звуком; пока открыто меню или карточка, видео на паузе и спрятано -->
+        <ClipStage covered={!!menuAt || !!card || !!trackMenu.target || otherPopover} />
+      {:else}
+        <div class="art">
+          <Cover url={track?.cover_url} size={640} radius="14px" />
+        </div>
+        {#if clips.local}<p class="clip-local">{t('Локальное видео · играет звук Sonar')}</p>{/if}
+      {/if}
 
       <h1
         class="selectable"
@@ -425,6 +437,16 @@
         {#if dlNote}<span class="mark" class:busy={dlBusy} class:done={dl === 'done'} class:failed={dl === 'failed'} aria-hidden="true"></span>{/if}
       </button>
     {:else if b === 'lyrics'}
+      <button
+        class="g-btn"
+        class:on={clips.enabled}
+        aria-label={t('Клипы')}
+        aria-pressed={clips.enabled}
+        title={clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
+        onclick={() => clips.ctl.toggle()}
+      >
+        <Icon name="video" size={18} />
+      </button>
       <button
         class="g-btn"
         class:on={!!menuAt}
@@ -626,6 +648,15 @@
     width: var(--art);
     min-width: 0;
     animation: col-in 0.45s var(--ease);
+  }
+  /* клип 16:9 без текста — шире квадратной обложки, но не выше неё */
+  .col.clip {
+    --art: min(110vh, 960px, 77vw);
+  }
+  .clip-local {
+    margin: var(--sp-2) 0 0;
+    font-size: var(--fs-2);
+    color: rgba(255, 255, 255, 0.65);
   }
   .body.text .col {
     --art: inherit; /* размер — от .body.text: по нему же считается ширина колонки текста */

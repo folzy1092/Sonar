@@ -639,6 +639,10 @@ export const api = {
   /** Перевод и транслитерация с сервера Sonar (PACK_2 §3); ответ хранится вместе с текстом. */
   lyricsTranslateServer: (trackRef: string, lang: string, lines: string[]) =>
     call<import('../lyrics/core/translate').ServerTranslation>('lyrics_translate_server', { trackRef, lang, lines }),
+  /** Кандидаты клипа YouTube с сервера Sonar (`POST /clips/search`): только название, исполнители и длительность.
+   *  Ошибка — код `clip_search_*` (поиск не настроен, квота, сбой YouTube) или обычный текст (`lib/clips/controller.ts`). */
+  clipSearch: (title: string, artists: string[], durationMs?: number) =>
+    call<unknown>('clip_search', { title, artists, durationMs: durationMs ?? null }),
   lyricsTranslate: (lines: string[], to: string) => call<{ lines: string[]; source: string }>('lyrics_translate', { lines, to }),
   lyricsAnnotations: (track: Track) =>
     call<{ lines: string[]; body: string; reviewed: boolean }[]>('lyrics_annotations', { track }),

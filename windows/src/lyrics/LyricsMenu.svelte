@@ -131,7 +131,7 @@
         <summary>{t('Видео')}</summary>
         {#key trackRef}
           <LocalVideoControls {trackRef} />
-          <ManualClipLink {trackRef} />
+          <ManualClipLink {trackRef} onplay={() => onclose(false)} />
         {/key}
       </details>
     {/if}

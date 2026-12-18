@@ -1017,6 +1017,39 @@ pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, D
   Ok(v)
 }
 
+/// Кандидаты клипа YouTube с сервера Sonar (SONAR_1_2_0 §3, `POST /clips/search`, вход обязателен). На сервер уходят
+/// только название, исполнители и длительность записи — без путей, истории, токенов и текста песни. Ошибки поиска
+/// клипов (`clip_search_*`) уходят во фронт кодом: по нему экран пишет честную причину; остальное — как у `call`.
+#[tauri::command]
+pub async fn clip_search(
+  core: State<'_, Arc<Core>>,
+  db: State<'_, Db>,
+  title: String,
+  artists: Vec<String>,
+  duration_ms: Option<u64>,
+) -> Res<serde_json::Value> {
+  let body = clip_search_body(&title, &artists, duration_ms);
+  let wait = std::time::Duration::from_secs(20);
+  crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait)
+    .await
+    .map_err(clip_search_error)
+}
+
+/// Тело `POST /clips/search` в пределах сервера: название ≤ 200 знаков, до 8 исполнителей по 100, длительность ≤ 6 ч.
+fn clip_search_body(title: &str, artists: &[String], duration_ms: Option<u64>) -> serde_json::Value {
+  let cut = |s: &str, n: usize| s.trim().chars().take(n).collect::<String>();
+  let artists: Vec<String> = artists.iter().map(|a| cut(a, 100)).filter(|a| !a.is_empty()).take(8).collect();
+  let duration = duration_ms.filter(|ms| *ms > 0 && *ms <= 6 * 3600 * 1000);
+  serde_json::json!({ "title": cut(title, 200), "artists": artists, "duration_ms": duration })
+}
+
+fn clip_search_error(e: crate::account::CallError) -> String {
+  match e {
+    crate::account::CallError::Api(a) if a.code.starts_with("clip_search_") => a.code,
+    other => other.into_front(),
+  }
+}
+
 #[tauri::command]
 pub fn lyrics_offset(db: State<'_, Db>, track_ref: String) -> Res<i64> {
   db.0.lock().unwrap().lyrics_offset(&track_ref).map_err(err)
@@ -2200,6 +2233,37 @@ mod tests {
 
   fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+  }
+
+  #[test]
+  fn clip_search_sends_only_bounded_title_artists_duration() {
+    let long = "я".repeat(250);
+    let body = clip_search_body(&format!("  {long} "), &[" A ".into(), "".into(), "B".repeat(150)], Some(164_000));
+    assert_eq!(body["title"].as_str().unwrap().chars().count(), 200);
+    assert_eq!(body["artists"], serde_json::json!(["A", "B".repeat(100)]));
+    assert_eq!(body["duration_ms"], 164_000);
+    assert_eq!(body.as_object().unwrap().len(), 3);
+    let many: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
+    assert_eq!(clip_search_body("x", &many, Some(0))["artists"].as_array().unwrap().len(), 8);
+    assert!(clip_search_body("x", &[], Some(0))["duration_ms"].is_null());
+  }
+
+  #[test]
+  fn clip_search_errors_keep_their_code() {
+    let api = |status: u16, code: &str| {
+      crate::account::CallError::Api(crate::account::ApiError {
+        status,
+        code: code.into(),
+        message: "Текст".into(),
+        until: None,
+        reason: None,
+      })
+    };
+    assert_eq!(clip_search_error(api(503, "clip_search_unconfigured")), "clip_search_unconfigured");
+    assert_eq!(clip_search_error(api(503, "clip_search_quota")), "clip_search_quota");
+    assert_eq!(clip_search_error(api(400, "bad_request")), "Текст");
+    assert_eq!(clip_search_error(api(401, "unauthorized")), "signed_out");
+    assert_eq!(clip_search_error(crate::account::CallError::Other("offline".into())), "offline");
   }
 
   #[test]

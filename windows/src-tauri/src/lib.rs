@@ -449,6 +449,7 @@ pub fn run() {
       commands::reupload_view,
       commands::lyrics_translate,
       commands::lyrics_translate_server,
+      commands::clip_search,
       commands::set_lyrics_offset,
       commands::track_sound,
       commands::set_track_sound,

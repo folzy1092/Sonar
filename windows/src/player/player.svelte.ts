@@ -257,6 +257,11 @@ class Player {
     if (active) this.applySpeed(true)
   }
 
+  /** Идёт смена трека с наложением: кроссфейд старого дека или звучащий переход сведения (клипы не входят посреди). */
+  get transitioning(): boolean {
+    return this.fading !== null || this.blend.phase === 'prerolling' || this.blend.started()
+  }
+
   /** Идёт переход сведения: скоростью и тоном дек управляет контроллер, не меню скорости. */
   private blendHeld = false
   private readonly blendHost = createBlendHost({

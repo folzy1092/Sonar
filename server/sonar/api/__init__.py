@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, onboarding, pay, playlists, public, reports, rooms, services, share, status, sync, telemetry, updates, web, web_account, web_security, web_support, webhooks
+from . import auth, clips, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, onboarding, pay, playlists, public, reports, rooms, services, share, status, sync, telemetry, updates, web, web_account, web_security, web_support, webhooks
 from .. import live
 from .deps import API_PER_IP, AUTH_PER_IP, ORDERS_PER_IP, ORDERS_WINDOW_S, WINDOW_S, Limiter, client_ip
 from .body_limit import BodyLimit
@@ -72,7 +72,7 @@ def install(app: FastAPI) -> None:
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router, onboarding.router,
                    integrations.router, public.router, updates.router, updates.builds_router, diag.router, lyrics.router, share.router, reports.router,
-                   eq.router, friends.router, groups.router, playlists.router, rooms.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router, web.router, web_security.router, web_account.router, web_support.router, web_support.files_router, telemetry.router):
+                   eq.router, clips.router, friends.router, groups.router, playlists.router, rooms.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router, web.router, web_security.router, web_account.router, web_support.router, web_support.files_router, telemetry.router):
         app.include_router(router, prefix=PREFIX)
     app.include_router(misc.router, include_in_schema=False)  # старые пути в корне — алиасы
     app.include_router(updates.downloads)  # файлы сборок — /downloads, вне /api и его лимита

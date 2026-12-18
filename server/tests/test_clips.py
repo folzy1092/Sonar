@@ -1,0 +1,182 @@
+"""Поиск клипов (SONAR_1_2_0 §3, API.md «Клипы»): YouTube только через подставной `get`, без сети."""
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from sonar import clips
+from sonar.api import auth as api_auth
+from sonar.api import clips as api_clips
+from sonar.config import Settings
+from sonar.web import create_app
+
+PC = {"id": "pc-1", "name": "Windows", "platform": "windows"}
+BODY = {"title": "NAME (feat. OBLADAET)", "artists": ["ICEGERGERT", "OBLADAET"], "duration_ms": 164000}
+
+
+def video(vid, title="OBLADAET, ICEGERGERT — NAME", *, embeddable=True, privacy="public", duration="PT2M50S",
+          live="none", category="10"):
+    return {"id": vid, "snippet": {"title": title, "channelTitle": "ICEGERGERT", "categoryId": category,
+                                   "liveBroadcastContent": live},
+            "status": {"embeddable": embeddable, "privacyStatus": privacy, "uploadStatus": "processed"},
+            "contentDetails": {"duration": duration}}
+
+
+class FakeYouTube:
+    def __init__(self, videos, *, search_status=200, search_body=None):
+        self.videos, self.calls = videos, []
+        self.search_status, self.search_body = search_status, search_body
+
+    async def __call__(self, url, params):
+        self.calls.append((url, dict(params)))
+        if url == clips.SEARCH_URL:
+            if self.search_status != 200:
+                return self.search_status, json.dumps(self.search_body or {})
+            return 200, json.dumps({"items": [{"id": {"kind": "youtube#video", "videoId": v["id"]}} for v in self.videos]})
+        ids = params["id"].split(",")
+        return 200, json.dumps({"items": [v for v in self.videos if v["id"] in ids]})
+
+
+@pytest.fixture
+def api(con, tmp_path, monkeypatch):
+    monkeypatch.setattr(api_auth, "_register_limit", api_auth.RateLimit(limit=50, window_s=3600))
+    monkeypatch.setenv("SONAR_YOUTUBE_API_KEY", "test-key")
+    app = create_app(con, Settings(data_dir=tmp_path))
+    c = TestClient(app, base_url="http://testserver")
+    token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
+    return c, app, {"Authorization": f"Bearer {token}"}
+
+
+def test_no_key_is_honest_unconfigured(api, monkeypatch):
+    c, app, h = api
+    yt = app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    monkeypatch.delenv("SONAR_YOUTUBE_API_KEY")
+    r = c.post("/api/clips/search", headers=h, json=BODY)
+    assert r.status_code == 503 and r.json()["error"]["code"] == "clip_search_unconfigured"
+    assert yt.calls == []
+
+
+def test_auth_required(api):
+    c, app, _ = api
+    yt = app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    assert c.post("/api/clips/search", json=BODY).status_code == 401
+    assert yt.calls == []
+
+
+def test_search_then_one_batch_and_cache(api):
+    c, app, h = api
+    yt = app.state.clip_get = FakeYouTube([video("abcdefghijk"), video("bbbbbbbbbbb", "NAME (lyric video)", duration="PT2M44S")])
+    r = c.post("/api/clips/search", headers=h, json=BODY)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["cached"] is False
+    assert [i["id"] for i in data["items"]] == ["abcdefghijk", "bbbbbbbbbbb"]
+    assert data["items"][0] == {"id": "abcdefghijk", "title": "OBLADAET, ICEGERGERT — NAME", "channel": "ICEGERGERT",
+                                "duration_s": 170, "category": "10", "embeddable": True, "syndicated": True}
+    (s_url, s), (v_url, v) = yt.calls
+    assert s_url == clips.SEARCH_URL and v_url == clips.VIDEOS_URL
+    assert s["type"] == "video" and s["videoEmbeddable"] == "true" and s["videoSyndicated"] == "true"
+    assert s["q"] == "ICEGERGERT OBLADAET NAME (feat. OBLADAET)" and int(s["maxResults"]) <= 10
+    assert v["id"] == "abcdefghijk,bbbbbbbbbbb" and set(v["part"].split(",")) == {"contentDetails", "status", "snippet"}
+    # тот же запрос с другим регистром и пробелами — из кэша, YouTube не трогаем
+    again = c.post("/api/clips/search", headers=h, json={**BODY, "title": "  name (FEAT. obladaet) ", "artists": ["icegergert", "obladaet"]})
+    assert again.json() == {**data, "cached": True}
+    assert len(yt.calls) == 2
+
+
+def test_not_embeddable_private_live_filtered(api):
+    c, app, h = api
+    app.state.clip_get = FakeYouTube([video("aaaaaaaaaaa", embeddable=False), video("bbbbbbbbbbb", privacy="unlisted"),
+                                      video("ccccccccccc", live="live", duration="P0D"), video("ddddddddddd")])
+    r = c.post("/api/clips/search", headers=h, json=BODY)
+    assert [i["id"] for i in r.json()["items"]] == ["ddddddddddd"]
+
+
+def test_empty_search_skips_videos_call(api):
+    c, app, h = api
+    yt = app.state.clip_get = FakeYouTube([])
+    assert c.post("/api/clips/search", headers=h, json=BODY).json()["items"] == []
+    assert len(yt.calls) == 1
+
+
+@pytest.mark.parametrize("reason", ["quotaExceeded", "dailyLimitExceeded"])
+def test_quota(api, reason):
+    c, app, h = api
+    app.state.clip_get = FakeYouTube([], search_status=403, search_body={"error": {"code": 403, "errors": [{"reason": reason}]}})
+    r = c.post("/api/clips/search", headers=h, json=BODY)
+    assert r.status_code == 503 and r.json()["error"]["code"] == "clip_search_quota"
+
+
+def test_bad_key_and_outage(api):
+    c, app, h = api
+    app.state.clip_get = FakeYouTube([], search_status=400, search_body={"error": {"errors": [{"reason": "keyInvalid"}]}})
+    assert c.post("/api/clips/search", headers=h, json=BODY).json()["error"]["code"] == "clip_search_unconfigured"
+    app.state.clip_get = FakeYouTube([], search_status=503)
+    r = c.post("/api/clips/search", headers=h, json={**BODY, "title": "Other"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "clip_search_unavailable"
+
+    async def down(url, params):
+        raise clips.ClipSearchUnavailable("нет сети")
+    app.state.clip_get = down
+    assert c.post("/api/clips/search", headers=h, json={**BODY, "title": "Third"}).json()["error"]["code"] == "clip_search_unavailable"
+    # ошибки не кэшируются: YouTube ожил — ищем снова
+    app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    assert c.post("/api/clips/search", headers=h, json={**BODY, "title": "Third"}).json()["items"][0]["id"] == "abcdefghijk"
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"title": ""}, {"title": "   "}, {"title": "x" * 201}, {"title": "a", "artists": ["b"] * 9},
+    {"title": "a", "artists": ["b" * 101]}, {"title": "a", "duration_ms": -1}, {"title": "a", "artists": "b"},
+    {"title": "a", "path": "C:/Music/a.mp3"}, {"title": "a", "lyrics": "la la"}, {"title": "a", "token": "x"},
+    {"title": "a", "history": ["sc:1"]},
+])
+def test_validation(api, body):
+    c, app, h = api
+    yt = app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    r = c.post("/api/clips/search", headers=h, json=body)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request"
+    assert yt.calls == []
+
+
+def test_per_user_limit_counts_only_youtube_calls(api, monkeypatch):
+    c, app, h = api
+    monkeypatch.setattr(api_clips, "PER_MINUTE", 2)
+    app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    for title in ("one", "two"):
+        assert c.post("/api/clips/search", headers=h, json={**BODY, "title": title}).status_code == 200
+    assert c.post("/api/clips/search", headers=h, json={**BODY, "title": "one"}).json()["cached"] is True
+    r = c.post("/api/clips/search", headers=h, json={**BODY, "title": "three"})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "clip_search_limit"
+
+
+def test_duration_and_query_helpers():
+    assert clips.parse_duration("PT3M44S") == 224 and clips.parse_duration("PT1H2S") == 3602
+    assert clips.parse_duration("P0D") is None and clips.parse_duration("garbage") is None and clips.parse_duration(None) is None
+    assert clips.query_text("NAME", ["A", "a", " ", "B", "C", "D"]) == "A B C NAME"
+    assert clips.cache_key("«Name» — X") == clips.cache_key("name - x")
+
+
+def test_same_query_in_flight_shares_one_call():
+    yt = FakeYouTube([video("abcdefghijk")])
+
+    async def slow(url, params):
+        await asyncio.sleep(0.01)
+        return await yt(url, params)
+
+    async def run():
+        s = clips.Searcher()
+        return await asyncio.gather(s.search("a b", api_key="k", get=slow), s.search("A  B", api_key="k", get=slow))
+    a, b = asyncio.run(run())
+    assert a == b and len(yt.calls) == 2
+
+
+def test_cache_expires():
+    now = [0.0]
+    s = clips.Searcher(ttl=10, clock=lambda: now[0])
+    yt = FakeYouTube([video("abcdefghijk")])
+    asyncio.run(s.search("q", api_key="k", get=yt))
+    now[0] = 5
+    assert s.cached("Q") is not None
+    now[0] = 11
+    assert s.cached("q") is None
