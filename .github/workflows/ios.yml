@@ -130,11 +130,37 @@ jobs:
           grep -E "(error|fatal error): " -A4 "$RUNNER_TEMP/xcodebuild.log" | head -150 || true
           grep -nE "Stack dump|Segmentation|signal|Abort|Please submit|swift-frontend|SwiftCompile|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | head -80 || true
           cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/test.log"
+      # Падение процесса тестов («Restarting after unexpected exit») в логе xcodebuild без стека — берём отчёты о сбоях
+      - name: Отчёты о сбоях
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/crashes"
+          find ~/Library/Logs/DiagnosticReports -name 'Sonar*' -mmin -90 -exec cp {} "$RUNNER_TEMP/crashes/" \; 2>/dev/null || true
+          for f in "$RUNNER_TEMP"/crashes/*; do
+            [ -f "$f" ] || continue
+            echo "=== $f"
+            python3 - "$f" <<'PY' || head -c 6000 "$f"
+          import json, sys
+          raw = open(sys.argv[1]).read()
+          head, _, body = raw.partition("\n")
+          d = json.loads(body)
+          print(json.dumps(d.get("exception"), ensure_ascii=False), d.get("asi") or "")
+          images = d.get("usedImages", [])
+          for t in d.get("threads", []):
+              if not t.get("triggered"):
+                  continue
+              for fr in t.get("frames", [])[:40]:
+                  img = images[fr["imageIndex"]].get("name", "?") if fr.get("imageIndex", -1) < len(images) else "?"
+                  print(img, fr.get("symbol", "?"), fr.get("sourceFile", ""), fr.get("sourceLine", ""))
+          PY
+          done
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: xcodebuild-test
-          path: ${{ runner.temp }}/test.log
+          path: |
+            ${{ runner.temp }}/test.log
+            ${{ runner.temp }}/crashes
 
 
   build:
