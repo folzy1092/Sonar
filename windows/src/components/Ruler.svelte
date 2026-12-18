@@ -7,6 +7,8 @@
   import { reducedMotion } from '../lib/motion'
 
   interface Props {
+    label?: string
+    valueText?: string
     value: number
     min: number
     max: number
@@ -20,7 +22,7 @@
     disabled?: boolean
     onchange: (v: number) => void
   }
-  let { value, min, max, step, reset = 0, px = 6, major = 10, disabled = false, onchange }: Props = $props()
+  let { label, valueText, value, min, max, step, reset = 0, px = 6, major = 10, disabled = false, onchange }: Props = $props()
 
   /** То, что сейчас нарисовано (догоняет `value`). */
   // svelte-ignore state_referenced_locally
@@ -79,13 +81,27 @@
     const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : -e.deltaY
     onchange(Number(snap(value + Math.sign(d) * step).toFixed(4)))
   }
+  function key(e: KeyboardEvent) {
+    if (!label || disabled) return
+    const v = e.key === 'Home' ? min : e.key === 'End' ? max :
+      ['ArrowRight','ArrowUp'].includes(e.key) ? value + step :
+      ['ArrowLeft','ArrowDown'].includes(e.key) ? value - step : null
+    if (v === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    onchange(Number(snap(v).toFixed(4)))
+  }
 </script>
 
 <div
   class="ruler"
   class:disabled
   role="slider"
-  tabindex="-1"
+  tabindex={label && !disabled ? 0 : -1}
+  aria-label={label}
+  aria-valuetext={valueText}
+  aria-disabled={disabled || undefined}
+  onkeydown={key}
   aria-valuenow={value}
   aria-valuemin={min}
   aria-valuemax={max}
