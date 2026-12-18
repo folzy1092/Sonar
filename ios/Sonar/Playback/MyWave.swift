@@ -41,7 +41,7 @@ enum WaveMode: String, CaseIterable, Sendable, Identifiable {
         case .sleep: "Сон"
         case .popular: "Популярное"
         case .focus: "Концентрация"
-        case .fresh: "Свежее"
+        case .fresh: "Новые релизы"
         }
     }
 

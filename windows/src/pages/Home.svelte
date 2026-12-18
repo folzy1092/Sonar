@@ -32,13 +32,16 @@
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
   import SonarField from '../components/SonarField.svelte'
-  import { heroPhrase } from '../lib/hero-phrases'
+  import { watchLocalHour } from '../lib/home-clock'
+  import HomeRecent from './HomeRecent.svelte'
   import { offline } from '../lib/offline.svelte'
   import OfflineHome from './OfflineHome.svelte'
 
-  const partId = daypart(new Date().getHours())
-  const part = DAYPART_TEXT[partId]
-  const phrase = heroPhrase(partId)
+  let hour = $state(new Date().getHours())
+  const hello = $derived(DAYPART_TEXT[daypart(hour)].hello)
+  $effect(() => {
+    if (router.page === 'home' && !offline.on) return watchLocalHour(value => { hour = value })
+  })
   let moodsOpen = $state(false)
 
   /** Клик мимо всплывашки настроений — закрыть (открывается и закрывается только кликом). */
@@ -55,14 +58,9 @@
     if (reducedMotion()) return { duration: 140, css: (t: number) => `opacity:${t}` }
     return { duration: 200, easing: cubicOut, css: (t: number, u: number) => `opacity:${t};transform:translateY(${-6 * u}px) scale(${0.97 + 0.03 * t})` }
   }
-  const hello = part.hello
-  // приветствие — из профиля Sonar (Аккаунт → Профиль), пусто — из подключённого сервиса
-  const me = $derived({
-    name: settings.get('profile.name') || home.account?.name || '',
-    avatar: settings.get('profile.avatar') || home.account?.avatar_url || '',
-  })
+  const name = $derived(settings.get('profile.name')?.trim() || home.account?.name?.trim() || '')
 
-  // «Релизы недели»; за неделю у любимых ничего — показываем самые свежие под другим заголовком
+  // За последнюю неделю пусто — берём самые свежие доступные релизы.
   const week = $derived(weekReleases(home.releases))
   const releases = $derived(week.length ? week : home.releases)
 
@@ -70,7 +68,7 @@
   const MIX_ICON: Record<MixId, IconName> = { capsule: 'sparkles', daypart: 'clock', recent: 'history', new: 'disc', fresh: 'trending', like: 'music' }
   // какие подборки показывать: пустые сетевые — пока грузятся, «Похоже на трек» — всегда, когда есть история
   const forYou = $derived(
-    (['capsule', 'daypart', 'recent', 'new', 'fresh', 'like'] as const).filter((id) =>
+    (['capsule', 'daypart', 'new', 'fresh', 'like'] as const).filter((id) =>
       id === 'like' ? !!(mixes.seed || home.recent.length) : mixes.tracks(id).length > 0 || mixes.isLoading(id),
     ),
   )
@@ -91,12 +89,6 @@
   function playSimilar(i: number) {
     void player.playList(home.similar, i, 'similar', t('Похоже на'))
   }
-  /** «Недавнее» — сетка 4×2 последних треков (ROADMAP «Главная ниже героя»). */
-  const RECENT_GRID = 8
-  const recentGrid = $derived(home.recent.slice(0, RECENT_GRID))
-  function playRecent(i: number) {
-    void player.playList(recentGrid, i, 'recent', t('Недавнее'))
-  }
   function openAlbum(a: Album) {
     openRef(a.ref)
   }
@@ -108,17 +100,11 @@
 {#if offline.on}
   <OfflineHome />
 {:else}
-<!-- Герой (решение владельца 2026-11-18): приветствие с аватаром, крупная фраза под время суток с
-     акцентным словом, «Слушать» и настроение волны; справа — живое поле точек (слизь ⇄ знак Sonar). -->
 <section class="hero" class:on={wave.active}>
   <div class="hero-text">
-    <div class="hi">
-      {#if me.avatar}<img src={offline.src(me.avatar)} alt="" />{/if}
-      <span>{me.name ? t('{hello}, {name}', { hello: t(hello), name: me.name }) : t(hello)}</span>
-    </div>
-    <h1 class="font-wave" data-fx-title>{t(phrase[0])} <em>{t(phrase[1])}</em></h1>
+    <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
     <span class="kind">
-      {t('Sonar Mix')} · {t(mode.title)}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
+      {mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
     </span>
     <div class="actions" data-onboard-tip="mix">
       <button
@@ -161,15 +147,6 @@
   <div class="hero-field"><SonarField playing={playingWave} /></div>
 </section>
 
-<!-- «Чёлка» и «Вкладки в заголовке»: боковой панели нет — закрепы полкой первой на Главной -->
-{#if isTopStyle(settings.get('tabs.style'))}<PinShelf />{/if}
-
-<RecapInvite />
-
-<FriendsNow />
-
-<HomeServer />
-
 <!-- «Для тебя»: подборки-карточки; клик открывает страницу подборки (MixPage), а не очередь -->
 <!-- «Для тебя» — главное на странице (PC_POLISH 2.1): заголовок крупнее остальных, карточки шире релизов -->
 <section class="block lead">
@@ -194,8 +171,15 @@
   {/if}
 </section>
 
+<div class="compact-rows">
+  {#if isTopStyle(settings.get('tabs.style'))}<PinShelf />{/if}
+  <HomeServer />
+  <FriendsNow />
+</div>
+<RecapInvite />
+
 <section class="block">
-  <h2>{week.length || !home.releases.length ? t('Релизы недели') : t('Свежие релизы')}</h2>
+  <h2>{t('Свежие релизы')}</h2>
   {#if releases.length}
     <Shelf wheel>
       {#each releases as a (a.ref)}
@@ -237,21 +221,7 @@
   </section>
 {/if}
 
-{#if recentGrid.length}
-  <section class="block">
-    <h2>{t('Недавнее')}</h2>
-    <ol class="recent" use:cascade={recentGrid.map((x) => x.ref).join("|")}>
-      {#each recentGrid as tr, i (tr.ref)}
-        <li>
-          <button class="recent-row press" title={`${tr.title} · ${tr.artist}`} onclick={() => playRecent(i)}>
-            <Cover url={tr.cover_url} size={48} source={tr.ref} />
-            <span class="recent-meta"><b>{tr.title}</b><small>{tr.artist}</small></span>
-          </button>
-        </li>
-      {/each}
-    </ol>
-  </section>
-{/if}
+<HomeRecent tracks={mixes.tracks('recent')} />
 
 <!-- Чарты по колонкам «Треки · Плейлисты · Исполнители · Альбомы» (`GET /charts` + `/community/playlists`, API.md §5а);
      без входа и в офлайне блока нет. «Продолжить с …» — `HomeServer` выше. Полок-заглушек «Скоро» нет (PC_POLISH 2.2б). -->
@@ -289,25 +259,11 @@
     align-items: flex-start;
     gap: 10px;
   }
-  .hi {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--text-2);
-    font-weight: 600;
-    animation: rise-in var(--normal) var(--ease) both;
-  }
-  .hi img {
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    object-fit: cover;
-  }
   .hero h1 {
     margin: 0;
-    max-width: min(12ch, 100%);
+    max-width: 100%;
     font-size: min(clamp(40px, 5.6vw, 76px), var(--hero-fit));
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
     line-height: 0.98;
     letter-spacing: -0.02em;
     animation: rise-in calc(var(--normal) * 1.6) var(--ease) both;
@@ -449,16 +405,14 @@
   }
   @media (max-width: 760px) {
     .hero {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      gap: var(--sp-2);
     }
     .hero-field {
-      position: absolute;
-      inset: 0 0 auto 40%;
-      opacity: 0.35;
+      height: 190px;
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .hi,
     .hero h1 {
       animation: none;
     }
@@ -493,49 +447,15 @@
   .row::-webkit-scrollbar {
     display: none;
   }
-  /* «Недавнее»: 4 колонки строк, на узком окне — 2 */
-  .recent {
-    margin: 0;
-    padding: 0;
-    list-style: none;
+  .compact-rows {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-2);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: var(--sp-4);
+    align-items: start;
   }
-  @media (max-width: 1100px) {
-    .recent {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  .recent-row {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-2);
-    border-radius: var(--radius-l);
-    background: var(--plate);
-    text-align: left;
-    transition: background var(--fast) var(--ease);
-  }
-  .recent-row:hover {
-    background: var(--hover);
-  }
-  .recent-meta {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .recent-meta b,
-  .recent-meta small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .recent-meta small {
-    color: var(--text-3);
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-  }
+  .compact-rows:has(> :global(*)) { margin-top: var(--section-gap); }
+  .compact-rows > :global(*) { margin-top: 0; min-width: 0; }
+  .compact-rows:has(> :global(.resume)) > :global(.friends-now) { grid-column: 1 / -1; }
   .empty {
     margin: 0;
     color: var(--text-3);

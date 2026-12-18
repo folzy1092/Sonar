@@ -4,6 +4,15 @@ import XCTest
 /// Главная: «Для вас», «Открытия», «Релизы», подписи рядов, кэш.
 @MainActor
 final class HomeFeedTests: XCTestCase {
+    func testGreetingFollowsLocalTimeAcrossBoundaries() {
+        let cases = [(4, 59, "Доброй ночи"), (5, 0, "Доброе утро"), (11, 59, "Доброе утро"),
+                     (12, 0, "Добрый день"), (17, 59, "Добрый день"), (18, 0, "Добрый вечер"),
+                     (22, 59, "Добрый вечер"), (23, 0, "Доброй ночи"), (23, 59, "Доброй ночи"), (0, 0, "Доброй ночи")]
+        for (hour, minute, expected) in cases {
+            XCTAssertEqual(HomeView.greetingKey(hour), expected, "\(hour):\(minute)")
+        }
+    }
+
     func testSubtitleFirstThreeUniqueArtists() {
         let tracks = [makeTrack("sc:1", "deadwilliam"), makeTrack("sc:2", "DeadWilliam"), makeTrack("sc:3", "gothviolence"),
                       makeTrack("sc:4", "lil peep"), makeTrack("sc:5", "bexey")]

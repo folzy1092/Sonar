@@ -1,21 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { HERO_PHRASES, heroPhrase } from './hero-phrases'
 import { drift, fieldValue, makeGrid, phaseAt, slime, SHAPES } from './sonar-field'
-
-describe('фразы героя', () => {
-  it('на каждую часть суток не меньше 6 фраз, без пустых', () => {
-    for (const list of Object.values(HERO_PHRASES)) {
-      expect(list.length).toBeGreaterThanOrEqual(6)
-      for (const [a, b] of list) expect(a.trim() && b.trim()).toBeTruthy()
-    }
-  })
-
-  it('за запуск фраза не прыгает', () => {
-    const first = heroPhrase('evening', () => 0.99)
-    expect(heroPhrase('evening', () => 0)).toBe(first)
-    expect(first).toBe(HERO_PHRASES.evening[HERO_PHRASES.evening.length - 1])
-  })
-})
 
 describe('поле точек', () => {
   it('фазы идут по кругу и перетекают плавно', () => {
