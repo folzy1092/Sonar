@@ -5,8 +5,8 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT_SHA: '09d7b3cb37f8d44e09efa77602d6021124c9b8b5'
-  PRODUCT_TREE: 'd8cff415753fbc4bd1ae5a9d982b57e37bbab3f9'
+  PRODUCT_SHA: 'cb9c01e476e1665160321089099ac33d4c31c76a'
+  PRODUCT_TREE: 'd6dd4508c04d97a47720dd18cc52e02f4596f82d'
 jobs:
   ios:
     runs-on: macos-15
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '09d7b3cb37f8d44e09efa77602d6021124c9b8b5'
+          ref: 'cb9c01e476e1665160321089099ac33d4c31c76a'
           persist-credentials: false
       - name: Verify the exact product checkout
         shell: bash
@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '09d7b3cb37f8d44e09efa77602d6021124c9b8b5'
+          ref: 'cb9c01e476e1665160321089099ac33d4c31c76a'
           persist-credentials: false
       - name: Verify the exact product checkout
         shell: bash
