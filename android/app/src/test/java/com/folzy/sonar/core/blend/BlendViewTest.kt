@@ -47,6 +47,14 @@ class BlendViewTest {
     }
 
     @Test
+    fun preparedDurationAndOverlapAreNotInferredFromBarCount() {
+        val c = assertNotNull(planCard(input { it.copy(next = it.next?.copy(durationMs = 12500.0, overlapMs = 6250.0)) }))
+        assertEquals(12.5, c.sec)
+        assertEquals(6250.0, c.overlapMs)
+        assertEquals(plans[0].endAMs, c.endAMs)
+    }
+
+    @Test
     fun ownRateShortensSeconds() {
         val fast = assertNotNull(planCard(input { it.copy(rateA = 2.0) }))
         val normal = assertNotNull(planCard(input()))
@@ -54,9 +62,9 @@ class BlendViewTest {
     }
 
     @Test
-    fun unknownKeyIsDash() {
+    fun unknownKeyIsAbsent() {
         val c = assertNotNull(planCard(input { it.copy(anB = BlendFixtures.track("b", key = null)) }))
-        assertEquals("—", c.keyB)
+        assertEquals(null, c.keyB)
     }
 
     @Test

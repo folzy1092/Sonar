@@ -114,6 +114,9 @@ struct BlendNext: Hashable, Sendable {
     /// Место в топе планировщика, с 1.
     var rank: Int
     var total: Int
+    // Результат плана при скорости A. Время подготовки дека и сетевые задержки сюда не входят.
+    var durationMs: Double? = nil
+    var overlapMs: Double? = nil
 }
 
 struct BlendDone: Hashable, Sendable {
@@ -526,7 +529,9 @@ final class BlendController {
         next = p.map { p in
             BlendNext(
                 from: p.a, to: p.b, plan: p.plan,
-                rank: (options.firstIndex(of: p.plan) ?? 0) + 1, total: options.count
+                rank: (options.firstIndex(of: p.plan) ?? 0) + 1, total: options.count,
+                durationMs: max(0, p.curves.endBar - min(0, p.bStartBar)) * BlendPlanner.barMs(p.anA) / max(p.rateA, 0.01),
+                overlapMs: max(0, p.curves.promoteBar - max(0, Double(p.plan.inAtBar))) * BlendPlanner.barMs(p.anA) / max(p.rateA, 0.01)
             )
         }
     }

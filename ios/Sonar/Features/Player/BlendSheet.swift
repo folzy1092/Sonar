@@ -183,18 +183,32 @@ struct BlendSheet: View {
         Text(head)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Theme.text)
-        Text(t("выход из «{a}» на {at}, вход в «{b}» с {from}", [
-            "a": engine.current?.title ?? "", "at": FullPlayerView.time(plan.outMs / 1000),
-            "b": engine.upNext.first?.title ?? "", "from": FullPlayerView.time(plan.inMs / 1000),
-        ]))
-        .font(.system(size: 13))
-        .foregroundStyle(Theme.textSecondary)
-        .fixedSize(horizontal: false, vertical: true)
-        Text(t("темп {a} → {b} · тон {ka} → {kb}", [
-            "a": "\(plan.tempoA)", "b": "\(plan.tempoB)", "ka": plan.keyA, "kb": plan.keyB,
-        ]))
-        .font(.system(size: 13).monospacedDigit())
-        .foregroundStyle(Theme.textSecondary)
+        let titleA = engine.current?.title ?? ""
+        let titleB = engine.upNext.first?.title ?? ""
+        let spanA = FullPlayerView.time(plan.outMs / 1000) + "–" + FullPlayerView.time(plan.endAMs / 1000)
+        let startB = t("с {time}", ["time": FullPlayerView.time(plan.inMs / 1000)])
+        Text("\(titleA): \(spanA)\n\(titleB): \(startB)")
+            .font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if let overlap = plan.overlapMs, overlap > 0 {
+            Text(t("Звучат вместе") + ": " + t("{n} с", ["n": String(format: "%.1f", overlap / 1000)]))
+        }
+        if let reason = plan.reason {
+            switch reason {
+            case .afterVocal: Text(t("После вокала"))
+            case .beforeFade: Text(t("До затухания"))
+            case .requestedStart: Text(t("По выбранному времени"))
+            }
+        }
+        if plan.tempoA > 0 && plan.tempoB > 0 {
+            Text(t("Темп треков") + ": \(plan.tempoA) / \(plan.tempoB) BPM")
+                .font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+        }
+        if let a = plan.keyA, let b = plan.keyB {
+            Text(t("Тональности") + ": \(a) / \(b)")
+        } else if let key = plan.keyA ?? plan.keyB {
+            Text(t("Тональность «{track}»", ["track": plan.keyA == nil ? titleB : titleA]) + ": " + key)
+        }
     }
 
     // MARK: - Вид, длина, срез, тональность

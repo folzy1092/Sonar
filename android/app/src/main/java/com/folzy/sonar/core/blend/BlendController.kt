@@ -330,6 +330,8 @@ class BlendController(internal val host: BlendHost) {
             BlendNext(
                 from = it.a, to = it.b, plan = it.plan,
                 rank = max(0, options.indexOf(it.plan)) + 1, total = options.size,
+                durationMs = max(0.0, it.curves.endBar - minOf(0.0, it.bStartBar)) * BlendPlanner.barMs(it.anA) / max(it.rateA, 0.01),
+                overlapMs = max(0.0, it.curves.promoteBar - max(0.0, it.plan.inAtBar.toDouble())) * BlendPlanner.barMs(it.anA) / max(it.rateA, 0.01),
             )
         }
     }

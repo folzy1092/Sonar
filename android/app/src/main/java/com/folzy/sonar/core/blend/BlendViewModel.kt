@@ -93,8 +93,8 @@ object BlendView {
         val inMs: Double,
         val tempoA: Int,
         val tempoB: Int,
-        val keyA: String,
-        val keyB: String,
+        val keyA: String?, val keyB: String?,
+        val endAMs: Double, val overlapMs: Double?, val reason: BlendTimingReason?,
     )
 
     sealed class Card {
@@ -158,15 +158,16 @@ object BlendView {
         return PlanCard(
             kind = p.kind,
             sync = p.sync,
-            sec = BlendMath.jsRound(p.bars.toDouble() * BlendPlanner.barMs(anA) / maxOf(rateA, 0.01) / 100) / 10,
+            sec = BlendMath.jsRound((n.durationMs ?: (p.bars.toDouble() * BlendPlanner.barMs(anA) / maxOf(rateA, 0.01))) / 100) / 10,
             rank = n.rank,
             total = n.total,
             outMs = p.outMs,
             inMs = p.inMs,
             tempoA = BlendMath.jsRoundInt(p.tempoA),
             tempoB = BlendMath.jsRoundInt(p.tempoB),
-            keyA = BlendCamelot.name(anA.key),
-            keyB = BlendCamelot.name(anB.key),
+            keyA = anA.key?.takeIf { it in 0..23 }?.let(BlendCamelot::name),
+            keyB = anB.key?.takeIf { it in 0..23 }?.let(BlendCamelot::name),
+            endAMs = p.endAMs, overlapMs = n.overlapMs, reason = p.timingReason,
         )
     }
 }

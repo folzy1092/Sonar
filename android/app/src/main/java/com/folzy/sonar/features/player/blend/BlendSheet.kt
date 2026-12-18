@@ -208,7 +208,7 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
 private fun PlanLines(lines: BlendScreensLogic.PlanLines) {
     Text(lines.head, style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text)
     Text(lines.route, style = TypeScale.small.style(), color = Theme.textSecondary)
-    Text(lines.tempoKey, style = TypeScale.small.style(mono = true), color = Theme.textSecondary)
+    for (line in lines.detail) Text(line, style = TypeScale.small.style(mono = true), color = Theme.textSecondary)
 }
 
 /** Почему нет анализа — человеческими словами; Dev видит и саму ошибку. */

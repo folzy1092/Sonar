@@ -130,6 +130,8 @@ data class BlendNext(
     /** Место в топе планировщика, с 1. */
     val rank: Int,
     val total: Int,
+    val durationMs: Double? = null,
+    val overlapMs: Double? = null,
 )
 
 data class BlendDone(
