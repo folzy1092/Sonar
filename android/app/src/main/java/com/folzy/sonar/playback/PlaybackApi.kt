@@ -82,9 +82,14 @@ object PlaybackCommands {
         post { it.startQueue(tracks, index, context) }
     }
 
-    fun fixedTempo(seed: Track, checkedCandidates: List<Track>, title: String, done: (Boolean) -> Unit = {}) {
-        post { done(it.launchFixedTempo(seed, checkedCandidates, title)) }
+    fun fixedTempo(seed: Track, checkedCandidates: List<Track>, title: String, stillCurrent: () -> Boolean = { true }, done: (Boolean) -> Unit = {}) {
+        post { done(stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title)) }
     }
+
+    internal val tempoInteraction: Long get() = service?.tempoInteraction ?: 0L
+
+    internal fun tempoSeedRate(ref: String): Double =
+        if (onMain()) service?.tempoSeedRate(ref) ?: 1.0 else 1.0
 
     fun endFixedTempo() = post { it.endFixedTempo() }
 

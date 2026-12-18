@@ -201,7 +201,11 @@ class PlaybackService : MediaLibraryService() {
      */
     private var fromSnapshot = false
 
+    internal var tempoInteraction = 0L
+        private set
+
     private fun touched() {
+        tempoInteraction++
         fromSnapshot = false
     }
 
@@ -371,14 +375,17 @@ class PlaybackService : MediaLibraryService() {
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
     }
 
+    internal fun tempoSeedRate(ref: String): Double =
+        if (currentTrack?.ref == ref && exo.currentMediaItem?.mediaId == ref && exo.playbackState != Player.STATE_ENDED)
+            exo.playbackParameters.speed.toDouble() else 1.0
+
     /** Candidate analysis belongs to the Wave caller; the service rechecks it before altering the queue. */
     internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String): Boolean {
         if (loading || inRoom || recap.isActive || OfflineFlag.isOn || decks.holdingRate || decks.blend.isActive ||
             PlaybackCommands.forwarder?.isActive == true || !seed.available) return false
         val a = SonarApp.blend.peek(seed.ref) ?: return false
         val sameSeed = currentTrack?.ref == seed.ref && exo.currentMediaItem?.mediaId == seed.ref && exo.playbackState != Player.STATE_ENDED
-        val seedRate = if (sameSeed) exo.playbackParameters.speed.toDouble() else 1.0
-        val target = BlendFixedTempoTarget.of(a, seedRate) ?: return false
+        val target = BlendFixedTempoTarget.of(a, tempoSeedRate(seed.ref)) ?: return false
         val seen = hashSetOf(seed.ref)
         val upcoming = candidates.filter { it.available && seen.add(it.ref) && SonarApp.blend.peek(it.ref)?.let(target::rate) != null }
         if (upcoming.isEmpty()) return false

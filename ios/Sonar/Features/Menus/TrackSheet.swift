@@ -28,6 +28,7 @@ struct TrackSheet: View {
     @State private var shareItem: ShareItem?
     /// «Предложить другу» (PACK_2 §13) — свой лист со списком друзей.
     @State private var suggest = false
+    @State private var tempoTask: Task<Void, Never>?
 
     /// Трек в меню — тот, что играет: тогда есть «Устройства» и «Таймер сна».
     private var isCurrent: Bool { engine.current?.ref == track.ref }
@@ -76,6 +77,28 @@ struct TrackSheet: View {
                         SheetMenuRow(icon: .wave, title: "Sonar Mix по треку", subtitle: "Подборка похожего") {
                             engine.playWave(from: track)
                             done(nil)
+                        }
+                        if let bpm = engine.fixedTempoBpm {
+                            SheetMenuRow(icon: .wave, title: t("Выйти из режима темпа"),
+                                         subtitle: t("В темпе трека · {bpm} BPM", ["bpm": String(Int(bpm.rounded()))])) {
+                                engine.endFixedTempo()
+                                done(nil)
+                            }
+                        } else {
+                            SheetMenuRow(icon: .wave, title: t(tempoTask == nil ? "В темпе трека" : "Отменить подбор по темпу"),
+                                         subtitle: tempoTask == nil ? t("Подборка похожего") : t("Ищу треки в этом темпе…")) {
+                                if let running = tempoTask {
+                                    running.cancel()
+                                    tempoTask = nil
+                                } else {
+                                    tempoTask = Task { @MainActor in
+                                        let status = await engine.prepareFixedTempo(from: track)
+                                        guard !Task.isCancelled else { return }
+                                        tempoTask = nil
+                                        if let status { done(t(status)) }
+                                    }
+                                }
+                            }
                         }
                         if let artist = track.artists.first {
                             SheetMenuRow(icon: .user, title: "Перейти к артисту", subtitle: artist.name) {
@@ -156,6 +179,7 @@ struct TrackSheet: View {
             }
             .padding(.bottom, 30)
         }
+        .onDisappear { tempoTask?.cancel(); tempoTask = nil }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
         .background(Theme.background)

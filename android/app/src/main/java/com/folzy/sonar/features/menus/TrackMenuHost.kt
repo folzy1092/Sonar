@@ -119,6 +119,8 @@ fun TrackMenuHost(
     CompositionLocalProvider(LocalTrackMenu provides opener) { content() }
 
     request?.let { open ->
+        var tempoJob by remember(open) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        DisposableEffect(open) { onDispose { tempoJob?.cancel() } }
         val track = open.track
         val liked by library.likedRefs.collectAsState()
         val downloads = SonarApp.downloads
@@ -145,6 +147,8 @@ fun TrackMenuHost(
             download = downloadRow,
             sleepTimerOn = sleepRow,
             isCurrent = playing.current?.ref == track.ref,
+            tempoPending = tempoJob != null,
+            tempoBpm = playing.fixedTempoBpm,
             actions = TrackSheetActions(
                 onToggleLike = { library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = track },
@@ -173,6 +177,24 @@ fun TrackMenuHost(
                 onSaveCover = closing { saveCover(track.coverUrl) },
                 onSleepTimer = closing { sleepOpen = true },
                 onDevices = closing { devicesOpen = true },
+                onTempo = {
+                    when {
+                        playing.fixedTempoBpm != null -> { player.endFixedTempo(); request = null }
+                        tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
+                        else -> {
+                            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                val status = player.prepareFixedTempo(track)
+                                if (request === open) {
+                                    tempoJob = null
+                                    if (status != null) say(t(status))
+                                    if (status == "В темпе трека") request = null
+                                }
+                            }
+                            tempoJob = job
+                            job.start()
+                        }
+                    }
+                },
                 onBlend = closing { blendOpen = true },
             ),
             onDismiss = { request = null },

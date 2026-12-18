@@ -385,6 +385,66 @@ final class PlaybackEngine {
         load(autoplay: true)
     }
 
+    struct TempoRequestContext: Equatable {
+        let queue: Int
+        let position: Int
+        let ref: String?
+        let account: String
+        let playing: Bool
+        let interaction: UInt64
+    }
+
+    var tempoRequestContext: TempoRequestContext {
+        .init(queue: queueId, position: pos, ref: current?.ref, account: snapAccount, playing: isPlaying, interaction: tempoInteraction)
+    }
+
+    func tempoSeedRate(_ ref: String) -> Double {
+        current?.ref == ref && currentItem != nil && !queueEnded
+            ? Double(player.defaultRate)
+            : LibraryStore.shared.sound(for: ref)?.rate ?? 1
+    }
+
+    /// Prepare a separate seed radio: unplayed candidates never count as listens or impressions.
+    func prepareFixedTempo(from seed: Track) async -> String? {
+        let start = tempoRequestContext
+        let hub = BlendAnalysisHub.shared
+        let rate = tempoSeedRate(seed.ref)
+        func stillCurrent() -> Bool {
+            !Task.isCancelled && start == tempoRequestContext && !OfflineFlag.isOn &&
+                !inRoom && !isRecapQueue && !RemoteControl.shared.isActive &&
+                abs(rate - tempoSeedRate(seed.ref)) < 0.0001
+        }
+        guard !OfflineFlag.isOn else { return "Нет сети для подбора по темпу" }
+        guard stillCurrent(), hub.canPrepareTempo else { return "Сейчас режим не включился. Попробуй ещё раз." }
+        guard let a = await hub.prepareTempo(seed), let target = BlendFixedTempoTarget(a, effectiveRate: rate)
+        else { return "Не удалось определить ритм трека" }
+        guard stillCurrent() else { return nil }
+        let picker = MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared,
+                            log: nil, telemetry: nil, random: { Double.random(in: 0 ..< 1) })
+        do {
+            let pool = try await picker.start(seed: seed, mode: waveMode)
+            var seen = Set([seed.ref])
+            var ready: [Track] = []
+            for candidate in pool.filter({ $0.available && $0.ref != seed.ref }).prefix(12) {
+                guard stillCurrent(), hub.canPrepareTempo else { return nil }
+                guard seen.insert(candidate.ref).inserted, !LibraryStore.shared.isDisliked(candidate.ref),
+                      let probe = await hub.prepareTempo(candidate), target.rate(for: probe) != nil else { continue }
+                ready.append(candidate)
+                if ready.count == 3 { break }
+            }
+            guard stillCurrent() else { return nil }
+            guard let next = ready.first else { return "Нет треков, которые подходят по темпу" }
+            // Even a cached beat grid doesn't prove that a track is still playable.
+            for track in [seed, next] where current?.ref != track.ref {
+                guard stillCurrent() else { return nil }
+                _ = try await MusicCore.shared.playable(track, pin: LibraryStore.shared.source(for: track.ref))
+            }
+            guard stillCurrent() else { return nil }
+            return launchFixedTempo(seed: seed, checked: ready, title: t("В темпе трека"))
+                ? "В темпе трека" : "Сейчас режим не включился. Попробуй ещё раз."
+        } catch { return stillCurrent() ? "Не удалось запустить подбор по темпу" : nil }
+    }
+
     /// The caller runs Mix/analysis before requesting a queue. The current item is never reloaded if it is the seed.
     @discardableResult
     func launchFixedTempo(seed: Track, checked candidates: [Track], title: String) -> Bool {
@@ -392,8 +452,7 @@ final class PlaybackEngine {
               !OfflineFlag.isOn, seed.available, let analysis = BlendAnalysisHub.shared.peek(seed.ref)
         else { return false }
         let seedAlreadyPlaying = current?.ref == seed.ref && currentItem != nil && !queueEnded
-        let seedRate = seedAlreadyPlaying ? Double(player.defaultRate) : (LibraryStore.shared.sound(for: seed.ref)?.rate ?? 1)
-        guard let target = BlendFixedTempoTarget(analysis, effectiveRate: seedRate) else { return false }
+        guard let target = BlendFixedTempoTarget(analysis, effectiveRate: tempoSeedRate(seed.ref)) else { return false }
         var seen = Set([seed.ref])
         let eligible = candidates.filter { candidate in
             guard candidate.available, seen.insert(candidate.ref).inserted,
@@ -2050,7 +2109,9 @@ final class PlaybackEngine {
     }
 
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
+    @ObservationIgnored private var tempoInteraction: UInt64 = 0
     private func touch() {
+        tempoInteraction &+= 1
         restoredUntouched = false
     }
 

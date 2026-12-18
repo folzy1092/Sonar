@@ -70,6 +70,29 @@ class BlendAnalysisHub(
     @Volatile
     var trackOf: (String) -> Track? = { null }
 
+    private val candidates = ConcurrentHashMap<String, Pair<Track, Int>>()
+
+    fun canPrepareTempo(): Boolean = mayDownload() && !isOffline()
+
+    private fun trackForAnalysis(ref: String): Track? =
+        trackOf(ref) ?: candidates[ref]?.first?.takeIf { canPrepareTempo() }
+
+    /** The recommendation is present only while the shared, low-priority analysis request needs it. */
+    suspend fun prepareTempo(track: Track): BlendAnalysis? {
+        peek(track.ref)?.let { return it }
+        if (!canPrepareTempo()) return null
+        val ref = track.ref
+        candidates.compute(ref) { _, prior -> track to ((prior?.second ?: 0) + 1) }
+        val answer = enqueue(ref, BlendAnalyzePriority.PARTY, null)
+        answer.invokeOnCompletion {
+            candidates.computeIfPresent(ref) { _, entry ->
+                if (entry.second > 1) entry.first to (entry.second - 1) else null
+            }
+        }
+        // A cancelled collector must not unregister data before the shared request ends.
+        return answer.await()
+    }
+
     private val queue = BlendAnalyzeQueue(backend.deps, scope, onChange = ::changed)
 
     /** Уже решали, склеивать ли трек заранее, — в эту сессию не повторять (и не листать папку на каждом тике). */
@@ -174,7 +197,7 @@ class BlendAnalysisHub(
                     downloadSource = { ref -> core.downloadSource(ref) },
                     files = HttpFileDownloader(),
                 ),
-                trackOf = { ref -> hub.trackOf(ref) },
+                trackOf = { ref -> hub.trackForAnalysis(ref) },
             )
             hub = BlendAnalysisHub(store, mayDownload = mayDownload)
             hub.cleanTemp()
