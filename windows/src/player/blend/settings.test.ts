@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyMode, blendSettings, transitionMode } from './settings'
+import { applyMode, blendSettings, blendTiming, transitionMode } from './settings'
 
 const keys = (over: Partial<Record<'type' | 'length' | 'cut' | 'tempo' | 'key', unknown>> = {}) => ({
   type: 'auto',
@@ -59,5 +59,18 @@ describe('переход между треками', () => {
       const r = applyMode(mode, 0)
       expect(transitionMode(r.blend, r.crossfade)).toBe(mode)
     }
+  })
+})
+
+describe('blendTiming', () => {
+  it('does not change old settings or mix the manual time with the cut cap', () => {
+    expect(blendTiming(undefined, 20)).toBeUndefined()
+    expect(blendTiming('auto', 20)).toEqual({ mode: 'auto' })
+    expect(blendTiming('cutLimit', 20)).toEqual({ mode: 'cutLimit' })
+    expect(blendTiming('startBefore', Infinity)).toBeUndefined()
+    expect(blendTiming('startBefore', 99)).toEqual({ mode: 'startBefore', seconds: 45 })
+    expect(blendSettings({ ...keys(), timing: 'startBefore', startBefore: 30 })).toMatchObject({
+      cutSec: 16, timing: { mode: 'startBefore', seconds: 30 },
+    })
   })
 })

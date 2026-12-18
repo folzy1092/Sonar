@@ -123,7 +123,7 @@ extension BlendPlanner {
         let inMs = barTime(b, entry)
         let cutOutMs = max(0, a.endMs - endAMs)
         let cutInMs = max(0, inMs - b.startMs)
-        let cutMs = p.opts.cutSec * 1000
+        let cutMs = max(0, p.opts.cutSec.isFinite ? p.opts.cutSec : 0) * 1000
         // у бас-свапа B входит тихо, а слышно, где меняются басы: свап на начале фразы B (лучше всего — на дропе)
         // ценится не меньше входа на интро
         let inPhrase = kind == .bass

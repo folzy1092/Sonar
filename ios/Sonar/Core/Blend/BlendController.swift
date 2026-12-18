@@ -98,6 +98,7 @@ struct BlendConsider {
     var enabled: Bool
     var rateA: Double
     var linkedA: Bool
+    var tempoTarget: BlendFixedTempoTarget? = nil
 }
 
 struct BlendCurrent: Hashable, Sendable {
@@ -193,6 +194,7 @@ final class BlendController {
         let settings: BlendSettings
         let rateA: Double
         let soundB: BlendSound
+        let fixedTempo: Bool
         let plan: TransitionPlan
         let curves: BlendCurves
         let gainMul: Double
@@ -203,7 +205,7 @@ final class BlendController {
         func with(plan: TransitionPlan) -> Pair {
             Pair(
                 a: a, b: b, deckA: deckA, anA: anA, anB: anB, key: key, settings: settings, rateA: rateA,
-                soundB: soundB, plan: plan,
+                soundB: soundB, fixedTempo: fixedTempo, plan: plan,
                 curves: BlendMix.curvesFor(plan, nyquist: BlendDeckAutomation.nyquist),
                 gainMul: pow(10, plan.gainDb / 20),
                 bStartBar: BlendTimeline.startBar(plan, anB)
@@ -336,7 +338,7 @@ final class BlendController {
         guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { return drop() }
         let pairKey = "\(c.a)>\(b)"
         if failed == pairKey { return false }
-        let key = "\(pairKey)|\(c.rateA)|\(c.linkedA)"
+        let key = "\(pairKey)|\(c.rateA)|\(c.linkedA)|\(c.tempoTarget?.bpm ?? 0)"
         let settings = host.settings()
         if let pair, pair.key != key || pair.settings != settings { drop() }
         guard pair != nil else { return prepare(c, b: b, key: key, settings: settings) }
@@ -476,16 +478,29 @@ final class BlendController {
 
     private func prepare(_ c: BlendConsider, b: String, key: String, settings: BlendSettings) -> Bool {
         guard let anA = host.analysis(c.a), let anB = host.analysis(b) else { return false }
-        let soundB = host.sound(b)
-        let opts = PlanOpts(
+        let fixedRate = c.tempoTarget?.rate(for: anB)
+        if c.tempoTarget != nil, fixedRate == nil { return false }
+        var soundB = host.sound(b)
+        if let fixedRate {
+            soundB.pitch = BlendFixedTempoTarget.userPitch(linked: soundB.linked, ownRate: soundB.rate, pitch: soundB.pitch)
+            soundB.linked = false
+            soundB.rate = fixedRate
+        }
+        var opts = PlanOpts(
             type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
             tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
-            rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings
+            rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings,
+            timing: settings.timing
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
-        let fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        var fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        if fits.isEmpty, settings.timing != .cutLimit {
+            opts.timing = .cutLimit
+            options = BlendPlanner.plan(anA, anB, opts: opts)
+            fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        }
         let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
         guard let plan = wanted ?? fits.first else {
             setPair(nil)
@@ -495,7 +510,7 @@ final class BlendController {
         }
         let chosen = Pair(
             a: c.a, b: b, deckA: c.deckA, anA: anA, anB: anB, key: key, settings: settings, rateA: c.rateA,
-            soundB: soundB, plan: plan,
+            soundB: soundB, fixedTempo: fixedRate != nil, plan: plan,
             curves: BlendMix.curvesFor(plan, nyquist: BlendDeckAutomation.nyquist),
             gainMul: pow(10, plan.gainDb / 20),
             bStartBar: BlendTimeline.startBar(plan, anB)
@@ -695,7 +710,8 @@ final class BlendController {
             let rate = pair.deckA.rate
             return BlendPlanner.barMs(pair.anA) / 1000 / (rate > 0 ? rate : 1)
         }
-        let secPerBar = 240 / (Self.heldTempo(pair.plan) ?? pair.plan.tempoA)
+        let tempo = pair.fixedTempo ? pair.rateA * pair.anA.bpm : (Self.heldTempo(pair.plan) ?? pair.plan.tempoA)
+        let secPerBar = 240 / tempo
         l.bar += (now - l.lastNow) / secPerBar
         l.lastNow = now
         return secPerBar
@@ -719,12 +735,12 @@ final class BlendController {
     }
 
     private func syncA(_ pair: Pair, bar: Double) {
-        guard let tempo = Self.heldTempo(pair.plan) else { return }
+        guard !pair.fixedTempo, let tempo = Self.heldTempo(pair.plan) else { return }
         setRate(pair.deckA, tempo / pair.anA.bpm)
     }
 
     private func rateB(_ pair: Pair, bar: Double) -> Double {
-        guard let tempo = Self.heldTempo(pair.plan) else { return pair.soundB.rate }
+        guard !pair.fixedTempo, let tempo = Self.heldTempo(pair.plan) else { return pair.soundB.rate }
         return tempo * pair.plan.beatRatio / pair.anB.bpm
     }
 

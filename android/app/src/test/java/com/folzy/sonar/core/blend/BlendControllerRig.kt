@@ -111,6 +111,10 @@ class FakeDeck : BlendDeckControl {
 
 data class RigSetup(
     val type: BlendType = BlendType.BASS,
+    val timing: BlendTiming = BlendTiming.Auto,
+    val cutSec: Double = 16.0,
+    val lengthSec: Double = 10.0,
+    val tempoTarget: BlendFixedTempoTarget? = null,
     val loadDelaySec: Double = 0.0,
     val bpmA: Double = 128.0,
     val bpmB: Double = 128.0,
@@ -179,7 +183,7 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         return FakeTimer { timers.remove(id) }
     }
 
-    override fun settings(): BlendSettings = BlendSettings.defaults.copy(type = setup.type)
+    override fun settings(): BlendSettings = BlendSettings.defaults.copy(type = setup.type, timing = setup.timing, cutSec = setup.cutSec, lengthSec = setup.lengthSec)
 
     override fun disabledRemotely(): Boolean = remotelyOff
 
@@ -238,7 +242,7 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         ctl.consider(
             BlendConsider(
                 a = "a", b = nextRef, deckA = deckA, posMs = deckA.currentTime * 1000, durMs = durMs,
-                enabled = enabled, rateA = 1.0, linkedA = false,
+                enabled = enabled, rateA = 1.0, linkedA = false, tempoTarget = setup.tempoTarget,
             ),
         )
 

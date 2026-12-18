@@ -11,6 +11,7 @@ import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type PhraseKind } from './structure'
 import { SILENT_LUFS } from './loudness'
 import { type KeyMatch, keyMatch } from './camelot'
+import { analyzeBlendTail, rhythmicEntries, type VocalTiming } from './tail'
 
 export const BLEND_KINDS = ['bass', 'filter', 'echo', 'smooth', 'drop'] as const
 export type BlendKind = (typeof BLEND_KINDS)[number]
@@ -49,7 +50,13 @@ export const WEIGHTS = { tempo: 3, key: 2, energy: 2, phrases: 1.5, cut: 1, voca
 export type ScorePart = keyof typeof WEIGHTS
 const WEIGHT_SUM = Object.values(WEIGHTS).reduce((s, w) => s + w, 0)
 
+export type BlendTiming = { mode: 'auto' | 'cutLimit' } | { mode: 'startBefore'; seconds: number }
+export type BlendTimingReason = 'afterVocal' | 'beforeFade' | 'requestedStart'
+
 export interface PlanOpts {
+  /** Old callers keep the same results. Source-specific vocal cues are not part of the audio cache. */
+  timing?: BlendTiming
+  vocalsA?: VocalTiming
   /** `audio.blend_type`. */
   type: BlendType
   /** `audio.blend_length`, с. */
@@ -98,6 +105,7 @@ export interface TransitionPlan {
   /** 0…1. */
   score: number
   parts: Record<ScorePart, number>
+  timingReason?: BlendTimingReason
 }
 
 export interface Shape {
@@ -217,7 +225,10 @@ function anchorsOf(a: BlendAnalysis, cutMs: number): number[] {
   const from = a.endMs - cutMs
   const to = Math.min(a.durationMs, a.endMs + barMs(a))
   const out: number[] = []
-  for (let k = 0; barTime(a, k) <= to; k++) if (barTime(a, k) >= from) out.push(k)
+  // Analysis stores only complete bars. At most one extra bar can straddle the end.
+  for (let k = 0; k <= a.bars.energy.length + 1 && barTime(a, k) <= to; k++) {
+    if (barTime(a, k) >= from) out.push(k)
+  }
   return out
 }
 
@@ -312,7 +323,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const inMs = barTime(b, c.entry)
   const cutOutMs = Math.max(0, a.endMs - endAMs)
   const cutInMs = Math.max(0, inMs - b.startMs)
-  const cutMs = opts.cutSec * 1000
+  const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000
   // у бас-свапа B входит тихо, а слышно, где меняются басы: свап на начале фразы B (лучше всего — на дропе)
   // ценится не меньше входа на интро
   const inPhrase =
@@ -378,15 +389,18 @@ function byScore(x: TransitionPlan, y: TransitionPlan): number {
   )
 }
 
-/** Лучшие варианты перехода A → B, лучший первым; пусто — свести нечем (обычный кроссфейд). */
+/** Лучшие варианты A → B. Выбранный момент имеет приоритет, затем обычная оценка. */
 export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): TransitionPlan[] {
-  if (!(a.bpm > 0) || !(b.bpm > 0) || !(opts.rateA > 0) || !(opts.rateB > 0)) return []
+  if (![a.bpm, b.bpm, a.beatMs, b.beatMs, a.durationMs, b.durationMs, opts.rateA, opts.rateB].every(
+    (v) => Number.isFinite(v) && v > 0,
+  )) return []
   const p = pairOf(a, b, opts)
-  const cutMs = Math.max(0, opts.cutSec) * 1000
+  const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000
+  const rankTiming = timingRank(a, b, opts)
   const anchors = anchorsOf(a, cutMs)
   const entries = entriesOf(b, cutMs)
   const seen = new Set<string>()
-  const out: TransitionPlan[] = []
+  const out: { plan: TransitionPlan; rank?: TimingRank }[] = []
   for (const kind of kindsFor(opts.type, p.syncOk)) {
     for (const anchor of anchors) {
       for (const entry of entries) {
@@ -394,9 +408,49 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
         const id = t && `${t.kind}:${t.outMs}:${t.inMs}`
         if (!t || !id || seen.has(id)) continue
         seen.add(id)
-        out.push(t)
+        const rank = rankTiming?.(t, entry)
+        out.push({ plan: rank ? { ...t, timingReason: rank.reason } : t, rank })
       }
     }
   }
-  return out.sort(byScore).slice(0, TOP_PLANS)
+  return out.sort((x, y) => {
+    if (x.rank && y.rank) return x.rank.distance - y.rank.distance || byScore(x.plan, y.plan)
+    if (x.rank || y.rank) return x.rank ? -1 : 1
+    return byScore(x.plan, y.plan)
+  }).slice(0, TOP_PLANS).map((x) => x.plan)
+}
+
+interface TimingRank { reason: BlendTimingReason; distance: number }
+
+function timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts):
+  ((plan: TransitionPlan, entry: number) => TimingRank | undefined) | undefined {
+  const timing = opts.timing
+  if (timing?.mode === 'startBefore' && a.gridStable && Number.isFinite(timing.seconds) && timing.seconds > 0) {
+    // The chosen wall-clock time affects the start of the overlap, not what B may skip.
+    const wantedMs = clamp(a.endMs - timing.seconds * 1000 * opts.rateA, a.startMs, a.endMs)
+    return (plan) => ({ reason: 'requestedStart', distance: Math.abs(plan.outMs - wantedMs) })
+  }
+  if (timing?.mode !== 'auto') return
+  const tail = analyzeBlendTail(a, opts.vocalsA)
+  if (!tail.coda && !tail.fadeStart) return
+  const bEntries = rhythmicEntries(b)
+  return (plan, entry) => {
+    if (tail.vocalEnd && plan.outMs + plan.inAtBar * barMs(a) < tail.vocalEnd.atMs) return
+    const ready = bEntries[entry]
+    if (ready === undefined) return
+    const ratio = plan.sync ? plan.beatRatio : (b.bpm * opts.rateB) / (a.bpm * opts.rateA)
+    // Use a conservative latest point to require raw rhythm B. The audio envelopes still determine the audible transfer.
+    const freeBars = plan.inAtBar > 0 ? 0 : plan.bars / 2
+    if (ready - entry > freeBars * ratio) return
+    if (tail.fadeStart && tail.lastBeat) {
+      const transfer = plan.outMs + (plan.inAtBar > 0 ? plan.inAtBar : freeBars) * barMs(a)
+      if (transfer <= tail.lastBeat.atMs && transfer <= tail.fadeStart.atMs && transfer >= tail.fadeStart.atMs - 2 * barMs(a)) {
+        return { reason: 'beforeFade', distance: tail.fadeStart.atMs - transfer }
+      }
+    }
+    const coda = tail.coda
+    if (coda && plan.outMs >= coda.startMs && plan.endAMs <= coda.endMs) {
+      return { reason: 'afterVocal', distance: Math.abs(plan.outMs - (coda.startMs + 2 * barMs(a))) }
+    }
+  }
 }

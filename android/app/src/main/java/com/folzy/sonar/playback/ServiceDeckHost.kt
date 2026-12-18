@@ -60,8 +60,10 @@ internal class ServiceDeckHost(
     // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`).
     // Отключено дистанционно (`core/flags/RemoteFlags.kt`) — не включается совсем: идущий переход контроллер доводит сам
     // (`BlendController.consider` для начатого перехода не смотрит на `enabled`), музыка идёт, настройка не меняется.
+    override val tempoTarget get() = service.fixedTempoTarget
+
     override val blendOn: Boolean
-        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
+        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive || tempoTarget != null) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 
     override val blendDisabledRemotely: Boolean get() = SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 

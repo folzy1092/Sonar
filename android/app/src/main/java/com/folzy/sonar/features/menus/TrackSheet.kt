@@ -65,6 +65,7 @@ class TrackSheetActions(
     val onSleepTimer: () -> Unit,
     val onDevices: () -> Unit,
     val onBlend: () -> Unit,
+    val onTempo: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,6 +79,8 @@ fun TrackSheet(
     sleepTimerOn: Boolean?,
     /** Трек играет сейчас — есть строка «Устройства» (куда играть: этот телефон или ПК). */
     isCurrent: Boolean,
+    tempoPending: Boolean,
+    tempoBpm: Double?,
     actions: TrackSheetActions,
     onDismiss: () -> Unit,
 ) {
@@ -87,6 +90,17 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
+            SheetMenuRow(
+                icon = R.drawable.ic_crossfade,
+                title = t(when {
+                    tempoBpm != null -> "Выйти из режима темпа"
+                    tempoPending -> "Отменить подбор по темпу"
+                    else -> "В темпе трека"
+                }),
+                subtitle = tempoBpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
+                    ?: if (tempoPending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
+                onClick = actions.onTempo,
+            )
             val menu = TrackMenuLogic.actions(track, canRemove, CoverSaveAction.available(track.coverUrl), sleepTimer = sleepTimerOn != null, devices = isCurrent, blend = isCurrent)
             for (action in menu) {
                 // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone

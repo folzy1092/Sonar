@@ -118,6 +118,7 @@ data class BlendConsider(
     val enabled: Boolean,
     val rateA: Double,
     val linkedA: Boolean,
+    val tempoTarget: BlendFixedTempoTarget? = null,
 )
 
 data class BlendCurrent(val from: String, val to: String, val plan: TransitionPlan)

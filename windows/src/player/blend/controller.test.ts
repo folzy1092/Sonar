@@ -11,10 +11,13 @@ import {
   BlendController,
   type BlendEventInfo,
   type BlendSettings,
+  type BlendVocalSnapshot,
   type MediaLike,
   startBar,
+  plannedWallMs,
 } from './controller.svelte'
 import { curvesFor } from './curves'
+import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
 import { BEATS_PER_BAR, type Phrase } from './structure'
 
 const STEP = 0.05
@@ -120,6 +123,8 @@ interface Track {
 
 interface Setup {
   settings?: Partial<BlendSettings>
+  tempoTarget?: FixedTempoTarget
+  rateA?: number
   loadDelaySec?: number
   bpmA?: number
   bpmB?: number
@@ -174,11 +179,13 @@ function setup(over: Setup = {}) {
     loads: 0,
     events: [] as Ev[],
   }
+  let vocal: BlendVocalSnapshot | undefined
   const ctl = new BlendController<Track, Deck>({
     now: clock,
     nyquist: NYQUIST,
     settings: () => ({ ...BLEND_DEFAULTS, type: 'bass', ...over.settings }),
     analysis: (ref) => analyses.get(ref) ?? null,
+    vocals: (ref) => ref === 'a' ? vocal : undefined,
     sound: async () => over.soundB ?? { rate: 1, pitch: 0, linked: false },
     load: (_t, startSec) => {
       log.loads++
@@ -201,6 +208,7 @@ function setup(over: Setup = {}) {
   })
   const deckA = makeDeck()
   deckA.el.paused = false
+  if (over.rateA !== undefined) deckA.el.playbackRate = over.rateA
   const durMs = analyses.get('a')!.durationMs
   const frozen = new Set<Deck>()
   let enabled = true
@@ -216,8 +224,9 @@ function setup(over: Setup = {}) {
       posMs: deckA.el.currentTime * 1000,
       durMs,
       enabled,
-      rateA: 1,
+      rateA: over.rateA ?? 1,
       linkedA: false,
+      tempoTarget: over.tempoTarget,
     })
 
   /** Как плеер: шаг времени, `timeupdate` → `consider`, пока A текущий; потом таймеры контроллера. */
@@ -271,6 +280,7 @@ function setup(over: Setup = {}) {
     /** Как `remoteFlags.off('blend')` у хоста плеера. */
     setRemotelyOff: (v: boolean) => (remotelyOff = v),
     setNext: (ref: string) => (nextRef = ref),
+    setVocal: (v: BlendVocalSnapshot | undefined) => { vocal = v },
   }
 }
 
@@ -598,6 +608,20 @@ describe('BlendController', () => {
     expect(s.ctl.next!.plan.inMs).toBe(second.plan.inMs)
   })
 
+  it('publishes the transport start, audible overlap and wall-clock duration from the engine plan', async () => {
+    const s = setup({ bpmA: 128, bpmB: 128, rateA: 0.9 })
+    s.deckA.el.currentTime = 30
+    await s.advance(STEP)
+    const next = s.ctl.next!
+    const curves = curvesFor(next.plan, NYQUIST)
+    const start = startBar(next.plan, track('b', 128))
+    expect(next.bStartAMs).toBeCloseTo(next.plan.outMs + start * 4 * 60_000 / 128, 6)
+    expect(next.durationMs).toBeCloseTo(plannedWallMs(next.plan, Math.min(0, start), curves.endBar, false), 6)
+    expect(next.overlapMs).toBeCloseTo(plannedWallMs(next.plan, next.plan.inAtBar, curves.promoteBar, false), 6)
+    expect(next.durationMs).toBeGreaterThanOrEqual(next.overlapMs)
+    expect(plannedWallMs(next.plan, 0, 4, true)).toBeCloseTo(960_000 / next.plan.tempoA, 6)
+  })
+
   it('«Другой момент» в прероллe забывает загруженный B и собирает пару заново', async () => {
     const s = setup()
     await s.toPreroll()
@@ -805,5 +829,67 @@ describe('BlendController', () => {
     await s.advance(0.2)
     expect(stalls()).toHaveLength(2)
     expect(Number(/ms=(\d+)/.exec(stalls()[1].extra)![1])).toBeGreaterThanOrEqual(300)
+  })
+})
+
+describe('musical timing inputs', () => {
+  it('updates the plan when synchronized evidence improves but does not touch a running transition', async () => {
+    const s = setup({ settings: { type: 'smooth', timing: { mode: 'auto' }, cutSec: 30, lengthSec: 6 } })
+    await s.advance(STEP)
+    expect(s.ctl.next?.plan.timingReason).toBeUndefined()
+    const first = s.ctl.next!.plan.outMs
+    s.setVocal({ revision: 1, timing: { confidence: 0.9, spans: [{ startMs: 91_000, endMs: 94_000, role: 'main' }] } })
+    await s.advance(STEP)
+    expect(s.ctl.next?.plan.timingReason).toBe('afterVocal')
+    expect(s.ctl.next!.plan.outMs).toBeLessThan(first)
+    await s.toPreroll()
+    await s.until(() => s.ctl.started(), 10)
+    const running = s.ctl.current
+    s.setVocal(undefined)
+    await s.advance(STEP)
+    expect(s.ctl.current).toBe(running)
+    expect(s.log.loads).toBe(1)
+  })
+
+  it('uses the original late window if all preferred starts have already passed', async () => {
+    const settings = { type: 'smooth' as const, cutSec: 45, lengthSec: 6 }
+    const original = setup({ settings })
+    const requested = setup({ settings: { ...settings, timing: { mode: 'startBefore', seconds: 45 } } })
+    for (const s of [original, requested]) {
+      s.deckA.el.currentTime = 100
+      await s.advance(STEP)
+    }
+    expect(requested.ctl.next?.plan).toEqual(original.ctl.next?.plan)
+    expect(requested.ctl.next?.plan.outMs).toBeGreaterThan(100_000)
+  })
+})
+
+describe('one fixed tempo across both decks', () => {
+  const target = makeFixedTempoTarget(track('a', 150), 1)!
+
+  it('does not apply the incoming personal speed a second time and keeps the base on handoff', async () => {
+    const s = setup({ bpmA: 150, bpmB: 145, tempoTarget: target, soundB: { rate: 1.22, pitch: 0, linked: true } })
+    await s.toPreroll()
+    await s.until(() => s.bPlaying(), 10)
+    const b = s.deckB()!
+    expect(b.el.preservesPitch).toBe(true)
+    expect(s.ctl.current?.plan).toMatchObject({ tempoA: 150, tempoB: 150, beatRatio: 1 })
+    s.deckA.el.pause()
+    s.ctl.pause()
+    expect(b.el.paused).toBe(true)
+    await s.deckA.el.play()
+    s.ctl.resume()
+    await s.until(() => s.log.promoted.length === 1, 25)
+    expect(b.el.playbackRate).toBeCloseTo(150 / 145, 8)
+    expect(s.deckA.el.playbackRate).toBe(1)
+    expect(s.log.released).not.toContain(b)
+  })
+
+  it('refuses to pass an unrelated half-tempo grid off as the same fixed tempo', async () => {
+    const s = setup({ bpmA: 150, bpmB: 75, tempoTarget: target })
+    await s.advance(STEP)
+    expect(s.ctl.next).toBeNull()
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.log.loads).toBe(0)
   })
 })

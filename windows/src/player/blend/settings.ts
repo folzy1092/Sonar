@@ -2,7 +2,7 @@
 // «Переход между треками» (Обычный · Кроссфейд · Сведение) поверх `audio.blend` и `audio.crossfade`.
 
 import type { BlendSettings } from './controller.svelte'
-import { BLEND_KINDS, type BlendType } from './planner'
+import { BLEND_KINDS, type BlendTiming, type BlendType } from './planner'
 
 export const BLEND_TYPES: readonly BlendType[] = ['auto', ...BLEND_KINDS]
 export const BLEND_LENGTHS = [6, 10, 16] as const
@@ -22,6 +22,8 @@ export interface BlendKeys {
   cut: unknown
   tempo: unknown
   key: unknown
+  timing?: unknown
+  startBefore?: unknown
 }
 
 const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
@@ -32,9 +34,19 @@ function nearestLength(sec: number): number {
   return BLEND_LENGTHS.reduce<number>((best, l) => (Math.abs(l - sec) < Math.abs(best - sec) ? l : best), 10)
 }
 
+export function blendTiming(mode: unknown, seconds: unknown): BlendTiming | undefined {
+  if (mode === 'auto' || mode === 'cutLimit') return { mode }
+  if (mode === 'startBefore' && typeof seconds === 'number' && Number.isFinite(seconds)) {
+    return { mode, seconds: clamp(Math.round(seconds), 1, CUT_MAX_SEC) }
+  }
+  return undefined
+}
+
 export function blendSettings(k: BlendKeys): BlendSettings {
   const type = BLEND_TYPES.includes(k.type as BlendType) ? (k.type as BlendType) : 'auto'
+  const timing = blendTiming(k.timing, k.startBefore)
   return {
+    ...(timing && { timing }),
     type,
     lengthSec: nearestLength(num(k.length, 10)),
     cutSec: clamp(Math.round(num(k.cut, CUT_RECOMMENDED_SEC)), 0, CUT_MAX_SEC),

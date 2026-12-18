@@ -35,6 +35,7 @@ import com.folzy.sonar.core.providers.GVideo
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomRules
 import com.folzy.sonar.core.blend.BlendPhase
+import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.playback.blend.BlendPlayerDeck
 import com.folzy.sonar.playback.blend.BlendUiState
 import com.folzy.sonar.playback.blend.DecksPrefs
@@ -127,6 +128,10 @@ class PlaybackService : MediaLibraryService() {
     @set:JvmName("assignShuffle")
     internal var shuffle = false
     internal var context: String? = null
+        set(value) {
+            field = value
+            if (fixedTempo?.scope != value) fixedTempo = null
+        }
 
     /** Играет комната (`RoomPlayback`): контекст `room:<id>`. Скорость — комнатная, тон не меняется, повтора и Волны нет. */
     internal val inRoom: Boolean get() = RoomContext.isRoom(context)
@@ -196,10 +201,14 @@ class PlaybackService : MediaLibraryService() {
      */
     private var fromSnapshot = false
 
+    internal var tempoInteraction = 0L
+        private set
+
     private fun touched() {
         shared?.result?.complete(false)
         shared = null
         PlaybackCommands.userActed()
+        tempoInteraction++
         fromSnapshot = false
     }
 
@@ -259,14 +268,31 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
     // Скорость и тон дека после сведения (B доигрывает на темпе перехода): логика и её объяснение — в `BlendHoldSound`
+    private data class FixedTempo(val scope: String, val title: String, val target: BlendFixedTempoTarget)
+    private var fixedTempo: FixedTempo? = null
+    private var restoreUserTempoOnRelease = false
+
+    private val scopedFixedTempo: FixedTempo? get() = fixedTempo?.takeIf { it.scope == context && !inRoom }
+    private val fixedTempoRate: Double? get() {
+        val target = scopedFixedTempo?.target ?: return null
+        return currentTrack?.ref?.let { SonarApp.blend.peek(it) }?.let(target::rate)
+    }
+    internal val fixedTempoTarget: BlendFixedTempoTarget? get() = if (fixedTempoRate != null) scopedFixedTempo?.target else null
+
+    private fun effectiveSound(own: SoundState): SoundState {
+        val fixedRate = fixedTempoRate ?: return RoomSound.effective(own, inRoom, room.rate)
+        return own.copy(deckRate = fixedRate, pitchLinked = false,
+            pitch = BlendFixedTempoTarget.userPitch(own.pitchLinked, own.rate, own.pitch))
+    }
+
     private val holdSound = BlendHoldSound()
 
     /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
     private fun applySound(own: SoundState = SoundPrefs.of(this).state.value) {
-        val state = RoomSound.effective(own, inRoom, room.rate)
+        val state = effectiveSound(own)
         fxByPlayer.values.forEach { it.applyEqualizer(state) }
         // скоростью дека правит сведение: пока идёт переход — не трогаем, потом `holdRate(false)` решает, что делать
-        if (decks.holdingRate) return
+        if (decks.holdingRate || (scopedFixedTempo != null && exo.currentMediaItem?.mediaId != currentTrack?.ref)) return
         if (!holdSound.shouldWrite(state)) return
         fxByPlayer.getValue(exo).apply(exo, state)
     }
@@ -286,6 +312,13 @@ class PlaybackService : MediaLibraryService() {
     internal fun holdRate(on: Boolean) {
         if (on) {
             holdSound.onHold()
+            return
+        }
+        if (restoreUserTempoOnRelease || fixedTempoRate != null) {
+            restoreUserTempoOnRelease = false
+            holdSound.onHold()
+            holdSound.onNewTrack()
+            applySound()
             return
         }
         val prefs = SoundPrefs.of(this)
@@ -379,6 +412,52 @@ class PlaybackService : MediaLibraryService() {
         beginUserLoad()
         rebuildQueueView()
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
+    }
+
+    internal fun tempoSeedRate(ref: String): Double =
+        if (currentTrack?.ref == ref && exo.currentMediaItem?.mediaId == ref && exo.playbackState != Player.STATE_ENDED)
+            exo.playbackParameters.speed.toDouble() else 1.0
+
+    /** Candidate analysis belongs to the Wave caller; the service rechecks it before altering the queue. */
+    internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String): Boolean {
+        if (loading || inRoom || recap.isActive || OfflineFlag.isOn || decks.holdingRate || decks.blend.isActive ||
+            PlaybackCommands.forwarder?.isActive == true || !seed.available) return false
+        val a = SonarApp.blend.peek(seed.ref) ?: return false
+        val sameSeed = currentTrack?.ref == seed.ref && exo.currentMediaItem?.mediaId == seed.ref && exo.playbackState != Player.STATE_ENDED
+        val target = BlendFixedTempoTarget.of(a, tempoSeedRate(seed.ref)) ?: return false
+        val seen = hashSetOf(seed.ref)
+        val upcoming = candidates.filter { it.available && seen.add(it.ref) && SonarApp.blend.peek(it.ref)?.let(target::rate) != null }
+        if (upcoming.isEmpty()) return false
+        val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, target)
+        fixedTempo = tempo
+        shuffle = false
+        if (!sameSeed) {
+            startQueue(listOf(seed) + upcoming, 0, tempo.scope)
+            return context == tempo.scope
+        }
+
+        touched()
+        waveDriver.queueReplaced()
+        tracks = listOf(currentTrack ?: seed) + upcoming
+        order = tracks.indices.toList()
+        pos = 0
+        context = tempo.scope
+        rebuildQueueView()
+        // Leave the active media item and its clock/listening record in place.
+        holdSound.onNewTrack()
+        applySound()
+        resyncPreloaded()
+        return true
+    }
+
+    internal fun endFixedTempo() {
+        val wasActive = scopedFixedTempo != null
+        fixedTempo = null
+        if (!wasActive) return
+        restoreUserTempoOnRelease = decks.holdingRate
+        holdSound.onNewTrack()
+        applySound()
+        resyncPreloaded()
     }
 
     internal fun toggle() {
@@ -785,6 +864,7 @@ class PlaybackService : MediaLibraryService() {
         resetTrackRate()
         invalidatePreload()
         exo.removeMediaItem(0)
+        if (scopedFixedTempo != null) applySound()
         exo.play()
         maybePreload()
         publish()
@@ -881,6 +961,7 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             if (exo.currentMediaItemIndex > 0) exo.removeMediaItems(0, exo.currentMediaItemIndex)
+            if (scopedFixedTempo != null) applySound()
             maybePreload()
             waveCache.refresh()
         }
@@ -996,7 +1077,7 @@ class PlaybackService : MediaLibraryService() {
         set(value) = decks.setExternalGain(value)
 
     /** Звук, который слышно: свой, а в комнате — комнатная скорость без тона (`RoomSound`). */
-    private fun heardSound(): SoundState = RoomSound.effective(SoundPrefs.of(this).state.value, inRoom, room.rate)
+    private fun heardSound(): SoundState = effectiveSound(SoundPrefs.of(this).state.value)
 
     private fun decksNeedFastTick(): Boolean {
         if (loading || recap.isActive) return false
@@ -1116,6 +1197,8 @@ class PlaybackService : MediaLibraryService() {
             failedRef = if (failure != null && !loading) track?.ref else null,
             pausedOutsideRoom = room.pausedOutside,
             fromSnapshot = fromSnapshot,
+            fixedTempoBpm = fixedTempoTarget?.bpm,
+            fixedTempoTitle = scopedFixedTempo?.title,
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
         snapshots.onPublish()
@@ -1151,6 +1234,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Поставить очередь из снимка на паузу: без загрузки потока, без записи прослушивания и без «играет» на сервер. */
     private fun restoreQueue(queue: RestoredQueue) {
+        fixedTempo = null
         tracks = queue.tracks
         order = queue.order
         pos = queue.pos

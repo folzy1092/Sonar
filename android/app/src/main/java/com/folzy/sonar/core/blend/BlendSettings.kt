@@ -16,6 +16,7 @@ data class BlendSettings(
     val keyShift: Boolean,
     /** Перевес 👍/👎 по видам за 60 дней (§8.6): «Авто» реже берёт вид с минусом. */
     val ratings: Map<BlendKind, Double> = emptyMap(),
+    val timing: BlendTiming = BlendTiming.Auto,
 ) {
     companion object {
         /** Значения по умолчанию из §7.3. */

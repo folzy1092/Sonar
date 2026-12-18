@@ -42,6 +42,14 @@ enum ScorePart: String, Codable, CaseIterable, Sendable, CodingKeyRepresentable 
     }
 }
 
+enum BlendTiming: Hashable, Sendable {
+    case auto, cutLimit, startBefore(seconds: Double)
+}
+
+enum BlendTimingReason: String, Codable, Hashable, Sendable {
+    case afterVocal, beforeFade, requestedStart
+}
+
 struct PlanOpts: Hashable, Sendable {
     /// `audio.blend_type`.
     var type: BlendType
@@ -60,6 +68,8 @@ struct PlanOpts: Hashable, Sendable {
     var linkedB: Bool
     /// Перевес 👍/👎 по видам за 60 дней, −1…1 (§8.6).
     var ratings: [BlendKind: Double] = [:]
+    var timing: BlendTiming? = nil
+    var vocalsA: BlendVocalTiming? = nil
 }
 
 struct TransitionPlan: Codable, Hashable, Sendable {
@@ -91,6 +101,7 @@ struct TransitionPlan: Codable, Hashable, Sendable {
     /// 0…1.
     var score: Double
     var parts: [ScorePart: Double]
+    var timingReason: BlendTimingReason? = nil
 }
 
 enum BlendPlanner {
@@ -155,27 +166,68 @@ enum BlendPlanner {
 
     /// Лучшие варианты перехода A → B, лучший первым; пусто — свести нечем (обычный кроссфейд).
     static func plan(_ a: BlendAnalysis, _ b: BlendAnalysis, opts: PlanOpts) -> [TransitionPlan] {
-        guard a.bpm > 0, b.bpm > 0, opts.rateA > 0, opts.rateB > 0 else { return [] }
-        // на ПК битая длина доли повесила бы перебор тактов; у живого анализа она всегда 60000 / bpm > 0
-        guard a.beatMs > 0, b.beatMs > 0 else { return [] }
+        let required = [a.bpm, b.bpm, a.beatMs, b.beatMs, a.durationMs, b.durationMs, opts.rateA, opts.rateB]
+        guard required.allSatisfy({ $0.isFinite && $0 > 0 }) else { return [] }
         let p = BlendPair(a, b, opts: opts)
-        let cutMs = max(0, opts.cutSec) * 1000
+        let cutMs = max(0, opts.cutSec.isFinite ? opts.cutSec : 0) * 1000
+        let rankTiming = timingRank(a, b, opts)
         let anchors = anchorsOf(a, cutMs: cutMs)
         let entries = entriesOf(b, cutMs: cutMs)
         var seen = Set<PlanID>()
-        var out: [TransitionPlan] = []
+        var out: [(plan: TransitionPlan, rank: TimingRank?)] = []
         for kind in kindsFor(opts.type, syncOk: p.syncOk) {
             for anchor in anchors {
                 for entry in entries {
-                    guard let t = evaluate(p, kind: kind, anchor: anchor, entry: entry) else { continue }
+                    guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry) else { continue }
                     let id = PlanID(kind: t.kind, outMs: t.outMs, inMs: t.inMs)
                     if seen.contains(id) { continue }
                     seen.insert(id)
-                    out.append(t)
+                    let rank = rankTiming?(t, entry)
+                    t.timingReason = rank?.reason
+                    out.append((t, rank))
                 }
             }
         }
-        return Array(out.sorted(by: isBetter).prefix(topPlans))
+        return out.sorted { x, y in
+            if let a = x.rank, let b = y.rank, a.distance != b.distance { return a.distance < b.distance }
+            if (x.rank != nil) != (y.rank != nil) { return x.rank != nil }
+            return isBetter(x.plan, y.plan)
+        }.prefix(topPlans).map { $0.plan }
+    }
+
+    private struct TimingRank {
+        let reason: BlendTimingReason
+        let distance: Double
+    }
+
+    private static func timingRank(_ a: BlendAnalysis, _ b: BlendAnalysis, _ opts: PlanOpts)
+    -> ((TransitionPlan, Int) -> TimingRank?)? {
+        if case let .startBefore(seconds)? = opts.timing, a.gridStable, seconds.isFinite, seconds > 0 {
+            let wanted = min(a.endMs, max(a.startMs, a.endMs - seconds * 1000 * opts.rateA))
+            return { plan, _ in .init(reason: .requestedStart, distance: abs(plan.outMs - wanted)) }
+        }
+        guard opts.timing == .auto else { return nil }
+        let tail = BlendTailAnalysis.analyze(a, vocals: opts.vocalsA)
+        guard tail.coda != nil || tail.fadeStart != nil else { return nil }
+        let entries = BlendTailAnalysis.rhythmicEntries(b)
+        let bar = barMs(a)
+        return { plan, entry in
+            if let end = tail.vocalEnd, plan.outMs + Double(plan.inAtBar) * bar < end.atMs { return nil }
+            guard entries.indices.contains(entry), let ready = entries[entry] else { return nil }
+            let ratio = plan.sync ? plan.beatRatio : (b.bpm * opts.rateB) / (a.bpm * opts.rateA)
+            let free = plan.inAtBar > 0 ? 0 : Double(plan.bars) / 2
+            guard Double(ready - entry) <= free * ratio else { return nil }
+            if let fade = tail.fadeStart, let lastBeat = tail.lastBeat {
+                let transfer = plan.outMs + (plan.inAtBar > 0 ? Double(plan.inAtBar) : free) * bar
+                if transfer <= lastBeat.atMs, transfer <= fade.atMs, transfer >= fade.atMs - 2 * bar {
+                    return .init(reason: .beforeFade, distance: fade.atMs - transfer)
+                }
+            }
+            if let coda = tail.coda, plan.outMs >= coda.startMs, plan.endAMs <= coda.endMs {
+                return .init(reason: .afterVocal, distance: abs(plan.outMs - (coda.startMs + 2 * bar)))
+            }
+            return nil
+        }
     }
 
     private struct PlanID: Hashable {
@@ -190,7 +242,7 @@ enum BlendPlanner {
         let to = min(a.durationMs, a.endMs + barMs(a))
         var out: [Int] = []
         var k = 0
-        while barTime(a, k) <= to {
+        while k <= a.bars.energy.count + 1, barTime(a, k) <= to {
             if barTime(a, k) >= from { out.append(k) }
             k += 1
         }

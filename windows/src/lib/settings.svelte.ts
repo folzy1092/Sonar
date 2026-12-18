@@ -207,6 +207,8 @@ export const DEFAULTS = {
   'audio.blend_length': 10 as number,
   /** Сколько можно срезать у конца A и начала B, с (0–45). */
   'audio.blend_cut': 16 as number,
+  'audio.blend_timing': 'auto' as 'auto' | 'cutLimit' | 'startBefore',
+  'audio.blend_start_before': 16 as number,
   /** Допуск темпа для сведения бит в бит, % (0–12). */
   'audio.blend_tempo': 8 as number,
   /** Подгонять тональность B под A на ±2 полутона. */
