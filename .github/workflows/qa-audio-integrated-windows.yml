@@ -1,0 +1,32 @@
+name: Sonar Audio + Clips windows check (QA only)
+on:
+  push:
+    branches: [qa/ci-sonar12-audio-all-gate]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 13d9b8cd97da5299b6536ac4b3a733d134f23435
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "13d9b8cd97da5299b6536ac4b3a733d134f23435" && test "$(git rev-parse 'HEAD^{tree}')" = "d186b00092a8e562e57bd637ce5acf261f9beb21"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri -> target
+      - run: npm ci && npm run build
+        working-directory: windows
+      - run: cargo test --locked --lib
+        working-directory: windows/src-tauri
