@@ -191,7 +191,7 @@ private fun SpotLayer(
                 total = total,
                 last = TipSelection.isLast(seen, visibleIds),
                 onNext = onNext,
-                onSkip = { com.folzy.sonar.SonarApp.starterArtists.skipAll(); store.finish() },
+                onSkip = { store.skipTips(com.folzy.sonar.SonarApp.starterArtists::skipAll) },
             )
         }
     }

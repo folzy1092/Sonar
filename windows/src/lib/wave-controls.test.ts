@@ -13,10 +13,14 @@ it('normalizes unknown defaults and keeps novelty, genre and language independen
 
 it('discards the oldest result on A → B → A, but not repeated identical readings', () => {
   const cases = readFileSync(new URL('../../../docs/fixtures/wave-options-revision.tsv', import.meta.url), 'utf8')
-  for (const row of cases.split('\n').filter(line => line && !line.startsWith('#'))) {
-    const [from, to, expected, ...keys] = row.split(' ')
-    const revision = new WavePickRevision()
-    const stamps = keys.map(key => revision.observe(key))
-    expect(stamps[Number(from)] === stamps[Number(to)], row).toBe(expected === 'true')
+  // Git can check out TSV as CRLF on Windows. The terminator is not part of the observed choice.
+  for (const separator of ['\n', '\r\n']) {
+    const portable = cases.replace(/\r?\n/g, separator)
+    for (const row of portable.split(/\r?\n/).filter(line => line && !line.startsWith('#'))) {
+      const [from, to, expected, ...keys] = row.trim().split(/\s+/)
+      const revision = new WavePickRevision()
+      const stamps = keys.map(key => revision.observe(key))
+      expect(stamps[Number(from)] === stamps[Number(to)], row).toBe(expected === 'true')
+    }
   }
 })
