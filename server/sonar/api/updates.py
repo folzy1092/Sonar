@@ -163,6 +163,12 @@ def _current(request: Request, platform: str, chan: str) -> Build:
 # Подписанная ссылка на закрытую сборку (бета, dev, аудитория) живёт полчаса: клиент берёт её из свежей проверки прямо
 # перед скачиванием. Права и отзыв сборки сервер всё равно проверяет заново при каждом запросе файла (`_may_download`).
 LINK_TTL_MS = 30 * 60 * 1000
+_SIG = re.compile(r"[0-9a-f]{32}")
+
+
+def _feed_cache(b: Build) -> dict:
+    """В ленте закрытой сборки — личная подписанная ссылка: такой ответ не хранит никакой кэш."""
+    return SIGNED_CACHE if _closed(b) else NO_CACHE
 
 
 def _closed(b: Build) -> bool:
@@ -202,7 +208,8 @@ def _may_download(request: Request, b: Build) -> bool:
         return True
     q = request.query_params
     uid, exp, sig = q.get("u", ""), q.get("e", ""), q.get("s", "")
-    if uid and exp.isdigit() and int(exp) > now_ms() and hmac.compare_digest(sig, _sign(request, b, uid, int(exp))):
+    if (uid and exp.isascii() and exp.isdigit() and len(exp) <= 15 and _SIG.fullmatch(sig)
+            and int(exp) > now_ms() and hmac.compare_digest(sig, _sign(request, b, uid, int(exp)))):
         return _visible(request, b, uid)
     viewer = _viewer_id(request)
     return viewer is not None and _visible(request, b, viewer)
@@ -401,7 +408,7 @@ async def windows_update(request: Request, channel: str):
         body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed; ПК читает из rawJson
-    return JSONResponse(body, headers=NO_CACHE)
+    return JSONResponse(body, headers=_feed_cache(b))
 
 
 @router.get("/ios/{channel}.json")
@@ -416,7 +423,7 @@ async def ios_update(request: Request, channel: str):
             "url": f"{site}/#download"}
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed
-    return JSONResponse(body, headers=NO_CACHE)
+    return JSONResponse(body, headers=_feed_cache(b))
 
 
 @router.get("/android/{channel}.json")
@@ -430,7 +437,7 @@ async def android_update(request: Request, channel: str):
             "size": b.size, "url": f"{site}/#download"}
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections
-    return JSONResponse(body, headers=NO_CACHE)
+    return JSONResponse(body, headers=_feed_cache(b))
 
 
 def _since(platform: str, raw: str | None) -> tuple[int, ...] | None:

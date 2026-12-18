@@ -703,3 +703,16 @@ def test_indexed_title_short_circuits_fallback_and_keeps_real_fallback(con):
     assert not any("FROM player_state" in sql for sql in statements)
     assert track_titles(con, ["sc:2"])["sc:2"][0] == "Player"
     con.set_trace_callback(None)
+
+
+def test_card_on_file_db_reads_expired_report_block_without_writing(tmp_path):
+    from contextlib import closing
+    from sonar.admin import users
+    from sonar.admin.user_io import run_db
+    from sonar.db import connect
+    with closing(connect(tmp_path / "card.db")) as con:
+        uid = add_user(con)
+        con.execute("UPDATE users SET tg_id = 4242 WHERE id = ?", (uid,))
+        con.execute("INSERT INTO support_blocks (tg_id, reason, until) VALUES (4242, 'спам', ?)", (now_ms() - 1000,))
+        card = run(run_db(con, users.card, uid))   # карточка читает на соединении только для чтения
+        assert card is not None and card["report_block"] is None

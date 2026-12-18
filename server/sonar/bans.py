@@ -171,13 +171,15 @@ def _detail(reason: str | None, until: int | None) -> str:
 
 # ---- обращения (баг / идея) ----
 
-def report_block_of(con: sqlite3.Connection, tg_id: int) -> Ban | None:
+def report_block_of(con: sqlite3.Connection, tg_id: int, *, clean: bool = True) -> Ban | None:
+    """`clean=False` — только чтение (карточка админки на соединении без права записи): истёкшую строку не удаляем."""
     r = con.execute("SELECT reason, until FROM support_blocks WHERE tg_id = ?", (tg_id,)).fetchone()
     if r is None:
         return None
     until = r["until"] or None          # 0 и NULL — навсегда
     if until is not None and until <= now_ms():
-        con.execute("DELETE FROM support_blocks WHERE tg_id = ?", (tg_id,))
+        if clean:
+            con.execute("DELETE FROM support_blocks WHERE tg_id = ?", (tg_id,))
         return None
     return Ban(r["reason"], until, None)
 

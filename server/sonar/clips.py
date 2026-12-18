@@ -82,6 +82,14 @@ def parse_duration(raw: object) -> int | None:
     return total or None
 
 
+def _dict(v: object) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
+def _list(v: object) -> list:
+    return v if isinstance(v, list) else []
+
+
 def _reason(body: str) -> str:
     try:
         err = json.loads(body).get("error") or {}
@@ -111,7 +119,7 @@ def _check(status: int, body: str) -> dict:
 def _item(video: dict) -> dict | None:
     """Кандидат для клиента — только то, что можно встроить и показать сейчас."""
     vid = video.get("id")
-    snippet, status, details = (video.get(k) or {} for k in ("snippet", "status", "contentDetails"))
+    snippet, status, details = (_dict(video.get(k)) for k in ("snippet", "status", "contentDetails"))
     if not isinstance(vid, str) or not _ID.match(vid):
         return None
     if status.get("embeddable") is not True or status.get("privacyStatus") != "public":
@@ -154,8 +162,8 @@ async def fetch(text: str, *, api_key: str, get: Get = http_get) -> list[dict]:
         "maxResults": str(MAX_RESULTS), "q": text, "key": api_key, "safeSearch": "none",
     }))
     ids: list[str] = []
-    for row in found.get("items") or []:
-        vid = (row.get("id") or {}).get("videoId") if isinstance(row, dict) else None
+    for row in _list(found.get("items")):
+        vid = _dict(_dict(row).get("id")).get("videoId")
         if isinstance(vid, str) and _ID.match(vid) and vid not in ids:
             ids.append(vid)
     if not ids:
@@ -164,7 +172,7 @@ async def fetch(text: str, *, api_key: str, get: Get = http_get) -> list[dict]:
         "part": "contentDetails,status,snippet", "id": ",".join(ids[:MAX_RESULTS]), "key": api_key,
         "maxResults": str(MAX_RESULTS),
     }))
-    by_id = {v.get("id"): v for v in meta.get("items") or [] if isinstance(v, dict)}
+    by_id = {v.get("id"): v for v in _list(meta.get("items")) if isinstance(v, dict) and isinstance(v.get("id"), str)}
     out = []
     for vid in ids:
         item = _item(by_id.get(vid) or {})
@@ -193,6 +201,16 @@ class Searcher:
         self.cache.move_to_end(k)
         return hit[1]
 
+    def running_for(self, text: str) -> bool:
+        """Такой же поиск уже идёт: новый запрос присоединится к нему и в YouTube не пойдёт."""
+        return cache_key(text) in self.running
+
+    def _store(self, k: str, items: list[dict]) -> None:
+        self.cache[k] = (self.clock(), items)
+        self.cache.move_to_end(k)
+        while len(self.cache) > self.size:
+            self.cache.popitem(last=False)
+
     async def search(self, text: str, *, api_key: str, get: Get = http_get) -> list[dict]:
         k = cache_key(text)
         hit = self.cached(text)
@@ -202,10 +220,12 @@ class Searcher:
         if task is None:
             task = asyncio.ensure_future(fetch(text, api_key=api_key, get=get))
             self.running[k] = task
-            task.add_done_callback(lambda _t: self.running.pop(k, None))
-        items = await asyncio.shield(task)
-        self.cache[k] = (self.clock(), items)
-        self.cache.move_to_end(k)
-        while len(self.cache) > self.size:
-            self.cache.popitem(last=False)
-        return items
+
+            def done(t: asyncio.Task) -> None:
+                self.running.pop(k, None)
+                # в кэш — из самой задачи: ответ, за который уже заплачено квотой, не теряется, даже если все
+                # ждавшие клиенты отключились
+                if not t.cancelled() and t.exception() is None:
+                    self._store(k, t.result())
+            task.add_done_callback(done)
+        return await asyncio.shield(task)

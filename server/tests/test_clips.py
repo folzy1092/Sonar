@@ -180,3 +180,74 @@ def test_cache_expires():
     assert s.cached("Q") is not None
     now[0] = 11
     assert s.cached("q") is None
+
+
+@pytest.mark.parametrize("search, videos", [
+    ({"items": [{"id": "abcdefghijk"}]}, None),
+    ({"items": "abc"}, None),
+    ({"items": [5, None, {"id": {"videoId": "abcdefghijk"}}]}, {"items": [{"id": "abcdefghijk", "snippet": "x",
+                                                                           "status": [], "contentDetails": 1}]}),
+    ({"items": [{"id": {"videoId": "abcdefghijk"}}]}, {"items": {"id": "abcdefghijk"}}),
+])
+def test_malformed_youtube_answer_is_not_a_crash(search, videos):
+    async def get(url, params):
+        return 200, json.dumps(search if url == clips.SEARCH_URL else videos)
+    assert asyncio.run(clips.fetch("q", api_key="k", get=get)) == []
+
+
+def test_result_is_cached_even_if_every_waiter_left():
+    yt = FakeYouTube([video("abcdefghijk")])
+
+    async def slow(url, params):
+        await asyncio.sleep(0.02)
+        return await yt(url, params)
+
+    async def run():
+        s = clips.Searcher()
+        waiter = asyncio.ensure_future(s.search("q", api_key="k", get=slow))
+        await asyncio.sleep(0.005)
+        waiter.cancel()
+        await asyncio.sleep(0.06)
+        return s.cached("q")
+    assert asyncio.run(run())[0]["id"] == "abcdefghijk" and len(yt.calls) == 2
+
+
+def test_joining_a_running_search_is_not_charged(api, monkeypatch):
+    c, app, h = api
+    api_clips._state(SimpleRequest(app))
+    searcher = app.state.clip_searcher
+    monkeypatch.setattr(searcher, "running_for", lambda text: True)
+    monkeypatch.setattr(searcher, "search", _fixed_items)
+    minute, day, everyone = app.state.clip_limits
+    assert c.post("/api/clips/search", headers=h, json=BODY).status_code == 200
+    assert not minute.hits and not day.hits and not everyone.hits
+
+
+def test_server_wide_budget_and_quota_pause(api, monkeypatch):
+    c, app, h = api
+    monkeypatch.setattr(api_clips, "ALL_PER_DAY", 1)
+    yt = app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    assert c.post("/api/clips/search", headers=h, json={**BODY, "title": "one"}).status_code == 200
+    r = c.post("/api/clips/search", headers=h, json={**BODY, "title": "two"})
+    assert r.status_code == 503 and r.json()["error"]["code"] == "clip_search_quota" and len(yt.calls) == 2
+
+    c2, app2, h2 = _fresh(c, app, h)
+    quota = {"error": {"code": 403, "errors": [{"reason": "quotaExceeded"}]}}
+    yt2 = app2.state.clip_get = FakeYouTube([], search_status=403, search_body=quota)
+    assert c2.post("/api/clips/search", headers=h2, json={**BODY, "title": "a"}).json()["error"]["code"] == "clip_search_quota"
+    assert c2.post("/api/clips/search", headers=h2, json={**BODY, "title": "b"}).json()["error"]["code"] == "clip_search_quota"
+    assert len(yt2.calls) == 1   # после «квота кончилась» в YouTube до сброса не ходим
+
+
+class SimpleRequest:
+    def __init__(self, app):
+        self.app = app
+
+
+async def _fixed_items(text, *, api_key, get):
+    return [{"id": "abcdefghijk"}]
+
+
+def _fresh(c, app, h):
+    del app.state.clip_searcher       # новое состояние лимитов на том же приложении
+    return c, app, h
