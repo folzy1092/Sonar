@@ -788,10 +788,16 @@ final class PlaybackEngine {
 
     /// Скорость для экрана — та, что звучит: после сведения, пока не прошёл возврат, — коэффициент перехода (1.05×),
     /// потом цель. На кнопке скорости, подсветке «менялась» и пресетах листа — значение до 0,01.
-    var displayRate: Float { Self.displayRate(blendRate ?? rate) }
+    /// Выбор человека посреди перехода показывается сразу, хотя дек доедет до него на `hold(false)` (`BlendRateReturn.shown`).
+    var displayRate: Float {
+        Self.displayRate(BlendRateReturn.shown(temporary: blendRate, target: rate, userChose: userRateInHold))
+    }
 
     /// Тон для экрана — от `displayRate` (иначе 1.0003× зажигал бы кнопку скорости ложным сдвигом тона).
-    var displaySemitones: Double { Self.displaySemitones(rate: blendRate ?? rate, pitch: pitch, linked: pitchLinked) }
+    var displaySemitones: Double {
+        Self.displaySemitones(rate: BlendRateReturn.shown(temporary: blendRate, target: rate, userChose: userRateInHold),
+                              pitch: pitch, linked: pitchLinked)
+    }
 
     nonisolated static func displayRate(_ rate: Float) -> Float {
         (rate * 100).rounded() / 100
@@ -1980,7 +1986,10 @@ final class PlaybackEngine {
         // HLS в сведении: громкость кривых — у плеера, поверх обычной (`BlendPlayerDeck`)
         let deck = currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }
         deck?.baseGain = volume
-        player.volume = Float(volume * (deck?.hlsGain ?? 1))
+        // HLS: провал возврата скорости держит громкость в нуле (`PlayerRateDeck.duck`) — не перебивать его
+        if !(rateReturn.isDucked && deck?.hls == true) {
+            player.volume = Float(volume * (deck?.hlsGain ?? 1))
+        }
         if let outgoing {
             let t = outgoing.span > 0 ? now.timeIntervalSince(outgoing.start) / outgoing.span : 1
             if t >= 1 {
@@ -2715,17 +2724,20 @@ extension PlaybackEngine: BlendHost {
         // буфер и роняет звук на сотни мс (журнал сборки 1352) — после промоута это был обрыв ~100 мс.
         let chosen = userRateInHold
         userRateInHold = false
-        if blendPromoted && !chosen {
+        // решение — `BlendRateReturn.holdEnd` (его же проверяет тест): скорость дека после сведения целью не бывает
+        switch BlendRateReturn.holdEnd(promoted: blendPromoted, userChose: chosen, deckRate: player.defaultRate,
+                                       target: effectiveRate) {
+        case .returnToTarget:
             // B ещё немного идёт на коэффициенте сведения, потом один мягкий шаг к цели (`BlendRateReturn`): скорость
             // трека / сессии, свой звук, «В темпе трека»; без настроек — 1×. Коэффициент не становится `rate` — иначе
             // кнопка показывала бы 1.05×, а следующий план брал бы его как `rateA` (цепочка A→B→C, P0 2026-12-18).
             rateReturn.transitionEnded()
             nowPlaying.update()
-        } else if chosen || !BlendRateReturn.same(player.defaultRate, effectiveRate) {
+        case .write:
             // человек сам менял скорость во время перехода — его действие, одна запись, как раньше; или переход сорван,
             // A играл дальше, а скорость его дека ушла больше чем на 0,3 % — вернуть A его скорость (цель B к A не относится)
             applyRate(rate)
-        } else {
+        case .keep:
             nowPlaying.update()
         }
         blendPromoted = false
@@ -2828,7 +2840,8 @@ final class NowPlaying {
             MPMediaItemPropertyPlaybackDuration: engine.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.heardRate),
+            // «по умолчанию» — цель трека, а не временный коэффициент сведения: после возврата скорость там же
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.effectiveRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
         // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)

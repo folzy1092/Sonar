@@ -5,10 +5,12 @@ import XCTest
 // Скорость после сведения (P0 2026-12-18, docs/SONAR_PARALLEL_PLAYER_MIX_DEEP.md «C и D»): коэффициент перехода
 // (1.05×, 0.97×, 0.93×) живёт только в переходе и возврате, `rate` плеера и `rateA` следующего плана — цель трека.
 // Стенд повторяет проводку `PlaybackEngine` вокруг настоящих `BlendController` и `BlendRateReturn`:
-// `promote` → `promoted`, `hold(false)` → `transitionEnded`, `hold(true)` → `transitionStarting`, пауза и перемотка →
-// `settle`, новый трек / ручная скорость → `cancel`, `rateA` следующего плана — цель (`effectiveRate`), не скорость дека.
+// `promote` → `promoted`, `hold(false)` → `BlendRateReturn.holdEnd` (то самое решение, которое зовёт и `PlaybackEngine`:
+// `transitionEnded` / запись цели / ничего), `hold(true)` → `transitionStarting`, пауза и перемотка → `settle`,
+// новый трек / ручная скорость → `cancel`, `rateA` следующего плана — цель (`effectiveRate`), не скорость дека.
 // Воспроизведение бага: до правки `hold(false)` делал `rate = player.defaultRate` — план B→C получал tempoA = 128
-// вместо 121.9, дек C — 1.0185× вместо 0.97×, B доигрывал трек на 1.05×; `testChain…` на этом падает.
+// вместо 121.9, дек C — 1.0185× вместо 0.97×, B доигрывал трек на 1.05×; `testChain…` и `testHoldEnd…` на этом падают
+// (откат решения в `holdEnd` к скорости дека). Что `PlaybackEngine` вызывает именно `holdEnd`, видно в его `hold(_:)`.
 
 private let step = 0.05
 
@@ -51,6 +53,8 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     var pcmLost = false
     var current = true
     var tap = true
+    /// Плеер не выходит в `.playing` (буферизует) — для HLS признака «звук пошёл» нет.
+    var neverSteady = false
     var preservesPitch = true
     private(set) var isPaused = true
 
@@ -95,7 +99,8 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     var playingRate: Float { Float(speed) }
     var isPlaying: Bool { !isPaused }
     var isCurrent: Bool { current }
-    var canDuck: Bool { tap }
+    var hasTap: Bool { tap }
+    var isSteady: Bool { !isPaused && !neverSteady && startWait <= 1e-9 && stallLeft <= 1e-9 }
     func setRate(_ rate: Float) {
         let audible = !isPaused
         speed = Double(rate)
@@ -235,11 +240,15 @@ private final class Player: BlendHost {
         }
         let chosen = userInHold
         userInHold = false
-        if promotedFlag && !chosen {
+        // то же решение, что в `PlaybackEngine.hold(_:)`
+        switch BlendRateReturn.holdEnd(promoted: promotedFlag, userChose: chosen, deckRate: deck.playingRate, target: target) {
+        case .returnToTarget:
             back.transitionEnded()
-        } else if chosen || !BlendRateReturn.same(deck.playingRate, target) {
+        case let .write(rate):
             back.cancel()
-            deck.playerWrite(target)
+            deck.playerWrite(rate)
+        case .keep:
+            break
         }
         promotedFlag = false
     }
@@ -605,13 +614,52 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertEqual(s.deck.returnWrites.count, 1)
     }
 
-    /// HLS / дек без тапа: одна запись без провала.
-    func testDeckWithoutTapWritesOnceWithoutDuck() {
+    /// HLS (тапа нет): тот же провал громкости, одна запись; громкость возвращается, когда плеер играет и после записи
+    /// прошло `hlsSettleSec` — раньше скорость писалась в звучащий дек без провала (обрыв 100–500 мс).
+    func testHLSDeckDucksAroundWriteAndReleasesAfterSettle() throws {
         let s = Bench()
         s.deck.tap = false
         s.ended()
-        s.advance(BlendRateReturn.delaySec + 0.5)
-        XCTAssertEqual(s.deck.cmds(after: 0.5), [.back(1, audible: true)])
+        s.advance(BlendRateReturn.delaySec + 1.5)
+        XCTAssertEqual(s.deck.cmds(after: 0.5), [.duck(true), .back(1, audible: true), .duck(false)])
+        let wrote = try XCTUnwrap(s.deck.log.first { if case .back = $0.cmd { return true } else { return false } }?.at)
+        let released = try XCTUnwrap(s.deck.log.last { $0.cmd == .duck(false) }?.at)
+        XCTAssertGreaterThanOrEqual(released - wrote, BlendRateReturn.hlsSettleSec - 1e-9, "до 0,3 с после записи громкость не возвращается")
+        XCTAssertLessThan(released - wrote, BlendRateReturn.hlsMaxDuckSec)
+        XCTAssertFalse(s.deck.ducked)
+        XCTAssertEqual(s.back.phase, .idle)
+        XCTAssertFalse(s.notes.last?.contains("не дождались") == true)
+    }
+
+    /// HLS: плеер не выходит в `.playing` — провал снимается по потолку `hlsMaxDuckSec`, в журнале «звук не дождались».
+    func testHLSDuckReleasedOnTimeoutWhenNeverSteady() throws {
+        let s = Bench()
+        s.deck.tap = false
+        s.ended()
+        s.deck.neverSteady = true
+        s.advance(BlendRateReturn.delaySec + BlendRateReturn.duckLeadSec + BlendRateReturn.hlsMaxDuckSec + 0.3)
+        let wrote = try XCTUnwrap(s.deck.log.first { if case .back = $0.cmd { return true } else { return false } }?.at)
+        let released = try XCTUnwrap(s.deck.log.last { $0.cmd == .duck(false) }?.at)
+        XCTAssertGreaterThanOrEqual(released - wrote, BlendRateReturn.hlsMaxDuckSec - 1e-9)
+        XCTAssertFalse(s.deck.ducked)
+        XCTAssertEqual(s.back.phase, .idle)
+        XCTAssertTrue(s.notes.last?.contains("звук не дождались") == true)
+    }
+
+    /// Файл: блок PCM, пришедший не после записи скорости, громкость не возвращает — ждём блок новее базы (перестройка
+    /// рендера 0,5 с: пока тап молчит, провал держится).
+    func testTapDuckHeldUntilPCMNewerThanWrite() throws {
+        let s = Bench()
+        s.deck.writeStallSec = 0.5
+        s.ended()
+        s.advance(BlendRateReturn.delaySec + BlendRateReturn.duckLeadSec + 0.2)
+        XCTAssertTrue(s.deck.ducked, "после записи тап молчит — провал держится")
+        s.advance(1)
+        XCTAssertFalse(s.deck.ducked)
+        let wrote = try XCTUnwrap(s.deck.log.first { if case .back = $0.cmd { return true } else { return false } }?.at)
+        let released = try XCTUnwrap(s.deck.log.last { $0.cmd == .duck(false) }?.at)
+        XCTAssertGreaterThanOrEqual(released - wrote, 0.5 - 1e-9)
+        XCTAssertFalse(s.notes.last?.contains("не дождались") == true)
     }
 
     /// Тап не отдал PCM: провал всё равно снимается через `maxDuckSec`, в журнале — «не дождались».
@@ -654,6 +702,37 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertNil(s.back.temporary)
         XCTAssertTrue(s.deck.returnWrites.isEmpty)
         XCTAssertEqual(s.changes, 0)
+    }
+
+    /// Решение на `hold(false)`: коэффициент сведения (скорость дека) целью не бывает. Откат к `player.defaultRate`
+    /// (`.write(1.05)`) ломает первую строку.
+    func testHoldEndNeverAdoptsDeckRateAsTarget() {
+        // B текущий на 1.05×, человек скорость не менял: возврат к цели, а не запись скорости дека
+        XCTAssertEqual(BlendRateReturn.holdEnd(promoted: true, userChose: false, deckRate: 1.05, target: 1), .returnToTarget)
+        // человек менял скорость в переходе — пишется его выбор (цель), не 1.05
+        XCTAssertEqual(BlendRateReturn.holdEnd(promoted: true, userChose: true, deckRate: 1.05, target: 1.25), .write(1.25))
+        // переход сорван, A играл дальше и ушёл от цели — A получает цель
+        XCTAssertEqual(BlendRateReturn.holdEnd(promoted: false, userChose: false, deckRate: 1.05, target: 1), .write(1))
+        // дек уже на цели (в пределах 0,3 %) — ничего
+        XCTAssertEqual(BlendRateReturn.holdEnd(promoted: false, userChose: false, deckRate: 1.002, target: 1), .keep)
+        // что бы ни было, `.write` несёт цель
+        for promoted in [false, true] {
+            for chose in [false, true] {
+                for deckRate: Float in [0.93, 1, 1.05] {
+                    if case let .write(r) = BlendRateReturn.holdEnd(promoted: promoted, userChose: chose, deckRate: deckRate, target: 1.1) {
+                        XCTAssertEqual(r, 1.1)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Скорость для экрана: выбор человека в переходе — сразу, иначе слышимая, иначе цель.
+    func testShownRatePrefersUserChoiceInHold() {
+        XCTAssertEqual(BlendRateReturn.shown(temporary: 1.05, target: 1.25, userChose: true), 1.25)
+        XCTAssertEqual(BlendRateReturn.shown(temporary: 1.05, target: 1, userChose: false), 1.05)
+        XCTAssertEqual(BlendRateReturn.shown(temporary: nil, target: 1, userChose: false), 1)
+        XCTAssertEqual(BlendRateReturn.shown(temporary: nil, target: 1.25, userChose: true), 1.25)
     }
 
     /// Человек менял скорость, пока B уже текущий, а переход ещё держит деки: на конце — его выбор, возврата нет.

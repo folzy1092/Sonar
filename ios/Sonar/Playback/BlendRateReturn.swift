@@ -13,10 +13,15 @@ import Foundation
 // Почему один шаг, а не плавный выезд, как на ПК (`rate-glide.ts`): у AVPlayer каждая запись скорости играющего дека
 // перестраивает рендер — дек вставал на 160–490 мс на каждой ступеньке (журнал сборки 1352, «лесенка»). Глайд из N
 // ступенек дал бы N дыр. Поэтому ровно одна запись, через `delaySec` после конца перехода (не в момент передачи дека,
-// где раньше и был обрыв ~100 мс), под мягким провалом громкости тапа: громкость уходит за 10 мс, скорость пишется
-// (`playImmediately` — без переоценки буфера), громкость возвращается, как только тап отдал свежий PCM на новой
-// скорости. Худший случай — короткая мягкая тишина вместо щелчка; на паузе и при перемотке запись бесплатная.
-// Менять в обоих местах: контракт для Windows и Android — в отчёте подагента C (2026-12-18).
+// где раньше и был обрыв ~100 мс), под мягким провалом громкости: у файла он в тапе (10 мс), у HLS (тапа нет) —
+// `player.volume` в ноль, как `BlendPlayerDeck.setDip`. Скорость пишется (играющему деку — `playImmediately`, без
+// переоценки буфера; пока плеер буферизует — обычным `rate`), громкость возвращается, когда звук реально пошёл на новой
+// скорости: у файла — свежий блок PCM (тот же признак, что `BlendRenderGate`), у HLS — `timeControlStatus == .playing`
+// и ≥ `hlsSettleSec` после записи; обоим есть потолок. Худший случай — короткая мягкая тишина вместо щелчка; на паузе
+// и при перемотке запись бесплатная.
+// Менять в обоих местах (контракт «временный коэффициент не пишется в настройки, возврат к цели»): зеркала —
+// windows/src/player/blend-rate-return.test.ts (ПК), android/app/src/main/java/com/folzy/sonar/playback/BlendRateReturn.kt
+// (Android), docs/BLEND.md §6.3.
 
 /// Слышимый дек глазами возврата скорости: только команды скорости и провала громкости.
 @MainActor
@@ -26,11 +31,14 @@ protocol RateReturnDeck: AnyObject {
     var isPlaying: Bool { get }
     /// Элемент дека всё ещё текущий у своего плеера (не отпущен, не заменён новым треком).
     var isCurrent: Bool { get }
-    /// У дека есть тап (файл): громкость можно мягко увести вокруг записи. HLS — нет.
-    var canDuck: Bool { get }
+    /// У дека есть тап (файл): о звуке на новой скорости говорят блоки PCM. У HLS тапа нет — смотрим на статус плеера.
+    var hasTap: Bool { get }
+    /// Плеер реально играет (`timeControlStatus == .playing`), а не буферизует или ждёт.
+    var isSteady: Bool { get }
     /// Скорость дека: всегда скорость «по умолчанию», у играющего — ещё и одна запись в плеер.
     func setRate(_ rate: Float)
-    /// Провал громкости тапа: true — в тишину за 10 мс, false — обратно.
+    /// Провал громкости: true — в тишину (файл: в тапе за 10 мс; HLS: `player.volume` в ноль), false — обратно
+    /// (у HLS плавно).
     func duck(_ down: Bool)
     /// Когда (часы `now`) тап последний раз отдал непустой блок PCM; 0 — не отдавал.
     var lastPCMAt: Double { get }
@@ -47,6 +55,10 @@ final class BlendRateReturn {
     static let pollSec = 0.02
     /// Дольше этого провал не держим, даже если тап молчит.
     static let maxDuckSec = 0.6
+    /// HLS: звук считается пошедшим не раньше чем через столько после записи (плеер перестраивает рендер 160–490 мс).
+    static let hlsSettleSec = 0.3
+    /// HLS: потолок провала (перестройка и сама пауза у потока длиннее, чем у файла).
+    static let hlsMaxDuckSec = 1.2
 
     enum Phase: Equatable {
         /// Возврата нет: дек идёт на цели.
@@ -78,6 +90,10 @@ final class BlendRateReturn {
     /// и отложенные шаги прошлого возврата ничего не делают.
     private(set) var generation = 0
     private var ducked = false
+    /// Провал громкости сейчас включён (от `duck(true)` до `finish`).
+    var isDucked: Bool { ducked }
+    /// Признак свежего PCM после записи: блок новее записанного в момент записи скорости и не старше 0,25 с.
+    private var gate = BlendRenderGate()
     private var wroteAt = 0.0
     private var from: Float = 1
 
@@ -98,6 +114,35 @@ final class BlendRateReturn {
 
     static func same(_ a: Float, _ b: Float) -> Bool {
         abs(Double(a) - Double(b)) <= Double(b) * epsRel
+    }
+
+    /// Что делать со скоростью, когда переход отпустил деки (`hold(false)`) — решение плеера, вынесенное сюда, чтобы
+    /// его проверял тест, а не копия.
+    enum HoldEnd: Equatable {
+        /// B стал текущим и идёт на коэффициенте сведения, человек скорость не менял: `transitionEnded()`, один мягкий шаг к цели.
+        case returnToTarget
+        /// Скорость пишет сам плеер, дек получает цель: человек менял её во время перехода, либо переход сорван и скорость
+        /// дека ушла от цели больше чем на 0,3 %. Скорость дека (коэффициент сведения) целью не бывает — только `target`.
+        case write(Float)
+        /// Дек уже на цели.
+        case keep
+    }
+
+    /// - Parameters:
+    ///   - promoted: B уже стал текущим (`promote`) до конца перехода.
+    ///   - userChose: человек сам менял скорость, пока шёл переход.
+    ///   - deckRate: скорость слышимого дека сейчас (`player.defaultRate`).
+    ///   - target: цель текущего трека (`effectiveRate`): ручная скорость, звук трека, «В темпе трека», иначе 1×.
+    nonisolated static func holdEnd(promoted: Bool, userChose: Bool, deckRate: Float, target: Float) -> HoldEnd {
+        if promoted && !userChose { return .returnToTarget }
+        if userChose || !same(deckRate, target) { return .write(target) }
+        return .keep
+    }
+
+    /// Скорость для экрана: выбор человека посреди перехода — сразу (дек доедет до неё на `hold(false)`), иначе то, что
+    /// звучит (коэффициент сведения до возврата), иначе цель.
+    nonisolated static func shown(temporary: Float?, target: Float, userChose: Bool) -> Float {
+        userChose ? target : (temporary ?? target)
     }
 
     // MARK: - события плеера
@@ -146,7 +191,7 @@ final class BlendRateReturn {
         guard let deck, deck.isCurrent else { return finish() }
         let goal = target()
         // уже на цели (плеер сам записал скорость при «Играть» после звонка и т. п.) — только выровнять «по умолчанию»
-        if Self.same(deck.playingRate, goal) || !deck.isPlaying || !deck.canDuck {
+        if Self.same(deck.playingRate, goal) || !deck.isPlaying {
             write(goal)
             return finish()
         }
@@ -165,6 +210,9 @@ final class BlendRateReturn {
 
     private func write(_ goal: Float) {
         guard let deck else { return }
+        // база свежести — последний блок на момент записи: годится только блок новее (первый `accept` запоминает базу)
+        gate.reset()
+        if deck.hasTap { _ = gate.accept(block: Self.ticks(deck.lastPCMAt), age: 0) }
         deck.setRate(goal)
         wroteAt = now()
         if temporary != nil {
@@ -176,15 +224,33 @@ final class BlendRateReturn {
     private func poll() {
         guard let deck else { return finish() }
         let waited = now() - wroteAt
-        let fresh = deck.lastPCMAt > wroteAt
-        guard fresh || waited >= Self.maxDuckSec - 1e-9 || !deck.isPlaying || !deck.isCurrent else {
+        let fresh = confirmed(deck, waited: waited)
+        let limit = deck.hasTap ? Self.maxDuckSec : Self.hlsMaxDuckSec
+        guard fresh || waited >= limit - 1e-9 || !deck.isPlaying || !deck.isCurrent else {
             schedule(Self.pollSec) { [weak self] in self?.poll() }
             return
         }
         let ms = Int((waited * 1000).rounded())
         let line = String(format: "%.3f→%.3f", Double(from), Double(target()))
-        onNote?("скорость после сведения: \(line) · звук через \(ms) мс\(fresh ? "" : " (PCM не дождались)")")
+        let miss = deck.hasTap ? " (PCM не дождались)" : " (звук не дождались)"
+        onNote?("скорость после сведения: \(line) · звук через \(ms) мс\(fresh ? "" : miss)")
         finish()
+    }
+
+    /// Звук пошёл на новой скорости: у файла — блок PCM новее базы записи и не старше 0,25 с (`BlendRenderGate`),
+    /// у HLS — плеер играет (не буферизует) и после записи прошло `hlsSettleSec`.
+    private func confirmed(_ deck: any RateReturnDeck, waited: Double) -> Bool {
+        if deck.hasTap {
+            let pcm = deck.lastPCMAt
+            guard pcm > 0 else { return false }
+            return gate.accept(block: Self.ticks(pcm), age: now() - pcm)
+        }
+        return deck.isSteady && waited >= Self.hlsSettleSec - 1e-9
+    }
+
+    /// Секунды часов `now` как «блок» шлюза: микросекунды, монотонно.
+    private nonisolated static func ticks(_ sec: Double) -> UInt64 {
+        UInt64(max(0, sec * 1e6).rounded())
     }
 
     private func finish() {
@@ -221,9 +287,16 @@ final class BlendRateReturn {
 /// Слышимый дек плеера для возврата: элемент B после передачи дека, его плеер и цепочка тапа (у HLS — нет).
 @MainActor
 final class PlayerRateDeck: RateReturnDeck {
+    /// Громкость HLS возвращается за столько шагов по `hlsRampStepSec` (≈ 60 мс), а не щелчком.
+    static let hlsRampSteps = 6
+    static let hlsRampStepSec = 0.01
+
     private let player: AVQueuePlayer
     private weak var item: AVPlayerItem?
     private let dsp: BlendDeckDSP?
+    /// HLS: громкость плеера до провала и задача плавного возврата.
+    private var savedVolume: Float?
+    private var ramp: Task<Void, Never>?
 
     init(player: AVQueuePlayer, item: AVPlayerItem, dsp: BlendDeckDSP?) {
         self.player = player
@@ -234,17 +307,45 @@ final class PlayerRateDeck: RateReturnDeck {
     var playingRate: Float { player.rate != 0 ? player.rate : player.defaultRate }
     var isPlaying: Bool { player.rate != 0 }
     var isCurrent: Bool { item != nil && player.currentItem === item }
-    var canDuck: Bool { dsp != nil }
+    var hasTap: Bool { dsp != nil }
+    var isSteady: Bool { player.timeControlStatus == .playing }
 
     func setRate(_ rate: Float) {
         if abs(player.defaultRate - rate) > 1e-5 { player.defaultRate = rate }
         dsp?.setSpeed(Double(rate))
-        // одна запись в играющий плеер; `playImmediately` — без переоценки буфера (`automaticallyWaitsToMinimizeStalling`)
-        if player.rate != 0, abs(player.rate - rate) > 1e-5 { player.playImmediately(atRate: rate) }
+        guard player.rate != 0, abs(player.rate - rate) > 1e-5 else { return }
+        if player.timeControlStatus == .playing {
+            // одна запись в играющий плеер; `playImmediately` — без переоценки буфера (`automaticallyWaitsToMinimizeStalling`)
+            player.playImmediately(atRate: rate)
+        } else {
+            // плеер буферизует (ждёт данных): `playImmediately` форсировал бы старт без буфера — обычная запись скорости
+            player.rate = rate
+        }
     }
 
+    /// Файл: провал в тапе (10 мс). HLS: `player.volume` — в ноль сразу, обратно плавно (как `BlendPlayerDeck.setDip`).
     func duck(_ down: Bool) {
-        dsp?.setDip(down)
+        if let dsp {
+            dsp.setDip(down)
+            return
+        }
+        ramp?.cancel()
+        ramp = nil
+        if down {
+            if savedVolume == nil { savedVolume = player.volume }
+            player.volume = 0
+            return
+        }
+        guard let target = savedVolume else { return }
+        savedVolume = nil
+        let from = player.volume
+        ramp = Task {
+            for k in 1 ... Self.hlsRampSteps {
+                try? await Task.sleep(nanoseconds: UInt64(Self.hlsRampStepSec * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self.player.volume = from + (target - from) * Float(k) / Float(Self.hlsRampSteps)
+            }
+        }
     }
 
     var lastPCMAt: Double {

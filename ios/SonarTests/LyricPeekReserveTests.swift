@@ -15,7 +15,20 @@ final class LyricPeekReserveTests: XCTestCase {
         LyricPeek.resolve(currentRef: current, storeRef: store, loading: loading, failed: failed, lyrics: lyrics, time: time)
     }
 
-    func testPlaceIsReservedInEveryOutcome() {
+    /// Рамка строки (`LyricPeekLine`) берёт число рядов и высоту только из этих функций: при любом исходе поиска —
+    /// загрузка, синхронный текст, текст без времени, не найден, ошибка — они одинаковы, раскладка не прыгает.
+    func testReservedFrameIsSameInEveryPhase() {
+        XCTAssertEqual(Set(LyricPeek.Phase.allCases), [.loading, .none, .error, .unsynced, .synced], "новая фаза — проверить резерв")
+        for scaled: CGFloat in [44, 56, 88] {
+            let heights = LyricPeek.Phase.allCases.map { LyricPeek.reservedHeight(for: $0, scaledMinHeight: scaled) }
+            XCTAssertEqual(Set(heights), [scaled], "высота резерва не зависит от фазы и растёт с Dynamic Type")
+        }
+        let lines = LyricPeek.Phase.allCases.map { LyricPeek.reservedLines(for: $0) }
+        XCTAssertEqual(Set(lines), [2], "два ряда во всех фазах")
+    }
+
+    /// Фаза, которую считает `resolve`, при любом исходе поиска даёт один и тот же резерв.
+    func testReservedFrameForEveryResolvedOutcome() {
         let outcomes: [LyricPeek] = [
             resolve(store: nil), // ещё не искали
             resolve(loading: true),
@@ -25,7 +38,9 @@ final class LyricPeekReserveTests: XCTestCase {
             resolve(lyrics: lyrics(), time: 7),
             resolve(lyrics: lyrics(), time: 500), // песня закончилась
         ]
-        XCTAssertTrue(outcomes.allSatisfy(\.reserved), "место под строку держится всегда — раскладка не прыгает")
+        let heights = outcomes.map { LyricPeek.reservedHeight(for: $0.phase, scaledMinHeight: 44) }
+        XCTAssertEqual(Set(heights), [44])
+        XCTAssertEqual(Set(outcomes.map { LyricPeek.reservedLines(for: $0.phase) }), [2])
     }
 
     func testPhases() {
@@ -54,7 +69,6 @@ final class LyricPeekReserveTests: XCTestCase {
         XCTAssertEqual(late.phase, .loading)
         XCTAssertEqual(late.line, "", "строка прошлой песни не показывается")
         XCTAssertEqual(late.ref, "sc:2")
-        XCTAssertTrue(late.reserved)
         // и ошибка прошлого трека новому не приписывается
         XCTAssertEqual(resolve(current: "sc:2", store: "sc:1", failed: .notFound).phase, .loading)
     }
@@ -63,7 +77,6 @@ final class LyricPeekReserveTests: XCTestCase {
         let end = resolve(lyrics: lyrics(), time: 500)
         XCTAssertEqual(end.phase, .synced)
         XCTAssertEqual(end.line, "", "после последней строки — пусто, но место на месте")
-        XCTAssertTrue(end.reserved)
     }
 
     func testTimeOffsetShiftsLine() {

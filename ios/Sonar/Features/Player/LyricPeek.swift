@@ -2,10 +2,11 @@ import SwiftUI
 
 /// Что показывает строка текста под названием в обычном плеере (FullPlayerView). Чистое вычисление без UI:
 /// состояние поиска текста + ref трека, который сейчас играет, → фаза и строка. Место под строку занято
-/// всегда (`reserved`), поэтому обложка, название, «Далее» и кнопки не двигаются, когда текст нашёлся,
-/// не нашёлся или пришёл без времени (докс — SONAR_PARALLEL_PLAYER_MIX_DEEP.md, раздел B).
+/// всегда (`reservedLines`, `reservedHeight` — от фазы не зависят), поэтому обложка, название, «Далее» и кнопки
+/// не двигаются, когда текст нашёлся, не нашёлся или пришёл без времени (докс — SONAR_PARALLEL_PLAYER_MIX_DEEP.md,
+/// раздел B).
 struct LyricPeek: Equatable, Sendable {
-    enum Phase: Equatable, Sendable {
+    enum Phase: Equatable, Sendable, CaseIterable {
         /// Трек ещё не искали (хранилище текста стоит на другом треке) или поиск идёт.
         case loading
         /// Текст не найден.
@@ -27,8 +28,12 @@ struct LyricPeek: Equatable, Sendable {
     /// Чем закончился поиск (из `LyricsStore.failed`; `LyricsStore` на главном акторе, а чистая функция — нет).
     enum Failure: Equatable, Sendable { case notFound, other }
 
-    /// Место под строку держится при любом исходе — единственное, что не зависит от состояния.
-    var reserved: Bool { true }
+    /// Сколько рядов текста занято под строку — при любом исходе поиска одно и то же.
+    nonisolated static func reservedLines(for phase: Phase) -> Int { 2 }
+
+    /// Высота места под строку: `scaledMinHeight` (минимум, растущий с Dynamic Type) при любом исходе поиска. Рамка
+    /// `LyricPeekLine` берёт высоту только отсюда — от фазы она не зависит.
+    nonisolated static func reservedHeight(for phase: Phase, scaledMinHeight: CGFloat) -> CGFloat { scaledMinHeight }
 
     /// Строка видна (есть что показать).
     var isVisible: Bool { !line.isEmpty }
@@ -65,22 +70,23 @@ struct LyricPeekLine: View {
 
     var body: some View {
         ZStack {
-            Text(verbatim: "Ag\nAg")
+            Text(verbatim: Array(repeating: "Ag", count: LyricPeek.reservedLines(for: peek.phase)).joined(separator: "\n"))
                 .sonarFont(.body, weight: .semibold)
-                .lineLimit(2)
+                .lineLimit(LyricPeek.reservedLines(for: peek.phase))
                 .hidden()
                 .accessibilityHidden(true)
             Text(peek.line)
                 .sonarFont(.body, weight: .semibold)
                 .foregroundStyle(Theme.textSecondary)
-                .lineLimit(2)
+                .lineLimit(LyricPeek.reservedLines(for: peek.phase))
                 .multilineTextAlignment(.center)
                 .opacity(peek.isVisible ? 1 : 0)
                 .contentTransition(.opacity)
                 .animation(.easeInOut(duration: 0.3), value: peek.line)
                 .accessibilityHidden(!peek.isVisible)
         }
-        .frame(maxWidth: .infinity, minHeight: minHeight)
+        .frame(maxWidth: .infinity,
+               minHeight: LyricPeek.reservedHeight(for: peek.phase, scaledMinHeight: minHeight))
         .contentShape(Rectangle())
         .allowsHitTesting(peek.isVisible)
         .onTapGesture { onTap() }
