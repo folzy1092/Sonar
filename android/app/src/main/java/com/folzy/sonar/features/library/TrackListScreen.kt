@@ -95,6 +95,7 @@ fun TrackListScreen(
     placeholder: (@Composable () -> Unit)? = null,
     kicker: String? = null,
     titleInHeader: Boolean = false,
+    onQueueShown: ((List<Track>) -> Unit)? = null,
     headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
@@ -128,7 +129,19 @@ fun TrackListScreen(
         ) {
             item(key = "header") {
                 ListHeader(
-                    title, titleInHeader, subtitle, kicker, art, tracks, onPlay, actions, { undo = it },
+                    title, titleInHeader, subtitle, kicker, art, if (onQueueShown == null) tracks else shown, onPlay,
+                    actions = { bar ->
+                        if (onQueueShown != null) {
+                            CircleButton(
+                                icon = R.drawable.ic_queue,
+                                contentDescription = t("В очередь"),
+                                onClick = { if (shown.isNotEmpty()) onQueueShown(shown) },
+                                size = Ctl.l,
+                            )
+                        }
+                        actions(bar)
+                    },
+                    showUndo = { undo = it },
                     find = if (tracks.isNotEmpty() && placeholder == null) {
                         FindState(searching, query, source, { searching = !searching; if (!searching) query = "" }, { query = it }, { source = it })
                     } else {

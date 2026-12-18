@@ -28,7 +28,7 @@ export default {
   'Похоже на {list}': 'Podobne do {list}',
   'Рядом с {artist} на карте исполнителей': 'Obok {artist} na mapie wykonawców',
   'Капсула дня': 'Kapsuła dnia',
-  'Пять треков на сегодня: забытые любимые, соседи по карте и один случайный. Завтра — новые': 'Pięć utworów na dziś: zapomniane ulubione, sąsiedzi z mapy i jeden losowy. Jutro nowe',
+  'До 15 треков на сегодня: давние любимые, открытия и случайные треки из медиатеки. Завтра — новые': 'Do 15 utworów na dziś: dawne ulubione, odkrycia i losowe utwory z biblioteki. Jutro nowe',
   'Из Любимых — давно не играл': 'Z Ulubionych — dawno nie grany',
   'Новое рядом с твоим вкусом': 'Nowe, blisko twojego gustu',
   'Случайный из твоей медиатеки': 'Losowy z twojej biblioteki',

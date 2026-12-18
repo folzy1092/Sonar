@@ -54,6 +54,25 @@ class PlaybackForwardTest {
     private val queuedForService get() = PlaybackCommands.waitingCount - waitingBefore
 
     @Test
+    fun completeCapsuleTakesOneColdServiceSlotAndForwardsInOrderWhenRemote() {
+        PlaybackCommands.clearWaiting()
+        try {
+            val tracks = (1..15).map { a.copy(ref = "sc:$it") }
+            PlaybackCommands.forwarder = null
+            PlaybackCommands.appendTracks(emptyList())
+            assertEquals(0, PlaybackCommands.waitingCount)
+            PlaybackCommands.appendTracks(tracks)
+            assertEquals(1, PlaybackCommands.waitingCount)
+            val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+            PlaybackCommands.appendTracks(tracks)
+            assertEquals(tracks.map { "enqueue:${it.ref}:false" }, pc.calls)
+            assertEquals(1, PlaybackCommands.waitingCount)
+        } finally {
+            PlaybackCommands.clearWaiting()
+        }
+    }
+
+    @Test
     fun playGoesToPcAndNotToService() {
         val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
 
