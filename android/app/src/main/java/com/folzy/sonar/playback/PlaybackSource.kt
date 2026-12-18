@@ -131,6 +131,17 @@ internal data class SharedAudio(
         ref == currentRef && owner == currentOwner && (!offline || source.url.startsWith("file:"))
 }
 
+/** Unlike a media ID, this identity distinguishes consecutive decoder attempts for the same recording.
+ * While a shared handoff is pending no decoder event may enter the ordinary retry/skip path.
+ */
+internal class SharedDecoderGate {
+    val tag = Any()
+    fun consume(itemTag: Any?, ready: Boolean, finish: (Boolean) -> Unit): Boolean {
+        if (itemTag === tag) finish(ready)
+        return true
+    }
+}
+
 internal suspend fun prepareSharedAudio(track: Track, owner: String?): SharedAudio {
     var via: com.folzy.sonar.core.providers.FallbackVia? = null
     val resolver = localFirst({ wanted, fresh, safe, broken ->

@@ -37,7 +37,7 @@ it('decoder refusal restores ordered tracks and context without consuming the ne
   expect(player.intentGeneration).toBe(gen)
 })
 
-it.each(['room:42', 'wave', 'artist-walk', 'recap', partyContext('party')])(
+it.each(['room:42', 'wave', 'artist-walk', 'recap', 'tempo:session-id', partyContext('party')])(
   'does not mutate or start a decoder over protected session %s', async context => {
     player.context = context
     const load = vi.spyOn(player as unknown as { load: () => Promise<void> }, 'load')

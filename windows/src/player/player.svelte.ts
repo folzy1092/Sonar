@@ -507,7 +507,8 @@ class Player {
   private provisionalRef: string | null = null
   settledRef(ref: string) { return this.current?.ref === ref && this.provisionalRef !== ref }
   get sharedSessionProtected() {
-    return isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
+    return this.crossing || this.blend.started() || this.blend.phase === 'prerolling' ||
+      !!this.context?.startsWith('tempo:') || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
       this.context === 'wave' || this.context === 'artist-walk'
   }
 

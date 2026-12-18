@@ -359,7 +359,8 @@ final class PlaybackEngine {
 
     /// A snapshot cannot recreate a live session. Let the listener choose from the record's menu instead.
     var sharedSessionProtected: Bool {
-        inRoom || isWave || waveLoading || walk != nil || walkMoreLoading || isMix || isRecapQueue ||
+        inRoom || blend.isActive || blend.phase == .prerolling || outgoing != nil ||
+            isWave || waveLoading || walk != nil || walkMoreLoading || isMix || isRecapQueue ||
             recapHolding || RemoteControl.shared.isActive || BlendPartyStore.shared.isActive
     }
 

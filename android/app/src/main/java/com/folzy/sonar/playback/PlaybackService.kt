@@ -331,10 +331,11 @@ class PlaybackService : MediaLibraryService() {
     // Команды (главный поток)
 
     private class PendingShared(val audio: SharedAudio, val before: RecapSnapshot, val resume: Boolean,
-        val result: kotlinx.coroutines.CompletableDeferred<Boolean>)
+        val result: kotlinx.coroutines.CompletableDeferred<Boolean>, val decoder: SharedDecoderGate = SharedDecoderGate())
     private var shared: PendingShared? = null
     internal fun hasProvisional(ref: String) = shared?.audio?.ref == ref
     internal val sharedSessionProtected: Boolean get() = inRoom || recap.isActive ||
+        context?.startsWith("tempo:") == true || decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING ||
         waveState.value.let { it.active || it.loading } ||
         SonarApp.blendParty.isActive
 
@@ -719,9 +720,12 @@ class PlaybackService : MediaLibraryService() {
                 shared?.let { finishShared(it.result, false) }
                 return@launch
             }
-            exo.setMediaItem(mediaItemOf(track, source, cover), startMs.coerceAtLeast(0))
+            val item = mediaItemOf(track, source, cover)
+            val gate = shared?.takeIf { it.audio === prepared }?.decoder
+            exo.setMediaItem(if (gate == null) item else item.buildUpon().setTag(gate.tag).build(), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
+            if (gen != loadGen) return@launch // a synchronous decoder error may have rolled the queue back
             applySound()
             exo.playWhenReady = wantPlay
             loading = false
@@ -848,6 +852,13 @@ class PlaybackService : MediaLibraryService() {
 
     // События ExoPlayer
 
+    private fun consumeSharedDecoder(ready: Boolean): Boolean {
+        val pending = shared ?: return false
+        return pending.decoder.consume(exo.currentMediaItem?.localConfiguration?.tag, ready) { ok ->
+            finishShared(pending.result, ok)
+        }
+    }
+
     private inner class PlayerEvents : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (loading) return
@@ -875,10 +886,12 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (shared != null && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)) {
+                if (consumeSharedDecoder(playbackState == Player.STATE_READY)) return
+            }
             if (loading) return
             when (playbackState) {
                 Player.STATE_READY -> {
-                    shared?.takeIf { it.audio.ref == exo.currentMediaItem?.mediaId }?.let { finishShared(it.result, true) }
                     failures = 0
                     failure = null
                     maybePreload()
@@ -902,7 +915,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (loading) return
+            if (consumeSharedDecoder(false) || loading) return
             Log.w(TAG, "ошибка воспроизведения ${currentTrack?.ref}", error)
             if (decks.onDeckError(decks.main)) return
             if (exo.mediaItemCount > 1) {
