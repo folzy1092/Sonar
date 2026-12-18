@@ -224,6 +224,11 @@ struct BlendSheet: View {
 
     private var optionsCard: some View {
         let current = engine.settings()
+        let timingMode = switch current.timing {
+        case .auto: "auto"
+        case .cutLimit: "cutLimit"
+        case .startBefore: "startBefore"
+        }
         return VStack(alignment: .leading, spacing: 12) {
             label(t("Сведение::Вид"))
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
@@ -245,14 +250,15 @@ struct BlendSheet: View {
                     }
                 }
             }
-            Picker(t("Момент перехода"), selection: Binding(get: { settings.string("audio.blend_timing") }, set: {
-                cutDrag = nil
-                settings.set("audio.blend_timing", .string($0))
-            })) {
-                Text(t("Авто")).tag("auto")
-                Text(t("Начать за…")).tag("startBefore")
-                Text(t("Пропустить до…")).tag("cutLimit")
-            }.pickerStyle(.menu)
+            label(t("Момент перехода"))
+            HStack(spacing: 8) {
+                ForEach(Self.timingModes, id: \.self) { mode in
+                    pill(timingTitle(mode), selected: timingMode == mode) {
+                        cutDrag = nil
+                        settings.set("audio.blend_timing", .string(mode))
+                    }
+                }
+            }
             switch current.timing {
             case .auto: EmptyView()
             case .cutLimit: cutRuler(current.cutSec)
@@ -267,6 +273,17 @@ struct BlendSheet: View {
         }
         .padding(14)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    /// Значения `audio.blend_timing` и подписи плашек (те же, что на Android).
+    private static let timingModes = ["auto", "startBefore", "cutLimit"]
+
+    private func timingTitle(_ mode: String) -> String {
+        switch mode {
+        case "startBefore": t("Начать за…")
+        case "cutLimit": t("Пропустить до…")
+        default: t("Авто")
+        }
     }
 
     private func cutRuler(_ stored: Double, manual: Bool = false) -> some View {
@@ -382,6 +399,7 @@ struct BlendSheet: View {
                 .background(selected ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
         }
         .buttonStyle(PressableStyle(scale: 0.92))
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
     }
