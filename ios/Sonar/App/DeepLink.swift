@@ -28,13 +28,16 @@ enum DeepLink: Equatable {
         guard !value.isEmpty else { return nil }
         switch host {
         case "track":
-            let parts = value.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2, parts.joined(separator: ":") == value, ShareLinkCodec.validID(String(parts[0]), String(parts[1])),
-                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  components.user == nil, components.password == nil, components.port == nil,
-                  components.query == nil, components.fragment == nil, components.percentEncodedPath == "/" + value
-            else { return nil }
-            self = .track(value)
+            guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil,
+                  c.percentEncodedPath.hasPrefix("/") else { return nil }
+            // Existing iOS notifications may percent-encode the single service separator.
+            // Decode only the separator; service and ID still have to match the strict public-ref grammar.
+            let ref = String(c.percentEncodedPath.dropFirst()).replacingOccurrences(of: "%3A", with: ":", options: .caseInsensitive)
+            let parts = ref.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, parts.joined(separator: ":") == ref,
+                  ShareLinkCodec.validID(String(parts[0]), String(parts[1])) else { return nil }
+            self = .track(ref)
         case "album": self = .album(value)
         case "auth": self = .auth(value)
         case "user": self = .user(value)
