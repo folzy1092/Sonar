@@ -1283,6 +1283,7 @@ final class BlendControllerTests: XCTestCase {
         let short = Rig()
         try short.toPreroll()
         try short.until { short.bPlaying }
+        try short.untilRolling(try XCTUnwrap(short.deckB))
         XCTAssertTrue(short.ctl.finishNow())
         XCTAssertNotNil(short.ctl.done)
         XCTAssertNil(short.ctl.done?.stat.bClockStall, "перешли до измеримого окна — ничего не утверждаем")

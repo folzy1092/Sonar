@@ -419,5 +419,7 @@ extension I18n {
         "Сразу после неудачного перехода: журнал уйдёт владельцу Sonar": "Zaraz po nieudanym przejściu: dziennik trafi do właściciela Sonar",
         "Лайки, плейлисты и настройки — на всех твоих устройствах": "Polubienia, playlisty i ustawienia na wszystkich twoich urządzeniach",
         "Открой профиль друга и нажми «Написать» — там же можно кинуть трек.": "Otwórz profil znajomego i naciśnij „Napisz”. Tam też wyślesz utwór.",
+        "Хранится на этом iPhone": "Zapisana na tym iPhonie",
+        "Для этого аккаунта, только на этом iPhone": "Dla tego konta, tylko na tym iPhonie",
     ]
 }
