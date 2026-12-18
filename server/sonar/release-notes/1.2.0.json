@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "version": "1.2.0",
+  "platforms": [
+    "ios",
+    "android",
+    "windows"
+  ],
+  "notes": {
+    "ru": {
+      "added": [
+        "На ПК можно смотреть клип прямо в плеере: Sonar сам находит клип к треку, а если подходящих несколько — предлагает выбрать. Клипы идут и на следующих треках, пока режим не выключишь. Клип играет со своим звуком, а если не запустился, музыка продолжает играть.",
+        "На ПК можно поставить свое видео фоном для трека и подвинуть его начало. Видео остается на компьютере, а музыку по-прежнему играет Sonar.",
+        "На ПК в полноэкранном плеере появилась панель «Вид и текст»: настройки оформления и текста песни теперь рядом.",
+        "При первом входе можно выбрать одного-двух любимых артистов, и с них начнется твоя волна. Этот шаг можно пропустить.",
+        "В Sonar Mix на телефоне можно выбрать, сколько нового слушать, а также язык и жанр треков."
+      ],
+      "changed": [
+        "Сведение треков: в настройках появился вариант «Начать за…», а в режиме «Авто» Sonar сам выбирает момент перехода по структуре песни и старается не перебивать вокал. В режиме «В темпе трека» переход звучит ровнее на всех устройствах.",
+        "Главная приветствует тебя по местному времени устройства. На ПК в «Недавнем» помещается до 30 треков, а из списка можно перейти к исполнителю.",
+        "Капсула дня собирает до 15 треков.",
+        "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само, когда ты просто открываешь ссылку.",
+        "На ПК кнопки полноэкранного плеера скрываются, когда ты не двигаешь мышь, и остаются на экране, пока открыто меню.",
+        "На ПК после «Найти текст заново» видно, нашелся ли новый текст или изменилось только время подсветки строк.",
+        "На ПК в меню звука стало видно, какие настройки действуют только для этого трека, а какие сохраняются для следующих.",
+        "Если бета недоступна для твоего аккаунта или сервер Sonar не отвечает, раздел обновлений теперь прямо об этом пишет."
+      ],
+      "fixed": [
+        "На ПК меню трека больше не прячется за нижним краем окна. Можно пролистать длинный список друзей и вернуться назад."
+      ],
+      "removed": []
+    },
+    "en": {
+      "added": [
+        "On Windows, watch a track’s music video right in the player: Sonar finds it for you, and asks you to choose when there are several close matches. Videos keep playing for the next tracks until you turn the mode off. The video plays with its own sound, and if it can’t start, the music keeps playing.",
+        "On Windows, set a video from your computer as a track’s background and adjust where it starts. The file stays on your device; Sonar still plays the music.",
+        "On Windows, the fullscreen player now has a single panel for appearance and lyrics.",
+        "When you first sign in, you can pick one or two favorite artists to start your wave. You can skip this step.",
+        "On your phone, Sonar Mix now lets you choose how much new music to hear, plus the language and genre of tracks."
+      ],
+      "changed": [
+        "Track blending: settings now offer “Start before…”, and in Auto mode Sonar picks the transition point from the song’s structure and tries not to cut over vocals. In “At this track’s tempo” mode, transitions sound smoother on all devices.",
+        "Home greets you using your device’s local time. On Windows, Recent shows up to 30 tracks and lets you open an artist from the list.",
+        "The Daily capsule now holds up to 15 tracks.",
+        "On a shared track page, “Listen in Sonar” opens the recording that was shared with you. Simply visiting the page no longer launches the app.",
+        "On Windows, fullscreen controls disappear when the pointer is idle and stay visible while a menu is open.",
+        "On Windows, searching for lyrics again now tells you whether the words changed or just the line timing.",
+        "On Windows, the sound menu now shows which settings apply just to this track and which carry over to upcoming tracks.",
+        "If beta isn’t available for your account or the Sonar server isn’t responding, the updates section now says so plainly."
+      ],
+      "fixed": [
+        "On Windows, track menus stay inside the window. You can scroll a long friends list and navigate back."
+      ],
+      "removed": []
+    }
+  }
+}

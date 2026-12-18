@@ -1,0 +1,36 @@
+"""Public product version; independent of platform-specific monotonic CI build numbers."""
+import json
+import re
+import tomllib
+from pathlib import Path
+
+from sonar import release_notes
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_desktop_and_mobile_package_versions_match():
+    def read(path):
+        return (ROOT / path).read_text(encoding="utf-8")
+
+    desktop = json.loads(read("windows/package.json"))["version"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", desktop)
+    lock = json.loads(read("windows/package-lock.json"))
+    cargo = tomllib.loads(read("windows/src-tauri/Cargo.toml"))["package"]
+    crates = tomllib.loads(read("windows/src-tauri/Cargo.lock"))["package"]
+    for version in (
+        lock["version"], lock["packages"][""]["version"],
+        json.loads(read("windows/src-tauri/tauri.conf.json"))["version"],
+        cargo["version"], next(c["version"] for c in crates if c["name"] == cargo["name"] and "source" not in c),
+        re.search(r'^\s*MARKETING_VERSION:\s*"([^"]+)"', read("ios/project.yml"), re.M)[1],
+        re.search(r'^\s*versionName\s*=\s*"([^"]+)"', read("android/app/build.gradle.kts"), re.M)[1],
+    ):
+        assert desktop == version
+
+
+def test_v120_notes_can_be_read_for_all_release_targets():
+    for platform, tag in (("android", "android-build-1501"), ("ios", "ios-build-1501"), ("windows", "windows-v1.2.0+425")):
+        notes = release_notes.curated_notes(platform, "1.2.0", tag)
+        assert notes and notes["ru"] and notes["en"]
+        assert release_notes.github_body(platform, "1.2.0", tag) == notes["ru"]
