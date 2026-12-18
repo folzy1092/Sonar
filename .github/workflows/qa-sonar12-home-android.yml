@@ -20,11 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 35f7e281a2480c2de10a6e629bf26d6a7adc2580
+          ref: e2ea1ca8089e67af40d7131fe44aca25723bf7c0
           persist-credentials: false
 
       - name: Подтвердить точный SHA
-        run: test "$(git rev-parse HEAD)" = "35f7e281a2480c2de10a6e629bf26d6a7adc2580"
+        run: test "$(git rev-parse HEAD)" = "e2ea1ca8089e67af40d7131fe44aca25723bf7c0"
 
       - uses: actions/setup-node@v4
         with:
@@ -45,11 +45,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 35f7e281a2480c2de10a6e629bf26d6a7adc2580
+          ref: e2ea1ca8089e67af40d7131fe44aca25723bf7c0
           persist-credentials: false
 
       - name: Подтвердить точный SHA
-        run: test "$(git rev-parse HEAD)" = "35f7e281a2480c2de10a6e629bf26d6a7adc2580"
+        run: test "$(git rev-parse HEAD)" = "e2ea1ca8089e67af40d7131fe44aca25723bf7c0"
 
       - uses: actions/setup-java@v4
         with:
