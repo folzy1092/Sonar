@@ -50,9 +50,14 @@
   /** Свои теги настроения (null — ещё читаем) и для какого трека. */
   let moods = $state<MoodKey[] | null>(null)
   let moodsFor = $state<string | null>(null)
+  /** Теги не прочитались: `moods` остаётся null, чтобы клик не затёр настоящие теги одним новым. */
+  let moodsFailed = $state(false)
+  let moodsReq = 0
   /** «Играть из»: где трек есть (null — ещё ищем) и для какого трека. */
   let sources = $state<TrackSources | null>(null)
   let sourcesFor = $state<string | null>(null)
+  let sourcesFailed = $state(false)
+  let sourcesReq = 0
   let newName = $state('')
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
@@ -264,9 +269,15 @@
     enter('source')
     if (sourcesFor === track.ref && sources) return
     sources = null
+    sourcesFailed = false
     sourcesFor = track.ref
-    const found = await api.trackSources(track.ref, track).catch(() => ({ services: [], pinned: null }))
-    if (sourcesFor === track.ref) sources = found
+    const req = ++sourcesReq
+    try {
+      const found = await api.trackSources(track.ref, track)
+      if (req === sourcesReq) sources = found
+    } catch {
+      if (req === sourcesReq) sourcesFailed = true
+    }
   }
 
   /** «Настроение ›»: теги читаются при открытии подменю, клик ставит или снимает тег, меню остаётся открытым. */
@@ -274,9 +285,15 @@
     enter('mood')
     if (moodsFor === track.ref && moods) return
     moods = null
+    moodsFailed = false
     moodsFor = track.ref
-    const found = await api.trackMoods(track.ref).catch(() => [])
-    if (moodsFor === track.ref) moods = normalizeMoods(found)
+    const req = ++moodsReq
+    try {
+      const found = await api.trackMoods(track.ref)
+      if (req === moodsReq) moods = normalizeMoods(found)
+    } catch {
+      if (req === moodsReq) moodsFailed = true
+    }
   }
 
   async function flipMood(track: Track, key: MoodKey) {
@@ -456,7 +473,9 @@
       {/each}
     {:else if view === 'source'}
       {@const tr = opened.track}
-      {#if sourcesFor !== tr.ref || !sources}
+      {#if sourcesFailed && sourcesFor === tr.ref}
+        <p class="none" role="status">{t('Другие сервисы не ответили — попробуй ещё раз')}</p>
+      {:else if sourcesFor !== tr.ref || !sources}
         <p class="none">{t('Ищем трек в других сервисах…')}</p>
       {:else if choices.length === 0}
         <p class="none">{t('В других сервисах этот трек не нашёлся')}</p>
@@ -476,7 +495,9 @@
       {/if}
     {:else if view === 'mood'}
       {@const tr = opened.track}
-      {#if moodsFor !== tr.ref || !moods}
+      {#if moodsFailed && moodsFor === tr.ref}
+        <p class="none" role="status">{t('Не удалось загрузить настроение трека')}</p>
+      {:else if moodsFor !== tr.ref || !moods}
         <p class="none">{t('Загрузка…')}</p>
       {:else}
         {@const on = moods}

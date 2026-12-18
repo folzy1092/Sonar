@@ -8,7 +8,7 @@ export default {
   'Нет сети для подбора по темпу': 'Sin conexión',
   'Не удалось определить ритм трека': 'No se pudo determinar el ritmo',
   'Нет треков, которые подходят по темпу': 'No hay pistas a este tempo',
-  'Сейчас режим не включился. Попробуй ещё раз.': 'No se pudo activar el modo de tempo. Inténtalo otra vez.',
+  'Сейчас режим не включился. Попробуй ещё раз.': 'No se pudo activar el modo ahora. Inténtalo otra vez.',
   'Подбор по темпу отменён: сменился трек': 'Mezcla por tempo cancelada: cambió la pista',
   'Не удалось запустить подбор по темпу': 'No se pudo iniciar la mezcla por tempo',
   'Подбор по темпу работает только по Wi-Fi': 'La mezcla por tempo solo funciona con Wi-Fi',

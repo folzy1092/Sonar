@@ -8,12 +8,6 @@ pub fn build_number() -> Option<u64> {
   BUILD.and_then(|b| b.trim().parse().ok())
 }
 
-/// Номер сборки интерфейсу: «Настройки → О приложении» показывает `версия (сборка N)`.
-#[tauri::command]
-pub fn app_build() -> Option<u64> {
-  build_number()
-}
-
 /// Ручное назначение канала допускает откат, но не повторную установку того же файла.
 pub fn should_update(current: &Version, remote: &Version, published: Option<i64>, selected: bool) -> bool {
   (selected && remote != current)

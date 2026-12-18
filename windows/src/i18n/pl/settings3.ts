@@ -22,7 +22,6 @@ export default {
   'Для всех': 'Dla wszystkich',
   'Бета': 'Beta',
   'Только мне': 'Tylko dla mnie',
-  'сборка {n}': 'kompilacja {n}',
   'Ссылки': 'Linki',
   'Сайт, Телеграм, подписка, соглашение и конфиденциальность': 'Strona, Telegram, subskrypcja, regulamin i prywatność',
   'Лайки, плейлисты и сервисы останутся': 'Polubienia, playlisty i usługi zostaną',

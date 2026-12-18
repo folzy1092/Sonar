@@ -8,7 +8,7 @@ export default {
   'Нет сети для подбора по темпу': 'Brak połączenia',
   'Не удалось определить ритм трека': 'Nie udało się rozpoznać rytmu',
   'Нет треков, которые подходят по темпу': 'Nie ma utworów w odpowiednim tempie',
-  'Сейчас режим не включился. Попробуй ещё раз.': 'Nie udało się uruchomić trybu tempa. Spróbuj ponownie.',
+  'Сейчас режим не включился. Попробуй ещё раз.': 'Nie udało się teraz uruchomić trybu. Spróbuj ponownie.',
   'Подбор по темпу отменён: сменился трек': 'Dobór według tempa anulowany: zmienił się utwór',
   'Не удалось запустить подбор по темпу': 'Nie udało się uruchomić miksu według tempa',
   'Подбор по темпу работает только по Wi-Fi': 'Dobór według tempa działa tylko przez Wi-Fi',

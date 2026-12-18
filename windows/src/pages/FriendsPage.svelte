@@ -22,6 +22,7 @@
   let query = $state('')
   let found = $state<Member[]>([])
   let searching = $state(false)
+  let searchFailed = $state(false)
   let timer: ReturnType<typeof setTimeout> | undefined
 
   // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
@@ -48,6 +49,7 @@
   $effect(() => {
     const q = cleanNick(query)
     clearTimeout(timer)
+    searchFailed = false
     if (q.length < 2) {
       found = []
       return
@@ -58,7 +60,11 @@
       friends
         .search(q)
         .then((r) => cleanNick(query) === q && (found = r))
-        .catch(() => cleanNick(query) === q && (found = []))
+        .catch(() => {
+          if (cleanNick(query) !== q) return
+          found = []
+          searchFailed = true
+        })
         .finally(() => cleanNick(query) === q && (searching = false))
     }, 250)
     return () => clearTimeout(timer)
@@ -126,7 +132,7 @@
             {/if}
           </li>
         {:else}
-          <li class="none">{searching ? t('Ищу…') : t('Никого не нашлось')}</li>
+          <li class="none">{searching ? t('Ищу…') : searchFailed ? t('Нет связи с сервером Sonar') : t('Никого не нашлось')}</li>
         {/each}
       </ul>
     {/if}

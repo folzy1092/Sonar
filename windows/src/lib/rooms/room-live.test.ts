@@ -41,7 +41,7 @@ vi.mock('./room-playback.svelte', () => ({
   },
 }))
 
-import { failText, JOIN_TTL_MS, PREDICT_TTL_MS, roomCapacity, roomErrorText, roomLive } from './room-live.svelte'
+import { failText, JOIN_TTL_MS, POLL_MS, PREDICT_TTL_MS, roomCapacity, roomErrorText, roomLive } from './room-live.svelte'
 import type { Room } from './room-core'
 
 const room = (over: Partial<Room> = {}): Room => ({
@@ -558,5 +558,36 @@ describe('автопереход на следующий трек', () => {
     live({ type: 'room.state', room: room({ playing: true, pos: 1, rev: 3, anchor: { server_ts_ms: roomLive.now(), position_ms: 0 } }) })
     await vi.advanceTimersByTimeAsync(60_000)
     expect(nexts()).toEqual([])
+  })
+})
+
+describe('список комнат не загрузился при живом сокете', () => {
+  it('запрос упал — loadFailed, не loaded; следующий тик опроса повторяет и дотягивает список', async () => {
+    vi.useFakeTimers()
+    h.session.user.username = 'fresh_rooms' // чужой аккаунт — loaded сбрасывается
+    let down = true
+    h.invoke.mockImplementation(async (cmd: string, args: { path?: string }) => {
+      if (cmd === 'live_connected') return true
+      if (cmd === 'room_api' && args.path === 'config') return { room_limit: { free: 5, deep: 9 } }
+      if (cmd === 'room_api') {
+        if (down) throw new Error('net')
+        return { rooms: [], invites: [] }
+      }
+      return undefined
+    })
+    try {
+      roomLive.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(roomLive.loaded).toBe(false)
+      expect(roomLive.loadFailed).toBe(true)
+
+      down = false
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+      expect(roomLive.loaded).toBe(true)
+      expect(roomLive.loadFailed).toBe(false)
+    } finally {
+      roomLive.stop()
+      h.session.user.username = 'me'
+    }
   })
 })

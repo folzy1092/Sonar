@@ -26,6 +26,7 @@
   let saving = $state(false)
   let adding = $state(false)
   let preview = $state<SmartPreview | null>(null)
+  let previewFailed = $state(false)
   let condKeys = $state<number[]>([])
   let keySeq = 0
 
@@ -61,6 +62,7 @@
   $effect(() => {
     const d = smartLists.draft
     const seq = ++previewSeq
+    previewFailed = false
     if (!d) {
       preview = null
       return
@@ -75,7 +77,10 @@
         const next = await api.smartPreview(rules)
         if (seq === previewSeq) preview = next
       } catch {
-        if (seq === previewSeq) preview = null
+        if (seq === previewSeq) {
+          preview = null
+          previewFailed = true
+        }
       }
     }, PREVIEW_DELAY_MS)
     return () => clearTimeout(timer)
@@ -273,6 +278,8 @@
               {preview.track_count ? t('Подходит: {tracks}, {time}', { tracks: tracksText(preview.track_count), time: durationText(preview.duration_ms) }) : t('Пока ни один трек не подходит')}
             </span>
           {/key}
+        {:else if previewFailed}
+          <span class="warn">{t('Не получилось посчитать — поправь правила')}</span>
         {:else}
           <span class="hint">{t('Считаю…')}</span>
         {/if}

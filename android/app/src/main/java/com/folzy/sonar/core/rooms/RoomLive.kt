@@ -98,6 +98,9 @@ class RoomLive(
     /** Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния. */
     val tracks: StateFlow<Map<String, Track>> get() = _tracks.asStateFlow()
     val loaded: StateFlow<Boolean> get() = _loaded.asStateFlow()
+
+    /** Последнее чтение списка комнат не ответило: экран пишет «Нет связи…» вместо вечного «Загружаю…». */
+    val loadFailed: StateFlow<Boolean> get() = _loadFailed.asStateFlow()
     val busy: StateFlow<Boolean> get() = _busy.asStateFlow()
     val clock: StateFlow<ClockEstimate?> get() = _clock.asStateFlow()
 
@@ -110,6 +113,7 @@ class RoomLive(
     private val _limit = MutableStateFlow(RoomLimit.standard)
     private val _tracks = MutableStateFlow<Map<String, Track>>(emptyMap())
     private val _loaded = MutableStateFlow(false)
+    private val _loadFailed = MutableStateFlow(false)
     private val _busy = MutableStateFlow(false)
     private val _clock = MutableStateFlow<ClockEstimate?>(null)
 
@@ -155,6 +159,7 @@ class RoomLive(
         _invites.value = emptyList()
         dismissed = emptySet()
         _loaded.value = false
+        _loadFailed.value = false
     }
 
     /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
@@ -221,8 +226,8 @@ class RoomLive(
             while (true) {
                 deps.pause(POLL_MS)
                 currentCoroutineContext().ensureActive()
-                // сокет жив — всё приходит событиями; опрашиваем, только пока соединения нет
-                if (!deps.connected()) load()
+                // сокет жив — всё приходит событиями; опрашиваем, пока соединения нет или список ещё не загружен
+                if (!deps.connected() || !_loaded.value) load()
             }
         } finally {
             screenClosed()
@@ -388,7 +393,11 @@ class RoomLive(
         if (!usable) return
         resetIfOtherAccount()
         loadLimit()
-        val mine = attempt { deps.list() } ?: return
+        val mine = attempt { deps.list() }
+        if (mine == null) {
+            _loadFailed.value = true
+            return
+        }
         _invites.value = mine.invites.filter { it.roomId !in dismissed }
         // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
         val leavingId = leaving
@@ -402,6 +411,7 @@ class RoomLive(
             mine.rooms.firstOrNull { it.id == id }?.let(::onState)
         }
         _loaded.value = true
+        _loadFailed.value = false
         keepSocket()
     }
 

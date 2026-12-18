@@ -453,7 +453,12 @@
                   <span>{f.display_name || f.username}</span><small>@{f.username}</small>
                 </button>
               {:else}
-                <p class="hint">{friends.list === null ? t('Загружаю…') : t('Некого звать: добавь друзей в «Друзьях»')}</p>
+                {#if friends.list === null && friends.trouble === 'error'}
+                  <p class="hint" role="status">{t('Не удалось загрузить друзей')}</p>
+                  <button class="item sub" role="menuitem" onclick={() => friends.refresh()}>{t('Повторить')}</button>
+                {:else}
+                  <p class="hint">{friends.list === null ? t('Загружаю…') : t('Некого звать: добавь друзей в «Друзьях»')}</p>
+                {/if}
               {/each}
             </div>
           {/if}

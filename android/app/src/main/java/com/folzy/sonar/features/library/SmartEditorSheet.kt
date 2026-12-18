@@ -148,6 +148,9 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
     val normalized = rules.normalized
     val problem = SmartEngine.problem(normalized)
     var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    // любая правка названия или правил убирает прошлую ошибку сохранения
+    LaunchedEffect(name, rules) { saveError = null }
     val canSave = PlaylistMath.cleanName(name) != null && problem == null && !saving
     // пересчёт — не на главном потоке и не на каждую цифру: ждём паузу в правках, прошлый расчёт отменяется
     val outcome by produceState<SmartOutcome?>(null, normalized, history, liked, likedAt, playlists, moods) {
@@ -160,7 +163,9 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
         saving = true
         val id = if (editing != null) editing.takeIf { store.update(it, name, normalized) } else store.create(name, normalized)
         if (id == null) {
+            // плейлист мог исчезнуть, пока лист открыт: лист остаётся, человек видит, что не сохранилось
             saving = false
+            saveError = t("Не удалось сохранить плейлист. Попробуй ещё раз.")
             return
         }
         onDone(id)
@@ -186,6 +191,14 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
                 Section(t("Откуда брать треки")) { SourcePicker(rules.source, playlists.map { it.id to it.name }) { rules = rules.copy(source = it) } }
                 Section(t("Условия")) { Conditions(rules) { rules = it } }
                 Section(t("Порядок и лимит")) { Order(rules) { rules = it } }
+            }
+            saveError?.let { message ->
+                Text(
+                    message,
+                    style = TypeScale.small.style(FontWeight.Medium),
+                    color = Theme.danger,
+                    modifier = Modifier.padding(horizontal = SheetPadding).padding(bottom = Sp.s2),
+                )
             }
             Preview(problem, outcome, Modifier.padding(horizontal = SheetPadding).padding(bottom = Sp.s3))
         }

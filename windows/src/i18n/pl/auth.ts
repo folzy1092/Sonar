@@ -7,6 +7,7 @@ export default {
   "Слушать офлайн без входа": "Słuchaj offline bez logowania",
   "Ссылка истекла — попробуй ещё раз": "Link wygasł — spróbuj ponownie",
   "Вход отклонён": "Logowanie odrzucone",
+  "Привязка отклонена": "Powiązanie odrzucone",
   "Подтверди вход в боте": "Potwierdź logowanie w bocie",
   "Открыли @SonarMusicApp в Telegram — нажми там «Разрешить». Telegram должен быть привязан к аккаунту.": "Otworzyliśmy @SonarMusicApp w Telegramie — stuknij tam „Zezwól”. Telegram musi być połączony z kontem.",
   "Открыть бота ещё раз": "Otwórz bota ponownie",

@@ -287,10 +287,15 @@ class DMLive(
     suspend fun load() {
         if (!available) return
         resetIfOtherAccount()
-        val body = fetch { api.send("GET", "dm/threads", DMThreadsBody.serializer()) } ?: return
+        val body = fetch { api.send("GET", "dm/threads", DMThreadsBody.serializer()) }
+        if (body == null) {
+            // сервер не ответил: экран пишет «нет связи», а не вечное «Загружаю…»; чужому аккаунту флаг не ставим
+            _state.update { if (it.me == myName) it.copy(loadFailed = true) else it }
+            return
+        }
         _state.update { DMReducer.threadsLoaded(it, body.threads) }
         openThread?.let { loadThread(it) }
-        _state.update { it.copy(loaded = true) }
+        _state.update { it.copy(loaded = true, loadFailed = false) }
     }
 
     /** Лента одного треда (последняя страница). */
@@ -433,7 +438,8 @@ class DMLive(
         }
         when (step) {
             LiveStep.DISCONNECT -> disconnect()
-            LiveStep.KEEP -> Unit
+            // сокет открыт, а списка ещё нет (первый запрос упал) — повторяем загрузку каждый круг
+            LiveStep.KEEP -> if (!_state.value.loaded) load()
             LiveStep.POLL -> poll()
             LiveStep.POLL_AND_CONNECT -> {
                 poll()

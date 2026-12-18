@@ -209,6 +209,8 @@ data class DMState(
     /** Непрочитанные по треду с сервера: ленты остальных тредов мы не тянем. */
     val serverUnread: Map<String, Int> = emptyMap(),
     val loaded: Boolean = false,
+    /** Запрос списка тредов не ответил, а списка ещё нет: вместо «Загружаю…» — «Нет связи с сервером Sonar». */
+    val loadFailed: Boolean = false,
 ) {
     fun unread(thread: DMThread): Int = DMCore.unread(thread, messages, me, serverUnread)
 

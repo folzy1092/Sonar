@@ -33,6 +33,7 @@ export default {
   'Подходит: {tracks}, {time}': 'Passen: {tracks}, {time}',
   'Пока ни один трек не подходит': 'Noch passt kein Titel',
   'Считаю…': 'Zähle…',
+  'Не получилось посчитать — поправь правила': 'Zählen hat nicht geklappt – ändere die Regeln',
   'условие::это': 'ist',
   'условие::не': 'ist nicht',
   'Прослушиваний': 'Wiedergaben',

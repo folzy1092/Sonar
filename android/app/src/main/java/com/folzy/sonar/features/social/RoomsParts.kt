@@ -196,9 +196,9 @@ internal fun ClosedRoomCard(live: RoomLive, busy: Boolean) {
 }
 
 @Composable
-internal fun LoadingNote() {
+internal fun LoadingNote(failed: Boolean = false) {
     Text(
-        t("Загружаю…"),
+        if (failed) t("Нет связи с сервером Sonar") else t("Загружаю…"),
         style = TypeScale.small.style(),
         color = Theme.textTertiary,
         textAlign = TextAlign.Center,

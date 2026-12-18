@@ -76,10 +76,14 @@ class FriendsStore(
     private val outgoingFlow = MutableStateFlow<List<FriendRequest>>(emptyList())
     private val nowFlow = MutableStateFlow<List<FriendNow>>(emptyList())
     private val clockFlow = MutableStateFlow(NowClock())
+    private val listFailedFlow = MutableStateFlow(false)
     private val seq = AtomicInteger()
 
     /** Друзья; `null` — ещё не грузили (или вышли). */
     val list: StateFlow<List<FriendMember>?> = listFlow.asStateFlow()
+
+    /** Последнее чтение списка друзей не удалось (сервер или сеть); прежний [list] при этом не тронут. */
+    val listFailed: StateFlow<Boolean> = listFailedFlow.asStateFlow()
     val incoming: StateFlow<List<FriendRequest>> = incomingFlow.asStateFlow()
     val outgoing: StateFlow<List<FriendRequest>> = outgoingFlow.asStateFlow()
 
@@ -101,6 +105,7 @@ class FriendsStore(
         // ответ, который был в пути при выходе, прежних друзей не вернёт
         seq.incrementAndGet()
         listFlow.value = null
+        listFailedFlow.value = false
         incomingFlow.value = emptyList()
         outgoingFlow.value = emptyList()
         nowFlow.value = emptyList()
@@ -111,7 +116,11 @@ class FriendsStore(
     suspend fun refresh() {
         if (!available) return
         val n = seq.get()
-        quiet { api.friends() }?.let { if (n == seq.get()) listFlow.value = it }
+        val friends = quiet { api.friends() }
+        if (n == seq.get()) {
+            if (friends != null) listFlow.value = friends
+            listFailedFlow.value = friends == null
+        }
         quiet { api.requests() }?.let {
             if (n != seq.get()) return
             incomingFlow.value = it.incoming
@@ -131,7 +140,8 @@ class FriendsStore(
         clockFlow.value = NowClock(serverNow = body.now, receivedAt = clock())
     }
 
-    suspend fun search(query: String): List<FriendMember> = if (available) quiet { api.search(query) }.orEmpty() else emptyList()
+    /** Найденные по нику; `null` — сервер или сеть не ответили (экран скажет об этом, а не «никого нет»). */
+    suspend fun search(query: String): List<FriendMember>? = if (available) quiet { api.search(query) } else emptyList()
 
     /** Отношение к человеку; без входа — ошибка, а не тихое «нет». */
     suspend fun relation(username: String): FriendRelation {

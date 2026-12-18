@@ -142,11 +142,38 @@ class FriendsStoreTest {
     }
 
     @Test
+    fun failedRefreshRaisesListFailedAndNextSuccessClearsIt() = runBlocking<Unit> {
+        api.failing = true
+        store.refresh()
+        assertTrue(store.listFailed.value)
+        assertNull(store.list.value)
+        api.failing = false
+        store.refresh()
+        assertFalse(store.listFailed.value)
+        assertEquals(listOf("kostya"), store.list.value?.map { it.username })
+    }
+
+    @Test
+    fun resetClearsListFailed() = runBlocking<Unit> {
+        api.failing = true
+        store.refresh()
+        store.reset()
+        assertFalse(store.listFailed.value)
+    }
+
+    @Test
+    fun searchIsNullOnServerErrorAndListOnSuccess() = runBlocking<Unit> {
+        assertEquals(listOf("kostya"), store.search("ко")?.map { it.username })
+        api.failing = true
+        assertNull(store.search("ко"))
+    }
+
+    @Test
     fun signedOutOrOfflineMeansQuietlyEmptyWithoutRequests() = runBlocking<Unit> {
         store.refresh()
         offline = true
         store.refresh()
-        assertTrue(store.search("ко").isEmpty())
+        assertEquals(emptyList(), store.search("ко"))
         assertNull(store.profile("kostya"))
         assertNull(store.taste("kostya"))
         store.loadNow()

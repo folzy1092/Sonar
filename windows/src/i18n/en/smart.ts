@@ -33,6 +33,7 @@ export default {
   'Подходит: {tracks}, {time}': 'Matches: {tracks}, {time}',
   'Пока ни один трек не подходит': 'No tracks match yet',
   'Считаю…': 'Counting…',
+  'Не получилось посчитать — поправь правила': 'Couldn’t count — tweak the rules',
   'условие::это': 'is',
   'условие::не': 'is not',
   'Прослушиваний': 'Plays',

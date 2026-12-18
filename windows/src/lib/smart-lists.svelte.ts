@@ -76,7 +76,15 @@ class SmartLists {
 
   /** «Сохранить как обычный плейлист»: снимок текущих треков — дальше живёт сам по себе. */
   async snapshot(p: SmartPlaylist) {
-    const tracks = p.tracks ?? (await api.smartPlaylist(p.id).catch(() => null))?.tracks ?? []
+    let tracks = p.tracks
+    if (tracks === null || tracks === undefined) {
+      try {
+        tracks = (await api.smartPlaylist(p.id)).tracks ?? []
+      } catch (e) {
+        toast.show(errorText(e))
+        return null
+      }
+    }
     if (!tracks.length) {
       toast.show(t('В плейлисте нет треков — сохранять нечего'))
       return null

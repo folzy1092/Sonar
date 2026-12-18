@@ -37,6 +37,7 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
     val room by live.room.collectAsState()
     val invites by live.invites.collectAsState()
     val loaded by live.loaded.collectAsState()
+    val loadFailed by live.loadFailed.collectAsState()
     val busy by live.busy.collectAsState()
     val tracks by live.tracks.collectAsState()
     val suggestions by live.suggestions.collectAsState()
@@ -81,7 +82,7 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
                 item("queue") { QueueCard(current, suggestions, tracks, playingRef, live) }
             }
             RoomsLogic.Content.Closed -> item("closed") { ClosedRoomCard(live, busy) }
-            RoomsLogic.Content.Loading -> item("loading") { LoadingNote() }
+            RoomsLogic.Content.Loading -> item("loading") { LoadingNote(failed = loadFailed) }
             RoomsLogic.Content.NoRoom -> item("none") { NoRoomCard(live, busy) }
             RoomsLogic.Content.Unavailable -> Unit
         }

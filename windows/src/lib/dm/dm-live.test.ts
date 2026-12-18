@@ -1,15 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 
+const h = vi.hoisted(() => ({
+  serverApi: async (..._a: unknown[]): Promise<unknown> => null,
+  liveConnected: false,
+  session: { signedIn: true, user: { username: 'me' } },
+}))
+
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => false }))
-vi.mock('../server-api', () => ({ serverApi: async () => null, nick: (s: string) => s }))
-vi.mock('../account.svelte', () => ({ account: { signedIn: true, user: { username: 'me' } } }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: async (cmd: string) => (cmd === 'live_connected' ? h.liveConnected : undefined) }))
+vi.mock('../server-api', () => ({ serverApi: (...a: unknown[]) => h.serverApi(...a), nick: (s: string) => s }))
+vi.mock('../tauri', () => ({ isTauri: true }))
+vi.mock('../account.svelte', () => ({ account: h.session }))
 vi.mock('../offline.svelte', () => ({ offline: { on: false } }))
 vi.mock('../toast.svelte', () => ({ toast: { show: () => {} } }))
 vi.mock('../api', () => ({ errorText: (e: unknown) => String(e) }))
 vi.mock('../i18n.svelte', () => ({ t: (s: string) => s }))
 
-import { clientId, upsert } from './dm-live.svelte'
+import { clientId, dmLive, POLL_MS, upsert } from './dm-live.svelte'
 import type { DMMessage } from './dm-core'
 
 const msg = (id: string, text = 't'): DMMessage => ({ id, thread_id: 't1', from: 'me', text, attachments: [], reply_to: null, sent_at: 1, edited_at: null, deleted: false })
@@ -34,5 +41,31 @@ describe('тост о новом сообщении', () => {
     expect(noticeText(msg('m_1', 'привет'), 'Миша', labels)).toBe('Миша: привет')
     expect(noticeText({ ...msg('m_2', ''), attachments: [{ kind: 'track', ref: 'sc:1', title: 'x', artist: 'y', cover_url: null }] }, 'Миша', labels)).toBe('Миша: 🎵 Track')
     expect(noticeText(msg('m_3', 'я'.repeat(100)), 'М', labels)).toHaveLength(3 + 80 + 1)
+  })
+})
+
+describe('список тредов не загрузился при живом сокете', () => {
+  it('запрос упал — loadFailed, не loaded; следующий тик опроса повторяет и дотягивает список', async () => {
+    vi.useFakeTimers()
+    h.liveConnected = true
+    h.session.user.username = 'fresh_dm'
+    let down = true
+    h.serverApi = async () => {
+      if (down) throw new Error('net')
+      return { threads: [] }
+    }
+    try {
+      await dmLive.start()
+      expect(dmLive.loaded).toBe(false)
+      expect(dmLive.loadFailed).toBe(true)
+
+      down = false
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+      expect(dmLive.loaded).toBe(true)
+      expect(dmLive.loadFailed).toBe(false)
+    } finally {
+      dmLive.stop()
+      vi.useRealTimers()
+    }
   })
 })

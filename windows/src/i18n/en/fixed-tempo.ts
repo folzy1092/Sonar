@@ -8,7 +8,7 @@ export default {
   'Нет сети для подбора по темпу': 'You’re offline',
   'Не удалось определить ритм трека': 'Could not determine this track’s beat',
   'Нет треков, которые подходят по темпу': 'No tracks match this tempo',
-  'Сейчас режим не включился. Попробуй ещё раз.': 'Could not start tempo mode now. Try again.',
+  'Сейчас режим не включился. Попробуй ещё раз.': 'Could not start the mode now. Try again.',
   'Подбор по темпу отменён: сменился трек': 'Tempo mix cancelled: the track changed',
   'Не удалось запустить подбор по темпу': 'Could not start the tempo mix',
   'Подбор по темпу работает только по Wi-Fi': 'Tempo mix works only on Wi-Fi',

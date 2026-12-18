@@ -270,7 +270,6 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       track_links::take_shared_track,
-      build_info::app_build,
       launch_marker::reliability_context,
       launch_marker::reliability_previous,
       launch_marker::reliability_begin,

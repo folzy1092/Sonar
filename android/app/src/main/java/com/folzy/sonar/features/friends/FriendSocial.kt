@@ -215,6 +215,7 @@ private fun FriendPickRow(friend: FriendMember, busy: Boolean, enabled: Boolean,
 fun InviteFriendSheet(playlistId: String, already: Set<String>, onDone: (String) -> Unit, onDismiss: () -> Unit) {
     val store = SonarApp.friends
     val friends by store.list.collectAsState()
+    val listFailed by store.listFailed.collectAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { store.refresh() }
 
@@ -237,6 +238,18 @@ fun InviteFriendSheet(playlistId: String, already: Set<String>, onDone: (String)
             Text(t("Пригласить друга"), style = TypeScale.h2.style(), color = Theme.text, maxLines = 1)
             val list = friends?.filter { it.username !in already }
             when {
+                list == null && listFailed -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        t("Не удалось загрузить друзей"),
+                        style = TypeScale.small.style(),
+                        color = Theme.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FriendPill(t("Повторить"), onClick = { scope.launch { store.refresh() } })
+                }
                 list == null -> Text(t("Загружаю…"), style = TypeScale.small.style(), color = Theme.textSecondary)
                 list.isEmpty() -> Text(
                     t("Некого звать: добавь друзей в «Друзьях»"),

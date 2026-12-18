@@ -55,6 +55,8 @@ class DMLive {
   messages = $state<DMMessage[]>([])
   names = $state(new Map<string, string>())
   loaded = $state(false)
+  /** Запрос списка тредов упал (сервер не ответил) — экран пишет «нет связи», а не вечное «Загружаю…». */
+  loadFailed = $state(false)
   /** Открытый тред: его ленту тянем целиком, остальные — последним сообщением из списка тредов. */
   active = $state('')
   /** Непрочитанные по всем тредам (с сервера + живые) — счётчик и тосты вне экрана «Сообщество». */
@@ -90,6 +92,7 @@ class DMLive {
     this.unread = 0
     this.perThread = new Map()
     this.loaded = false
+    this.loadFailed = false
   }
 
   /** Список тредов (с последним сообщением каждого) и лента открытого — 2 запроса, а не 1 + N. */
@@ -97,7 +100,10 @@ class DMLive {
     if (!this.usable) return
     this.resetIfOtherAccount()
     const r = await serverApi<{ threads: ServerThread[] }>('GET', 'dm/threads').catch(() => null)
-    if (!r) return
+    if (!r) {
+      this.loadFailed = true
+      return
+    }
     const names = new Map(this.names)
     this.threads = r.threads.map((th) => {
       if (th.peer) names.set(th.peer.username, th.peer.display_name || th.peer.username)
@@ -115,6 +121,7 @@ class DMLive {
     if (!this.active || (!this.active.startsWith('g:') && !this.threads.some((th) => th.id === this.active))) this.active = this.threads[0]?.id ?? ''
     if (this.active && !this.active.startsWith('g:')) await this.loadThread(this.active)
     this.loaded = true
+    this.loadFailed = false
   }
 
   /** Лента одного треда (последняя страница). */
@@ -134,7 +141,7 @@ class DMLive {
     if (this.usable) void this.load()
   }
 
-  /** Экран «Сообщество» открыт: запасной опрос, пока нет живого соединения. */
+  /** Экран «Сообщество» открыт: запасной опрос, пока нет живого соединения или список так и не загрузился. */
   async start() {
     const gen = ++this.gen
     this.viewing = true
@@ -142,7 +149,7 @@ class DMLive {
     if (gen !== this.gen) return // успели уйти со страницы, пока шла загрузка
     this.timer ??= setInterval(async () => {
       const live = await invoke<boolean>('live_connected').catch(() => false)
-      if (!live) void this.load()
+      if (!live || !this.loaded) void this.load()
     }, POLL_MS)
   }
 

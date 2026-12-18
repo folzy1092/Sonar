@@ -3,7 +3,6 @@ import fixture from './update-changes.fixture.json'
 import history from './update-history.fixture.json'
 import {
   agoText,
-  buildOf,
   cleanChange,
   displayGroups,
   entryGroups,
@@ -71,11 +70,6 @@ describe('обновление той же версии с другой сбор
   })
   it('старый случай «0.4.0» → «0.5.0+12» не сломан', () => {
     expect(whatsNew(log, '0.4.0', '0.5.0+12', ['Из сборки']).flatMap((g) => g.items)).toEqual(['Из changelog'])
-  })
-  it('buildOf берёт номер сборки после «+»', () => {
-    expect(buildOf('0.5.0+15')).toBe(15)
-    expect(buildOf('0.5.0')).toBeNull()
-    expect(buildOf('0.5.0-beta.1+7')).toBe(7)
   })
 })
 

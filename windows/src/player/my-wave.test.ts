@@ -456,6 +456,23 @@ describe('Sonar Mix: старт не гаснет молча', () => {
     settings.set('wave.mode', 'own')
   })
 
+  it('настройки меняются на каждом ответе — не больше 3 перезапусков, потом тост и loading гаснет', async () => {
+    await player.playList([tr('local')], 0, 'local')
+    let calls = 0
+    api.wavePortion.mockImplementation(async () => {
+      calls++
+      settings.set('wave.track_language', calls % 2 ? 'en' : 'ru')
+      return batch(`r${calls}-`, 2)
+    })
+    try {
+      await wave.start()
+      expect(api.wavePortion).toHaveBeenCalledTimes(1 + 3)
+      expect(toast.show).toHaveBeenCalledWith('Сейчас режим не включился. Попробуй ещё раз.')
+      expect(wave.loading).toBe(false)
+      expect(refs()).toEqual(['local'])
+    } finally { settings.set('wave.track_language', 'any') }
+  })
+
   it('новый start() во время старого — старый молчит и не перезапускается', async () => {
     let finish!: (v: never[]) => void
     api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))

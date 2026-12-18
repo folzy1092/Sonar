@@ -33,6 +33,7 @@ export default {
   'Подходит: {tracks}, {time}': 'Coinciden: {tracks}, {time}',
   'Пока ни один трек не подходит': 'Todavía no coincide ninguna canción',
   'Считаю…': 'Contando…',
+  'Не получилось посчитать — поправь правила': 'No se pudo contar: ajusta las reglas',
   'условие::это': 'es',
   'условие::не': 'no es',
   'Прослушиваний': 'Reproducciones',

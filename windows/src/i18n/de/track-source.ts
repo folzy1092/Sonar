@@ -4,6 +4,7 @@ export default {
   'как решит Sonar': 'Sonar entscheidet',
   'Ищем трек в других сервисах…': 'Suche den Titel in anderen Diensten…',
   'В других сервисах этот трек не нашёлся': 'Dieser Titel wurde in anderen Diensten nicht gefunden',
+  'Другие сервисы не ответили — попробуй ещё раз': 'Andere Dienste haben nicht geantwortet — versuch es erneut',
   'Трек снова играет как решит Sonar': 'Sonar wählt die Quelle für diesen Titel wieder selbst',
   'Играть из: {service}': 'Abspielen über: {service}',
   'Не получилось сохранить выбор': 'Auswahl konnte nicht gespeichert werden',

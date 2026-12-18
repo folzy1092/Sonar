@@ -60,7 +60,7 @@ fun MessagesScreen(env: PageEnv, onOpenThread: (String) -> Unit, modifier: Modif
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
-        val note = emptyNote(available = dm.available, loaded = state.loaded, threads = state.threads.size)
+        val note = emptyNote(available = dm.available, loaded = state.loaded, failed = state.loadFailed, threads = state.threads.size)
         if (note != null) item("note") { Text(t(note), style = TypeScale.small.style(), color = Theme.textSecondary) }
         items(state.threads, key = { it.id }) { thread -> ThreadRow(thread, state) { onOpenThread(thread.id) } }
         item("e2e") {
@@ -74,9 +74,10 @@ fun MessagesScreen(env: PageEnv, onOpenThread: (String) -> Unit, modifier: Modif
     }
 }
 
-/** Что сказать вместо списка: без входа, пока грузится, пока тредов нет. */
-internal fun emptyNote(available: Boolean, loaded: Boolean, threads: Int): String? = when {
+/** Что сказать вместо списка: без входа, пока грузится (или сервер не ответил), пока тредов нет. */
+internal fun emptyNote(available: Boolean, loaded: Boolean, failed: Boolean, threads: Int): String? = when {
     !available -> "Друзья живут на сервере: без входа их не увидеть."
+    !loaded && failed -> "Нет связи с сервером Sonar"
     !loaded -> "Загружаю…"
     threads == 0 -> "Открой профиль друга и нажми «Написать». Там же можно кинуть трек."
     else -> null

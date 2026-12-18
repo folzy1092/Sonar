@@ -5,6 +5,8 @@ import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import com.folzy.sonar.core.account.SessionVault
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
@@ -69,8 +71,9 @@ class DMLiveTest {
     @Volatile
     private var threadsReply = threadsJson()
 
+    /** Пока ворота закрыты, GET /api/dm/threads висит (запрос уже записан в `requests`); открыл — ответ уходит. */
     @Volatile
-    private var threadsDelayMs = 0L
+    private var threadsGate: CountDownLatch? = null
 
     @Volatile
     private var sendReply: MockResponse = MockResponse.Builder().code(201).body(messageJson("m_fixed", "t_1", "me", 7, "привет")).build()
@@ -92,7 +95,7 @@ class DMLiveTest {
                 requests += "${request.method} ${request.url.encodedPath}"
                 bodies += request.body?.utf8().orEmpty()
                 val path = request.url.encodedPath
-                if (threadsDelayMs > 0 && path == "/api/dm/threads" && request.method == "GET") Thread.sleep(threadsDelayMs)
+                if (path == "/api/dm/threads" && request.method == "GET") threadsGate?.await(GATE_TIMEOUT_S, TimeUnit.SECONDS)
                 return when {
                     path == "/api/dm/threads" && request.method == "GET" ->
                         if (threadsReply.isEmpty()) MockResponse.Builder().code(500).body("{}").build()
@@ -110,6 +113,7 @@ class DMLiveTest {
 
     @After
     fun stop() {
+        threadsGate?.countDown()
         scope.cancel()
         server.close()
     }
@@ -279,15 +283,20 @@ class DMLiveTest {
         await("первый круг кончился") { threadListRequests() >= 2 }
         quiet()
         val before = threadListRequests()
-        threadsDelayMs = RELOAD_DELAY_MS
+        val gate = CountDownLatch(1)
+        threadsGate = gate
         // шесть событий из незнакомых тредов за время одной перезагрузки: одна идущая и одна дозагрузка, а не шесть
-        repeat(BURST) { i ->
+        fun unknownThreadEvent(i: Int) =
             connector.opened[0].sink.onText("""{"type":"dm.message","message":${messageJson("m_x$i", "t_new$i", "kai", 20L + i, "эй")}}""")
-        }
-        await("перезагрузка") { threadListRequests() >= before + 1 }
-        Thread.sleep(RELOAD_DELAY_MS * 4)
+        unknownThreadEvent(0)
+        // первая загрузка точно идёт и висит на воротах — остальные события приходят уже во время неё
+        await("перезагрузка началась") { threadListRequests() >= before + 1 }
+        for (i in 1 until BURST) unknownThreadEvent(i)
+        gate.countDown()
+        await("дозагрузка") { threadListRequests() >= before + 2 }
+        quiet()
         assertEquals(before + 2, threadListRequests())
-        threadsDelayMs = 0
+        threadsGate = null
     }
 
     @Test
@@ -298,6 +307,22 @@ class DMLiveTest {
         quiet()
         assertEquals(before, threadListRequests())
         assertEquals(1, connector.opened.size)
+    }
+
+    @Test
+    fun failedFirstThreadsLoadIsRetriedEvenWithOpenSocket() {
+        threadsReply = ""
+        val live = startedLive()
+        await("первая загрузка упала") { live.state.value.loadFailed }
+        assertFalse(live.state.value.loaded)
+        // сокет открыт, но списка нет — круги повторяют запрос
+        val before = threadListRequests()
+        await("повтор при открытом сокете") { threadListRequests() >= before + 2 }
+        assertEquals(1, connector.opened.size)
+        threadsReply = threadsJson()
+        await("список пришёл") { live.state.value.loaded }
+        assertFalse(live.state.value.loadFailed)
+        assertEquals(listOf("t_1"), live.state.value.threads.map { it.id })
     }
 
     @Test
@@ -446,7 +471,8 @@ class DMLiveTest {
         me = "bob"
         threadsReply = ""
         live.load()
-        assertEquals(DMState(me = "bob"), live.state.value)
+        // чужих тредов нет; список нового аккаунта не ответил — это видно флагом, а не вечным «Загружаю…»
+        assertEquals(DMState(me = "bob", loadFailed = true), live.state.value)
     }
 
     // --- переподключение
@@ -557,7 +583,7 @@ class DMLiveTest {
     private companion object {
         const val POLL_MS = 40L
         const val QUIET_MS = 250L
-        const val RELOAD_DELAY_MS = 150L
+        const val GATE_TIMEOUT_S = 5L
         const val BURST = 6
     }
 }

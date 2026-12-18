@@ -68,6 +68,8 @@ const OFFLINE_AHEAD = 15
 const SESSION_SEEDS = 4
 /** Сколько последних пропущенных треков сессии отправлять — их теги идут в минус. */
 const SESSION_BAD = 6
+/** Сколько раз подряд старт Sonar Mix перезапускается из-за смены настроек во время загрузки (как MAX_RESTARTS на Android). */
+const MAX_START_RESTARTS = 3
 
 class Wave {
   loading = $state(false)
@@ -251,7 +253,12 @@ class Wave {
   }
 
   /** Включить волну. `seed` — «Волна по треку»: только похожие на него; `withSeed` — он играет первым. */
-  async start(seed?: Track, withSeed = true, firstRef?: string): Promise<void> {
+  start(seed?: Track, withSeed = true, firstRef?: string): Promise<void> {
+    return this.startWithRestarts(seed, withSeed, firstRef, MAX_START_RESTARTS)
+  }
+
+  /** Тело `start`. `restartsLeft` — сколько раз ещё можно перезапуститься из-за смены настроек во время загрузки. */
+  private async startWithRestarts(seed: Track | undefined, withSeed: boolean, firstRef: string | undefined, restartsLeft: number): Promise<void> {
     if (offline.on) {
       toast.show(t('Нет доступа к сети: включён офлайн-режим'))
       return
@@ -269,6 +276,10 @@ class Wave {
     const dropStale = () => {
       if (offline.on) toast.show(t('Нет доступа к сети: включён офлайн-режим'))
       else retry = epoch === this.epoch && intent === player.intentGeneration && owner === this.ownerKey()
+      if (retry && restartsLeft <= 0) {
+        retry = false
+        toast.show(t('Сейчас режим не включился. Попробуй ещё раз.'))
+      }
     }
     try {
       if (!seed && this.previewFilter === key && this.preview.length) {
@@ -292,7 +303,7 @@ class Wave {
       if (stale) dropStale()
       if (!retry) this.finishLoad(id)
     }
-    if (stale) return retry ? this.start(seed, withSeed, firstRef) : undefined
+    if (stale) return retry ? this.startWithRestarts(seed, withSeed, firstRef, restartsLeft - 1) : undefined
     const rest = seed ? tracks.filter((t) => t.ref !== seed.ref) : tracks
     let list = seed && withSeed ? [seed, ...rest] : rest
     // «С этого трека» — клик по обложке на главной: он играет первым, остальные — следом

@@ -125,6 +125,8 @@ class RoomLive {
   /** Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния. */
   tracks = $state(new Map<string, Track>())
   loaded = $state(false)
+  /** Запрос списка упал (сервер не ответил) — экран пишет «нет связи», а не вечное «Загружаю…». */
+  loadFailed = $state(false)
   busy = $state(false)
   clock = $state<ClockEstimate | null>(null)
 
@@ -169,6 +171,7 @@ class RoomLive {
     this.invites = []
     this.dismissed = new Set()
     this.loaded = false
+    this.loadFailed = false
   }
 
   /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
@@ -217,12 +220,12 @@ class RoomLive {
     if (this.usable) void this.load()
   }
 
-  /** Экран «Сообщество» открыт: запасной опрос, пока живого соединения нет. */
+  /** Экран «Сообщество» открыт: запасной опрос, пока живого соединения нет или список так и не загрузился. */
   start() {
     void this.load()
     this.timer ??= setInterval(async () => {
       const live = await invoke<boolean>('live_connected').catch(() => false)
-      if (!live) void this.load()
+      if (!live || !this.loaded) void this.load()
     }, POLL_MS)
   }
 
@@ -392,7 +395,10 @@ class RoomLive {
       roomApi<{ rooms: Room[]; invites: RoomInvite[] }>('GET', 'rooms').catch(() => null),
       this.loadLimit(),
     ])
-    if (!mine) return
+    if (!mine) {
+      this.loadFailed = true
+      return
+    }
     const rooms = Array.isArray(mine.rooms) ? mine.rooms.filter(isRoom) : []
     const invites = Array.isArray(mine.invites) ? mine.invites.filter(isInvite) : []
     this.invites = invites.filter((i) => !this.dismissed.has(i.room_id))
@@ -407,6 +413,7 @@ class RoomLive {
       if (fresh) this.onState(fresh)
     }
     this.loaded = true
+    this.loadFailed = false
   }
 
   private limitLoaded = false

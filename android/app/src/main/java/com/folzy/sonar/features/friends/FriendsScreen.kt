@@ -83,6 +83,7 @@ fun FriendsScreen(
     val scope = rememberCoroutineScope()
     val offline by OfflineFlag.state.collectAsState()
     val friends by store.list.collectAsState()
+    val listFailed by store.listFailed.collectAsState()
     val incoming by store.incoming.collectAsState()
     val outgoing by store.outgoing.collectAsState()
     val inboxItems by inbox.items.collectAsState()
@@ -91,6 +92,7 @@ fun FriendsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var found by remember { mutableStateOf<List<FriendMember>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var searchFailed by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf<Set<String>>(emptySet()) }
     val known = remember(friends, outgoing, sent) { FriendsLogic.known(friends, outgoing, sent) }
@@ -103,11 +105,15 @@ fun FriendsScreen(
         if (nick.length < FriendsLogic.SEARCH_MIN) {
             found = emptyList()
             searching = false
+            searchFailed = false
             return@LaunchedEffect
         }
         searching = true
+        searchFailed = false
         delay(FriendsLogic.SEARCH_DEBOUNCE_MS)
-        found = store.search(nick)
+        val result = store.search(nick)
+        found = result.orEmpty()
+        searchFailed = result == null
         searching = false
     }
 
@@ -162,9 +168,9 @@ fun FriendsScreen(
             !store.available -> item("note") { Note(t("Друзья живут на сервере: без входа их не увидеть.")) }
             else -> {
                 item("search") { SearchField(query) { query = it } }
-                searchResults(nick, found, searching, known, friends, busy, onOpenUser, ::add)
+                searchResults(nick, found, searching, searchFailed, known, friends, busy, onOpenUser, ::add)
                 requestSections(incoming, outgoing, onOpenUser, ::act)
-                friendsSection(friends, onOpenUser)
+                friendsSection(friends, listFailed, onOpenUser) { scope.launch { store.refresh() } }
                 suggestionSection(suggested, answering, player, ::act)
                 outgoingSection(outgoing, onOpenUser, ::act)
             }
@@ -176,6 +182,7 @@ private fun LazyListScope.searchResults(
     nick: String,
     found: List<FriendMember>,
     searching: Boolean,
+    searchFailed: Boolean,
     known: Set<String>,
     friends: List<FriendMember>?,
     busy: Set<String>,
@@ -183,7 +190,17 @@ private fun LazyListScope.searchResults(
     onAdd: (FriendMember) -> Unit,
 ) {
     if (nick.length < FriendsLogic.SEARCH_MIN) return
-    if (found.isEmpty()) item("found-note") { Note(if (searching) t("Ищу…") else t("Никого не нашлось")) }
+    if (found.isEmpty()) {
+        item("found-note") {
+            Note(
+                when {
+                    searching -> t("Ищу…")
+                    searchFailed -> t("Нет связи с сервером Sonar")
+                    else -> t("Никого не нашлось")
+                },
+            )
+        }
+    }
     items(found.size, key = { "found:" + found[it].username }) { index ->
         val member = found[index]
         PersonRow(member, onOpenUser) {
@@ -219,9 +236,20 @@ private fun LazyListScope.requestSections(
     }
 }
 
-private fun LazyListScope.friendsSection(friends: List<FriendMember>?, onOpenUser: (String) -> Unit) {
+private fun LazyListScope.friendsSection(
+    friends: List<FriendMember>?,
+    listFailed: Boolean,
+    onOpenUser: (String) -> Unit,
+    onRetry: () -> Unit,
+) {
     item("friends-header") { SectionHeader(t("Мои друзья"), friends?.size ?: 0) }
     when {
+        friends == null && listFailed -> item("friends-failed") {
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
+                Text(t("Не удалось загрузить друзей"), style = TypeScale.small.style(), color = Theme.textSecondary, modifier = Modifier.weight(1f))
+                FriendPill(t("Повторить"), onClick = onRetry)
+            }
+        }
         friends == null -> item("friends-loading") { Note(t("Загружаю…")) }
         friends.isEmpty() -> item("friends-empty") { Note(t("Пока никого. Найди друга по @нику выше — он получит заявку в боте.")) }
         else -> items(friends.size, key = { "friend:" + friends[it].username }) { index ->

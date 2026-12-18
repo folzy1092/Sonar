@@ -79,11 +79,17 @@
       void api.openUrl(s.link).catch(() => toast.show(s.link))
       tgWaiting = true
       tgTimer = setInterval(async () => {
-        if (Date.now() > s.expires_at) return stopTg()
+        if (Date.now() > s.expires_at) {
+          stopTg()
+          toast.show(t('Ссылка истекла — попробуй ещё раз'))
+          return
+        }
         const st = await account.poll('telegram', s.request_id).catch(() => 'pending' as const)
+        // пока ждали ответ, ожидание уже сняли (истекло, ушли со страницы) — второй тост не нужен
+        if (!tgTimer) return
         if (st !== 'pending') {
           stopTg()
-          if (st === 'approved') toast.show(t('Telegram привязан'))
+          toast.show(st === 'approved' ? t('Telegram привязан') : st === 'rejected' ? t('Привязка отклонена') : t('Ссылка истекла — попробуй ещё раз'))
         }
       }, 2000)
     } catch (e) {

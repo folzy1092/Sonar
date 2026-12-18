@@ -77,6 +77,7 @@ class RoomLiveTest {
         val saidActions = mutableListOf<List<RoomToastAction>>()
         var socketOn = false
         var listCalls = 0
+        var listError: Throwable? = null
         val keep = mutableListOf<Boolean>()
         val tracks = mutableMapOf<String, Track>()
         var created: Room? = null
@@ -97,6 +98,7 @@ class RoomLiveTest {
 
         override suspend fun list(): RoomList {
             listCalls += 1
+            listError?.let { throw it }
             return RoomList(rooms, invites)
         }
 
@@ -630,6 +632,42 @@ class RoomLiveTest {
     fun watchPollsRestOnlyWithoutSocket() = runTest {
         assertEquals(1, watchedListCalls(socketOn = true)) // только первое чтение при открытии экрана
         assertTrue(watchedListCalls(socketOn = false) > 1)
+    }
+
+    @Test
+    fun failedFirstLoadSetsLoadFailedUntilNextSuccess() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.listError = ApiError.network("down")
+        rig.live.load()
+        assertTrue(rig.live.loadFailed.value)
+        assertFalse(rig.live.loaded.value)
+        rig.listError = null
+        rig.live.load()
+        assertFalse(rig.live.loadFailed.value)
+        assertTrue(rig.live.loaded.value)
+    }
+
+    @Test
+    fun watchRetriesFailedFirstLoadEvenWithSocket() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.socketOn = true
+        rig.listError = ApiError.network("down")
+        val watcher = launch { rig.live.watch() }
+        settle()
+        assertEquals(1, rig.listCalls)
+        advanceTimeBy(RoomLive.POLL_MS + 1)
+        settle()
+        assertEquals(2, rig.listCalls) // сокет жив, но список так и не загрузился — повторяем
+        rig.listError = null
+        advanceTimeBy(RoomLive.POLL_MS + 1)
+        settle()
+        assertEquals(3, rig.listCalls)
+        assertTrue(rig.live.loaded.value)
+        advanceTimeBy(RoomLive.POLL_MS + 1)
+        settle()
+        assertEquals(3, rig.listCalls) // загрузилось — снова только события сокета
+        watcher.cancel()
+        watcher.join()
     }
 
     @Test
