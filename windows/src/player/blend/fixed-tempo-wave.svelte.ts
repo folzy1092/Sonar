@@ -9,7 +9,7 @@ import type { BlendAnalysis } from './analysis'
 import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
 import { pickFixedTempoTracks } from './fixed-tempo-wave'
 
-export type FixedTempoStatus = 'idle' | 'loading' | 'active' | 'offline' | 'start-seed' | 'no-grid' | 'no-matches' | 'unsafe' | 'failed'
+export type FixedTempoStatus = 'idle' | 'loading' | 'active' | 'offline' | 'start-seed' | 'no-grid' | 'no-matches' | 'unsafe' | 'changed' | 'failed'
 
 interface Session {
   id: string
@@ -72,39 +72,46 @@ class FixedTempoWave {
     const accountId = identity()
     const context = player.context
     const track = player.current?.ref
-    const order = player.order
-    const unchanged = () => version === this.version && accountId === identity() && context === player.context && track === player.current?.ref && order === player.order
+    // Only what the user does changes the outcome: the track and the context. The queue itself is not compared,
+    // because autoplay appends "similar" tracks while the search runs and launchFixedTempo replaces the queue anyway.
+    const unchanged = () => version === this.version && accountId === identity() && context === player.context && track === player.current?.ref
     const allowed = () => unchanged() && !offline.on
     const result = (status: FixedTempoStatus): FixedTempoStatus => {
       if (version === this.version) this.status = status
       return status
     }
+    // Silent 'idle' only when this run was replaced by a newer start() or stopped by the user.
+    const aborted = (): FixedTempoStatus => result(version !== this.version ? 'idle' : offline.on ? 'offline' : 'changed')
+    // A failure of a run the user already cancelled stays silent; a failure caused by going offline says so.
+    const failed = (status: 'failed' | 'unsafe'): FixedTempoStatus =>
+      version !== this.version ? 'idle' : result(offline.on ? 'offline' : status)
     if (offline.on) return result('offline')
     if (seed.ref !== player.current?.ref) return result('start-seed')
     this.status = 'loading'
     try {
       await api.cacheTracks([seed])
-      if (!allowed()) return result(offline.on ? 'offline' : 'idle')
+      if (!allowed()) return aborted()
       const [probe, rate] = await Promise.all([blendAnalysis.request(seed.ref), player.fixedTempoSeedRate(seed.ref)])
-      if (!allowed()) return result(offline.on ? 'offline' : 'idle')
+      if (!allowed()) return aborted()
       const target = probe && makeFixedTempoTarget(probe, rate)
       if (!probe || !target) return result('no-grid')
       const id = nextId()
       const session: Session = { id, scope: `tempo:${id}`, seed, probe, target, seen: new Set([seed.ref]), identity: accountId }
       const tracks = await this.portion(session, allowed)
-      if (!allowed()) return result(offline.on ? 'offline' : 'idle')
+      if (!allowed()) return aborted()
       if (!tracks.length) return result('no-matches')
       // Recheck manual changes made while probes were loading. Do not change the queue on stale input.
       const currentRate = await player.fixedTempoSeedRate(seed.ref)
-      if (!allowed()) return result(offline.on ? 'offline' : 'idle')
-      if (Math.abs(currentRate - rate) > 1e-4) return result('unsafe')
-      if (!await player.launchFixedTempo(seed, tracks, session.scope, title, rate)) return result('unsafe')
-      if (version !== this.version || player.context !== session.scope) return 'idle'
+      if (!allowed()) return aborted()
+      if (Math.abs(currentRate - rate) > 1e-4) return failed('unsafe')
+      if (!await player.launchFixedTempo(seed, tracks, session.scope, title, rate)) return failed('unsafe')
+      if (version !== this.version) return 'idle'
+      if (player.context !== session.scope) return result('changed')
       this.session = session
       this.exhausted = false
       return result('active')
     } catch {
-      return result('failed')
+      return failed('failed')
     }
   }
 

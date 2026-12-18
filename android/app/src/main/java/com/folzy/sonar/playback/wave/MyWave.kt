@@ -110,6 +110,9 @@ class MyWave(
     /** Режим для суточной сводки: «волна по треку» — своим режимом `seed`, иначе настроение. */
     private val statMode: String get() = if (session.seed != null) "seed" else session.mode.raw
 
+    /** Владелец сейчас (аккаунт): старт, начатый под другим, молча сворачивается (`WaveDriver`). */
+    fun ownerId(): String? = inputs.ownerId()
+
     /** Новая сессия и первая порция. [seed] — «Волна по треку»: он играет первым; [mode] — режим волны. */
     suspend fun start(seed: Track?, mode: WaveMode = WaveMode.Own): List<Track> {
         session = WaveSession(seed = seed, mode = mode)

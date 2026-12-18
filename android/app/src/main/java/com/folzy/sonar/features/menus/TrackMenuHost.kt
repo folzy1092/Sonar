@@ -74,6 +74,9 @@ fun TrackMenuHost(
     var sleepOpen by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
     var blendOpen by remember { mutableStateOf(false) }
+    // подбор «В темпе трека» живёт в хосте, а не в листе: закрыли меню — подбор идёт дальше и итог всё равно придёт тостом
+    var tempoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var tempoRef by remember { mutableStateOf<String?>(null) }
     val opener = remember { TrackMenuOpener { track, remove -> request = TrackMenuRequest(track, remove) } }
     // новый тост гасит прежний: «Готовим ссылку…» не должна задерживать итоговый
     val lastToast = remember { arrayOfNulls<Toast>(1) }
@@ -119,8 +122,6 @@ fun TrackMenuHost(
     CompositionLocalProvider(LocalTrackMenu provides opener) { content() }
 
     request?.let { open ->
-        var tempoJob by remember(open) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-        DisposableEffect(open) { onDispose { tempoJob?.cancel() } }
         val track = open.track
         val liked by library.likedRefs.collectAsState()
         val downloads = SonarApp.downloads
@@ -183,21 +184,25 @@ fun TrackMenuHost(
                         tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
                         else -> {
                             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                val status = player.prepareFixedTempo(track)
-                                if (request === open) {
-                                    tempoJob = null
-                                    if (status != null) say(t(status))
-                                    if (status == "В темпе трека") request = null
-                                }
+                                val result = player.prepareFixedTempo(track)
+                                // итог говорим всегда, даже если меню уже закрыли; молчит только отмена подбора
+                                result.text?.let(::say)
+                                if (result.started && request === open) request = null
                             }
+                            job.invokeOnCompletion { if (tempoJob === job) tempoJob = null }
                             tempoJob = job
+                            tempoRef = track.ref
                             job.start()
                         }
                     }
                 },
                 onBlend = closing { blendOpen = true },
             ),
-            onDismiss = { request = null },
+            onDismiss = {
+                // меню закрыли, а подбор идёт: оставляем видимый след, итог придёт тостом
+                if (tempoJob != null && tempoRef == track.ref) say(t("Ищу треки в этом темпе…"))
+                request = null
+            },
         )
     }
     if (sleepOpen) SleepTimerSheet(onDismiss = { sleepOpen = false })

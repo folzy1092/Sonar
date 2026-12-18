@@ -14,7 +14,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 
 // Волна Sonar Mix в плеере — порт кусков iOS `PlaybackEngine`: `startWave`, `topUpWave`, `rebuildWave`, `finishPlay` (исход
 // трека — волне), менять в обоих местах. Подбор — `wave/MyWave.kt`, формулы — `wave/WaveMath.kt`. Всё на главном потоке
@@ -39,6 +41,23 @@ internal interface WaveHost {
     fun refresh()
 }
 
+/** Что делать со стартом, оборванным `CancellationException`. */
+internal enum class StartCancel { Restart, GiveUp, Silent }
+
+/**
+ * Подбор бросил отмену. Задача ещё жива ([jobActive]) — это волна отбраковала порцию из-за смены настроек: перезапустить с
+ * новыми (не больше [MAX_RESTARTS] раз подряд, без вечного цикла); лимит вышел — сдаёмся с сообщением. Задача отменена —
+ * пользователь или новый старт: молча. Сменился аккаунт ([ownerChanged]) — тоже молча: волну прежнего владельца новому
+ * не играем.
+ */
+internal fun cancelOutcome(jobActive: Boolean, restartsLeft: Int, ownerChanged: Boolean = false): StartCancel = when {
+    !jobActive || ownerChanged -> StartCancel.Silent
+    restartsLeft > 0 -> StartCancel.Restart
+    else -> StartCancel.GiveUp
+}
+
+private const val MAX_RESTARTS = 3
+
 internal class WaveDriver(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -54,6 +73,9 @@ internal class WaveDriver(
 
     /** Режим, в котором подбирается первая порция (пока не подобрана, на экране он). */
     private var pendingMode = WaveMode.Own
+
+    /** Сид идущего старта (null — Sonar Mix): пока грузится, на экране он, смена режима перезапускает старт с ним. */
+    private var pendingSeed: Track? = null
     private var loading = false
 
     /** Очередь меняет сама волна — [queueReplaced] не считает это чужой заменой. */
@@ -71,19 +93,35 @@ internal class WaveDriver(
     var notice: String? = null
         private set
 
-    /** Старт волны: [seed] — «Волна по треку» (null — Sonar Mix), [mode] — режим. Уже подбирает первую порцию — игнор. */
+    /** Идентификатор текущего старта: отменённый старт не трогает индикатор, который уже принадлежит новому. */
+    private var startToken = 0
+
+    /**
+     * Старт волны: [seed] — «Волна по треку» (null — Sonar Mix), [mode] — режим. Последнее нажатие побеждает: идущий подбор
+     * отменяется молча и начинается новый. Сменились настройки волны — подбор перезапускается сам, индикатор не гаснет.
+     */
     fun start(seed: Track?, mode: WaveMode) {
-        if (loading) return
         if (OfflineFlag.isOn) {
+            startJob?.cancel()
+            startToken += 1
+            loading = false
             say(t("Нет доступа к сети: включён офлайн-режим"))
             return
         }
+        startJob?.cancel()
+        startToken += 1
         loading = true
         pendingMode = mode
+        pendingSeed = seed
         notice = null
         moreJob?.cancel()
         publish()
+        launchStart(seed, mode, startToken, MAX_RESTARTS, wave.ownerId())
+    }
+
+    private fun launchStart(seed: Track?, mode: WaveMode, token: Int, restartsLeft: Int, owner: String?) {
         startJob = scope.launch {
+            var restart = false
             try {
                 val list = wave.start(seed, mode)
                 // пульт включён: список собран здесь, играет ПК (как `forward` в iOS `startWave`)
@@ -99,14 +137,23 @@ internal class WaveDriver(
                 this@WaveDriver.mode = mode
                 if (wave.takeFreshNote()) notice = t(FRESH_SHORT)
             } catch (cancel: CancellationException) {
-                throw cancel
+                // отбраковка волны (сменились настройки) — задача жива; отмена старта — задача уже отменена
+                when (cancelOutcome(coroutineContext.isActive, restartsLeft, ownerChanged = wave.ownerId() != owner)) {
+                    StartCancel.Restart -> restart = true
+                    // настройки дрожат слишком долго: не молчим, иначе «Подбираю…» просто пропадёт
+                    StartCancel.GiveUp -> notice = t("Сейчас режим не включился. Попробуй ещё раз.")
+                    StartCancel.Silent -> throw cancel
+                }
             } catch (e: Exception) {
                 notice = failureText(e)
             } finally {
-                loading = false
-                publish()
-                host.refresh()
+                if (token == startToken && !restart) {
+                    loading = false
+                    publish()
+                    host.refresh()
+                }
             }
+            if (restart) launchStart(seed, mode, token, restartsLeft - 1, owner)
         }
     }
 
@@ -159,10 +206,12 @@ internal class WaveDriver(
     fun reset() {
         queueGen += 1
         startJob?.cancel()
+        startToken += 1
         moreJob?.cancel()
         active = false
         loading = false
         seed = null
+        pendingSeed = null
         notice = null
         WaveStore.update { it.copy(active = false, loading = false, seed = null, mode = storedMode()) }
     }
@@ -189,7 +238,8 @@ internal class WaveDriver(
             active -> mode
             else -> storedMode()
         }
-        WaveStore.update { WaveState(active = active, mode = shown, seed = seed, loading = loading) }
+        val shownSeed = if (loading) pendingSeed else seed
+        WaveStore.update { WaveState(active = active, mode = shown, seed = shownSeed, loading = loading) }
     }
 
     private fun label(seed: Track?): String =

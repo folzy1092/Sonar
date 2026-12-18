@@ -106,8 +106,12 @@ class Wave {
   private observedOptions = ''
   private ownerRevision = $state(0)
 
+  /** Чей это Mix: другой аккаунт — другая волна, перезапускать старт нельзя. */
+  private ownerKey() {
+    return JSON.stringify([account.user?.id ?? null, this.ownerRevision])
+  }
   private preferencesKey() {
-    return JSON.stringify([account.user?.id ?? null, this.ownerRevision, settings.waveOptionsRevision, firstArtists.selected.map(a => a.ref)])
+    return JSON.stringify([this.ownerKey(), settings.waveOptionsRevision, firstArtists.selected.map(a => a.ref)])
   }
   /** Сессия играющей волны — id для `wave_events`. */
   private sid = ''
@@ -247,14 +251,25 @@ class Wave {
   }
 
   /** Включить волну. `seed` — «Волна по треку»: только похожие на него; `withSeed` — он играет первым. */
-  async start(seed?: Track, withSeed = true, firstRef?: string) {
-    if (offline.on) return
+  async start(seed?: Track, withSeed = true, firstRef?: string): Promise<void> {
+    if (offline.on) {
+      toast.show(t('Нет доступа к сети: включён офлайн-режим'))
+      return
+    }
     const epoch = ++this.epoch, intent = player.intentGeneration
     const id = this.beginLoad('start')
-    let tracks: Track[]
-    let sid: string
+    let tracks: Track[] = []
+    let sid = ''
     const key = this.preferencesKey()
+    const owner = this.ownerKey()
     const current = () => !offline.on && epoch === this.epoch && intent === player.intentGeneration && key === this.preferencesKey()
+    /** Старт устарел. Ушли в офлайн — говорим; сменились настройки волны (аккаунт, новый start/stop и выбор
+     *  трека не в счёт) — запускаем заново с новыми настройками, `loading` при этом не гаснет; иначе молчим. */
+    let retry = false, stale = false
+    const dropStale = () => {
+      if (offline.on) toast.show(t('Нет доступа к сети: включён офлайн-режим'))
+      else retry = epoch === this.epoch && intent === player.intentGeneration && owner === this.ownerKey()
+    }
     try {
       if (!seed && this.previewFilter === key && this.preview.length) {
         tracks = this.preview
@@ -264,16 +279,20 @@ class Wave {
         sid = newSessionId()
         tracks = await api.wavePortion({ seed: seed ?? null, ...ctx(sid) })
       }
-      if (!current()) return
-      this.error = null
+      if (current()) this.error = null
+      else stale = true
     } catch (e) {
-      if (!current()) return
-      this.error = waveErrorText(e)
-      toast.show(this.error)
-      return
+      if (current()) {
+        this.error = waveErrorText(e)
+        toast.show(this.error)
+        return
+      }
+      stale = true
     } finally {
-      this.finishLoad(id)
+      if (stale) dropStale()
+      if (!retry) this.finishLoad(id)
     }
+    if (stale) return retry ? this.start(seed, withSeed, firstRef) : undefined
     const rest = seed ? tracks.filter((t) => t.ref !== seed.ref) : tracks
     let list = seed && withSeed ? [seed, ...rest] : rest
     // «С этого трека» — клик по обложке на главной: он играет первым, остальные — следом

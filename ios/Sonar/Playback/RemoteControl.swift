@@ -51,11 +51,22 @@ final class RemoteControl {
     /// Первое сообщение после открытия связи (`hello` или `pair`).
     @ObservationIgnored private var pending: RemoteOutgoing?
     @ObservationIgnored private var pingTask: Task<Void, Never>?
+    /// Ждёт `welcome` / `paired` / `error` после `hello` / `pair`; снимается ответом, отключением и новой попыткой.
+    @ObservationIgnored private var handshakeTask: Task<Void, Never>?
+    /// Номер попытки подключения: таймер старой попытки не должен валить новую.
+    @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var retries = 0
     @ObservationIgnored private var nextID = 0
 
     private static let keychainService = "sonar.remote"
     private static let maxRetries = 3
+    /// ПК не ответил на `hello` / `pair` — как `CONNECT_TIMEOUT_MS` у пульта на Android.
+    nonisolated static let handshakeTimeout: Duration = .seconds(5)
+
+    /// Истёк ли таймер рукопожатия: фаза всё ещё «подключаюсь» и попытка та же (чистая функция — для теста).
+    nonisolated static func handshakeExpired(phase: Phase, startedAttempt: Int, currentAttempt: Int) -> Bool {
+        phase == .connecting && startedAttempt == currentAttempt
+    }
 
     private init() {}
 
@@ -198,6 +209,7 @@ final class RemoteControl {
     private func connect(_ first: RemoteOutgoing) {
         guard let pc = target else { return }
         disconnect()
+        attempt += 1
         phase = .connecting
         pending = first
         let connection = RemoteConnection(to: pc) { [weak self] event in self?.handle(event) }
@@ -209,6 +221,8 @@ final class RemoteControl {
         pcSupportsQueueControls = false
         pingTask?.cancel()
         pingTask = nil
+        handshakeTask?.cancel()
+        handshakeTask = nil
         rttMs = nil
         pingSentAt = nil
         connection?.cancel()
@@ -219,7 +233,10 @@ final class RemoteControl {
     private func handle(_ event: RemoteConnection.Event) {
         switch event {
         case .ready:
-            if let pending { connection?.send(pending.encoded(id: messageID())) }
+            if let pending {
+                connection?.send(pending.encoded(id: messageID()))
+                startHandshakeTimer()
+            }
             pending = nil
             startPing()
         case let .message(text):
@@ -256,7 +273,21 @@ final class RemoteControl {
         }
     }
 
+    /// После `hello` / `pair` ответа нет (ПК завис, порт занят чужим процессом) — через `handshakeTimeout` ошибка.
+    private func startHandshakeTimer() {
+        handshakeTask?.cancel()
+        let started = attempt
+        handshakeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.handshakeTimeout)
+            guard !Task.isCancelled, let self,
+                  Self.handshakeExpired(phase: self.phase, startedAttempt: started, currentAttempt: self.attempt) else { return }
+            self.failed(t("Не удалось подключиться к {name}", ["name": self.target?.name ?? ""]))
+        }
+    }
+
     private func loggedIn(_ pc: RemotePCInfo) {
+        handshakeTask?.cancel()
+        handshakeTask = nil
         // без входа в аккаунт синк идёт с этим ПК (SyncService → LANSyncTransport)
         RemoteSyncPC.save(RemoteSyncPC(id: pc.id, name: pc.name))
         SyncService.shared.start()

@@ -28,10 +28,13 @@ struct TrackSheet: View {
     @State private var shareItem: ShareItem?
     /// «Предложить другу» (PACK_2 §13) — свой лист со списком друзей.
     @State private var suggest = false
-    @State private var tempoTask: Task<Void, Never>?
+    /// «Отменить подбор по темпу» нажали в этом листе: лист не закрываем, итога не будет.
+    @State private var tempoCancelledHere = false
 
     /// Трек в меню — тот, что играет: тогда есть «Устройства» и «Таймер сна».
     private var isCurrent: Bool { engine.current?.ref == track.ref }
+    /// Подбор «В темпе трека» идёт (живёт в движке, а не в листе) — в меню любого трека вместо запуска «Отменить», как на ПК.
+    private var tempoSearching: Bool { engine.tempoSearchRef != nil }
 
     private var track: Track { item.track }
     /// Главный артист (у совместного трека — первый) — для «Чаще · Реже · Никогда».
@@ -85,18 +88,14 @@ struct TrackSheet: View {
                                 done(nil)
                             }
                         } else {
-                            SheetMenuRow(icon: .wave, title: t(tempoTask == nil ? "В темпе трека" : "Отменить подбор по темпу"),
-                                         subtitle: tempoTask == nil ? t("Подборка похожего") : t("Ищу треки в этом темпе…")) {
-                                if let running = tempoTask {
-                                    running.cancel()
-                                    tempoTask = nil
+                            SheetMenuRow(icon: .wave, title: t(tempoSearching ? "Отменить подбор по темпу" : "В темпе трека"),
+                                         subtitle: tempoSearching ? t("Ищу треки в этом темпе…") : t("Подборка похожего")) {
+                                if tempoSearching {
+                                    // лист закрываем после итога только для «своего» подбора; отмена чужого лист не трогает
+                                    tempoCancelledHere = engine.tempoSearchRef == track.ref
+                                    engine.cancelFixedTempo()
                                 } else {
-                                    tempoTask = Task { @MainActor in
-                                        let status = await engine.prepareFixedTempo(from: track)
-                                        guard !Task.isCancelled else { return }
-                                        tempoTask = nil
-                                        if let status { done(t(status)) }
-                                    }
+                                    engine.startFixedTempo(from: track)
                                 }
                             }
                         }
@@ -179,7 +178,15 @@ struct TrackSheet: View {
             }
             .padding(.bottom, 30)
         }
-        .onDisappear { tempoTask?.cancel(); tempoTask = nil }
+        .onChange(of: engine.tempoSearchRef) { old, new in
+            // подбор кончился: тост приложения лежит под листом, поэтому лист закрываем (отмена кнопкой листа — оставляем)
+            guard old == track.ref, new == nil else { return }
+            if tempoCancelledHere { tempoCancelledHere = false } else { dismiss() }
+        }
+        .onDisappear {
+            // меню закрыли, а подбор идёт: он живёт в движке и не обрывается, итог придёт тостом
+            if engine.tempoSearchRef == track.ref { engine.message = t("Ищу треки в этом темпе…") }
+        }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
         .background(Theme.background)

@@ -56,7 +56,8 @@ const telemetry = vi.hoisted(() => ({ mixServed: vi.fn(), mixEnded: vi.fn() }))
 vi.mock('../lib/telemetry.svelte', () => ({ telemetry }))
 vi.mock('./player.svelte', () => ({ player }))
 vi.mock('../lib/api', () => ({ api, errorText: (e: unknown) => String(e) }))
-vi.mock('../lib/toast.svelte', () => ({ toast: { show: () => {} } }))
+const toast = vi.hoisted(() => ({ show: vi.fn() }))
+vi.mock('../lib/toast.svelte', () => ({ toast }))
 vi.mock('../lib/library.svelte', () => ({ library: { isLiked: () => false } }))
 
 const { wave } = await import('./my-wave.svelte')
@@ -81,6 +82,7 @@ beforeEach(async () => {
   selectedArtists.selected = []
   api.wavePortion.mockReset()
   api.waveFeedback.mockClear()
+  toast.show.mockClear()
   telemetry.mixServed.mockClear()
   telemetry.mixEnded.mockClear()
   player.context = null
@@ -417,4 +419,78 @@ it('кнопка «Играть» волны: пауза идёт через pla
   wave.toggle()
   expect(player.command).toHaveBeenCalledWith('toggle')
   expect(player.toggle).not.toHaveBeenCalled()
+})
+
+describe('Sonar Mix: старт не гаснет молча', () => {
+  it('настройки волны сменились во время старта — старт перезапущен с новыми, loading не падает', async () => {
+    let finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const run = wave.start()
+    const loadingStates: boolean[] = []
+    settings.set('wave.track_language', 'en')
+    api.wavePortion.mockImplementationOnce(async () => {
+      loadingStates.push(wave.loading)
+      return batch('fresh', 3)
+    })
+    finish(batch('stale', 3))
+    await run
+    expect(api.wavePortion).toHaveBeenCalledTimes(2)
+    expect(api.wavePortion.mock.calls[0][0].track_language).toBe('any')
+    expect(api.wavePortion.mock.calls[1][0].track_language).toBe('en')
+    expect(loadingStates).toEqual([true])
+    expect(refs()).toEqual(['fresh0', 'fresh1', 'fresh2'])
+    expect(wave.loading).toBe(false)
+  })
+
+  it('режим сменили во время старта — перезапуск идёт один раз, без цикла', async () => {
+    let finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const run = wave.start()
+    await wave.setMode('calm')
+    api.wavePortion.mockResolvedValueOnce(batch('calm', 2))
+    finish(batch('stale', 2))
+    await run
+    expect(api.wavePortion).toHaveBeenCalledTimes(2)
+    expect(api.wavePortion.mock.calls[1][0].mode).toBe('calm')
+    expect(refs()).toEqual(['calm0', 'calm1'])
+    settings.set('wave.mode', 'own')
+  })
+
+  it('новый start() во время старого — старый молчит и не перезапускается', async () => {
+    let finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const old = wave.start()
+    settings.set('wave.track_language', 'ru')
+    api.wavePortion.mockResolvedValueOnce(batch('newest', 2))
+    await wave.start()
+    finish(batch('stale', 2))
+    await old
+    expect(api.wavePortion).toHaveBeenCalledTimes(2)
+    expect(refs()).toEqual(['newest0', 'newest1'])
+    expect(toast.show).not.toHaveBeenCalled()
+    expect(wave.loading).toBe(false)
+    settings.set('wave.track_language', 'any')
+  })
+
+  it('офлайн: нажатие на Mix говорит, что сети нет', async () => {
+    offline.on = true
+    try {
+      await wave.start()
+      expect(toast.show).toHaveBeenCalledWith('Нет доступа к сети: включён офлайн-режим')
+      expect(api.wavePortion).not.toHaveBeenCalled()
+    } finally { offline.on = false }
+  })
+
+  it('ушли в офлайн, пока грузился старт, — тост, а не тишина', async () => {
+    let finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const run = wave.start()
+    try {
+      offline.on = true
+      finish(batch('late', 2))
+      await run
+      expect(toast.show).toHaveBeenCalledWith('Нет доступа к сети: включён офлайн-режим')
+      expect(wave.loading).toBe(false)
+    } finally { offline.on = false }
+  })
 })

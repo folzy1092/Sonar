@@ -116,8 +116,6 @@ object PlaybackCommands {
         post { done(stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title)) }
     }
 
-    internal val tempoInteraction: Long get() = service?.tempoInteraction ?: 0L
-
     internal fun tempoSeedRate(ref: String): Double =
         if (onMain()) service?.tempoSeedRate(ref) ?: 1.0 else 1.0
 

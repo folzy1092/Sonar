@@ -9,5 +9,7 @@ export default {
   'Не удалось определить ритм трека': 'Der Rhythmus konnte nicht erkannt werden',
   'Нет треков, которые подходят по темпу': 'Keine Titel mit passendem Tempo',
   'Сейчас режим не включился. Попробуй ещё раз.': 'Der Tempomodus konnte nicht starten. Versuch es erneut.',
+  'Подбор по темпу отменён: сменился трек': 'Tempo-Auswahl abgebrochen: Titel gewechselt',
   'Не удалось запустить подбор по темпу': 'Der Tempomix konnte nicht starten',
+  'Подбор по темпу работает только по Wi-Fi': 'Die Tempo-Auswahl funktioniert nur im WLAN',
 }

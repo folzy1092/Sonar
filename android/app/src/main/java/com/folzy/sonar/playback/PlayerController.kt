@@ -101,47 +101,50 @@ class PlayerController internal constructor(
         return PlaybackService.commands.shared(track, audio, intent)
     }
 
-    /** Main-thread UI request. Keep the active queue and account untouched across every suspension. */
-    suspend fun prepareFixedTempo(seed: Track): String? {
+    /**
+     * Main-thread UI request. Keep the active queue and account untouched across every suspension.
+     * Итог всегда с текстом, кроме отмены корутины (человек нажал «Отменить подбор по темпу» или запустил новый подбор).
+     */
+    suspend fun prepareFixedTempo(seed: Track): FixedTempoResult {
         val task = currentCoroutineContext()
-        val account = PlaybackService.accountKey()
-        val initial = state.value
-        val interaction = PlaybackCommands.tempoInteraction
         val rate = PlaybackCommands.tempoSeedRate(seed.ref)
         val hub = SonarApp.blend
-        fun valid(): Boolean {
-            val now = state.value
-            return task.isActive && !OfflineFlag.isOn && PlaybackService.accountKey() == account &&
-                interaction == PlaybackCommands.tempoInteraction && initial.queue === now.queue &&
-                initial.pos == now.pos && initial.current?.ref == now.current?.ref && initial.isPlaying == now.isPlaying &&
-                initial.context == now.context && !now.isRecap && !RoomContext.isRoom(now.context) &&
-                PlaybackCommands.forwarder?.isActive != true && kotlin.math.abs(PlaybackCommands.tempoSeedRate(seed.ref) - rate) < 0.0001
-        }
-        if (OfflineFlag.isOn) return "Нет сети для подбора по темпу"
-        if (initial.current?.ref != seed.ref) return "Сначала включи этот трек, затем выбери режим темпа."
-        if (!valid() || !hub.canPrepareTempo()) return "Сейчас режим не включился. Попробуй ещё раз."
+        fun snapshot() = FixedTempoSnapshot.of(
+            state.value, PlaybackService.accountKey(),
+            PlaybackCommands.forwarder?.isActive == true, PlaybackCommands.tempoSeedRate(seed.ref),
+        )
+        val initial = snapshot()
+        fun verdict() = FixedTempoGuard.check(initial, snapshot(), task.isActive, OfflineFlag.isOn)
+        fun valid() = verdict() == FixedTempoVerdict.Ok
+        fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
+        fun failed(key: String) = FixedTempoResult(t(key))
+        if (OfflineFlag.isOn) return failed("Нет сети для подбора по темпу")
+        if (initial.currentRef != seed.ref) return failed("Сначала включи этот трек, затем выбери режим темпа.")
+        if (!valid()) return stopped()
+        if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
         return try {
-            val analysis = hub.prepareTempo(seed) ?: return "Не удалось определить ритм трека"
-            val target = BlendFixedTempoTarget.of(analysis, rate) ?: return "Не удалось определить ритм трека"
-            if (!valid()) return null
+            val analysis = hub.prepareTempo(seed) ?: return if (valid()) failed("Не удалось определить ритм трека") else stopped()
+            val target = BlendFixedTempoTarget.of(analysis, rate) ?: return failed("Не удалось определить ритм трека")
+            if (!valid()) return stopped()
             val wave = MyWave(SonarWaveSource(), SonarWaveInputs())
             val pool = wave.start(seed, WaveStore.storedMode(context))
             val ready = mutableListOf<Track>()
             for (candidate in pool.asSequence().filter { it.available && it.ref != seed.ref }.distinctBy { it.ref }.take(12)) {
-                if (!valid() || !hub.canPrepareTempo()) return null
+                if (!valid()) return stopped()
+                if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
                 if (candidate.ref in SonarApp.library.disliked.value) continue
                 val probe = hub.prepareTempo(candidate) ?: continue
                 if (target.rate(probe) == null) continue
                 ready += candidate
                 if (ready.size == 3) break
             }
-            if (!valid()) return null
-            val next = ready.firstOrNull() ?: return "Нет треков, которые подходят по темпу"
+            if (!valid()) return stopped()
+            val next = ready.firstOrNull() ?: return failed("Нет треков, которые подходят по темпу")
             for (track in listOf(seed, next)) {
-                if (!valid()) return null
-                if (initial.current?.ref != track.ref) SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
+                if (!valid()) return stopped()
+                if (initial.currentRef != track.ref) SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
             }
-            if (!valid()) return null
+            if (!valid()) return stopped()
             connect()
             askNotificationsOnce()
             val started = suspendCancellableCoroutine<Boolean> { result ->
@@ -149,11 +152,18 @@ class PlayerController internal constructor(
                     if (result.isActive) result.resume(it)
                 }
             }
-            if (started) "В темпе трека" else "Сейчас режим не включился. Попробуй ещё раз."
+            when {
+                started -> FixedTempoResult(
+                    t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(target.bpm).toInt().toString())),
+                    started = true,
+                )
+                valid() -> failed("Сейчас режим не включился. Попробуй ещё раз.")
+                else -> stopped()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (valid()) "Не удалось запустить подбор по темпу" else null
+            if (valid()) failed("Не удалось запустить подбор по темпу") else stopped()
         }
     }
 
@@ -218,12 +228,15 @@ class PlayerController internal constructor(
         PlaybackService.commands.startWave(seed, mode)
     }
 
-    /** Сменить режим волны и запомнить; волна играет — перезапустить в новом режиме (по тому же треку, если была «по треку»). */
+    /**
+     * Сменить режим волны и запомнить; волна играет или ещё грузится — перезапустить в новом режиме (по тому же треку, если
+     * была «по треку»; пока грузится, `wave.seed` — сид идущего старта).
+     */
     fun setWaveMode(mode: WaveMode) {
         if (mode == waveMode) return
         WaveStore.saveMode(context, mode)
         val wave = waveState.value
-        if (wave.active) startWave(wave.seed, mode)
+        if (wave.loading || wave.active) startWave(wave.seed, mode)
     }
 
     // Очередь (экран очереди): `state.queue` — в порядке игры, `state.upcoming` — «Далее»

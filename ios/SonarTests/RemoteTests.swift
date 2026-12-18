@@ -319,4 +319,18 @@ final class RemoteTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "sonar://remote/pair?pc=pc-1&host=10.0.0.2&port=53120&code=000111"))
         XCTAssertEqual(RemotePairLink(url)?.pc.name, "10.0.0.2")
     }
+
+    // MARK: - Таймаут рукопожатия
+
+    func testHandshakeExpiresOnlyForSameAttemptWhileConnecting() {
+        XCTAssertTrue(RemoteControl.handshakeExpired(phase: .connecting, startedAttempt: 3, currentAttempt: 3))
+        XCTAssertFalse(RemoteControl.handshakeExpired(phase: .connecting, startedAttempt: 3, currentAttempt: 4))
+        for phase in [RemoteControl.Phase.idle, .needsCode, .connected, .failed("x")] {
+            XCTAssertFalse(RemoteControl.handshakeExpired(phase: phase, startedAttempt: 3, currentAttempt: 3), "\(phase)")
+        }
+    }
+
+    func testHandshakeTimeoutMatchesAndroidConnectTimeout() {
+        XCTAssertEqual(RemoteControl.handshakeTimeout, .seconds(5))
+    }
 }

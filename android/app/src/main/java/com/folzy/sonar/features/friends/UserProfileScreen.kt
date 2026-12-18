@@ -85,6 +85,7 @@ fun UserProfileScreen(
     val playingRef by currentRef.collectAsState(initial = null)
     var data by remember(username) { mutableStateOf(ProfileData()) }
     var busy by remember { mutableStateOf(false) }
+    var openingThread by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }
     var extraLikes by remember(username) { mutableStateOf<List<Track>>(emptyList()) }
@@ -113,8 +114,10 @@ fun UserProfileScreen(
 
     // Действие над отношением: ошибка — тост, успех — профиль заново.
     fun run(action: suspend () -> Unit) {
+        // busy ставится до launch: двойной тап не шлёт второй запрос (иначе «заявка уже есть»)
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
             try {
                 action()
                 load()
@@ -122,8 +125,9 @@ fun UserProfileScreen(
                 throw cancel
             } catch (error: Exception) {
                 toast(context, FriendsLogic.errorText(error))
+            } finally {
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -157,12 +161,15 @@ fun UserProfileScreen(
                 throw cancel
             } catch (error: Exception) {
                 toast(context, FriendsLogic.errorText(error))
+            } finally {
+                loadingLikes = false
             }
-            loadingLikes = false
         }
     }
 
     fun openThread(open: (String) -> Unit) {
+        if (openingThread) return
+        openingThread = true
         scope.launch {
             try {
                 open(SonarApp.dm.open(username))
@@ -170,6 +177,8 @@ fun UserProfileScreen(
                 throw cancel
             } catch (error: Exception) {
                 toast(context, FriendsLogic.errorText(error))
+            } finally {
+                openingThread = false
             }
         }
     }

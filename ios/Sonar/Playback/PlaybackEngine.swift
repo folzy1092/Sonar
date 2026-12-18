@@ -474,19 +474,6 @@ final class PlaybackEngine {
         load(autoplay: true, prepared: prepared)
     }
 
-    struct TempoRequestContext: Equatable {
-        let queue: Int
-        let position: Int
-        let ref: String?
-        let account: String
-        let playing: Bool
-        let interaction: UInt64
-    }
-
-    var tempoRequestContext: TempoRequestContext {
-        .init(queue: queueId, position: pos, ref: current?.ref, account: snapAccount, playing: isPlaying, interaction: tempoInteraction)
-    }
-
     func tempoSeedRate(_ ref: String) -> Double {
         // цель, а не скорость дека: после сведения дек до возврата идёт на коэффициенте перехода
         current?.ref == ref && currentItem != nil && !queueEnded
@@ -494,22 +481,63 @@ final class PlaybackEngine {
             : LibraryStore.shared.sound(for: ref)?.rate ?? 1
     }
 
-    /// Prepare a separate seed radio: unplayed candidates never count as listens or impressions.
-    func prepareFixedTempo(from seed: Track) async -> String? {
-        let start = tempoRequestContext
-        let hub = BlendAnalysisHub.shared
-        let rate = tempoSeedRate(seed.ref)
-        func stillCurrent() -> Bool {
-            !Task.isCancelled && start == tempoRequestContext && !OfflineFlag.isOn &&
-                !inRoom && !isRecapQueue && !RemoteControl.shared.isActive &&
-                abs(rate - tempoSeedRate(seed.ref)) < 0.0001
+    /// Трек, для которого сейчас идёт подбор «В темпе трека» (`nil` — не идёт): по нему лист трека рисует «Ищу…» и «Отменить».
+    private(set) var tempoSearchRef: String?
+    /// Подбор живёт здесь, а не в листе трека: закрыли меню — подбор идёт дальше, итог придёт тостом.
+    @ObservationIgnored private var tempoSearchTask: Task<Void, Never>?
+    @ObservationIgnored private var tempoSearchToken: UUID?
+
+    /// Запустить подбор. Идёт другой — нового не запускаем (отменить его можно из меню любого трека, как на ПК).
+    /// Итог всегда уходит в `message` — тост приложения, кроме отмены самим человеком («Отменить подбор по темпу»).
+    func startFixedTempo(from seed: Track) {
+        guard tempoSearchRef == nil else { return }
+        let token = UUID()
+        tempoSearchToken = token
+        tempoSearchRef = seed.ref
+        tempoSearchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.prepareFixedTempo(from: seed)
+            // отменили или заменили новым запуском — итог не наш
+            guard self.tempoSearchToken == token else { return }
+            self.tempoSearchToken = nil
+            self.tempoSearchTask = nil
+            self.tempoSearchRef = nil
+            if let text = result.text { self.message = text }
         }
-        guard !OfflineFlag.isOn else { return "Нет сети для подбора по темпу" }
-        guard current?.ref == seed.ref else { return "Сначала включи этот трек, затем выбери режим темпа." }
-        guard stillCurrent(), hub.canPrepareTempo else { return "Сейчас режим не включился. Попробуй ещё раз." }
-        guard let a = await hub.prepareTempo(seed), let target = BlendFixedTempoTarget(a, effectiveRate: rate)
-        else { return "Не удалось определить ритм трека" }
-        guard stillCurrent() else { return nil }
+    }
+
+    /// «Отменить подбор по темпу»: молча.
+    func cancelFixedTempo() {
+        tempoSearchTask?.cancel()
+        tempoSearchTask = nil
+        tempoSearchToken = nil
+        tempoSearchRef = nil
+    }
+
+    /// Prepare a separate seed radio: unplayed candidates never count as listens or impressions.
+    /// Молчит только отмена задачи; всё остальное — с текстом (`FixedTempoGuard`).
+    private func prepareFixedTempo(from seed: Track) async -> FixedTempoResult {
+        let hub = BlendAnalysisHub.shared
+        func snapshot() -> FixedTempoSnapshot {
+            FixedTempoSnapshot(account: snapAccount, ref: current?.ref, inRoom: inRoom,
+                               isRecap: isRecapQueue, remote: RemoteControl.shared.isActive, rate: tempoSeedRate(seed.ref))
+        }
+        let start = snapshot()
+        func verdict() -> FixedTempoVerdict {
+            FixedTempoGuard.check(start: start, now: snapshot(), cancelled: Task.isCancelled, offline: OfflineFlag.isOn)
+        }
+        func stillCurrent() -> Bool { verdict() == .ok }
+        func stopped() -> FixedTempoResult { FixedTempoResult(text: FixedTempoGuard.message(for: verdict()).map { t($0) }) }
+        func failed(_ key: String) -> FixedTempoResult { FixedTempoResult(text: t(key)) }
+        guard !OfflineFlag.isOn else { return failed("Нет сети для подбора по темпу") }
+        guard start.ref == seed.ref else { return failed("Сначала включи этот трек, затем выбери режим темпа.") }
+        guard stillCurrent() else { return stopped() }
+        guard hub.canPrepareTempo else { return failed("Подбор по темпу работает только по Wi-Fi") }
+        guard let a = await hub.prepareTempo(seed) else {
+            return stillCurrent() ? failed("Не удалось определить ритм трека") : stopped()
+        }
+        guard let target = BlendFixedTempoTarget(a, effectiveRate: start.rate) else { return failed("Не удалось определить ритм трека") }
+        guard stillCurrent() else { return stopped() }
         let picker = MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared,
                             log: nil, telemetry: nil, random: { Double.random(in: 0 ..< 1) })
         do {
@@ -517,23 +545,30 @@ final class PlaybackEngine {
             var seen = Set([seed.ref])
             var ready: [Track] = []
             for candidate in pool.filter({ $0.available && $0.ref != seed.ref }).prefix(12) {
-                guard stillCurrent(), hub.canPrepareTempo else { return nil }
+                guard stillCurrent() else { return stopped() }
+                // Wi-Fi-only и ушли на мобильную сеть: анализ недоступен — сказать, а не молчать
+                guard hub.canPrepareTempo else { return failed("Подбор по темпу работает только по Wi-Fi") }
                 guard seen.insert(candidate.ref).inserted, !LibraryStore.shared.isDisliked(candidate.ref),
                       let probe = await hub.prepareTempo(candidate), target.rate(for: probe) != nil else { continue }
                 ready.append(candidate)
                 if ready.count == 3 { break }
             }
-            guard stillCurrent() else { return nil }
-            guard let next = ready.first else { return "Нет треков, которые подходят по темпу" }
+            guard stillCurrent() else { return stopped() }
+            guard let next = ready.first else { return failed("Нет треков, которые подходят по темпу") }
             // Even a cached beat grid doesn't prove that a track is still playable.
             for track in [seed, next] where current?.ref != track.ref {
-                guard stillCurrent() else { return nil }
+                guard stillCurrent() else { return stopped() }
                 _ = try await MusicCore.shared.playable(track, pin: LibraryStore.shared.source(for: track.ref))
             }
-            guard stillCurrent() else { return nil }
-            return launchFixedTempo(seed: seed, checked: ready, title: t("В темпе трека"))
-                ? "В темпе трека" : "Сейчас режим не включился. Попробуй ещё раз."
-        } catch { return stillCurrent() ? "Не удалось запустить подбор по темпу" : nil }
+            guard stillCurrent() else { return stopped() }
+            if launchFixedTempo(seed: seed, checked: ready, title: t("В темпе трека")) {
+                let bpm = String(Int(target.bpm.rounded()))
+                return FixedTempoResult(text: t("В темпе трека · {bpm} BPM", ["bpm": bpm]), started: true)
+            }
+            return stillCurrent() ? failed("Сейчас режим не включился. Попробуй ещё раз.") : stopped()
+        } catch {
+            return stillCurrent() ? failed("Не удалось запустить подбор по темпу") : stopped()
+        }
     }
 
     /// The caller runs Mix/analysis before requesting a queue. The current item is never reloaded if it is the seed.
@@ -1711,41 +1746,80 @@ final class PlaybackEngine {
         startWave(seed: track)
     }
 
-    /// Сменить режим волны и запомнить; если волна играет — перезапустить её в новом режиме (волна по
+    /// Сменить режим волны и запомнить; если волна играет или ещё грузится — перезапустить её в новом режиме (волна по
     /// треку остаётся по тому же треку).
     func setWaveMode(_ mode: WaveMode) {
         guard mode != waveMode else { return }
         waveMode = mode
         SettingsStore.shared.set("wave.mode", .string(mode.rawValue))
-        if isWave { startWave(seed: waveSeed) }
+        // грузящийся старт важнее играющего: «Волна по треку X» не подменяется обычным Mix старым сидом
+        if waveLoading { startWave(seed: waveStartSeed) } else if isWave { startWave(seed: waveSeed) }
     }
 
+    /// Задача идущего старта и его токен: последнее нажатие побеждает, отменённый старт не гасит индикатор нового.
+    @ObservationIgnored private var waveStartTask: Task<Void, Never>?
+    @ObservationIgnored private var waveStartToken = 0
+    /// Сид идущего старта (`nil` — Sonar Mix): смена режима во время загрузки перезапускает старт по тому же треку.
+    @ObservationIgnored private var waveStartSeed: Track?
+
     private func startWave(seed: Track?) {
-        guard !waveLoading else { return }
+        // последнее нажатие побеждает: идущий старт (Mix или «Волна по треку») отменяется молча
+        waveStartTask?.cancel()
+        waveStartTask = nil
+        waveStartToken &+= 1
         // офлайн: волне нужна сеть (виджет, Siri) — честно сказать, а не ждать отказа сторожа
         guard !OfflineFlag.isOn else {
+            waveLoading = false
             message = t("Нет доступа к сети: включён офлайн-режим")
             return
         }
+        let token = waveStartToken
+        waveStartSeed = seed
         waveLoading = true
-        Task {
-            defer { self.waveLoading = false }
-            do {
-                let list = try await self.wave.start(seed: seed, mode: self.waveMode)
-                // волна по треку при пульте: список собран здесь, играет ПК
-                if RemoteControl.shared.forward(list, from: 0) { return }
-                if self.shuffle { self.shuffle = false }
-                self.play(list, at: 0, context: seed.map { "Sonar Mix по «\($0.title)»" } ?? "Sonar Mix")
-                self.isWave = true
-                self.isMix = false
-                self.waveSeed = seed
-                self.waveReasons = self.wave.reasons
-                self.refreshWaveCache()
-                if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
-            } catch is CancellationError {
-                // Режим, настройки или аккаунт сменились, пока шёл подбор.
-            } catch {
-                self.message = t(error.localizedDescription)
+        waveStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.waveStartToken == token {
+                    self.waveLoading = false
+                    self.waveStartTask = nil
+                }
+            }
+            var restartsLeft = WaveStartPolicy.maxRestarts
+            // MyWave отбраковывает порцию при смене аккаунта: это не смена настроек, перезапускать нельзя
+            let startAccount = AccountStore.shared.user?.id
+            while true {
+                do {
+                    let list = try await self.wave.start(seed: seed, mode: self.waveMode)
+                    guard !Task.isCancelled else { return }
+                    // волна по треку при пульте: список собран здесь, играет ПК
+                    if RemoteControl.shared.forward(list, from: 0) { return }
+                    if self.shuffle { self.shuffle = false }
+                    self.play(list, at: 0, context: seed.map { "Sonar Mix по «\($0.title)»" } ?? "Sonar Mix")
+                    self.isWave = true
+                    self.isMix = false
+                    self.waveSeed = seed
+                    self.waveReasons = self.wave.reasons
+                    self.refreshWaveCache()
+                    if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
+                    return
+                } catch is CancellationError {
+                    switch WaveStartPolicy.cancelOutcome(taskCancelled: Task.isCancelled, restartsLeft: restartsLeft,
+                                                         accountChanged: AccountStore.shared.user?.id != startAccount) {
+                    case .restart:
+                        // настройки волны сменились, пока шёл подбор: заново с новыми, индикатор не гасим
+                        restartsLeft -= 1
+                    case .failed:
+                        self.message = t("Сейчас режим не включился. Попробуй ещё раз.")
+                        return
+                    case .silent:
+                        return
+                    }
+                } catch {
+                    // отменённый старт (его заменили новым) ошибкой не говорит
+                    guard !Task.isCancelled else { return }
+                    self.message = t(error.localizedDescription)
+                    return
+                }
             }
         }
     }
@@ -2226,11 +2300,9 @@ final class PlaybackEngine {
 
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
     @ObservationIgnored private(set) var intentGeneration = 0
-    @ObservationIgnored private var tempoInteraction: UInt64 = 0
     private func touch() {
         provisionalItem = nil
         intentGeneration &+= 1
-        tempoInteraction &+= 1
         restoredUntouched = false
     }
 
@@ -2273,6 +2345,12 @@ final class PlaybackEngine {
 
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
+        // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
+        waveStartTask?.cancel()
+        waveStartTask = nil
+        waveStartToken &+= 1
+        waveStartSeed = nil
+        waveLoading = false
         fixedTempo = nil
         restoredUntouched = false
         loadToken += 1

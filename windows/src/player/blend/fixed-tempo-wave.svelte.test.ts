@@ -63,13 +63,44 @@ it('preserves the original queue on no matches and does not request anything whe
   expect(deps.candidates).toHaveBeenCalledTimes(1)
 })
 
-it('does not replace a queue edited while candidates were loading', async () => {
+it('keeps going when autoplay appends tracks to the queue during the search', async () => {
   deps.candidates.mockImplementationOnce(async () => {
-    deps.player.order = [1, 0]
+    deps.player.order = [0, 1, 2]
     return [{ ref: 'a' }]
   })
-  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('idle')
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('active')
+  expect(fixedTempoWave.status).toBe('active')
+  expect(deps.player.launchFixedTempo).toHaveBeenCalledTimes(1)
+})
+
+it('reports a cancel (not a silent idle) when the current track changes during the search', async () => {
+  deps.candidates.mockImplementationOnce(async () => {
+    deps.player.current.ref = 'next'
+    return [{ ref: 'a' }]
+  })
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('changed')
+  expect(fixedTempoWave.status).toBe('changed')
   expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+})
+
+it('reports a cancel when the context changes during the search', async () => {
+  deps.candidates.mockImplementationOnce(async () => {
+    deps.player.context = 'playlist:1'
+    return [{ ref: 'a' }]
+  })
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('changed')
+})
+
+it('stays silent for a run replaced by a newer start()', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  deps.candidates.mockImplementationOnce(async () => { await gate; return [{ ref: 'a' }] })
+  const first = fixedTempoWave.start(seed, 'Tempo')
+  const second = fixedTempoWave.start(seed, 'Tempo')
+  release()
+  expect(await second).toBe('active')
+  expect(await first).toBe('idle')
+  expect(fixedTempoWave.status).toBe('active')
 })
 
 it('rejects a different seed without probes, recommended candidates or queue mutation', async () => {

@@ -201,14 +201,10 @@ class PlaybackService : MediaLibraryService() {
      */
     private var fromSnapshot = false
 
-    internal var tempoInteraction = 0L
-        private set
-
     private fun touched() {
         shared?.result?.complete(false)
         shared = null
         PlaybackCommands.userActed()
-        tempoInteraction++
         fromSnapshot = false
     }
 
