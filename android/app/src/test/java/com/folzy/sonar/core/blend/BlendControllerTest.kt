@@ -23,6 +23,24 @@ class BlendControllerTest {
     private fun <T> need(v: T?): T = assertNotNull(v)
 
     @Test
+    fun fixedTempoKeepsOneTargetAcrossCandidatesAndHandoff() {
+        val target = need(BlendFixedTempoTarget.of(BlendFixtures.track("a", bpm = 150.0), 1.0))
+        for (bpm in listOf(145.0, 156.0, 149.7, 152.0, 144.0, 158.0, 143.0, 148.0, 155.0, 151.0)) {
+            val factor = need(target.rate(BlendFixtures.track("next", bpm = bpm)))
+            assertEquals(150.0, bpm * factor, 1e-8)
+        }
+        val half = Rig(RigSetup(tempoTarget = target, bpmA = 150.0, bpmB = 75.0))
+        assertFalse(half.consider())
+        val valid = Rig(RigSetup(tempoTarget = target, bpmA = 150.0, bpmB = 145.0))
+        valid.toPreroll()
+        valid.until { valid.promoted.isNotEmpty() }
+        val deck = valid.promoted.first().deck
+        assertTrue(deck.preservesPitch)
+        assertEquals(150.0 / 145, deck.rate, 1e-8)
+        assertEquals(1.0, valid.deckA.rate, 1e-8)
+    }
+
+    @Test
     fun missedRequestedMomentUsesLateLegacyPlan() {
         val explicit = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.StartBefore(45.0), cutSec = 45.0, lengthSec = 6.0))
         val original = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.CutLimit, cutSec = 45.0, lengthSec = 6.0))

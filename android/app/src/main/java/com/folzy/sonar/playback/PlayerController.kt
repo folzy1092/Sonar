@@ -82,6 +82,14 @@ class PlayerController internal constructor(
         PlaybackService.commands.play(tracks, index, context)
     }
 
+    fun fixedTempo(seed: Track, checkedCandidates: List<Track>, title: String, done: (Boolean) -> Unit = {}) {
+        connect()
+        askNotificationsOnce()
+        PlaybackService.commands.fixedTempo(seed, checkedCandidates, title, done)
+    }
+
+    fun endFixedTempo() = PlaybackService.commands.endFixedTempo()
+
     fun toggle() = PlaybackService.commands.toggle()
 
     fun next() = PlaybackService.commands.next()

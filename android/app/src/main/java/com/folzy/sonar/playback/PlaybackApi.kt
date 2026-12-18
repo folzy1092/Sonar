@@ -36,9 +36,12 @@ data class PlaybackState(
     val pausedOutsideRoom: Boolean = false,
     /** Очередь поднята из снимка после аварии, человек ещё ничего не делал: на сервер не шлём (`NowPushTrigger`). */
     val fromSnapshot: Boolean = false,
+    val fixedTempoBpm: Double? = null,
+    val fixedTempoTitle: String? = null,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
-    val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната") else context
+    val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
+        else fixedTempoTitle ?: context?.takeUnless { it.startsWith("tempo:") }
 
     /** «Далее»: что играет после текущего, в порядке игры (с учётом перемешивания) — экран очереди. */
     val upcoming: List<Track> get() = queue.drop(pos + 1)
@@ -78,6 +81,12 @@ object PlaybackCommands {
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
         post { it.startQueue(tracks, index, context) }
     }
+
+    fun fixedTempo(seed: Track, checkedCandidates: List<Track>, title: String, done: (Boolean) -> Unit = {}) {
+        post { done(it.launchFixedTempo(seed, checkedCandidates, title)) }
+    }
+
+    fun endFixedTempo() = post { it.endFixedTempo() }
 
     /**
      * Играть сразу, а не через очередь главного потока: только если мы на нём и сервис поднят; `false` — не вышло, ничего

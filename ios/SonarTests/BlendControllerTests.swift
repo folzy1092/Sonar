@@ -172,6 +172,7 @@ private final class Rig: BlendHost {
         var timing = BlendTiming.auto
         var cutSec = 16.0
         var lengthSec = 10.0
+        var tempoTarget: BlendFixedTempoTarget? = nil
         var loadDelaySec = 0.0
         var bpmA = 128.0
         var bpmB = 128.0
@@ -312,7 +313,7 @@ private final class Rig: BlendHost {
     func consider() -> Bool {
         ctl.consider(BlendConsider(
             a: "a", b: nextRef, deckA: deckA, posMs: deckA.currentTime * 1000, durMs: durMs,
-            enabled: enabled, rateA: 1, linkedA: false
+            enabled: enabled, rateA: 1, linkedA: false, tempoTarget: setup.tempoTarget
         ))
     }
 
@@ -367,6 +368,24 @@ private final class Rig: BlendHost {
 
 @MainActor
 final class BlendControllerTests: XCTestCase {
+    func testFixedTempoKeepsOneTargetAcrossCandidatesAndHandoff() throws {
+        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("a", bpm: 150), effectiveRate: 1))
+        for bpm in [145.0, 156, 149.7, 152, 144, 158, 143, 148, 155, 151] {
+            let factor = try XCTUnwrap(target.rate(for: BlendFixtures.track("next", bpm: bpm)))
+            XCTAssertEqual(bpm * factor, 150, accuracy: 1e-8)
+        }
+        XCTAssertNil(target.rate(for: BlendFixtures.track("half", bpm: 75)))
+        let half = Rig(.init(tempoTarget: target, bpmA: 150, bpmB: 75))
+        XCTAssertFalse(half.consider())
+        let valid = Rig(.init(tempoTarget: target, bpmA: 150, bpmB: 145))
+        try valid.toPreroll()
+        try valid.until { !valid.promoted.isEmpty }
+        let deck = try XCTUnwrap(valid.promoted.first?.deck)
+        XCTAssertTrue(deck.preservesPitch)
+        XCTAssertEqual(deck.rate, 150.0 / 145, accuracy: 1e-8)
+        XCTAssertEqual(valid.deckA.rate, 1, accuracy: 1e-8)
+    }
+
     func testMissedRequestedMomentUsesLateLegacyPlan() throws {
         let explicit = Rig(.init(type: .smooth, timing: .startBefore(seconds: 45), cutSec: 45, lengthSec: 6))
         let original = Rig(.init(type: .smooth, timing: .cutLimit, cutSec: 45, lengthSec: 6))

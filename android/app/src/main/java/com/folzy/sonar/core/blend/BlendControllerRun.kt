@@ -243,7 +243,8 @@ private fun BlendController.advance(p: Pairing, l: Live, now: Double): Double {
         val rate = p.deckA.rate
         return BlendPlanner.barMs(p.anA) / 1000 / (if (rate > 0) rate else 1.0)
     }
-    val secPerBar = 240 / (BlendController.heldTempo(p.plan) ?: p.plan.tempoA)
+    val tempo = if (p.fixedTempo) p.rateA * p.anA.bpm else (BlendController.heldTempo(p.plan) ?: p.plan.tempoA)
+    val secPerBar = 240 / tempo
     l.bar += (now - l.lastNow) / secPerBar
     l.lastNow = now
     return secPerBar
@@ -253,11 +254,13 @@ internal fun barOfA(p: Pairing): Double = (p.deckA.currentTime * 1000 - p.plan.o
 
 /** A на темпе перехода (`heldTempo` = его собственный): скорость пишется, только если она разошлась — на деле никогда. */
 private fun BlendController.syncA(p: Pairing) {
+    if (p.fixedTempo) return
     val tempo = BlendController.heldTempo(p.plan) ?: return
     setRate(p.deckA, tempo / p.anA.bpm)
 }
 
 internal fun rateB(p: Pairing): Double {
+    if (p.fixedTempo) return p.soundB.rate
     val tempo = BlendController.heldTempo(p.plan) ?: return p.soundB.rate
     return tempo * p.plan.beatRatio / p.anB.bpm
 }

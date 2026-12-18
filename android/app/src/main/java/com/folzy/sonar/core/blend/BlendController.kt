@@ -29,13 +29,14 @@ internal class Pairing(
     val rateA: Double,
     val soundB: BlendSound,
     val plan: TransitionPlan,
+    val fixedTempo: Boolean = false,
 ) {
     val curves: BlendCurves = BlendMix.curvesFor(plan, BlendDeckAutomation.NYQUIST)
     val gainMul: Double = 10.0.pow(plan.gainDb / 20)
     val bStartBar: Double = BlendTimeline.startBar(plan, anB)
     val pairKey: String get() = "$a>$b"
 
-    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan)
+    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan, fixedTempo)
 }
 
 /** Идущий переход. Класс, как объект на ПК: отложенные дела держат его и после `reset()`. */
@@ -144,7 +145,7 @@ class BlendController(internal val host: BlendHost) {
         if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) return drop()
         val pairKey = "${c.a}>$b"
         if (failed == pairKey) return false
-        val key = "$pairKey|${c.rateA}|${c.linkedA}"
+        val key = "$pairKey|${c.rateA}|${c.linkedA}|${c.tempoTarget?.bpm ?: 0.0}"
         val settings = host.settings()
         val old = pair
         if (old != null && (old.key != key || old.settings != settings)) drop()
@@ -287,7 +288,13 @@ class BlendController(internal val host: BlendHost) {
     private fun prepare(c: BlendConsider, b: String, key: String, settings: BlendSettings): Boolean {
         val anA = host.analysis(c.a) ?: return false
         val anB = host.analysis(b) ?: return false
-        val soundB = host.sound(b)
+        val fixedRate = c.tempoTarget?.rate(anB)
+        if (c.tempoTarget != null && fixedRate == null) return false
+        val storedB = host.sound(b)
+        val soundB = if (fixedRate != null) BlendSound(
+            rate = fixedRate, linked = false,
+            pitch = BlendFixedTempoTarget.userPitch(storedB.linked, storedB.rate, storedB.pitch),
+        ) else storedB
         val opts = PlanOpts(
             type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
             tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
@@ -311,7 +318,7 @@ class BlendController(internal val host: BlendHost) {
             onFallback?.invoke(stat(null, anA, anB))
             return true
         }
-        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan))
+        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan, fixedTempo = fixedRate != null))
         phase = BlendPhase.PLANNED
         return true
     }
