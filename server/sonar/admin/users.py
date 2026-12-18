@@ -145,7 +145,7 @@ def card(con: sqlite3.Connection, user_id: str, now: int | None = None) -> dict 
     journal = [dict(r) for r in con.execute(
         "SELECT at, admin, action, detail FROM admin_audit WHERE target = ? ORDER BY at DESC LIMIT 30", (user_id,))]
     return {"user": dict(u), "stats": stats, "services": services, "artists": artists, "devices": devices,
-            "linked": linked, "report_block": bans.report_block_of(con, u["tg_id"]) if u["tg_id"] else None,
+            "linked": linked, "report_block": bans.report_block_of(con, u["tg_id"], clean=False) if u["tg_id"] else None,
             "sub": subs.active(con, user_id, now), "history": [dict(r) for r in subs.history(con, user_id)],
             "journal": journal}
 

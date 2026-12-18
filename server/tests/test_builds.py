@@ -208,7 +208,7 @@ def test_windows_feed_tauri_format_channel_header_and_lang(client, con, tmp_path
     assert client.get("/api/updates/windows/release.json", headers={"X-Sonar-Channel": "beta"}).status_code == 404
     r = client.get("/api/updates/windows/release.json", headers={**beta_headers(con), "X-Sonar-Lang": "de-DE"})
     j = r.json()
-    assert r.headers["cache-control"] == "no-cache"
+    assert r.headers["cache-control"] == "private, no-store"     # бета — закрытая сборка с личной ссылкой
     assert (j["version"], j["notes"]) == ("0.1.10", "Neu")
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", j["pub_date"])
     win = j["platforms"]["windows-x86_64"]
@@ -591,13 +591,17 @@ def test_beta_link_is_short_lived_and_rechecks_rights(client, con, tmp_path, gh)
     pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
     path = "/downloads/beta/windows-v0.1.13/Sonar-setup.exe"
     tester = login(con, "lev", "t" * 40, channel="beta", beta=1)
-    url = client.get("/api/updates/windows/beta.json", headers=tester).json()["platforms"]["windows-x86_64"]["url"]
+    feed = client.get("/api/updates/windows/beta.json", headers=tester)
+    assert feed.headers["cache-control"] == "private, no-store"     # в ленте — личная ссылка
+    url = feed.json()["platforms"]["windows-x86_64"]["url"]
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
     assert q["u"] == "u_lev" and 0 < int(q["e"]) - now_ms() <= upd.LINK_TTL_MS == 30 * 60 * 1000
     r = client.get(f"{path}?{urllib.parse.urlencode(q)}", follow_redirects=False)
     assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
     assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 200       # повтор в пределах срока — тот же человек
     assert client.get(f"{path}?{urllib.parse.urlencode({**q, 's': '0' * 32})}").status_code == 404
+    for bad in ({"s": "é" * 32}, {"e": "9" * 5000}, {"e": "²" * 13}, {"s": q["s"].upper()}):   # мусор — 404, не 500
+        assert client.get(f"{path}?{urllib.parse.urlencode({**q, **bad})}").status_code == 404
     con.execute("UPDATE users SET beta = 0 WHERE id = 'u_lev'")                         # доступ отозван
     assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 404
     con.execute("UPDATE users SET beta = 1, banned = 1 WHERE id = 'u_lev'")             # бан
