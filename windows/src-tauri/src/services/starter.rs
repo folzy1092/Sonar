@@ -9,8 +9,9 @@ impl Core {
       "sc" => {
         let Some((_, uid)) = self.sc_uid().await? else { return Ok(vec![]) };
         let http = &self.http();
+        let uid = uid.as_str();
         let raw = self.with_sc(|creds| async move {
-          soundcloud::SoundCloud { http, creds: &creds }.user_likes_first(&uid, FIRST_LIKES).await
+          soundcloud::SoundCloud { http, creds: &creds }.user_likes_first(uid, FIRST_LIKES).await
         }).await?;
         // Never attach a publisher's free-text credit to the uploader's artist ID.
         Ok(self.sc_keep(raw.into_iter().filter(resolved_sc_credit).collect()))
