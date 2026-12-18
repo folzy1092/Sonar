@@ -1,0 +1,81 @@
+name: Sonar QA - installed Windows identity (no release)
+
+on:
+  push:
+    branches: [qa/sonar12-youtube-identity-probe]
+    paths: [.github/workflows/qa-youtube-identity.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  installed-identity:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch and verify exact existing CI installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'sonar-1.1.1-b424.zip'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          Invoke-WebRequest -Uri 'https://api.github.com/repos/folzy1092/Sonar/actions/artifacts/17177535544/zip' -Headers $headers -OutFile $archive
+          $sha256 = '5d516db63c229852b0841cfcfbe64c0283ca34caf1f82febec3de747e94c8013'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $sha256) { throw 'CI installer archive digest mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'sonar-known-artifact')
+      - name: Observe Windows package identity of the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'sonar-known-artifact') -Recurse -File -Filter '*-setup.exe')
+          if ($installers.Count -ne 1) { throw "Expected one NSIS setup executable, found $($installers.Count)" }
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS installation returned $($setup.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Sonar\sonar.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Installed executable not found' }
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class SonarPackageProbe {
+              [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+              public static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+          }
+          '@
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            [uint32]$length = 0
+            $code = [SonarPackageProbe]::GetPackageFullName($process.Handle, [ref]$length, $null)
+            $packageName = $null
+            if ($code -eq 122 -and $length -gt 0 -and $length -lt 4096) {
+              $buffer = [Text.StringBuilder]::new([int]$length)
+              $code = [SonarPackageProbe]::GetPackageFullName($process.Handle, [ref]$length, $buffer)
+              if ($code -ne 0) { throw "GetPackageFullName read returned $code" }
+              $packageName = $buffer.ToString().Split('_')[0]
+              if ($packageName -notmatch '^[A-Za-z0-9.-]+$') { throw 'Returned package name is not a valid DNS-style label' }
+            } elseif ($code -ne 15700) {
+              throw "GetPackageFullName probe returned $code"
+            }
+            $report = [ordered]@{
+              installerCommit = 'fc9ab0ab0b49de7949085e219ff411de0f77c5d4'
+              installerRun = 50183686401
+              win32Result = $code
+              registeredPackageName = $packageName
+              youtubePlaybackTested = $false
+            }
+            $json = $report | ConvertTo-Json
+            $json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sonar-youtube-identity.json')
+            Write-Output $json
+            if ($code -eq 15700) { Write-Output '::warning::The installed NSIS process has no Windows package identity. No YouTube playback attempted.' }
+          } finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id }
+          }
+      - name: Upload diagnostic only
+        uses: actions/upload-artifact@v5
+        with:
+          name: sonar-youtube-installed-identity
+          path: ${{ runner.temp }}/sonar-youtube-identity.json
+          if-no-files-found: error
+          retention-days: 7
