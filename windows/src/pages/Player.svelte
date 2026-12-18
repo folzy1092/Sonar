@@ -29,6 +29,7 @@
   import { mini } from '../lib/mini.svelte'
   import Wave from '../player/Wave.svelte'
   import WhyLine from '../player/WhyLine.svelte'
+  import FixedTempoBadge from '../player/FixedTempoBadge.svelte'
   import { formatTime, player } from '../player/player.svelte'
   import { playsFromLabel, qualityLabel } from '../lib/fallback'
   import { library } from '../lib/library.svelte'
@@ -152,6 +153,7 @@
         {#key playsFrom}<p class="plays-from">{playsFrom}</p>{/key}
       {/if}
       <WhyLine {track} />
+      <FixedTempoBadge />
       <NextUp line />
     </div>
 
