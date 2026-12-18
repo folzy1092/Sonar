@@ -10,7 +10,7 @@ enum PlayTarget: String, CaseIterable, Sendable {
     case wave
     /// Быстрый плейлист — выбирается в Система → Общее → «Виджет и Siri» (`widget.quick_playlist`).
     case quick
-    /// «Капсула дня» — пять треков на сегодня (`Core/Home/DailyCapsule.swift`).
+    /// «Капсула дня» — до 15 треков на сегодня (`Core/Home/DailyCapsule.swift`).
     case capsule
 
     /// `sonar://play/liked` и т. п. — виджет открывает приложение этой ссылкой.

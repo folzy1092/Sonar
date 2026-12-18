@@ -42,7 +42,8 @@ final class DailyCapsuleTests: XCTestCase {
         let a = DailyCapsule.pick(day: "2026-12-03", stale: list, near: [], pool: list, never: [])
         let b = DailyCapsule.pick(day: "2026-12-03", stale: list, near: [], pool: list, never: [])
         XCTAssertEqual(a, b)
-        XCTAssertEqual(a.count, DailyCapsule.size)
+        XCTAssertEqual(a.count, 15)
+        XCTAssertEqual(Set(a.map { $0.track.ref }).count, 15)
     }
 
     func testStaleOrderSkipsRecentAndPutsNeverPlayedFirst() {

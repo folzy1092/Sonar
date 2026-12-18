@@ -77,6 +77,7 @@ import com.folzy.sonar.features.library.AlbumScreen
 import com.folzy.sonar.features.library.ArtistScreen
 import com.folzy.sonar.features.library.ImportScreen
 import com.folzy.sonar.features.library.LibraryTab
+import com.folzy.sonar.features.home.CapsuleScreen
 import com.folzy.sonar.features.library.LikedScreen
 import com.folzy.sonar.features.library.MusicPageBackend
 import com.folzy.sonar.features.library.PageCache
@@ -409,6 +410,7 @@ private fun RootContent(
                             onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                             onOpenFriends = { nav.push(tab, Route.Friends) },
                             onOpenCommunity = { nav.push(tab, Route.Community) },
+                            onOpenCapsule = { nav.push(tab, Route.DailyCapsule) },
                         )
                     }
                     Route.Library -> LibraryTab(
@@ -458,6 +460,11 @@ private fun RootContent(
                         env = env,
                         onPlay = player::play,
                         onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                    )
+                    Route.DailyCapsule -> CapsuleScreen(
+                        player = player,
+                        currentRef = currentRef,
+                        env = env,
                     )
                     Route.Liked -> LikedScreen(
                         store = SonarApp.library,

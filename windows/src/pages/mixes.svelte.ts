@@ -25,7 +25,8 @@ import {
   type SeedTrack,
 } from '../lib/home-mixes'
 import { DAYPART_TEXT, daypart, home } from './home-data.svelte'
-import { dailyCapsule, CAPSULE_STALE_WINDOW, type CapsuleSlot } from '../lib/daily-capsule'
+import { dailyCapsule, CAPSULE_SIZE, CAPSULE_STALE_WINDOW, type CapsuleSlot } from '../lib/daily-capsule'
+import { wave } from '../player/my-wave.svelte'
 import { artistTaste } from '../lib/artist-prefs.svelte'
 import { prefList } from '../lib/artist-prefs-core'
 import { TEMPLATES } from '../lib/smart'
@@ -93,7 +94,7 @@ class Mixes {
   reasons = $state<Record<string, MixReason>>({})
   loading = $state(false)
   likeLoading = $state(false)
-  /** «Капсула дня»: пять треков и почему каждый (ref → доля). */
+  /** «Капсула дня»: треки и причина выбора каждого (ref → доля). */
   capsule = $state<Track[]>([])
   capsuleSlots = $state<Record<string, CapsuleSlot>>({})
   capsuleLoading = $state(false)
@@ -156,7 +157,7 @@ class Mixes {
   about(id: MixId): string {
     switch (id) {
       case 'capsule':
-        return t('Пять треков на сегодня: забытые любимые, соседи по карте и один случайный. Завтра — новые')
+        return t('До 15 треков на сегодня: давние любимые, открытия и случайные треки из медиатеки. Завтра — новые')
       case 'daypart':
         return t('Что ты слушаешь в эти часы и твои лайки')
       case 'recent':
@@ -227,17 +228,19 @@ class Mixes {
   /** Капсула меняется в полночь: тот же день — не пересобираем (сид — дата, итог тот же). */
   private async loadCapsule(force: boolean) {
     const day = dayKey()
-    if (this.capsuleLoading || (!force && this.capsuleDay === day && this.capsule.length)) return
+    const eligible = (t: Track) => t.available !== false && !wave.isDisliked(t.ref) && !artistTaste.isNever(t)
+    if (this.capsuleLoading || (!force && this.capsuleDay === day && this.capsule.length === CAPSULE_SIZE && this.capsule.every(eligible))) return
     this.capsuleLoading = true
     try {
       const [stale, favs] = await Promise.all([staleLiked().catch(() => [] as Track[]), api.favorites().catch(() => [] as Track[])])
       // «соседи по карте» — новые треки, чей исполнитель рядом с любимыми; таких нет — просто новое для тебя
-      const mapped = this.newTracks.filter((x) => this.reasons[x.ref]?.near)
-      const near = mapped.length >= 2 ? mapped : this.newTracks
-      const pool = [...favs, ...home.recent]
+      const discoveries = this.newTracks.filter(eligible)
+      const mapped = discoveries.filter((x) => this.reasons[x.ref]?.near)
+      const near = mapped.length >= 6 ? mapped : discoveries
+      const pool = [...favs, ...home.recent].filter(eligible)
       const never = prefList(artistTaste.prefs).filter((p) => p.level === 'never').map((p) => p.name)
       const byRef = new Map([...stale, ...near, ...pool].map((x) => [x.ref, x]))
-      const items = dailyCapsule({ day, stale, near, pool, never })
+      const items = dailyCapsule({ day, stale: stale.filter(eligible), near, pool, never })
       this.capsule = items.map((x) => byRef.get(x.track.ref)!).filter(Boolean)
       this.capsuleSlots = Object.fromEntries(items.map((x) => [x.track.ref, x.slot]))
       this.capsuleDay = day
