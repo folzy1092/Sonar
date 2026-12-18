@@ -7,6 +7,7 @@ const player = vi.hoisted(() => ({
   tracks: [] as { ref: string; artist: string }[],
   order: [] as number[],
   pos: 0,
+  intentGeneration: 0,
   shuffle: false,
   repeat: 'off',
   onQueueEnd: null as unknown,
@@ -16,6 +17,7 @@ const player = vi.hoisted(() => ({
     return () => {}
   },
   async playList(tracks: { ref: string; artist: string }[], index: number, context: string) {
+    this.intentGeneration++
     this.tracks = tracks.slice()
     this.order = tracks.map((_, i) => i)
     this.pos = index
@@ -57,6 +59,7 @@ vi.mock('../lib/library.svelte', () => ({ library: { isLiked: () => false } }))
 
 const { wave } = await import('./my-wave.svelte')
 const { settings } = await import('../lib/settings.svelte')
+const { offline } = await import('../lib/offline.svelte')
 
 const tr = (ref: string) =>
   ({ ref, title: ref, artist: `art-${ref}`, artists: [], album: null, duration_ms: 200_000, cover_url: null, url: null, explicit: false, available: true, plays: null, tags: null }) as never
@@ -307,4 +310,62 @@ describe('Sonar Mix: суточная сводка (privacy.improve_mix)', () =>
     skip()
     expect(telemetry.mixEnded).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'seed' }))
   })
+})
+
+describe('Sonar Mix: только последний выбор заменяет очередь', () => {
+  it('поздний холодный старт не перебивает волну по выбранному треку', async () => {
+    let finish!: (v: never[]) => void
+    selectedArtists.selected = [{ ref: 'sca:1', name: 'Artist', source: 'sc' }]
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const cold = wave.start()
+    api.wavePortion.mockResolvedValueOnce(batch('neighbor', 5))
+    await wave.start(tr('chosen'))
+    finish(batch('old', 4))
+    await cold
+    expect(refs()).toEqual(['chosen', 'neighbor0', 'neighbor1', 'neighbor2', 'neighbor3', 'neighbor4'])
+    expect(telemetry.mixServed.mock.calls.every(c => c[0] === 'seed')).toBe(true)
+  })
+
+  it('опоздавшая ошибка не гасит загрузку и не показывает ошибку вместо новой волны', async () => {
+    let fail!: (e: Error) => void, finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const old = wave.start(tr('old'))
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const latest = wave.start(tr('latest'))
+    fail(new Error('old response'))
+    await old
+    expect(wave.loading).toBe(true)
+    expect(wave.error).toBeNull()
+    finish([])
+    await latest
+    expect(wave.loading).toBe(false)
+    expect(refs()[0]).toBe('latest')
+  })
+
+  it('выбор из плейлиста отменяет ещё не готовую волну', async () => {
+    let finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const stale = wave.start(tr('wave-seed'))
+    await player.playList([tr('mine')], 0, 'playlist:mine')
+    finish(batch('stale'))
+    await stale
+    expect(refs()).toEqual(['mine'])
+    expect(player.context).toBe('playlist:mine')
+  })
+})
+
+it('переход в офлайн при подборе не заменяет локальную очередь сетевыми треками', async () => {
+  let finish!: (v: never[]) => void
+  selectedArtists.selected = [{ ref: 'sca:1', name: 'Artist', source: 'sc' }]
+  await player.playList([tr('local')], 0, 'local')
+  api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+  const stale = wave.start()
+  try {
+    offline.on = true
+    finish(batch('network-only', 4))
+    await stale
+    expect(refs()).toEqual(['local'])
+    await wave.more()
+    expect(api.wavePortion).toHaveBeenCalledTimes(1)
+  } finally { offline.on = false }
 })

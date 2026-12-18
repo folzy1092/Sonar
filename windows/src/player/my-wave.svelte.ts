@@ -112,6 +112,20 @@ class Wave {
   /** Растёт, когда очередь пересобрана или волна началась заново: порция, запрошенная до этого,
    *  устарела и выбрасывается. */
   private epoch = 0
+  // A slow request must not publish its error or release a newer request's spinner.
+  private loadId = 0
+  private loadKind: 'preview' | 'start' | 'more' | null = null
+  private beginLoad(kind: 'preview' | 'start' | 'more') {
+    this.loadKind = kind
+    this.loading = true
+    return ++this.loadId
+  }
+  private finishLoad(id: number) {
+    if (id === this.loadId) {
+      this.loadKind = null
+      this.loading = false
+    }
+  }
   /** Последний заказ «Волны офлайн» — тот же список второй раз не отправляем. */
   private offlineKey = ''
   /** Идущий запрос следующей порции — чтобы дождаться его после пересборки. */
@@ -122,6 +136,13 @@ class Wave {
   init() {
     if (this.started) return
     this.started = true
+    offline.onChange(on => {
+      if (!on) return
+      this.epoch++
+      this.finishLoad(++this.loadId)
+      this.preview = []
+      this.previewFilter = ''
+    })
     account.onSignedOut(() => {
       this.ownerRevision++
       settings.mirror('wave.discovery', 'medium')
@@ -193,12 +214,13 @@ class Wave {
   /** Подобрать порцию заранее (главная), не чаще раза в 10 минут. */
   async prefetch(force = false) {
     const key = this.preferencesKey()
-    if (offline.on || this.loading || (!force && this.previewFilter === key && this.preview.length && Date.now() - this.previewAt < 600_000)) return
-    this.loading = true
+    if (offline.on || (this.loading && !(force && this.loadKind === 'preview')) || (!force && this.previewFilter === key && this.preview.length && Date.now() - this.previewAt < 600_000)) return
+    const epoch = this.epoch, id = this.beginLoad('preview')
+    const current = () => !offline.on && epoch === this.epoch && id === this.loadId && key === this.preferencesKey()
     try {
       const sid = newSessionId()
       const tracks = await api.wavePortion({ exclude: [], paused_artists: [], ...ctx(sid) })
-      if (key !== this.preferencesKey()) return
+      if (!current()) return
       this.preview = tracks
       this.previewFilter = key
       this.previewSid = sid
@@ -207,55 +229,46 @@ class Wave {
       this.error = null
       this.retries = 0
     } catch (e) {
-      if (key !== this.preferencesKey()) return
+      if (!current()) return
       this.error = waveErrorText(e)
       // на старте сервисы могут ещё подключаться — пробуем ещё пару раз, чтобы главная не осталась пустой
       if (this.error !== t(WAVE_FILTER_EMPTY) && !this.covers.length && this.retries < 3) {
         this.retries++
-        setTimeout(() => void this.prefetch(true), 4000 * this.retries)
+        setTimeout(() => { if (current()) void this.prefetch(true) }, 4000 * this.retries)
       }
     } finally {
-      this.loading = false
+      this.finishLoad(id)
     }
   }
 
   /** Включить волну. `seed` — «Волна по треку»: только похожие на него; `withSeed` — он играет первым. */
   async start(seed?: Track, withSeed = true, firstRef?: string) {
-    this.served = new Set()
-    this.paused = new Set()
-    this.skipRun = new Map()
-    this.good = []
-    this.bad = []
-    this.skipped = new Set()
-    this.servedArtists = []
-    this.series.reset()
-    this.epoch++
-    this.seed = seed ?? null
-    this.freshNoted = false
+    if (offline.on) return
+    const epoch = ++this.epoch, intent = player.intentGeneration
+    const id = this.beginLoad('start')
     let tracks: Track[]
     let sid: string
     const key = this.preferencesKey()
-    if (!seed && this.previewFilter === key && this.preview.length) {
-      tracks = this.preview
-      sid = this.previewSid
-      this.preview = []
-    } else {
-      sid = newSessionId()
-      this.loading = true
-      try {
+    const current = () => !offline.on && epoch === this.epoch && intent === player.intentGeneration && key === this.preferencesKey()
+    try {
+      if (!seed && this.previewFilter === key && this.preview.length) {
+        tracks = this.preview
+        sid = this.previewSid
+        this.preview = []
+      } else {
+        sid = newSessionId()
         tracks = await api.wavePortion({ seed: seed ?? null, ...ctx(sid) })
-        if (key !== this.preferencesKey()) return
-        this.error = null
-      } catch (e) {
-        if (key !== this.preferencesKey()) return
-        this.error = waveErrorText(e)
-        toast.show(this.error)
-        return
-      } finally {
-        this.loading = false
       }
+      if (!current()) return
+      this.error = null
+    } catch (e) {
+      if (!current()) return
+      this.error = waveErrorText(e)
+      toast.show(this.error)
+      return
+    } finally {
+      this.finishLoad(id)
     }
-    this.sid = sid
     const rest = seed ? tracks.filter((t) => t.ref !== seed.ref) : tracks
     let list = seed && withSeed ? [seed, ...rest] : rest
     // «С этого трека» — клик по обложке на главной: он играет первым, остальные — следом
@@ -265,6 +278,18 @@ class Wave {
       toast.show(t('Sonar Mix пока нечего предложить'))
       return
     }
+    // Keep the playing session intact until the picked replacement actually has a queue.
+    this.sid = sid
+    this.served = new Set()
+    this.paused = new Set()
+    this.skipRun = new Map()
+    this.good = []
+    this.bad = []
+    this.skipped = new Set()
+    this.servedArtists = []
+    this.series.reset()
+    this.seed = seed ?? null
+    this.freshNoted = false
     for (const t of list) this.serve(t)
     this.noteFresh(list)
     // обложки — только если их ещё нет: клик по обложке выбирает стиль, сами обложки остаются
@@ -303,6 +328,7 @@ class Wave {
 
   /** Догрузить следующую порцию в конец очереди. Идёт запрос — ничего не делает. */
   more(): Promise<void> {
+    if (offline.on) return Promise.resolve()
     if (this.loading) return this.moreRun ?? Promise.resolve()
     const run: Promise<void> = this.loadMore().finally(() => {
       if (this.moreRun === run) this.moreRun = null
@@ -314,7 +340,8 @@ class Wave {
   private async loadMore() {
     const epoch = this.epoch
     const key = this.preferencesKey()
-    this.loading = true
+    const id = this.beginLoad('more')
+    const current = () => !offline.on && player.context === WAVE_CONTEXT && epoch === this.epoch && key === this.preferencesKey()
     try {
       const tracks = await api.wavePortion({
         exclude: [...this.served],
@@ -327,16 +354,16 @@ class Wave {
         ...ctx(this.sid),
       })
       // очередь пересобрана или волна началась заново, пока шёл запрос, — порция подобрана под старое
-      if (player.context !== WAVE_CONTEXT || epoch !== this.epoch || key !== this.preferencesKey()) return
+      if (!current()) return
       const fresh = tracks.filter((t) => !this.served.has(t.ref))
       for (const t of fresh) this.serve(t)
       this.noteFresh(fresh)
       if (fresh.length) await player.addToQueue(fresh, false)
-      this.error = null
+      if (current()) this.error = null
     } catch (e) {
-      if (key === this.preferencesKey()) this.error = waveErrorText(e)
+      if (current()) this.error = waveErrorText(e)
     } finally {
-      this.loading = false
+      this.finishLoad(id)
     }
   }
 
