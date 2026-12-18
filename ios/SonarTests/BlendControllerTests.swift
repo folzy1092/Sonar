@@ -169,6 +169,9 @@ private final class FakeDeck: BlendDeckControl {
 private final class Rig: BlendHost {
     struct Setup {
         var type = BlendType.bass
+        var timing = BlendTiming.auto
+        var cutSec = 16.0
+        var lengthSec = 10.0
         var loadDelaySec = 0.0
         var bpmA = 128.0
         var bpmB = 128.0
@@ -243,6 +246,9 @@ private final class Rig: BlendHost {
     func settings() -> BlendSettings {
         var s = BlendSettings.defaults
         s.type = setup.type
+        s.timing = setup.timing
+        s.cutSec = setup.cutSec
+        s.lengthSec = setup.lengthSec
         return s
     }
 
@@ -361,6 +367,18 @@ private final class Rig: BlendHost {
 
 @MainActor
 final class BlendControllerTests: XCTestCase {
+    func testMissedRequestedMomentUsesLateLegacyPlan() throws {
+        let explicit = Rig(.init(type: .smooth, timing: .startBefore(seconds: 45), cutSec: 45, lengthSec: 6))
+        let original = Rig(.init(type: .smooth, timing: .cutLimit, cutSec: 45, lengthSec: 6))
+        for rig in [explicit, original] {
+            rig.deckA.currentTime = 100
+            XCTAssertTrue(rig.consider())
+        }
+        let best = try XCTUnwrap(explicit.ctl.next?.plan)
+        XCTAssertEqual(best, original.ctl.next?.plan)
+        XCTAssertNil(best.timingReason)
+    }
+
     func testNotTakenWithoutAnalysisShortTrackNoNextOrDisabled() {
         let s = Rig()
         let base = BlendConsider(

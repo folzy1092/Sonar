@@ -13,6 +13,7 @@ struct BlendSettings: Hashable, Sendable {
     var keyShift: Bool
     /// Перевес 👍/👎 по видам за 60 дней (§8.6): «Авто» реже берёт вид с минусом.
     var ratings: [BlendKind: Double] = [:]
+    var timing: BlendTiming = .auto
 
     /// Значения по умолчанию из §7.3.
     static let defaults = BlendSettings(type: .auto, lengthSec: 10, cutSec: 16, tempoTolPct: 8, keyShift: true)

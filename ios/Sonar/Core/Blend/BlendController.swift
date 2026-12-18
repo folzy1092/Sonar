@@ -477,15 +477,21 @@ final class BlendController {
     private func prepare(_ c: BlendConsider, b: String, key: String, settings: BlendSettings) -> Bool {
         guard let anA = host.analysis(c.a), let anB = host.analysis(b) else { return false }
         let soundB = host.sound(b)
-        let opts = PlanOpts(
+        var opts = PlanOpts(
             type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
             tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
-            rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings
+            rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings,
+            timing: settings.timing
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
-        let fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        var fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        if fits.isEmpty, settings.timing != .cutLimit {
+            opts.timing = .cutLimit
+            options = BlendPlanner.plan(anA, anB, opts: opts)
+            fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        }
         let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
         guard let plan = wanted ?? fits.first else {
             setPair(nil)

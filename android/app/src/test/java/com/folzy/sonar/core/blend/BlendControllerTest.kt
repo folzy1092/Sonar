@@ -23,6 +23,19 @@ class BlendControllerTest {
     private fun <T> need(v: T?): T = assertNotNull(v)
 
     @Test
+    fun missedRequestedMomentUsesLateLegacyPlan() {
+        val explicit = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.StartBefore(45.0), cutSec = 45.0, lengthSec = 6.0))
+        val original = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.CutLimit, cutSec = 45.0, lengthSec = 6.0))
+        for (rig in listOf(explicit, original)) {
+            rig.deckA.currentTime = 100.0
+            assertTrue(rig.consider())
+        }
+        val best = need(explicit.ctl.next).plan
+        assertEquals(need(original.ctl.next).plan, best)
+        assertNull(best.timingReason)
+    }
+
+    @Test
     fun notTakenWithoutAnalysisShortTrackNoNextOrDisabled() {
         val s = Rig()
         val base = BlendConsider("a", "b", s.deckA, 0.0, 200_000.0, true, 1.0, false)

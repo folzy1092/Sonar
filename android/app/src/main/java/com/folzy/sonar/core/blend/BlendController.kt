@@ -292,12 +292,16 @@ class BlendController(internal val host: BlendHost) {
             type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
             tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
             rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
-            ratings = settings.ratings,
+            ratings = settings.ratings, timing = settings.timing,
         )
         options = BlendPlanner.plan(anA, anB, opts)
         val pairKey = "${c.a}>$b"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
-        val fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        var fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        if (fits.isEmpty() && settings.timing != BlendTiming.CutLimit) {
+            options = BlendPlanner.plan(anA, anB, opts.copy(timing = BlendTiming.CutLimit))
+            fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        }
         val pref = prefer
         val wanted = if (pref != null && pref.pairKey == pairKey) fits.firstOrNull { sameMoment(it, pref.plan) } else null
         val plan = wanted ?: fits.firstOrNull()
