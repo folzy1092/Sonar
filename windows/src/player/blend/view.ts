@@ -17,6 +17,9 @@ export const KIND_TEXT: Record<BlendType, { short: string; name: string; about: 
 
 export const LENGTH_TEXT: Record<number, string> = { 6: 'Коротко', 10: 'Норм', 16: 'Длинно' }
 
+export type TimingReason = 'afterVocal' | 'beforeFade' | 'requestedStart'
+type PreviewPlan = TransitionPlan & { timingReason?: TimingReason }
+
 export interface CardInput {
   on: boolean
   repeatOne: boolean
@@ -27,7 +30,10 @@ export interface CardInput {
   stateB: AnalysisState
   /** Для пары не нашлось плана или B не загрузился. */
   failed: boolean
-  next: { from: string; to: string; plan: TransitionPlan; rank: number; total: number } | null
+  next: {
+    from: string; to: string; plan: PreviewPlan; rank: number; total: number
+    durationMs?: number; overlapMs?: number; bStartAMs?: number
+  } | null
   anA: BlendAnalysis | null
   anB: BlendAnalysis | null
   /** Своя скорость A: длина перехода в секундах — уже с ней. */
@@ -40,15 +46,22 @@ export interface PlanCard {
   sync: boolean
   /** Длина перехода, с (одна цифра после запятой). */
   sec: number
+  overlapMs?: number
+  bStartAMs?: number
   rank: number
   total: number
   /** Где A уходит и откуда входит B, мс файла. */
   outMs: number
+  endAMs: number
   inMs: number
+  cutOutMs: number
+  cutInMs: number
+  shift: number
+  timingReason?: TimingReason
   tempoA: number
   tempoB: number
-  keyA: string
-  keyB: string
+  keyA: string | null
+  keyB: string | null
 }
 
 export type Card =
@@ -70,19 +83,27 @@ export function cardFor(c: CardInput): Card {
 
 function planCard(n: NonNullable<CardInput['next']>, anA: BlendAnalysis, anB: BlendAnalysis, rateA: number): PlanCard {
   const p = n.plan
+  const plannedMs = n.durationMs ?? (p.bars * barMs(anA)) / Math.max(rateA, 0.01)
   return {
     state: 'plan',
     kind: p.kind,
     sync: p.sync,
-    sec: Math.round((p.bars * barMs(anA)) / Math.max(rateA, 0.01) / 100) / 10,
+    sec: Math.round(plannedMs / 100) / 10,
+    overlapMs: n.overlapMs,
+    bStartAMs: n.bStartAMs,
     rank: n.rank,
     total: n.total,
     outMs: p.outMs,
+    endAMs: p.endAMs,
     inMs: p.inMs,
+    cutOutMs: p.cutOutMs,
+    cutInMs: p.cutInMs,
+    shift: p.shift,
+    timingReason: p.timingReason,
     tempoA: Math.round(p.tempoA),
     tempoB: Math.round(p.tempoB),
-    keyA: camelotName(anA.key),
-    keyB: camelotName(anB.key),
+    keyA: anA.key == null ? null : camelotName(anA.key),
+    keyB: anB.key == null ? null : camelotName(anB.key),
   }
 }
 

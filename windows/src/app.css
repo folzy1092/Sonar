@@ -8,6 +8,17 @@
   initial-value: 68px;
 }
 
+:root {
+  --queue-duration: max(44px, calc(56px * var(--fs, 1)));
+  --queue-dots: 28px;
+  --queue-end-gap: 10px;
+  --queue-toggle: 44px;
+}
+
+.queue-autoplay > button[role='switch'] {
+  padding-inline-end: calc(var(--queue-dots) + var(--queue-end-gap) + (var(--queue-duration) - var(--queue-toggle)) / 2);
+}
+
 *,
 *::before,
 *::after {

@@ -333,6 +333,16 @@
     align-items: center;
     gap: 10px;
   }
+  .row.queue .end {
+    gap: var(--queue-end-gap);
+  }
+  .row.queue .pill {
+    flex: 0 0 var(--queue-duration);
+    white-space: nowrap;
+  }
+  .row.queue .dots {
+    flex: 0 0 var(--queue-dots);
+  }
   .adder {
     display: grid;
     place-items: center;
