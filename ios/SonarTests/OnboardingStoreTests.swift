@@ -33,6 +33,15 @@ final class OnboardingStoreTests: XCTestCase {
         OnboardingStore(sources: source, settings: settings, syncWait: syncWait)
     }
 
+    func testOnlyExplicitSkipDismissesFirstArtistSelection() {
+        var count = 0
+        let store = OnboardingStore(sources: source, settings: settings, skipFirstArtists: { count += 1 })
+        store.finish()
+        XCTAssertEqual(count, 0)
+        store.finish(explicitSkip: true)
+        XCTAssertEqual(count, 1)
+    }
+
     // MARK: старт
 
     func testSignedOutShowsAccountStepOnlyWhenServerAnswers() {

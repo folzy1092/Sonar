@@ -141,6 +141,16 @@ class FirstArtists {
     return this.running
   }
 
+  /** Explicit skip is durable even before the next online state refresh. */
+  skipForAccount() {
+    const id = this.accountId
+    if (!id || id !== account.user?.id || !isTauri || this.saving) return
+    if (this.decision && this.decision.status !== 'pending') return
+    this.pendingSkip = true
+    local.write(this.key(id, 'skip'), '1')
+    void this.refresh()
+  }
+
   async submit(options: readonly ArtistOption[], expected: number | null = null) {
     const id = this.accountId
     if (!id || id !== account.user?.id || this.saving || offline.on || !isTauri) return

@@ -303,6 +303,15 @@ final class FirstArtistsStore {
         } catch { return false }
     }
 
+    /// Persist the explicit action before network access; refresh verifies the server is still pending.
+    func skipForAccount() {
+        guard let id = accountID, id == AccountStore.shared.user?.id, !saving,
+              decision == nil || decision?.status == .pending else { return }
+        pendingSkip = true
+        UserDefaults.standard.set(true, forKey: key(id, "skip"))
+        refresh()
+    }
+
     func submit(_ options: [StarterArtistOption], expected: Int? = nil) async {
         guard let id = accountID, !saving, active(id, epoch) else { return }
         let pending = source

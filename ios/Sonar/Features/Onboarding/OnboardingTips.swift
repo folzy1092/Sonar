@@ -269,7 +269,7 @@ private struct OnboardingTipSpotlight: View {
             if above { Spacer(minLength: 0) }
             TipCard(id: id, n: seen.count + 1, total: seen.count + rest, last: rest <= 1,
                     onNext: { store.advanceTip(id) { rects[$0] != nil } },
-                    onSkip: { store.finish() })
+                    onSkip: { store.finish(explicitSkip: true) })
                 .id(id)
                 .transition(.opacity)
             if !above { Spacer(minLength: 0) }

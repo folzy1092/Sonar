@@ -54,7 +54,11 @@ final class OnboardingStore {
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let syncWait: Duration
 
-    init(sources: OnboardingSources, settings: SettingsStore, syncWait: Duration = .seconds(OnboardingStore.syncWaitSeconds)) {
+    @ObservationIgnored private let skipFirstArtists: @MainActor () -> Void
+
+    init(sources: OnboardingSources, settings: SettingsStore, syncWait: Duration = .seconds(OnboardingStore.syncWaitSeconds),
+         skipFirstArtists: @escaping @MainActor () -> Void = { FirstArtistsStore.shared.skipForAccount() }) {
+        self.skipFirstArtists = skipFirstArtists
         self.sources = sources
         self.settings = settings
         self.syncWait = syncWait
@@ -177,10 +181,8 @@ final class OnboardingStore {
     }
 
     /// Поток пройден или пропущен: больше не показывать.
-    func finish() {
-        if !replay, FirstArtistsStore.shared.decision?.status == .pending {
-            Task { await FirstArtistsStore.shared.submit([]) }
-        }
+    func finish(explicitSkip: Bool = false) {
+        if explicitSkip, !replay { skipFirstArtists() }
         settings.set(OnboardingCore.doneKey, OnboardingCore.skipAll())
         replay = false
         held = nil

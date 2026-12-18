@@ -193,8 +193,8 @@ class Onboarding {
   }
 
   /** Поток пройден или пропущен: больше не показывать. */
-  finish(): void {
-    if (!this.replay && firstArtists.decision?.status === 'pending') void firstArtists.submit([])
+  finish(explicitSkip = false): void {
+    if (explicitSkip && !this.replay) firstArtists.skipForAccount()
     settings.set(ONBOARDING_DONE_KEY, skipAll())
     this.replay = false
     this.held = null
