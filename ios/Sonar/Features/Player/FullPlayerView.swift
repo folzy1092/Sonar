@@ -140,14 +140,11 @@ struct FullPlayerView: View {
                         .padding(.horizontal, titleSideInset)
                         .layoutPriority(1)
                     // строка текста, которая звучит сейчас, — тихо под названием; тап открывает текст (2026-11-30:
-                    // «интерфейс голодает»). Пока текст грузится — держит место, чтобы раскладка не прыгала; текста нет
-                    // (или он без времени) — схлопывается, без пустоты под плашкой качества (FIXES Э5б §1.2)
-                    if peekHolds(track) {
-                        lyricPeek(track)
-                            .padding(.horizontal, titleSideInset)
-                            .padding(.top, Sp.s1) // тот же шаг, что название → артист → плашка
-                            .transition(.opacity)
-                    }
+                    // «интерфейс голодает»). Место под неё занято с первого кадра трека при любом исходе (грузится, нет
+                    // текста, ошибка, текст без времени) — ничего не прыгает; строка проявляется внутри него (`LyricPeek`)
+                    lyricPeek(track)
+                        .padding(.horizontal, titleSideInset)
+                        .padding(.top, Sp.s1) // тот же шаг, что название → артист → плашка
                 }
                 Group {
                     if showLyrics, LyricPick.shared.on {
@@ -167,8 +164,6 @@ struct FullPlayerView: View {
                 .offset(y: chromeHidden ? 24 : 0)
                 .allowsHitTesting(!chromeHidden)
             }
-            // строка текста схлопывается, когда поиск ничего не нашёл, — плавно, а не рывком
-            .animation(Motion.spring, value: engine.current.map(peekHolds) ?? true)
             .zIndex(2)
         }
         .coordinateSpace(.named(Self.space))
@@ -1411,37 +1406,17 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Строка под названием: звучащая строка синхронного текста (в проигрыше — ближайшая следующая), иначе пусто.
-    private func peekText(_ track: Track) -> String {
-        guard let lyrics = lyricsStore.lyrics, lyrics.synced, lyricsStore.trackRef == track.ref else { return "" }
-        return LyricsClock.peekLine(lyrics.lines, at: engine.position + lyricsStore.offset(for: track.ref)) ?? ""
-    }
-
-    /// Высота строки под названием — постоянная (два ряда), чтобы плеер не прыгал, когда текст появляется.
-    private static let peekHeight: CGFloat = 44
-
-    /// Держит ли место строка текста: трек ещё не искали или ищут — да; нашёлся текст со временем — да;
-    /// не нашёлся или без времени — нет (строка всё равно была бы пустой).
-    private func peekHolds(_ track: Track) -> Bool {
-        guard lyricsStore.trackRef == track.ref, !lyricsStore.loading else { return true }
-        return lyricsStore.lyrics?.synced == true
+    /// Что показать под названием: звучащая строка синхронного текста (в проигрыше — ближайшая следующая), иначе пусто.
+    /// Привязано к ref трека, который играет сейчас, — поздний ответ для прошлого трека строку не покажет.
+    private func peekState(_ track: Track) -> LyricPeek {
+        let failure = lyricsStore.failed.map { (message: String) -> LyricPeek.Failure in message == LyricsStore.notFound ? .notFound : .other }
+        return LyricPeek.resolve(
+            currentRef: track.ref, storeRef: lyricsStore.trackRef, loading: lyricsStore.loading, failed: failure,
+            lyrics: lyricsStore.lyrics, time: engine.position + lyricsStore.offset(for: track.ref))
     }
 
     private func lyricPeek(_ track: Track) -> some View {
-        let text = peekText(track)
-        return Text(text)
-            .sonarFont(.body, weight: .semibold)
-            .foregroundStyle(Theme.textSecondary)
-            .lineLimit(2)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .frame(height: Self.peekHeight)
-            .contentTransition(.opacity)
-            .animation(.easeInOut(duration: 0.3), value: text)
-            .contentShape(Rectangle())
-            .onTapGesture { Haptics.tap(); showLyrics = true }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityHint(t("Текст песни"))
+        LyricPeekLine(peek: peekState(track)) { Haptics.tap(); showLyrics = true }
     }
 
     static func time(_ seconds: Double) -> String {

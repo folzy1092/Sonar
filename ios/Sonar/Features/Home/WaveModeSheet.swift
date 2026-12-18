@@ -3,51 +3,66 @@ import UIKit
 
 /// Настроения Sonar Mix — долгое нажатие на поле точек (вид — `IMG` 09:51 владельца). Режимы те же,
 /// что в ПК-клиенте (`wave.rs` MODES): Обычное, Весёлое, Спокойное, Грустное, Жёсткое, Ночное, Сон,
-/// Популярное, Концентрация. Плитки в две колонки, у каждой свой цвет — подсветка справа и значок;
-/// выбранная — светлая. «Готово» — закрыть; если волна играет, она перезапускается в новом настроении.
+/// Популярное, Концентрация. Плитки в две колонки, пока самое длинное название влезает в одну строку (иначе —
+/// в одну колонку, название переносится по словам: крупный шрифт, длинные переводы, маленький экран); у каждой
+/// свой цвет — подсветка справа и значок. Выбранная — залита цветом текста с галочкой вместо значка.
+/// Выбор применяется при закрытии шторки — и по «Готово», и смахиванием вниз; если волна играет, она
+/// перезапускается в новом настроении. Подбор, язык и жанр (`WaveOptionsRows`) пишутся в настройки сразу.
 struct WaveModeSheet: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(\.dismiss) private var dismiss
-    @State private var picked: WaveMode = .own
+    /// Что выбрал пользователь, пока шторка открыта; nil — ничего не трогал, показывается текущее настроение волны.
+    @State private var touched: WaveMode?
+    @State private var contentWidth: CGFloat = 0
+    /// Кегль названия и минимальная высота плитки растут вместе с Dynamic Type.
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = TypeScale.body.size
+    @ScaledMetric(relativeTo: .body) private var tileMin: CGFloat = 58
 
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    private var choice: WaveMode { touched ?? engine.waveMode }
+
+    private var columns: Int {
+        let widest = WaveMode.allCases.map { WaveModeLayout.titleWidth(t($0.title), size: titleSize) }.max() ?? 0
+        return WaveModeLayout.columns(available: contentWidth, widestTitle: widest)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(t("Настроения"))
-                        .font(.system(size: 17, weight: .medium))
+                        .sonarFont(.body, weight: .medium)
                         .foregroundStyle(Theme.textSecondary)
-                        .padding(.leading, 4)
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(Array(WaveMode.allCases.enumerated()), id: \.element) { index, mode in
-                            tile(mode)
-                                .cascade(index)
-                        }
-                    }
-                    .padding(.top, 14)
-                    Text(t(picked.subtitle))
-                        .font(.system(size: 15))
+                        .padding(.leading, Sp.s1)
+                    grid
+                        .padding(.top, 14)
+                    Text(t(choice.subtitle))
+                        .sonarFont(.small)
                         .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 18)
-                        .id(picked)
+                        .id(choice)
                         .transition(.opacity)
                     WaveOptionsRows()
                 }
-                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // последний пункт не прижат к кнопке «Готово»
+                .padding(.bottom, Sp.s5)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
             }
             .defaultScrollAnchor(.top)
+            .scrollBounceBehavior(.basedOnSize)
             Button {
-                if picked != engine.waveMode { engine.setWaveMode(picked) }
+                commit()
                 dismiss()
             } label: {
                 Text(t("Готово"))
-                    .font(.system(size: 19, weight: .semibold))
+                    .sonarFont(.sub)
                     .foregroundStyle(Theme.background)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 56)
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, Sp.s3)
+                    .frame(maxWidth: .infinity, minHeight: 56)
                     .background(Theme.text, in: Capsule())
             }
             .buttonStyle(PressableStyle(scale: 0.97))
@@ -55,28 +70,59 @@ struct WaveModeSheet: View {
         .padding(.horizontal, Theme.gutter)
         .padding(.top, 30)
         .padding(.bottom, 12)
-        .animation(Motion.spring, value: picked)
-        .onAppear { picked = engine.waveMode }
+        .animation(Motion.spring, value: choice)
+        // смахнули шторку вниз, не нажав «Готово», — выбор всё равно применяется и запоминается
+        .onDisappear { commit() }
     }
 
-    private func tile(_ mode: WaveMode) -> some View {
-        let selected = picked == mode
+    private func commit() {
+        if let mode = WaveModeLayout.modeToApply(picked: touched, current: engine.waveMode) { engine.setWaveMode(mode) }
+    }
+
+    private var grid: some View {
+        let cols = columns
+        let rows = WaveModeLayout.rows(WaveMode.allCases, columns: cols)
+        return VStack(spacing: WaveModeLayout.spacing) {
+            ForEach(rows.indices, id: \.self) { r in
+                HStack(spacing: WaveModeLayout.spacing) {
+                    ForEach(Array(rows[r].enumerated()), id: \.element) { c, mode in
+                        tile(mode, columns: cols)
+                            .cascade(r * cols + c)
+                    }
+                    // неполный ряд: пустая половина, чтобы плитки не растягивались на всю ширину
+                    if rows[r].count < cols {
+                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private func tile(_ mode: WaveMode, columns: Int) -> some View {
+        let selected = choice == mode
         let hue = Self.hue(mode)
+        let single = columns == 1
         return Button {
-            picked = mode
+            touched = mode
             Haptics.select()
         } label: {
-            HStack(spacing: 14) {
-                SonarIcon(Self.icon(mode), filled: selected, size: 24)
-                    .foregroundStyle(selected ? Color.black : hue)
+            HStack(spacing: WaveModeLayout.iconGap) {
+                // выбранная — галочка вместо значка настроения (и заливка), состояние видно и без цвета
+                SonarIcon(selected ? .check : Self.icon(mode), filled: selected, size: WaveModeLayout.iconSize)
+                    .foregroundStyle(selected ? Theme.background : hue)
                 Text(t(mode.title))
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(selected ? Color.black : Theme.text)
-                    .lineLimit(1)
+                    .sonarFont(.body, weight: .medium)
+                    .foregroundStyle(selected ? Theme.background : Theme.text)
+                    .multilineTextAlignment(.leading)
+                    // две колонки — название всегда одной строкой (раскладка выбрана по его ширине); одна — переносится
+                    .lineLimit(single ? nil : 1)
+                    .minimumScaleFactor(single ? 1 : 0.8)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 18)
-            .frame(height: 58)
+            .padding(.horizontal, WaveModeLayout.tilePadding)
+            .padding(.vertical, Sp.s3)
+            .frame(maxWidth: .infinity, minHeight: tileMin, maxHeight: .infinity, alignment: .leading)
             .background {
                 ZStack {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -85,7 +131,7 @@ struct WaveModeSheet: View {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .fill(LinearGradient(colors: [.clear, hue.opacity(0.28)], startPoint: .init(x: 0.4, y: 0.5), endPoint: .trailing))
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color.white)
+                        .fill(Theme.text)
                         .opacity(selected ? 1 : 0)
                 }
             }

@@ -75,7 +75,9 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showModes) {
             WaveModeSheet()
-                .presentationDetents([.height(440)])
+                // 440 — как было; «.large» — вытянуть, когда настроений и подбора много (крупный шрифт, маленький экран)
+                .presentationDetents([.height(440), .large])
+                .presentationContentInteraction(.scrolls)
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)

@@ -28,6 +28,7 @@ struct WaveOptionsRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(t("Подбор музыки")).font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
             row("Сколько нового?", MixOptions.discovery, [("low", "Свой круг"), ("medium", "Вперемешку"), ("high", "Открытия")])
             Text(t(discoveryHint))
                 .font(.footnote)
@@ -61,6 +62,7 @@ struct WaveOptionsRows: View {
         let current = choice(key)
         return VStack(alignment: .leading, spacing: 7) {
             Text(t(title)).font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 5) { buttons(key, current, options) }
                 VStack(alignment: .leading, spacing: 4) { buttons(key, current, options) }
@@ -77,7 +79,11 @@ struct WaveOptionsRows: View {
             } label: {
                 Label((key == MixOptions.language ? (value == "en" ? "🇺🇸 " : value == "ru" ? "🇷🇺 " : "") : "") + t(label), systemImage: active ? "checkmark" : "circle")
                     .font(.subheadline)
+                    .multilineTextAlignment(.leading)
+                    // длинный перевод переносится, а не обрезается
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
                     .frame(minHeight: 40)
                     .background(Theme.raised, in: Capsule())
             }
