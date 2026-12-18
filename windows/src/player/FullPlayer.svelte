@@ -40,6 +40,16 @@
   import { reupload } from '../lib/reupload.svelte'
   import { screenGroup, trackGroup, transport, type ControlButton } from './controls-layout'
 
+  import LocalVideoBackdrop from '../components/LocalVideoBackdrop.svelte'
+
+  let mediaRate = $state(1)
+  $effect(() => {
+    const media = player.media
+    const updateRate = () => { mediaRate = media?.playbackRate ?? 1 }
+    updateRate()
+    media?.addEventListener('ratechange', updateRate)
+    return () => media?.removeEventListener('ratechange', updateRate)
+  })
   const track = $derived(player.current)
   /** Перезалив — настоящий артист и чистое название (`lib/reupload.svelte.ts`). */
   const shown = $derived(reupload.of(track))
@@ -236,6 +246,10 @@
 <div class="fs" data-fx-overlay class:away bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
   onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
   <ArtBackdrop />
+  {#if track}
+    <LocalVideoBackdrop trackRef={track.ref} positionMs={player.positionMs}
+      playing={player.playing && !player.loading} rate={mediaRate} visible={true}/>
+  {/if}
   {#if settings.get('player.visualizer_full')}
     <!-- спектр звука тихо лежит на дне, за управлением и текстом (Плеер → Вид) -->
     <div class="viz fullscreen-control bottom-control" transition:fade={{ duration: 400 }}><Wave height={140} color="rgba(255, 255, 255, 0.09)" fps={30} /></div>
@@ -425,7 +439,7 @@
   {/snippet}
 
   {#if menuAt}
-    <LyricsMenu x={menuAt.x} y={menuAt.y} opener={menuTrigger} onclose={closeMenu} />
+    <LyricsMenu trackRef={track?.ref} x={menuAt.x} y={menuAt.y} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />
