@@ -21,16 +21,22 @@ def track_titles(con: sqlite3.Connection, refs: list[str],
             continue
         found = None
         like = ref.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        rows = list(con.execute("SELECT value_json FROM sync_rows WHERE type = 'like' AND key = ? LIMIT 3", (ref,)))
-        for uid in list((listeners or {}).get(ref, ()))[:5]:
-            rows += con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'playlist_item'"
-                                " AND value_json LIKE ? ESCAPE '\\' LIMIT 3", (uid, f'%"{like}"%')).fetchall()
-        rows += con.execute("SELECT state_json AS value_json FROM player_state WHERE state_json LIKE ? ESCAPE '\\' LIMIT 3",
-                            (f'%"{like}"%',)).fetchall()
-        for row in rows:
+
+        def candidates():
+            # Only consult a lower-priority source if the indexed lookup yielded no usable title.
+            yield from con.execute("SELECT value_json FROM sync_rows WHERE type = 'like' AND key = ? LIMIT 3", (ref,))
+            for uid in list((listeners or {}).get(ref, ()))[:5]:
+                yield from con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'playlist_item'"
+                                       " AND value_json LIKE ? ESCAPE '\\' LIMIT 3", (uid, f'%"{like}"%'))
+            yield from con.execute("SELECT state_json AS value_json FROM player_state WHERE state_json LIKE ? ESCAPE '\\' LIMIT 3",
+                                   (f'%"{like}"%',))
+
+        for row in candidates():
             try:
                 v = json.loads(row["value_json"]) or {}
             except (ValueError, TypeError):
+                continue
+            if not isinstance(v, dict):
                 continue
             t = v.get("track") if isinstance(v.get("track"), dict) else {}
             if (t.get("ref") == ref or v.get("ref") == ref) and t.get("title"):

@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import re
 import sqlite3
+from contextlib import ExitStack
 
 from ..accounts import LOGIN_RE
 from ..db import now_ms, tx
 from .. import bans, subs
+from . import user_io
+from .auth import Session
 
 PAGE = 50
 AUDIT_PAGE = 100
@@ -175,6 +180,50 @@ def set_login(con: sqlite3.Connection, admin: str, user_id: str, login: str) -> 
     with tx(con):
         con.execute("UPDATE users SET login = ? WHERE id = ?", (login, user_id))
         audit(con, admin, "set_login", user_id, old=old["login"], new=login)
+
+
+def subscription_action(con: sqlite3.Connection, session: Session, user_id: str, key: str, action: str,
+                        plan: str = "", days: int = 0, amount: int = 0, note: str = "") -> bool:
+    """Reserve receipt, mutate and audit on this transaction/connection, notify only AFTER commit."""
+    from .. import staff  # staff uses the shared audit writer from this module
+
+    if not re.fullmatch(r"[a-f0-9]{32}", key):
+        raise UserError("sub_form")
+    note = note.strip()[:200]
+    fingerprint = hashlib.sha256(json.dumps(
+        [session.admin.id, user_id, action, plan, days, amount, note], ensure_ascii=False
+    ).encode()).hexdigest()
+    if action not in ("sub", "revoke_sub"):
+        raise ValueError("unrecognised subscription action")
+    try:
+        # Measure BEGIN IMMEDIATE separately from mutation time (including a busy failure).
+        with user_io.stage("write"):
+            with ExitStack() as stack:
+                with user_io.stage("lock"):
+                    stack.enter_context(tx(con))
+                # Rights/session may have been withdrawn while the worker was waiting for the lock.
+                auth = con.execute("SELECT a.id, a.user_id, a.must_change FROM admins a JOIN admin_sessions s"
+                                   " ON a.id=s.admin_id WHERE s.token_hash=? AND s.expires_at>?",
+                                   (session.token_hash, now_ms())).fetchone()
+                if (not auth or auth["id"] != session.admin.id or auth["must_change"]
+                        or staff.OWNER not in staff.admin_perms(con, auth["user_id"])):
+                    raise UserError("no_access")
+                row = con.execute("SELECT fingerprint FROM admin_sub_receipts WHERE operation_key=?", (key,)).fetchone()
+                if row is not None:
+                    if row[0] != fingerprint:
+                        raise UserError("sub_form")
+                    return False
+                if action == "sub":
+                    grant_sub(con, session.admin.login, user_id, plan, days, amount, note)
+                else:
+                    revoke_sub(con, session.admin.login, user_id)
+                con.execute("INSERT INTO admin_sub_receipts(operation_key,user_id,fingerprint) VALUES (?,?,?)",
+                            (key, user_id, fingerprint))
+    except sqlite3.OperationalError as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise UserError("sub_busy") from None
+        raise
+    return True
 
 
 def grant_sub(con: sqlite3.Connection, admin: str, user_id: str, plan: str, days: int, amount: int, note: str) -> None:

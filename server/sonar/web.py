@@ -261,11 +261,12 @@ class AdminGuard:
     async def _admitted(self, scope) -> dict | None:
         """Scope с IP клиента от Cloudflare, если подпись Access верна; иначе None."""
         headers = dict(scope["headers"])
+        start = time.perf_counter()
         if not await self.access.verify(headers.get(ACCESS_HEADER, b"").decode("latin-1")):
             return None
         ip = headers.get(b"cf-connecting-ip", b"").decode("latin-1").strip()
         state = {**scope.get("state", {}), **({CLIENT_IP_KEY: ip} if ip else {})}
-        return {**scope, "state": state}
+        return {**scope, "state": state, "sonar.access_verify_ms": (time.perf_counter() - start) * 1000}
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
