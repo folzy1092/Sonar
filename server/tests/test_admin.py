@@ -35,6 +35,10 @@ def csrf_of(html: str) -> str:
     return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
 
 
+def operation_of(html: str, action="sub") -> str:
+    return re.search(r'action="[^"]+/' + re.escape(action) + r'">\s*<input type="hidden" name="operation" value="([a-f0-9]{32})"', html).group(1)
+
+
 def login(client, password=None, user=FACTORY_LOGIN):
     password = FACTORY_PASSWORD if password is None else password
     page = client.get("/admin/login")
@@ -204,8 +208,9 @@ def test_admin_grant_sub_notifies_user(client, con):
     async def on_sub_granted(user_id, kind, by=None):
         calls.append((user_id, kind, by))
     client.app.state.on_sub_granted = on_sub_granted
-    token = csrf_of(client.get(f"/admin/users/{uid}").text)
-    r = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "30", "amount": "0"},
+    html = client.get(f"/admin/users/{uid}").text
+    token, op = csrf_of(html), operation_of(html)
+    r = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "operation": op, "plan": "echo", "days": "30", "amount": "0"},
                     follow_redirects=False)
     assert "m=sub_granted" in r.headers["location"] and calls == [(uid, "admin", None)]
     bad = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "x"}, follow_redirects=False)
@@ -219,8 +224,9 @@ def test_admin_grant_sub_survives_failed_hook(client, con):
     async def boom(user_id, kind, by=None):
         raise RuntimeError("бот лёг")
     client.app.state.on_sub_granted = boom
-    token = csrf_of(client.get(f"/admin/users/{uid}").text)
-    r = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "30"}, follow_redirects=False)
+    html = client.get(f"/admin/users/{uid}").text
+    token, op = csrf_of(html), operation_of(html)
+    r = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "operation": op, "plan": "echo", "days": "30"}, follow_redirects=False)
     assert "m=sub_granted" in r.headers["location"] and subs.effective(con, uid) is not None
 
 
@@ -241,8 +247,8 @@ def test_dashboard_users_card_and_actions(client, con):
     assert "mira" in users_html
     card = client.get(f"/admin/users/{uid}")
     assert "iPhone 15" in card.text
-    token = csrf_of(card.text)
-    assert "m=sub_granted" in client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "30",
+    token, op = csrf_of(card.text), operation_of(card.text)
+    assert "m=sub_granted" in client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "operation": op, "plan": "echo", "days": "30",
                                                                          "amount": "190"}, follow_redirects=False).headers["location"]
     assert "Echo" in client.get("/admin/users?f=subscribed").text
     assert "m=login_set" in client.post(f"/admin/users/{uid}/login", data={"csrf": token, "login": "mira2"},
@@ -269,15 +275,15 @@ def test_revoke_sub_ends_now_drops_seats_audits_and_bot_stays_silent(client, con
     queued = subs.grant(con, uid, "echo", 30)                 # продление в очереди
     subs.add_seat(con, uid, friend)
     assert subs.effective(con, friend) is not None
-    token = csrf_of(client.get(f"/admin/users/{uid}").text)
-    assert "revoke_sub" in client.get(f"/admin/users/{uid}").text
+    html = client.get(f"/admin/users/{uid}").text
+    token, op = csrf_of(html), operation_of(html, "revoke_sub")
 
     r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token}, follow_redirects=False)
     assert "e=no_confirm" in r.headers["location"] and subs.active(con, uid) is not None   # без галочки ничего не меняется
     r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": "bad", "confirm": "1"}, follow_redirects=False)
     assert "e=csrf" in r.headers["location"] and subs.active(con, uid) is not None
 
-    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token, "confirm": "1"}, follow_redirects=False)
+    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token, "operation": op, "confirm": "1"}, follow_redirects=False)
     assert "m=sub_revoked" in r.headers["location"]
     now = now_ms()
     assert subs.active(con, uid, now + 1) is None and subs.effective(con, uid, now + 1) is None
@@ -298,8 +304,8 @@ def test_revoke_sub_ends_now_drops_seats_audits_and_bot_stays_silent(client, con
         assert asyncio.run(bot_deep.send_reminders(ctx, now + later)) == 0
     assert ctx.shower.sent == [], "«Sonar Deep закончилась» после снятия не шлём"
 
-    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token, "confirm": "1"}, follow_redirects=False)
-    assert "e=no_sub" in r.headers["location"]
+    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token, "operation": op, "confirm": "1"}, follow_redirects=False)
+    assert "m=sub_repeat" in r.headers["location"]
 
 
 def test_set_login_rejects_taken_and_bad(con):
@@ -575,3 +581,125 @@ def test_styles_are_inlined_and_allowed_by_hash(client):
     assert "admin.css" not in page.text and ".shell" in css
     digest = base64.b64encode(hashlib.sha256(css.encode("utf-8")).digest()).decode()
     assert f"'sha256-{digest}'" in page.headers["content-security-policy"]
+
+
+def test_subscription_form_receipt_and_private_timings(client, con, caplog):
+    logged_in(client)
+    uid = add_user(con, uid="private-test-identity")
+    calls = []
+
+    async def notify(*args):
+        calls.append(args)
+
+    client.app.state.on_sub_granted = notify
+    with caplog.at_level("INFO", logger="sonar.admin.timing"):
+        card = client.get(f"/admin/users/{uid}")
+        csrf, op = csrf_of(card.text), operation_of(card.text)
+        data = {"csrf": csrf, "operation": op, "days": "5", "plan": "echo"}
+        post = lambda form: client.post(f"/admin/users/{uid}/sub", data=form, follow_redirects=False)
+        assert "e=sub_form" in post({**data, "operation": ""}).headers["location"]
+        assert "e=csrf" in post({**data, "csrf": ""}).headers["location"]
+        assert "m=sub_granted" in post(data).headers["location"]
+        replay = post(data)
+        assert "m=sub_repeat" in replay.headers["location"]
+        assert "e=sub_form" in post({**data, "days": "6"}).headers["location"]
+        assert len(calls) == 1
+        assert con.execute("SELECT COUNT(*) FROM admin_audit WHERE action='grant_sub'").fetchone()[0] == 1
+        # Identical intent from a newly opened form is NOT a duplicate.
+        second = operation_of(client.get(f"/admin/users/{uid}").text)
+        assert second != op
+        assert "m=sub_granted" in post({**data, "operation": second}).headers["location"]
+        assert len(calls) == 2
+        fields = card.headers["server-timing"]
+        assert all(k + ";dur=" in fields for k in ("guard", "card", "tracks", "payments", "html", "app"))
+        assert "lock;dur=" in replay.headers["server-timing"]
+        assert card.headers["x-request-id"] != replay.headers["x-request-id"]
+        lines = [r.getMessage() for r in caplog.records if r.name == "sonar.admin.timing"]
+        assert any("POST users/{id}/sub" in l for l in lines)
+        assert not any(term in l for l in lines for term in (uid, "/admin", op, csrf))
+
+
+def test_subscription_rollback_and_retry(client, con):
+    import sqlite3
+    logged_in(client)
+    uid = add_user(con)
+    html = client.get(f"/admin/users/{uid}").text
+    data = {"csrf": csrf_of(html), "operation": operation_of(html), "days": "5", "plan": "echo"}
+    calls = []
+
+    async def notify(*args):
+        calls.append(args)
+    client.app.state.on_sub_granted = notify
+    con.execute("CREATE TRIGGER fail_receipt BEFORE INSERT ON admin_sub_receipts "
+                "BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="fixture"):
+        client.post(f"/admin/users/{uid}/sub", data=data)
+    assert not calls
+    assert con.execute("SELECT COUNT(*) FROM subscriptions").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM admin_audit WHERE action='grant_sub'").fetchone()[0] == 0
+    con.execute("DROP TRIGGER fail_receipt")
+    result = client.post(f"/admin/users/{uid}/sub", data=data, follow_redirects=False)
+    assert "m=sub_granted" in result.headers["location"] and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_user_routes_file_workers_under_contention(tmp_path):
+    import asyncio
+    import sqlite3
+    from contextlib import closing
+    import httpx
+    from sonar.db import connect
+
+    global FACTORY_PASSWORD
+    path = tmp_path / "fixture.db"
+    with closing(connect(path)) as con, closing(sqlite3.connect(path)) as blocker:
+        FACTORY_PASSWORD = AdminAuth(con).ensure_factory()
+        app = create_app(con, Settings(data_dir=tmp_path))
+        uid = add_user(con)
+        notices = []
+
+        async def hook(*args):
+            notices.append(args)
+        app.state.on_sub_granted = hook
+        with TestClient(app) as setup:
+            logged_in(setup)
+            cookies = dict(setup.cookies)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                     cookies=cookies) as http:
+            url = f"/admin/users/{uid}"
+            html = (await http.get(url)).text
+            data = {"csrf": csrf_of(html), "operation": operation_of(html), "plan": "echo", "days": "5"}
+            for action in ("sub", "revoke_sub"):
+                if action == "revoke_sub":
+                    html = (await http.get(url)).text
+                    data = {"csrf": csrf_of(html), "operation": operation_of(html, action), "confirm": "1"}
+                blocker.execute("BEGIN IMMEDIATE")
+                requests = [asyncio.create_task(http.post(f"{url}/{action}", data=data)) for _ in range(2)]
+                try:
+                    # Other pages and the loop remain available while both writes wait for this test lock.
+                    await asyncio.sleep(.075)
+                    listing, card = await asyncio.gather(http.get("/admin/users"), http.get(url))
+                    assert listing.status_code == card.status_code == 200 and not any(r.done() for r in requests)
+                finally:
+                    blocker.rollback()
+                results = await asyncio.gather(*requests)
+                msgs = [r.headers["location"].split("?m=")[-1] for r in results]
+                assert sorted(msgs) == sorted(["sub_repeat", "sub_granted" if action == "sub" else "sub_revoked"])
+        assert len(notices) == 1
+        assert con.execute("SELECT COUNT(*) FROM admin_sub_receipts").fetchone()[0] == 2
+
+
+def test_indexed_title_short_circuits_fallback_and_keeps_real_fallback(con):
+    import json
+    from sonar.track_meta import track_titles
+    uid = add_user(con)
+    for ref, obj in (("sc:1", {"track": {"ref": "sc:1", "title": "Like"}}), ("sc:2", ["invalid"])):
+        con.execute("INSERT INTO sync_rows VALUES (?, 'like', ?, ?, 1, 1)", (uid, ref, json.dumps(obj)))
+    con.execute("INSERT INTO player_state(user_id, state_json) VALUES (?,?)",
+                (uid, json.dumps({"track": {"ref": "sc:2", "title": "Player"}})))
+    statements = []
+    con.set_trace_callback(statements.append)
+    assert track_titles(con, ["sc:1"])["sc:1"][0] == "Like"
+    assert not any("FROM player_state" in sql for sql in statements)
+    assert track_titles(con, ["sc:2"])["sc:2"][0] == "Player"
+    con.set_trace_callback(None)

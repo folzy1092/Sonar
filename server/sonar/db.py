@@ -423,6 +423,12 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   created_at    INTEGER NOT NULL,
   expires_at    INTEGER NOT NULL
 );
+-- One receipt per successful manual subscription form; retries must survive process restarts.
+CREATE TABLE IF NOT EXISTS admin_sub_receipts (
+  operation_key TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  fingerprint   TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS admin_audit (
   id            INTEGER PRIMARY KEY,
   at            INTEGER NOT NULL,

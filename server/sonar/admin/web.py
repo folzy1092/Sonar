@@ -31,7 +31,7 @@ from .. import bans, build_access, build_pauses, builds, builds_view, lyrics, st
 from ..db import now_ms
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
-from . import alarm, charts, dashboard, kassa, payments, prefs, users
+from . import alarm, charts, dashboard, kassa, payments, prefs, user_io, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
 
 log = logging.getLogger("sonar.admin")
@@ -62,6 +62,9 @@ MESSAGES = {
     "bad_days": "Срок — от 1 до 3660 дней", "bad_amount": "Сумма не может быть меньше нуля",
     "banned": "Пользователь заблокирован, все его сессии закрыты", "unbanned": "Блокировка снята",
     "login_set": "Логин изменён", "sub_granted": "Подписка выдана", "saved": "Сохранено",
+    "sub_repeat": "Это действие уже выполнено. Повторно подписка не менялась",
+    "sub_form": "Форма устарела. Обнови карточку и попробуй снова",
+    "sub_busy": "База занята. Изменения не внесены, попробуй ещё раз",
     "sub_revoked": "Подписка снята, места друзей погасли", "no_sub": "Подписки нет — снимать нечего",
     "no_confirm": "Поставь галочку, что действительно снимаешь подписку",
     "password_changed": "Пароль изменён, остальные сессии закрыты", "too_long": "Слишком длинно",
@@ -561,33 +564,54 @@ async def dashboard_page(request: Request):
 # ---- пользователи ----
 
 @router.get("/users", response_class=HTMLResponse)
+@user_io.timed("GET users")
 async def users_page(request: Request):
-    s = _guard(request)
+    with user_io.stage("guard"):
+        s = _guard(request)
     if not isinstance(s, Session):
         return s
     qp = request.query_params
     q, flt, sort = qp.get("q", "")[:64], qp.get("f", "all"), qp.get("sort", "new")
     flt = flt if flt in users.FILTERS else "all"
     page = _int(qp.get("page", "1"))
-    rows, total = users.listing(_state(request).con, q, flt, sort, page)
+    with user_io.stage("listing"):
+        rows, total = await user_io.run_db(_state(request).con, users.listing, q, flt, sort, page)
     pages = max(1, (total + users.PAGE - 1) // users.PAGE)
     link = lambda n: _base(request) + "/users?" + urlencode({"q": q, "f": flt, "sort": sort, "page": n})  # noqa: E731
-    return _page(request, "users.html", s, rows=rows, total=total, q=q, f=flt, sort=sort, page=page, pages=pages,
-                 link=link, nav="users")
+    with user_io.stage("html"):
+        return _page(request, "users.html", s, rows=rows, total=total, q=q, f=flt, sort=sort, page=page, pages=pages,
+                     link=link, nav="users")
+
+
+def _user_detail(con, user_id):
+    with user_io.stage("card"):
+        card = users.card(con, user_id)
+    if card is None:
+        return None
+    with user_io.stage("tracks"):
+        tracks = lyrics.user_tracks(con, user_id, 20)
+    with user_io.stage("payments"):
+        pay = payments.user_block(con, user_id)
+    return card, tracks, pay
 
 
 @router.get("/users/{user_id}", response_class=HTMLResponse)
+@user_io.timed("GET users/{id}")
 async def user_page(request: Request, user_id: str):
-    s = _guard(request)
+    with user_io.stage("guard"):
+        s = _guard(request)
     if not isinstance(s, Session):
         return s
-    c = users.card(_state(request).con, user_id)
-    if c is None:
-        return _page(request, "404.html", s, status=404, nav="users")
-    con = _state(request).con
-    return _page(request, "user.html", s, c=c, nav="users", tracks=lyrics.user_tracks(con, user_id, 20),
-                 pay=payments.user_block(con, user_id), STATUS_NAMES=payments.STATUS_NAMES,
-                 METHOD_NAMES=payments.METHOD_NAMES, LEDGER_NAMES=payments.LEDGER_NAMES)
+    with user_io.stage("detail"):
+        data = await user_io.run_db(_state(request).con, _user_detail, user_id)
+    with user_io.stage("html"):
+        if data is None:
+            return _page(request, "404.html", s, status=404, nav="users")
+        card, tracks, pay = data
+        return _page(request, "user.html", s, c=card, nav="users", tracks=tracks, pay=pay,
+                     grant_key=secrets.token_hex(16), revoke_key=secrets.token_hex(16),
+                     STATUS_NAMES=payments.STATUS_NAMES, METHOD_NAMES=payments.METHOD_NAMES,
+                     LEDGER_NAMES=payments.LEDGER_NAMES)
 
 
 # Действия в карточке пользователя, доступные помощнику с правом moderation; остальные (логин, подписка) — владельцу.
@@ -607,8 +631,10 @@ def _moderation_refusal(request: Request, s: Session, perms: frozenset[str], use
 
 
 @router.post("/users/{user_id}/{action}")
+@user_io.timed("action")
 async def user_action(request: Request, user_id: str, action: str, background: BackgroundTasks):
-    s = _guard(request)
+    with user_io.stage("guard"):
+        s = _guard(request)
     if not isinstance(s, Session):
         return s
     form = await _form(request)
@@ -653,14 +679,17 @@ async def user_action(request: Request, user_id: str, action: str, background: B
                 days, amount = int(form.get("days", "")), int(form.get("amount", "0") or 0)
             except ValueError:
                 return _go(request, path, e="bad_days")
-            users.grant_sub(con, who, user_id, form.get("plan", ""), days, amount, form.get("note", ""))
-            _notify_sub(request, background, user_id)
-            msg = "sub_granted"
+            applied = await user_io.run_db(con, users.subscription_action, s, user_id, form.get("operation", ""),
+                                           action, form.get("plan", ""), days, amount, form.get("note", ""), write=True)
+            if applied:
+                _notify_sub(request, background, user_id)
+            msg = "sub_granted" if applied else "sub_repeat"
         elif action == "revoke_sub":
             if form.get("confirm") != "1":
                 return _go(request, path, e="no_confirm")
-            users.revoke_sub(con, who, user_id)
-            msg = "sub_revoked"
+            applied = await user_io.run_db(con, users.subscription_action, s, user_id, form.get("operation", ""),
+                                           action, write=True)
+            msg = "sub_revoked" if applied else "sub_repeat"
         elif action == "balance":
             msg = payments.adjust_balance(con, who, user_id, form.get("amount", ""), form.get("reason", ""))
         elif action == "device":
