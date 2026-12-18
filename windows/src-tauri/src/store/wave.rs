@@ -134,7 +134,7 @@ impl Store {
 
   /// Ограниченный подсчёт для стартовой доли без чтения всей истории.
   pub fn starter_play_count(&self) -> Result<usize> {
-    Ok(self.db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT ref FROM plays WHERE user_id = ?1 LIMIT 20)", params![LOCAL_USER], |r| r.get(0))?)
+    Ok(self.db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT ref FROM plays WHERE user_id = ?1 LIMIT 20)", params![LOCAL_USER], |r| r.get::<_, i64>(0))?.max(0) as usize)
   }
 
   /// Все треки, которые хоть раз играли: в «Свежее» они не попадают.
