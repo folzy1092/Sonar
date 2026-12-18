@@ -307,7 +307,7 @@
   </button>
 {/snippet}
 
-{#if target}
+{#each target ? [target] : [] as opened (opened)}
   <div
     class="menu"
     role="menu"
@@ -317,10 +317,10 @@
     oncontextmenu={(e) => e.preventDefault()}
   >
     <div class="head">
-      <Cover url={target.track.cover_url} size={40} />
+      <Cover url={opened.track.cover_url} size={40} />
       <div class="meta">
-        <b title={target.track.title}>{target.track.title}</b>
-        <span title={target.track.artist}>{target.track.artist}</span>
+        <b title={opened.track.title}>{opened.track.title}</b>
+        <span title={opened.track.artist}>{opened.track.artist}</span>
         {#if added}<small>{t('Добавлен')} <b>{added}</b></small>{/if}
       </div>
       {#if svc && ICONS[svc]}<span class="svc"><SourceIcon service={svc} size={20} plain /></span>{/if}
@@ -344,24 +344,24 @@
     {/if}
 
     {#if view === 'main'}
-      {@render item('playNext', t('Следующим'), () => player.addToQueue([target.track], true))}
-      {#if target.queueAt !== undefined}
+      {@render item('playNext', t('Следующим'), () => player.addToQueue([opened.track], true))}
+      {#if opened.queueAt !== undefined}
         <!-- трек уже в «Далее» — его можно убрать, а не добавить ещё раз -->
-        {@const at = target.queueAt}
+        {@const at = opened.queueAt}
         {@render item('trash', t('Убрать из очереди'), () => player.removeUpcoming(at))}
       {:else}
-        {@render item('queue', t('В очередь'), () => player.addToQueue([target.track], false))}
+        {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
       {/if}
       {#if canWave}
-        {@render item('bolt', t('Sonar Mix по треку'), () => wave.start(target.track))}
+        {@render item('bolt', t('Sonar Mix по треку'), () => wave.start(opened.track))}
       {/if}
-      {#if isMissingLocal(target.track)}
-        {@const query = servicesQuery(target.track)}
+      {#if isMissingLocal(opened.track)}
+        {@const query = servicesQuery(opened.track)}
         {@render item('search', t('Найти в сервисах'), () => ((search.query = query), router.go('search')))}
       {/if}
       <hr />
-      {@render item('heart', liked ? t('Удалить из Любимых') : t('В Любимые'), () => library.toggleLike(target.track), liked)}
-      {@render item('dislike', wave.isDisliked(target.track.ref) ? t('Убрать из «Не нравится»') : t('Не нравится'), () => wave.dislike(target.track), wave.isDisliked(target.track.ref))}
+      {@render item('heart', liked ? t('Удалить из Любимых') : t('В Любимые'), () => library.toggleLike(opened.track), liked)}
+      {@render item('dislike', wave.isDisliked(opened.track.ref) ? t('Убрать из «Не нравится»') : t('Не нравится'), () => wave.dislike(opened.track), wave.isDisliked(opened.track.ref))}
       {#if main.key}
         <!-- вкус по артисту (у совместного трека — по главному): Чаще · Реже · Никогда -->
         <div class="taste">
@@ -370,64 +370,64 @@
         </div>
       {/if}
       {@render sub('playlists', 'playlistAdd', t('Добавить в плейлист'), () => enter('playlists'))}
-      {#if target.playlistId && target.itemId}
-        {@const pid = target.playlistId}
-        {@const iid = target.itemId}
+      {#if opened.playlistId && opened.itemId}
+        {@const pid = opened.playlistId}
+        {@const iid = opened.itemId}
         {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
       {/if}
-      {@render sub('mood', 'hash', t('Настроение трека'), () => target && openMoods(target.track))}
+      {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
       {#if canPickSource}
-        {@const tr = target.track}
+        {@const tr = opened.track}
         {@render sub('source', 'headphones', t('Играть из'), () => openSources(tr))}
       {/if}
-      {#each target.track.artists.filter((a, i, all) => a.ref && all.findIndex(b => b.ref === a.ref) === i).slice(0, 3) as a (a.ref)}
-        {@render item('user', target.track.artists.length > 1 ? a.name : t('Перейти к исполнителю'), () => openRef(a.ref))}
+      {#each opened.track.artists.filter((a, i, all) => a.ref && all.findIndex(b => b.ref === a.ref) === i).slice(0, 3) as a (a.ref)}
+        {@render item('user', opened.track.artists.length > 1 ? a.name : t('Перейти к исполнителю'), () => openRef(a.ref))}
       {/each}
-      {#if target.track.album?.ref}
+      {#if opened.track.album?.ref}
         <!-- у файла с компьютера альбом без ref — страницы нет -->
-        {@const album = target.track.album}
+        {@const album = opened.track.album}
         {@render item('disc', t('Перейти к альбому'), () => openRef(album.ref))}
       {/if}
       <hr />
       {#if canDownload}
         {@render sub('downloads', 'cloudDown', t('Скачать'), () => enter('downloads'))}
       {/if}
-      {@render item('copy', t('Копировать название'), () => copy(`${target.track.artist} — ${target.track.title}`, t('Название скопировано')))}
-      {#if canShare(target.track)}
+      {@render item('copy', t('Копировать название'), () => copy(`${opened.track.artist} — ${opened.track.title}`, t('Название скопировано')))}
+      {#if canShare(opened.track)}
         {@render sub('share', 'share', t('Поделиться'), () => enter('share'))}
       {/if}
-      {#if inbox.usable && !isLocalRef(target.track.ref)}
+      {#if inbox.usable && !isLocalRef(opened.track.ref)}
         <!-- «Предложить в очередь» (docs/PACK_2.md §13): только друзьям и только с сервером -->
         {@render sub('suggest', 'queue', t('Предложить другу'), () => enterFriends('suggest'))}
       {/if}
-      {#if target.track.url}
-        {@const url = target.track.url}
-        {@const name = byId(serviceOf(target.track.ref))?.name ?? ''}
+      {#if opened.track.url}
+        {@const url = opened.track.url}
+        {@const name = byId(serviceOf(opened.track.ref))?.name ?? ''}
         {@render item('link', t('Ссылка на {service}', { service: t(name) }), () => copy(url, t('Ссылка скопирована')))}
       {/if}
     {:else if view === 'downloads'}
       {#if dl === 'done'}
-        {@render item('trash', t('Удалить из скачанного'), () => downloads.remove([target.track.ref]))}
+        {@render item('trash', t('Удалить из скачанного'), () => downloads.remove([opened.track.ref]))}
       {:else if dl === 'queued' || dl === 'active'}
         <p class="none" role="status">{dl === 'active' ? t('Скачивается') : t('В очереди')}</p>
-        {@render item('x', t('Отменить скачивание'), () => downloads.cancel([target.track.ref]))}
+        {@render item('x', t('Отменить скачивание'), () => downloads.cancel([opened.track.ref]))}
       {:else if dl === 'unsupported'}
         <div class="item off" role="menuitem" aria-disabled="true">
           <Icon name="cloudDown" size={17} />
           <span>{t('Этот трек нельзя скачать')}</span>
         </div>
       {:else if canTrackFile}
-        {@render item('cloudDown', t('Трек'), () => downloads.download([target.track]))}
+        {@render item('cloudDown', t('Трек'), () => downloads.download([opened.track]))}
       {/if}
       {#if canCover}
-        {@const tr = target.track}
+        {@const tr = opened.track}
         {@render item('photo', t('Обложка'), () => saveCover(tr.cover_url, trackCoverName(tr)))}
       {/if}
       {#each artists as a (a.ref)}
         {@render item('user2', artists.length > 1 ? t('Скачать аватар: {name}', {name:a.name}) : t('Аватар исполнителя'), () => saveArtistAvatar(a.ref, a.name, a.avatar_url))}
       {/each}
     {:else if view === 'source'}
-      {@const tr = target.track}
+      {@const tr = opened.track}
       {#if sourcesFor !== tr.ref || !sources}
         <p class="none">{t('Ищем трек в других сервисах…')}</p>
       {:else if choices.length === 0}
@@ -447,7 +447,7 @@
         {/each}
       {/if}
     {:else if view === 'mood'}
-      {@const tr = target.track}
+      {@const tr = opened.track}
       {#if moodsFor !== tr.ref || !moods}
         <p class="none">{t('Загрузка…')}</p>
       {:else}
@@ -462,7 +462,7 @@
         <p class="none">{t('Sonar Mix и умные плейлисты верят тегу сильнее жанра')}</p>
       {/if}
     {:else if view === 'suggest'}
-      {@const tr = target.track}
+      {@const tr = opened.track}
       <div class="lists">
         {#if loadingFriends}
           <p class="none" role="status">{t('Загружаю…')}</p>
@@ -478,14 +478,14 @@
         {/if}
       </div>
     {:else if view === 'share'}
-      {@const tr = target.track}
+      {@const tr = opened.track}
       {@render item('link', t('Ссылкой'), () => shareTrack(tr))}
       {#if dmLive.usable && !isLocalRef(tr.ref)}
         <!-- личные сообщения (docs/DM.md): только вошедшим и не в офлайне -->
         {@render sub('send', 'user', t('Отправить другу'), () => enterFriends('send'))}
       {/if}
     {:else if view === 'send'}
-      {@const tr = target.track}
+      {@const tr = opened.track}
       <div class="lists">
         {#if loadingFriends}
           <p class="none" role="status">{t('Загружаю…')}</p>
@@ -508,7 +508,7 @@
       </form>
       <div class="lists">
         {#each playlists as p (p.id)}
-          {@render item('music', p.name, () => library.addToPlaylist(p, [target.track]))}
+          {@render item('music', p.name, () => library.addToPlaylist(p, [opened.track]))}
         {:else}
           <p class="none">{t('Своих плейлистов пока нет')}</p>
         {/each}
@@ -518,7 +518,7 @@
       {/key}
     </div>
   </div>
-{/if}
+{/each}
 
 <style>
   .menu {

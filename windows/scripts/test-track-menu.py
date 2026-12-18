@@ -96,7 +96,8 @@ def main():
                 browser=pw.chromium.launch(executable_path=os.getenv('CHROME_PATH'))
                 page=browser.new_page(locale='ru-RU')
                 page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
-                page.on('pageerror',lambda error: print(error,flush=True))
+                errors=[]
+                page.on('pageerror', lambda error: errors.append(str(error)))
                 page.goto(url)
                 page.wait_for_function('!!window.demo')
                 for light in (False, True):
@@ -113,6 +114,19 @@ def main():
                     assert min(values)>=4.5, (light,values)
                     print('Classic', 'Light' if light else 'Dark', 'heading/secondary/item contrast:', [round(v,2) for v in values])
                     page.keyboard.press('Escape')
+                    pending_cover=[]
+                    image=origin+'/late-cover.png'
+                    page.route(image,lambda route: pending_cover.append(route))
+                    page.evaluate('url=>demo.t.cover_url=url', image)
+                    page.locator('#trigger').click()
+                    expect(page.get_by_role('menu')).to_be_visible()
+                    page.wait_for_timeout(100)
+                    assert pending_cover, 'Cover request did not reach the stub'
+                    page.keyboard.press('Escape')
+                    pending_cover[0].abort()
+                    expect(page.get_by_role('menu')).to_have_count(0)
+                    page.unroute(image)
+                    page.evaluate('demo.t.cover_url=null')
                 page.evaluate('demo.friends.list=[]')
                 page.locator('#trigger').click()
                 share,send=page.locator('[data-open=share]'),page.locator('[data-open=send]')
@@ -152,6 +166,7 @@ def main():
                 page.locator('#trigger').click()
                 page.locator('#trigger').evaluate('el=>el.remove()')
                 expect(page.get_by_role('menu')).to_have_count(0)
+                assert not errors, errors
                 browser.close()
                 print('PASS: 3 viewport scales; 0/1/50 friends, retry, focus, scroll, double-send, offline/cached files, four artists, context point and lost anchor')
         finally:
