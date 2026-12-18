@@ -14,25 +14,31 @@ struct WaveModeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(t("Настроения"))
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.leading, 4)
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(Array(WaveMode.allCases.enumerated()), id: \.element) { index, mode in
-                    tile(mode)
-                        .cascade(index)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(t("Настроения"))
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.leading, 4)
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(Array(WaveMode.allCases.enumerated()), id: \.element) { index, mode in
+                            tile(mode)
+                                .cascade(index)
+                        }
+                    }
+                    .padding(.top, 14)
+                    Text(t(picked.subtitle))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 18)
+                        .id(picked)
+                        .transition(.opacity)
+                    WaveOptionsRows()
                 }
+                .padding(.bottom, 12)
             }
-            .padding(.top, 14)
-            Text(t(picked.subtitle))
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.textSecondary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 18)
-                .id(picked)
-                .transition(.opacity)
-            Spacer(minLength: 16)
+            .defaultScrollAnchor(.top)
             Button {
                 if picked != engine.waveMode { engine.setWaveMode(picked) }
                 dismiss()

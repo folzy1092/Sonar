@@ -124,6 +124,10 @@ data class WaveFilter(
     val pausedArtists: Set<String> = emptySet(),
     /** Сколько треков незнакомых артистов пускать в порцию; null — без лимита. */
     val maxUnknown: Int? = null,
+    val discovery: String? = null,
+    val fresh: Set<String> = emptySet(),
+    val forgotten: Set<String> = emptySet(),
+    val evidence: Map<String, Int>? = null,
     /** Трек SoundCloud незнакомого артиста с меньшим числом прослушиваний не берём (случайные заливы). */
     val minPlaysUnknown: Int = 0,
     /** Артисты «Никогда» (экран «Вкус»): ни их треков, ни соавторских — даже в ослабленном проходе. */

@@ -2,6 +2,7 @@
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
 import { api } from './api'
 import { migrateSettings } from './settings-migrate'
+import { WavePickRevision, waveChoiceKey, waveChoices } from './wave-controls'
 import { preferredLanguages, systemLang, type Lang } from './system-lang'
 import type { CoverStrength, Surface, Tint } from '../theme/palette'
 import type { ServiceId, ServiceKey } from './services'
@@ -346,6 +347,9 @@ export const DEFAULTS = {
   /** Вкус по артистам (Плеер → Вкус, меню трека): ключ — имя в нижнем регистре, `never` — не ставить в Sonar Mix и
    *  похожие, `more` / `less` — признак оценки волны (`wave.rs` `artist_prefs`). Ядро — `lib/artist-prefs-core.ts`. */
   'wave.artist_prefs': {} as ArtistPrefs,
+  'wave.discovery': 'medium' as 'low' | 'medium' | 'high',
+  'wave.track_language': 'any' as 'any' | 'en' | 'ru',
+  'wave.genre': 'any' as 'any' | 'rap',
   /** Закрытые крестиком подсказки «Может, чаще?» на экране «Вкус»: `<вид>:<ключ артиста>` → когда закрыли (мс);
    *  не показываются 30 дней (`lib/taste-shades.ts` `tasteHints`). */
   'wave.taste_hidden': {} as Record<string, number>,
@@ -383,6 +387,13 @@ class Settings {
   /** База не отдала настройки: значения — по умолчанию. Кто хранит в настройках память (новинки), писать её не должен. */
   loadFailed = false
   private loading: Promise<void> | null = null
+  readonly #wavePickRevision = new WavePickRevision()
+  waveOptionsRevision = $state(0)
+
+  private observeWaveSettings() {
+    const choices = waveChoices(this.get('wave.discovery'), this.get('wave.track_language'), this.get('wave.genre'))
+    this.waveOptionsRevision = this.#wavePickRevision.observe(waveChoiceKey(this.get('wave.mode'), choices))
+  }
   /** Поменяли до того, как база дочиталась, — после загрузки эти значения не перетираются. */
   private early: Record<string, unknown> = {}
 
@@ -392,6 +403,7 @@ class Settings {
       .then((all) => {
         this.values = { ...migrateSettings(all), ...this.early }
         this.early = {}
+        this.observeWaveSettings()
         mirrorSplashSound(this.get('audio.splash_sound'))
       })
       .catch(() => {
@@ -409,6 +421,7 @@ class Settings {
   set<K extends SettingKey>(key: K, value: Value<K>) {
     if (!this.loaded) this.early[key] = value
     this.values = { ...this.values, [key]: value }
+    if (key === 'wave.mode' || key === 'wave.discovery' || key === 'wave.track_language' || key === 'wave.genre') this.observeWaveSettings()
     void api.setSetting(key, value).catch(() => {})
     if (key === 'audio.splash_sound') mirrorSplashSound(value as boolean)
   }
@@ -439,6 +452,7 @@ class Settings {
   /** Значение уже записано в базу другим путём (меню трея → Rust) — только обновить зеркало, без записи. */
   mirror<K extends SettingKey>(key: K, value: Value<K>) {
     this.values = { ...this.values, [key]: value }
+    if (key === 'wave.mode' || key === 'wave.discovery' || key === 'wave.track_language' || key === 'wave.genre') this.observeWaveSettings()
   }
 
   /** После «Сбросить настройки». */

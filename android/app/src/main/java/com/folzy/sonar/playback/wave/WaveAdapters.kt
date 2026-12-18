@@ -20,6 +20,16 @@ class SonarWaveSource(private val core: () -> MusicCore = { SonarApp.music }) : 
 
 /** Медиатека, история, «Вкус» и подписки приложения как вход волны. */
 class SonarWaveInputs : WaveInputs {
+    override fun discovery(): String = SonarApp.waveMixOptions.choices.value.discovery
+
+    override fun optionRevision(): Long = SonarApp.waveMixOptions.revision()
+
+    override fun ownerId(): String? = SonarApp.account.user?.id
+
+    override fun style(): WaveStyle.Policy = SonarApp.waveMixOptions.choices.value.let { WaveStyle.Policy(it.language, it.genre) }
+
+    override suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = SonarApp.lyrics.waveOriginals(refs)
+
     override fun liked(): List<Track> = SonarApp.library.liked.value
 
     override fun disliked(): Set<String> = SonarApp.library.disliked.value

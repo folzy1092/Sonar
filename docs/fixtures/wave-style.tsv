@@ -1,0 +1,27 @@
+# case	language	genre	track_ref	tags	rank(-1 means reject)	original lines separated by |
+en-75-25	en	any	sc:01		0	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait|the heart will always feel your light tonight without you|если ты знаешь что сердце помню всегда мы вместе здесь
+en-60-40	en	any	sc:02		0	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait|the heart will always feel your light tonight without you|если ты знаешь что сердце помню всегда мы вместе здесь|вокруг дома тихо слышу светят звёзды утром будет холод снова
+ru-60-40	ru	any	sc:03		0	если ты знаешь что сердце помню всегда мы вместе здесь|вокруг дома тихо слышу светят звёзды утром будет холод снова|если ты знаешь что сердце помню всегда мы вместе здесь|the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait
+en-50-50	en	any	sc:04		3	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait|если ты знаешь что сердце помню всегда мы вместе здесь|вокруг дома тихо слышу светят звёзды утром будет холод снова
+ru-50-50	ru	any	sc:04		3	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait|если ты знаешь что сердце помню всегда мы вместе здесь|вокруг дома тихо слышу светят звёзды утром будет холод снова
+english-hook	ru	rap	sc:05	hip-hop	0	если ты знаешь что сердце помню всегда мы вместе здесь|вокруг дома тихо слышу светят звёзды утром будет холод снова|если ты знаешь что сердце помню всегда мы вместе здесь|the heart will always feel your light tonight without you
+original-over-hint	en	rap	sc:06	vocal-language:ru rap	0	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait
+known-other-rejected	ru	rap	sc:07	language:ru rap	-1	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait
+spanish-is-not-english	en	any	sc:08	lang:en	-1	los deseos siempre están aquí pero nadie quiere escuchar ahora|nunca podré volver donde nos conocimos mientras todo estaba bien
+ukrainian-is-not-russian	ru	any	sc:09	lang:ru	-1	коли вже знаєш що світло чую завжди моє серце поруч|ще сьогодні небо якого ніколи не бачив ти знаєш звідки
+short-excerpt	en	any	sc:10		-1	the heart will always feel your light tonight without you
+unknown-has-record-hint	en	rap	sc:11	english rap	6	-
+unknown-without-hint	en	rap	sc:12	emo rap	-1	-
+record-vocals-tag	ru	rap	sc:13	vocals:ru хип-хоп	0	-
+instrumental	en	rap	sc:14	language:en instrumental rap	-1	-
+any-allows-instrumental	any	rap	sc:14	language:en instrumental rap	0	-
+rock-is-not-rap	any	rap	sc:15	alternative rock rap tag	-1	-
+boundaries-trapeze	any	rap	sc:16	trapeze artist overlap	-1	-
+emo-rap-is-rap	any	rap	sc:17	emo rap	0	-
+album-only-is-weaker	en	rap	ym:18	hip-hop	2	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait
+lyrics-empty-cold	any	any	sc:19		0	-
+unsupported-setting	en_US	grime	sc:19		0	-
+mixed-ignore-sections	en	any	sc:20		3	[Verse 1: Название]|the heart will always feel your light tonight without you|[Bridge by the singer and some other characters]|если ты знаешь что сердце помню всегда мы вместе здесь|when your lonely streets were cold learn how we wait|вокруг дома тихо слышу светят звёзды утром будет холод снова
+secondary-mixed-too-low	ru	any	sc:20		-1	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait|they will never take your heart away while your city sleeps|если ты знаешь что сердце помню всегда мы вместе здесь
+conflicting-vocal-hints	en	any	sc:20	vocals:en vocals:ru language:en	-1	-
+exact-repeat-as-chorus	en	any	sc:21		0	the heart will always feel your light tonight without you|the heart will always feel your light tonight without you
