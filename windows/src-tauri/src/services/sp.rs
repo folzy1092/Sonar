@@ -53,6 +53,11 @@ impl Core {
     Ok(status(&Some(stored)))
   }
 
+  pub(super) async fn starter_sp_likes(&self, limit: usize) -> Result<Vec<Track>> {
+    let s = self.sp_stored().await?;
+    Spotify { http: &self.http(), creds: &s.creds, secret: &self.sp_totp, cache: &self.sp_token }.likes_first(limit).await
+  }
+
   /// Трек Premium целиком в Ogg (фича `spotify-playback`): токен веб-плеера → librespot.
   #[cfg(feature = "spotify-playback")]
   pub async fn spotify_ogg(&self, id: &str) -> Result<(std::sync::Arc<Vec<u8>>, String)> {

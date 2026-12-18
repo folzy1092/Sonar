@@ -220,6 +220,12 @@ struct YouTube: Sendable {
         return (playlist, tracks)
     }
 
+    func likesFirst(limit: Int) async throws -> [Track] {
+        let page = try await post("browse", ["browseId": .string(YTParse.likesBrowseID)])
+        let (_, tracks, _) = try YTParse.playlistPage(page, listID: Self.likesID)
+        return Array(tracks.prefix(limit))
+    }
+
     /// Очередь «радио» по треку (`RDAMVM<id>`) — похожие треки.
     func similar(_ videoID: String) async throws -> [Track] {
         let body: [String: JSONValue] = [

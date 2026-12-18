@@ -23,6 +23,7 @@ pub mod priority;
 pub mod share;
 mod local;
 mod provider;
+mod starter;
 mod sc;
 mod sc_repair;
 pub use sc_repair::Silent as ScSilent;

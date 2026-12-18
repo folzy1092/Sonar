@@ -170,6 +170,11 @@ impl SoundCloud<'_> {
     Ok(out)
   }
 
+  pub async fn user_likes_first(&self, id: &str, limit: usize) -> Result<Vec<Value>> {
+    let v = self.get(&format!("{API}/users/{id}/track_likes?limit={limit}&linked_partitioning=1"), &[]).await?;
+    Ok(v["collection"].as_array().into_iter().flatten().filter_map(|row| row["track"].as_object().map(|_| row["track"].clone())).take(limit).collect())
+  }
+
   async fn fill_stubs(&self, items: Vec<Value>) -> Result<Vec<Value>> {
     let missing: Vec<String> = items
       .iter()

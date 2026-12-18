@@ -9,6 +9,7 @@ struct SpotifyServiceSection: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showLogin = false
+    @State private var webChange: FirstArtistsStore.ServiceChange?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -39,10 +40,16 @@ struct SpotifyServiceSection: View {
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in
             Task { account = await SpotifyCore.shared.account }
         }
-        .sheet(isPresented: $showLogin) {
+        .sheet(isPresented: $showLogin, onDismiss: {
+            FirstArtistsStore.shared.cancelServiceChange(webChange)
+            webChange = nil
+        }) {
+            let change = webChange
             CookieLoginSheet(title: t("Вход в Spotify"), url: Spotify.loginURL, cookie: "sp_dc", domain: "spotify.com") { value in
+                guard showLogin, change?.serial == webChange?.serial else { return }
+                webChange = nil
                 showLogin = false
-                connect(value)
+                connect(value, change: change)
             }
             .presentationDragIndicator(.visible)
         }
@@ -57,7 +64,7 @@ struct SpotifyServiceSection: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         RowDivider()
-        Button { error = nil; showLogin = true } label: {
+        Button { error = nil; showWebLogin() } label: {
             HStack(spacing: 8) {
                 SonarIcon(.enterDoor, size: 20)
                 Text(t("Войти в Spotify"))
@@ -76,7 +83,7 @@ struct SpotifyServiceSection: View {
             .padding(.horizontal, 16)
             .frame(minHeight: 52)
         RowDivider()
-        Button { connect(spDc) } label: {
+        Button { connect(spDc, change: FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)) } label: {
             HStack {
                 if busy { ProgressView().tint(Theme.accent) }
                 Text(busy ? t("Проверяю…") : t("Подключить"))
@@ -95,10 +102,12 @@ struct SpotifyServiceSection: View {
             RowDivider()
             Button {
                 error = nil
+                let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)
                 Task {
                     await SpotifyCore.shared.disconnect()
+                    FirstArtistsStore.shared.serviceEvent(change, connected: false)
                     self.account = nil
-                    showLogin = true
+                    showWebLogin()
                 }
             } label: {
                 Text(t("Другой аккаунт"))
@@ -123,8 +132,10 @@ struct SpotifyServiceSection: View {
             }
             Spacer()
             Button(t("Отключить"), role: .destructive) {
+                let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)
                 Task {
                     await SpotifyCore.shared.disconnect()
+                    FirstArtistsStore.shared.serviceEvent(change, connected: false)
                     self.account = nil
                 }
             }
@@ -134,14 +145,20 @@ struct SpotifyServiceSection: View {
         .padding(16)
     }
 
+    private func showWebLogin() {
+        webChange = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)
+        showLogin = true
+    }
+
     /// Ключ из окна входа или из поля → проверка токеном и `/me` → Keychain; после подключения поле очищается.
-    private func connect(_ raw: String) {
+    private func connect(_ raw: String, change: FirstArtistsStore.ServiceChange?) {
         busy = true
         error = nil
         Task {
-            defer { busy = false }
+            defer { FirstArtistsStore.shared.cancelServiceChange(change); busy = false }
             do {
                 account = try await SpotifyCore.shared.connect(spDc: raw)
+                FirstArtistsStore.shared.serviceEvent(change, connected: true)
                 spDc = ""
             } catch {
                 self.error = t(error.localizedDescription)

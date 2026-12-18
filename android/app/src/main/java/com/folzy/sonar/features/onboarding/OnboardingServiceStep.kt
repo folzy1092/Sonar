@@ -91,7 +91,7 @@ fun OnboardingServiceStep(store: OnboardingStore, modifier: Modifier = Modifier)
     // число подключённых выросло, пока открыто окно входа, — подключил сам; стор перечитывает сервисы по смене статуса
     var previous by remember { mutableIntStateOf(connected.size) }
     LaunchedEffect(connected.size) {
-        if (connected.size > previous && sheet != null) touched = true
+        if (connected.size > previous && sheet?.let { it in connected } == true) { touched = true; sheet = null }
         previous = connected.size
     }
 
@@ -189,6 +189,10 @@ private fun Footer(store: OnboardingStore, view: ServiceStepView, onMore: () -> 
                 .padding(top = Sp.s2, bottom = Sp.s4),
             verticalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
+            if (stateMarkerPending()) OnboardingTextLink(t("Пропустить всё"), onClick = {
+                SonarApp.starterArtists.skipAll()
+                store.finish()
+            })
             if (view.showNext) AuthPrimaryButton(t("Дальше"), onClick = store::finishService)
             if (view.showConnectMore) AuthSecondaryButton(t("Подключить ещё"), onClick = onMore)
             if (view.showHint) {
@@ -206,6 +210,11 @@ private fun Footer(store: OnboardingStore, view: ServiceStepView, onMore: () -> 
             }
         }
     }
+}
+
+@Composable private fun stateMarkerPending(): Boolean {
+    val gate by SonarApp.starterArtists.state.collectAsState()
+    return gate?.uid == SonarApp.account.user?.id && gate?.decision?.status == "pending"
 }
 
 /** Окно входа сервиса: те же карточки и окна, что на экране «Сервисы». */

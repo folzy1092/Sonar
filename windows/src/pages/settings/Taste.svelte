@@ -15,6 +15,13 @@
   import { shadeLevel, type Shade, type ShadeLevel, type TasteHint } from '../../lib/taste-shades'
   import { tasteAuto } from '../../lib/taste-auto.svelte'
   import { wave } from '../../player/my-wave.svelte'
+  import { firstArtists } from '../../lib/first-artists.svelte'
+  import { toast } from '../../lib/toast.svelte'
+  import { offline } from '../../lib/offline.svelte'
+
+  $effect(() => {
+    if (!offline.on) void firstArtists.refresh()
+  })
 
   $effect(() => {
     void tasteAuto.load()
@@ -122,6 +129,22 @@
     {/if}
   {/if}
 </Group>
+
+{#if firstArtists.decision?.artists.length}
+  <Group title={t('Для первых рекомендаций')}>
+    <ul>
+      {#each firstArtists.decision.artists as artist (artist.ref)}
+        <li class="set-row">
+          <span class="set-text"><b>{artist.name}</b></span>
+          <button class="x" title={t('Убрать')} aria-label={t('Убрать')} disabled={firstArtists.saving || offline.on}
+            onclick={async () => { if (!await firstArtists.remove(artist)) toast.show(t('Не удалось убрать исполнителя. Попробуй ещё раз.')) }}>
+            <Icon name="x" size={15} />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </Group>
+{/if}
 
 <Group title={t('Вручную')} hint={t('Кого ты отметил сам и кого нет в оттенках')}>
   {#if manualAll.length > 6}

@@ -566,6 +566,30 @@ actor MusicCore {
 
     var hasYandex: Bool { yandex != nil }
 
+    /// Первая страница «Лайков» для стартового выбора; не читаем всю медиатеку.
+    func starterLikes(_ service: ServiceID, limit: Int = 20) async throws -> [Track] {
+        switch service {
+        case .sc:
+            guard let soundCloud, soundCloud.creds.oauthToken?.isEmpty == false, let uid = soundCloud.account.uid else { return [] }
+            let raw = try await withSoundCloud { try await $0.userLikesFirst(uid, limit: limit) }
+            return keep(raw.filter { track in
+                let uploader = track["user"]["username"].string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                let credit = track["publisher_metadata"]["artist"].string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                return !uploader.isEmpty && (credit.isEmpty || credit == uploader)
+            })
+        case .ym:
+            guard let yandex, let uid = yandex.account.uid else { return [] }
+            return try await Yandex(token: yandex.creds.token).likes(uid: uid, max: limit)
+        case .yt:
+            guard let youtube else { return [] }
+            return try await YouTube(creds: youtube.creds).likesFirst(limit: limit)
+        case .sp:
+            return try await SpotifyCore.shared.likesFirst(limit: limit)
+        default:
+            return []
+        }
+    }
+
     /// Лайков сервиса в плейлисте «Лайки» — не больше.
     static let maxServiceLikes = 2000
 

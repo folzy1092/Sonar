@@ -70,6 +70,10 @@ actor SpotifyCore {
         return SearchResults(tracks: [], artists: found.artists, albums: found.albums, playlists: found.playlists)
     }
 
+    func likesFirst(limit: Int) async throws -> [Track] {
+        try await client().likesFirst(limit: limit)
+    }
+
     func artist(_ id: String) async throws -> (artist: Artist, tracks: [Track], albums: [Album]) {
         let page = try await client().artist(id)
         return (page.artist, page.top, page.albums)

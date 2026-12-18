@@ -130,6 +130,11 @@ struct SoundCloud: Sendable {
         return Array(out.prefix(max))
     }
 
+    func userLikesFirst(_ id: String, limit: Int) async throws -> [JSONValue] {
+        let page = try await get("\(Self.api)/users/\(id)/track_likes", [("limit", String(limit)), ("linked_partitioning", "1")])
+        return Array(page["collection"].items.map { $0["track"] }.filter(\.isObject).prefix(limit))
+    }
+
     private func fillStubs(_ items: [JSONValue]) async throws -> [JSONValue] {
         let missing = items.filter { $0["title"].isNull }.compactMap { $0["id"].int }
         var full: [Int: JSONValue] = [:]

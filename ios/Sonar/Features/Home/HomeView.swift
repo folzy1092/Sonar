@@ -61,6 +61,14 @@ struct HomeView: View {
             if !offline.isOn { await feed.refresh() }
             capsule.refresh()
         }
+        .task(id: FirstArtistsStore.shared.selectedKey) {
+            guard active, !offline.isOn else { return }
+            // Старый запрос мог начаться до первого выбора; не менять очередь, дождаться только конца его работы.
+            while feed.loading {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            if !Task.isCancelled { await feed.refresh() }
+        }
         .onChange(of: library.liked.count) {
             capsule.refresh()
             if !offline.isOn { Task { await feed.refresh(); capsule.refresh() } }
