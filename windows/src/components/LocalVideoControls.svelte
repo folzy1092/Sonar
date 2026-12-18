@@ -1,0 +1,53 @@
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import { deviceVideo } from '../lib/local-video/device.svelte'
+  import { t } from '../lib/i18n.svelte'
+
+  let { trackRef }: { trackRef: string } = $props()
+  let picker: HTMLInputElement
+  let pickerRef = '', error = $state('')
+  const entry = $derived(deviceVideo.entry(trackRef))
+  $effect(() => { const ref = trackRef; error = ''; untrack(() => { void deviceVideo.load(ref) }) })
+  function choose() {
+    pickerRef = trackRef; error = ''
+    void deviceVideo.choose(trackRef, picker).catch(() => { error = t('Не удалось открыть видеофайл') })
+  }
+</script>
+
+<div class="clip-controls">
+  <label><input type="checkbox" checked={deviceVideo.enabled} onchange={(e) => deviceVideo.toggle(e.currentTarget.checked)} />
+    {t('Локальный видеофон')}</label>
+  <div class="actions">
+    <button type="button" onclick={choose}>{t('Выбрать видеофайл')}</button>
+    <input bind:this={picker} type="file" accept="video/mp4,video/webm,video/quicktime,video/ogg,.m4v,.mkv" hidden
+      onchange={(e) => { const input = e.currentTarget; void deviceVideo.sessionFile(pickerRef, input.files?.[0]); input.value = '' }} />
+    {#if entry.state === 'permission'}
+      <button type="button" onclick={() => deviceVideo.grant(trackRef)}>{t('Разрешить доступ к видео')}</button>
+    {/if}
+    {#if entry.handle || entry.file}
+      <button type="button" onclick={() => { void deviceVideo.forget(trackRef).catch(() => error = t('Не удалось сохранить изменение')) }}>{t('Отвязать видео')}</button>
+    {/if}
+  </div>
+  {#if entry.file}
+    <span class="filename">{entry.file.name}</span>
+    <label>{t('Смещение видео, с')}
+      <input type="number" step="0.1" min="-600" max="600" value={entry.offset}
+        onchange={(e) => { void deviceVideo.offset(trackRef, e.currentTarget.valueAsNumber) }} />
+    </label>
+    <small>{t('Плюс пропускает вступление видео, минус откладывает его начало.')}</small>
+  {/if}
+  <small role="status">{error ||
+    (entry.state === 'missing' || entry.state === 'invalid' ? t('Не удалось открыть видеофайл') :
+     entry.file && !entry.persistent ? t('Фон доступен до закрытия приложения.') :
+     t('Видео остается на этом устройстве. Играет только звук Sonar.'))}</small>
+</div>
+
+<style>
+  .clip-controls { display: grid; gap: .5rem; min-width: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+  label { display: flex; align-items: center; gap: .5rem; }
+  input[type='number'] { width: 6rem; }
+  button, input { font: inherit; }
+  button:focus-visible, input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  small, .filename { overflow-wrap: anywhere; }
+</style>
