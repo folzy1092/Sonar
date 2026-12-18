@@ -1208,7 +1208,9 @@ class Player {
     const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
     const span = cf > 0 ? cf * 1000 : blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
     if (!span || p === null || !next) return
-    const left = dur - ms
+    // A media clock at 2× consumes two file seconds per wall second of the fade.
+    const heard = this.scopedTempoTarget && Number.isFinite(a.playbackRate) && a.playbackRate > 0 ? a.playbackRate : 1
+    const left = (dur - ms) / heard
     if (left < span + 6000 && this.warmedFor !== next.ref) {
       this.warmedFor = next.ref
       void api.streamUrl(next.ref, next).catch(() => {})
