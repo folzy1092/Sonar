@@ -1073,6 +1073,9 @@ pub struct WaveRequest {
   /// Режим волны (`wave::MODES`), по умолчанию «своя».
   #[serde(default)]
   mode: Option<String>,
+  discovery: Option<String>,
+  track_language: Option<String>,
+  genre: Option<String>,
   /// Смещение часового пояса (`Date.getTimezoneOffset()`) — для времени суток.
   #[serde(default)]
   tz_min: Option<i64>,
@@ -1282,7 +1285,7 @@ fn platform_service(platform: Option<&str>, has_ym: bool) -> ServiceId {
 }
 
 #[tauri::command]
-pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: WaveRequest) -> Res<Vec<serde_json::Value>> {
+pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>, req: WaveRequest) -> Res<Vec<serde_json::Value>> {
   crate::offline::guard()?;
   use crate::store::ServedEvent;
   use crate::wave::{artist_key, pick_with, tag_set, Filter, Origin, Rng, Session, PORTION};
@@ -1312,7 +1315,7 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
     }
   }
   let mode = req.mode.as_deref().filter(|m| crate::wave::MODES.contains(m)).unwrap_or("own").to_owned();
-  let (seeds, taste, filter, platform, fav_artists) = {
+  let (seeds, taste, filter, platform, fav_artists, style) = {
     let mut store = db.0.lock().unwrap();
     if !req.session.is_empty() {
       store.upsert_tracks(&req.session).map_err(err)?;
@@ -1360,9 +1363,9 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
         seeds
       }
     };
-    // знакомое и новое по режиму: «Обычное» — не больше 3 незнакомых артистов на 10 треков и без
-    // малоизвестных заливов SoundCloud от незнакомых (жалоба владельца «люди, которых я не знаю»)
-    let (max_unknown, min_plays_unknown) = crate::wave::familiarity(&mode, req.seed.is_some(), req.n.unwrap_or(PORTION));
+    let (_, min_plays_unknown) = crate::wave::familiarity(&mode, req.seed.is_some(), 0);
+    let raw = store.setting("wave.discovery").ok().flatten();
+    let discovery = crate::wave_discovery::Discovery::from_setting(req.discovery.as_deref().or_else(|| raw.as_ref().and_then(|v| v.as_str())));
     // экран «Вкус»: «Больше» / «Меньше» — в оценку, «Никогда» — в фильтр
     let (artist_pref, never_artists) = crate::wave::artist_prefs(store.setting("wave.artist_prefs").ok().flatten().as_ref());
     let filter = Filter {
@@ -1371,8 +1374,9 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
       banned: store.disliked_refs().map_err(err)?.into_iter().collect(),
       exclude: req.exclude.into_iter().collect(),
       paused_artists: req.paused_artists.iter().map(|a| a.to_lowercase()).collect(),
-      max_unknown,
+      discovery: Some(discovery),
       min_plays_unknown,
+      ..Default::default()
     };
     // знакомое в котёл: популярные треки 1–2 любимых / слушаемых артистов, у волны по треку —
     // артиста этого трека (его другие треки)
@@ -1395,7 +1399,13 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
     taste.scene = crate::artist_graph::scene_for(&store).unwrap_or_default();
     taste.artist_pref = artist_pref;
     taste.own_moods = store.all_track_moods().unwrap_or_default();
-    (seeds, taste, filter, platform, fav_artists)
+    let language = store.setting("wave.track_language").ok().flatten();
+    let genre = store.setting("wave.genre").ok().flatten();
+    let style = crate::wave_style::Policy::new(
+      req.track_language.as_deref().or_else(|| language.as_ref().and_then(|v| v.as_str())),
+      req.genre.as_deref().or_else(|| genre.as_ref().and_then(|v| v.as_str())),
+    );
+    (seeds, taste, filter, platform, fav_artists, style)
   };
 
   let has_ym = core.has_yandex().await;
@@ -1440,7 +1450,7 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
   if seeds.is_empty() && !fresh_only {
     return Err("Волне пока не от чего оттолкнуться — лайкни или послушай пару треков.".into());
   }
-  let limit = if mode == "own" { 25 } else { 35 };
+  let limit = if filter.discovery == Some(crate::wave_discovery::Discovery::High) { 40 } else if mode == "own" { 25 } else { 35 };
   let fav_artists: Vec<String> =
     fav_artists.into_iter().filter(|r| !fresh_only && (has_ym || !is_kind(r, ServiceId::Ym, RefKind::Artist))).collect();
   let (results, tops) = futures_util::join!(
@@ -1510,34 +1520,41 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
   }
   let prefer = platform.as_str();
   let n = req.n.unwrap_or(PORTION);
-  let mut out = if fresh_only {
-    pick_with(fresh.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng)
-  } else {
-    pick_with(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng)
-  };
-  // знакомого не хватило — лучше незнакомые, чем пустая волна
-  let open = Filter { max_unknown: None, ..filter.clone() };
-  if out.len() < n / 2 {
-    out = pick_with(cands.clone(), &taste, &origin, &session, &open, Some(prefer), &mode, n, false, &mut rng);
-  }
-  if out.len() < 3 {
-    out = pick_with(cands, &taste, &origin, &session, &open, Some(prefer), &mode, n, true, &mut rng);
-  }
+  let mut filter = filter;
+  filter.fresh = fresh.iter().map(|t| t.ref_.clone()).collect();
   // свои забытые лайки (docs/WAVE.md 4.1): «Обычное» — 3 из 10, настроение — до 2, на места 2, 5, 8
   let k = crate::wave::liked_share(&mode, req.seed.is_some());
+  let pool = if k > 0 {
+    let store = db.0.lock().unwrap();
+    let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
+    // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
+    let tagged = crate::wave::own_mood_refs(&taste.own_moods, &mode, &filter.recent);
+    if !tagged.is_empty() {
+      pool.extend(store.tracks(&tagged).unwrap_or_default());
+    }
+    pool
+  } else { Vec::new() };
+  if style.active() {
+    let tracks: Vec<_> = cands.iter().chain(&pool)
+      .filter(|t| t.available && !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_) && !filter.is_never(t))
+      .map(|track| (track.ref_.clone(), track.tags.clone())).collect();
+    filter.evidence = Some(tauri::async_runtime::spawn_blocking(move || {
+      let state = app.state::<Db>();
+      wave_style_ranks(&state.0, style, &tracks)
+    }).await.map_err(err)?);
+  }
   if k > 0 {
-    let pool = {
-      let store = db.0.lock().unwrap();
-      let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
-      // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
-      let tagged = crate::wave::own_mood_refs(&taste.own_moods, &mode, &filter.recent);
-      if !tagged.is_empty() {
-        pool.extend(store.tracks(&tagged).unwrap_or_default());
-      }
-      pool
-    };
     let liked = crate::wave::pick_liked(pool, &taste, &session, &filter, &mode, k, &mut rng);
-    out = crate::wave::insert_liked(out, liked, n);
+    filter.forgotten = liked.iter().map(|p| p.track.ref_.clone()).collect();
+    cands.extend(liked.into_iter().map(|p| p.track));
+  }
+  let mut out = pick_with(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
+  if out.len() < n.min(3) && mode != "fresh" {
+    let relaxed = pick_with(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
+    if relaxed.len() > out.len() { out = relaxed; }
+  }
+  if out.is_empty() && style.active() {
+    return Err("Мало совпадений. Попробуй другой язык или жанр".into());
   }
   let tracks: Vec<Track> = out.iter().map(|p| p.track.clone()).collect();
   let mut store = db.0.lock().unwrap();
@@ -1592,6 +1609,40 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
       })
       .collect(),
   )
+}
+
+fn wave_style_ranks(
+  db: &Mutex<crate::store::Store>,
+  style: crate::wave_style::Policy,
+  tracks: &[(String, Option<String>)],
+) -> std::collections::HashMap<String, u8> {
+  use crate::wave_style::{Language, Memo};
+  use std::collections::{HashMap, HashSet};
+  static MEMO: std::sync::LazyLock<Mutex<Memo>> = std::sync::LazyLock::new(|| Mutex::new(Memo::default()));
+  let mut seen = HashSet::new();
+  let tracks: Vec<_> = tracks.iter().filter(|(reference, _)| seen.insert(reference.as_str())).collect();
+  let cached = if style.needs_lyrics() {
+    let store = db.lock().unwrap();
+    tracks.iter().map(|(r, _)| store.lyrics_cached(r).ok().flatten()).collect::<Vec<_>>()
+  } else { Vec::new() };
+  let mut memo = MEMO.lock().unwrap();
+  let mut out = HashMap::new();
+  for (i, (reference, tags)) in tracks.into_iter().enumerate() {
+    let original = cached.get(i).and_then(Option::as_ref)
+      .and_then(|row| crate::lyrics::cache::decode(Some(row)).lyrics)
+      .map(|lyrics| {
+        let mut timestamps = HashSet::new();
+        let lines: Vec<String> = lyrics.lines.iter()
+          .filter(|line| !line.is_background && !line.text.trim().is_empty())
+          .filter(|line| !lyrics.is_synced || timestamps.insert(((line.time * 1000.0).round() as i64, line.text.as_str())))
+          .take(300).map(|line| line.text.chars().take(500).collect()).collect();
+        memo.assess(reference, &lines)
+      }).unwrap_or(Language::Unknown);
+    if let Some(rank) = style.rank(reference, tags.as_deref().unwrap_or_default(), original) {
+      out.insert(reference.clone(), rank);
+    }
+  }
+  out
 }
 
 /// Кандидаты «Свежего» держатся полчаса: каждая порция не должна заново обходить всех исполнителей.

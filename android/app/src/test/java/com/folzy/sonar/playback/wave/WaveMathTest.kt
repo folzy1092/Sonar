@@ -76,6 +76,24 @@ class WaveMathTest {
     }
 
     @Test
+    fun styleFiltersForgottenAndKeepsNovelty() {
+        val style = WaveStyle.Policy("en", "rap")
+        val wrong = makeTrack("sc:wrong", "Other").copy(tags = "rap vocals:ru")
+        val banned = makeTrack("sc:banned", "Blocked").copy(tags = "rap vocals:en")
+        val candidates = (0 until 20).map { makeTrack("sc:$it", "Artist $it").copy(tags = "rap vocals:en") } + listOf(wrong, banned)
+        val evidence = candidates.mapNotNull { track ->
+            style.rank(track.ref, track.tags.orEmpty(), WaveStyle.Language.Unknown)?.let { track.ref to it }
+        }.toMap()
+        val filter = WaveFilter(banned = setOf(banned.ref), discovery = "high", forgotten = setOf(wrong.ref, banned.ref), evidence = evidence)
+        val taste = Taste(likedArtists = (0 until 10).mapTo(HashSet()) { "artist $it" })
+        val out = pick(candidates, taste = taste, filter = filter)
+        assertEquals(10, out.size)
+        assertEquals(7, out.count { !taste.isKnown(it) })
+        assertFalse(out.any { it.ref == wrong.ref || it.ref == banned.ref })
+        assertTrue(WaveMath.pickLiked(listOf(wrong, banned), taste, WaveSession(), filter, emptySet(), 3, zero).isEmpty())
+    }
+
+    @Test
     fun pickSkipsRecentUnlessRelaxed() {
         val cands = candidates(listOf("A", "B"))
         val filter = WaveFilter(recent = setOf("sc:c0"))

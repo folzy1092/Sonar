@@ -1,0 +1,17 @@
+# setting count familiar unfamiliar expected_size expected_unfamiliar
+low 10 24 24 10 1
+medium 10 24 24 10 4
+high 10 24 24 10 7
+low 20 24 24 20 2
+medium 20 24 24 20 8
+high 20 24 24 20 14
+unknown-setting 10 24 24 10 4
+low 5 24 24 5 1
+high 5 24 24 5 4
+high 10 12 2 10 2
+low 10 2 12 10 8
+high 10 12 0 10 0
+low 10 0 12 10 10
+high 10 1 1 2 1
+high 10 0 0 0 0
+high 0 4 4 0 0

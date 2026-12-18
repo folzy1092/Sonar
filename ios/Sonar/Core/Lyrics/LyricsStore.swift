@@ -42,6 +42,25 @@ final class LyricsStore {
     static let notFound = "Текст не найден"
     static let memoryMax = 100
 
+    /// Только локальные оригиналы для волны; не запускаем поиск и не трогаем срок хранения.
+    func waveOriginals(_ refs: Set<String>) async -> [String: [String]] {
+        let local = Dictionary(uniqueKeysWithValues: refs.compactMap { ref in (memory[ref] ?? nil).map { (ref, $0) } })
+        let cache = self.cache
+        let pinned = self.pinned
+        return await Task.detached(priority: .utility) {
+            var out: [String: [String]] = [:]
+            for ref in refs {
+                guard let lyrics = local[ref] ?? cache.snapshot(ref) ?? pinned.snapshot(ref) else { continue }
+                var seen = Set<String>()
+                out[ref] = lyrics.lines.lazy.filter { line in
+                    !line.isBackground && !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && (!lyrics.synced || seen.insert("\((line.start * 1000).rounded()):\(line.text)").inserted)
+                }.prefix(300).map { String($0.text.prefix(500)) }
+            }
+            return out
+        }.value
+    }
+
     @ObservationIgnored private let provider: LyricsProviding
     @ObservationIgnored private let cache: LyricsCache
     /// Тексты скачанных треков (`DownloadStore.onSaved`): не чистятся и в офлайне показываются без срока.

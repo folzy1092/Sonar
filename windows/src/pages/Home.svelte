@@ -16,6 +16,7 @@
   import SonarCharts from '../components/SonarCharts.svelte'
   import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
+  import WaveOptionsButton from './WaveOptionsButton.svelte'
   import type { Album } from '../lib/api'
   import { openRef, router } from '../app/router.svelte'
   import type { IconName } from '../components/icons'
@@ -43,6 +44,7 @@
     if (router.page === 'home' && !offline.on) return watchLocalHour(value => { hour = value })
   })
   let moodsOpen = $state(false)
+  let optionsOpen = $state(false)
 
   /** Клик мимо всплывашки настроений — закрыть (открывается и закрывается только кликом). */
   function outside(node: HTMLElement, close: () => void) {
@@ -84,6 +86,13 @@
     })
   })
 
+  const filterCaption = $derived.by(() => {
+    const lang = settings.get('wave.track_language'), rap = settings.get('wave.genre') === 'rap'
+    if (wave.mode !== 'own') return ''
+    if (lang === 'en') return t(rap ? 'Рэп на английском' : 'Английский')
+    if (lang === 'ru') return t(rap ? 'Рэп на русском' : 'Русский')
+    return rap ? t('Рэп и хип-хоп') : ''
+  })
   const playingWave = $derived(wave.active && player.playing)
 
   function playSimilar(i: number) {
@@ -104,7 +113,7 @@
   <div class="hero-text">
     <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
     <span class="kind">
-      {mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
+      {filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
     </span>
     <div class="actions" data-onboard-tip="mix">
       <button
@@ -122,10 +131,11 @@
         aria-label={t('Настроение Sonar Mix')}
         title={t('Настроение Sonar Mix')}
         aria-expanded={moodsOpen}
-        onclick={() => (moodsOpen = !moodsOpen)}
+        onclick={() => { optionsOpen = false; moodsOpen = !moodsOpen }}
       >
         <Icon name="adjustments" size={18} />
       </button>
+      <WaveOptionsButton bind:open={optionsOpen} onOpen={() => (moodsOpen = false)} />
       {#if moodsOpen}
         <div class="moods" role="dialog" aria-label={t('Настроение Sonar Mix')} use:outside={() => (moodsOpen = false)} transition:pop>
           <b>{t('Какое настроение?')}</b>
