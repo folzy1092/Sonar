@@ -15,6 +15,7 @@ import { DeckChain } from './blend/deck-chain'
 import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
+import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
@@ -167,7 +168,7 @@ class Player {
    *  (`remote-flags.svelte.ts`). Флаг только гасит функцию: настройка не меняется, идущий переход контроллер доводит сам
    *  (`consider` для начатого перехода не смотрит на `enabled`), музыка не останавливается. */
   get blendOn(): boolean {
-    return (settings.get('audio.blend') || isPartyContext(this.context)) && !remoteFlags.off('blend')
+    return (settings.get('audio.blend') || isPartyContext(this.context) || this.fixedTempoPlaying !== null) && !remoteFlags.off('blend')
   }
 
   /** Активный «дек» — тот, что сейчас звучит и управляется. Реактивный: тексту песни нужно знать,
@@ -234,6 +235,39 @@ class Player {
   /** Готовый анализ трека для сведения — подставляет `blend/analyze.svelte.ts` (без него — кроссфейд). */
   blendAnalysisOf: (ref: string) => BlendAnalysis | null = () => null
   blendVocalsOf: (ref: string) => BlendVocalSnapshot | undefined = () => undefined
+  private fixedTempo = $state.raw<{ scope: string; target: FixedTempoTarget } | null>(null)
+
+  private get scopedTempoTarget(): FixedTempoTarget | undefined {
+    return this.fixedTempo?.scope === this.context ? this.fixedTempo?.target : undefined
+  }
+
+  get fixedTempoPlaying(): number | null {
+    return this.current && this.tempoRateFor(this.current.ref) !== undefined ? this.scopedTempoTarget?.bpm ?? null : null
+  }
+
+  private tempoRateFor(ref: string): number | undefined {
+    const target = this.scopedTempoTarget
+    const a = target && this.blendAnalysisOf(ref)
+    return a ? fixedTempoRate(target, a) : undefined
+  }
+
+  /** Mix prepares compatible candidates before calling this. The target lives only with this queue scope. */
+  beginFixedTempo(scope: string, seedRef: string, seedRate: number): FixedTempoTarget | undefined {
+    if (!scope.startsWith('tempo:') || this.blend.started()) return
+    const analysis = this.blendAnalysisOf(seedRef)
+    const target = analysis && makeFixedTempoTarget(analysis, seedRate)
+    if (!target) return
+    this.fixedTempo = { scope, target }
+    if (scope === this.context) this.applySpeed(true)
+    return target
+  }
+
+  endFixedTempo(): void {
+    const active = !!this.scopedTempoTarget
+    this.fixedTempo = null
+    if (active) this.applySpeed(true)
+  }
+
   /** Идёт переход сведения: скоростью и тоном дек управляет контроллер, не меню скорости. */
   private blendHeld = false
   private readonly blendHost = createBlendHost({
@@ -496,6 +530,7 @@ class Player {
     this.finishPlay()
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
+    if (this.fixedTempo?.scope !== context) this.fixedTempo = null
     this.context = context
     this.contextTitle = title
     this.autoRefs = new Set()
@@ -792,6 +827,7 @@ class Player {
       this.entryIds = snap.entryIds.length === snap.tracks.length ? snap.entryIds.slice() : this.freshIds(snap.tracks.length)
       this.order = snap.order.slice()
       this.pos = snap.pos
+      if (this.fixedTempo?.scope !== snap.context) this.fixedTempo = null
       this.context = snap.context
       this.contextTitle = snap.contextTitle
       this.autoRefs = new Set(snap.autoRefs)
@@ -836,18 +872,21 @@ class Player {
     if (this.blendHeld) return
     // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
     const inRoom = this.roomRate !== null && isRoomContext(this.context)
-    const rate = inRoom ? (this.roomRate as number) : tempo.rate
+    const currentTempo = !inRoom && this.current ? this.tempoRateFor(this.current.ref) : undefined
+    const rate = inRoom ? (this.roomRate as number) : (currentTempo ?? tempo.rate)
     const el = this.audio
     // идущий выезд (конец сведения) не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
     const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
     // тон и базовая скорость — и при `keep`: связь тона могли переключить, пока выезд ещё идёт
-    syncSpeedFlags(el, inRoom || !tempo.linked, rate)
+    syncSpeedFlags(el, inRoom || currentTempo !== undefined || !tempo.linked, rate)
     if (step !== 'keep') {
       this.endGlide(false)
       if (step === 'glide') this.startGlide(el, rate)
       else if (el.playbackRate !== rate) el.playbackRate = rate
     }
-    void this.chains.get(this.audio)?.setUserPitch(inRoom || tempo.linked ? 1 : pitchRatio(tempo.pitch))
+    const userPitch = currentTempo === undefined ? (tempo.linked ? 0 : tempo.pitch)
+      : pitchAtUserRate(tempo.linked, tempo.rate, tempo.pitch)
+    void this.chains.get(this.audio)?.setUserPitch(inRoom ? 1 : pitchRatio(userPitch))
   }
 
   /** Идущий выезд скорости после сведения (`rate-glide.ts`): дек, цель и таймер шагов. */
@@ -1095,7 +1134,10 @@ class Player {
     const cur = this.current
     if (cur && chain) {
       const deckA = { el: a, chain }
-      const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn, rateA: tempo.rate, linkedA: tempo.linked }
+      const rate = this.tempoRateFor(cur.ref)
+      const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn,
+        rateA: rate ?? tempo.rate, linkedA: rate === undefined && tempo.linked,
+        tempoTarget: rate === undefined ? undefined : this.scopedTempoTarget }
       if (this.blend.consider(c)) return
     }
     const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
@@ -1458,6 +1500,7 @@ class Player {
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
     this.snapAccount = next
+    this.fixedTempo = null
     this.blend.abort()
     this.endFade()
     this.endGlide(false)

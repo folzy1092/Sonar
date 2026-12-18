@@ -16,6 +16,7 @@ import {
   startBar,
 } from './controller.svelte'
 import { curvesFor } from './curves'
+import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
 import { BEATS_PER_BAR, type Phrase } from './structure'
 
 const STEP = 0.05
@@ -121,6 +122,8 @@ interface Track {
 
 interface Setup {
   settings?: Partial<BlendSettings>
+  tempoTarget?: FixedTempoTarget
+  rateA?: number
   loadDelaySec?: number
   bpmA?: number
   bpmB?: number
@@ -204,6 +207,7 @@ function setup(over: Setup = {}) {
   })
   const deckA = makeDeck()
   deckA.el.paused = false
+  if (over.rateA !== undefined) deckA.el.playbackRate = over.rateA
   const durMs = analyses.get('a')!.durationMs
   const frozen = new Set<Deck>()
   let enabled = true
@@ -219,8 +223,9 @@ function setup(over: Setup = {}) {
       posMs: deckA.el.currentTime * 1000,
       durMs,
       enabled,
-      rateA: 1,
+      rateA: over.rateA ?? 1,
       linkedA: false,
+      tempoTarget: over.tempoTarget,
     })
 
   /** Как плеер: шаг времени, `timeupdate` → `consider`, пока A текущий; потом таймеры контроллера. */
@@ -841,5 +846,35 @@ describe('musical timing inputs', () => {
     }
     expect(requested.ctl.next?.plan).toEqual(original.ctl.next?.plan)
     expect(requested.ctl.next?.plan.outMs).toBeGreaterThan(100_000)
+  })
+})
+
+describe('one fixed tempo across both decks', () => {
+  const target = makeFixedTempoTarget(track('a', 150), 1)!
+
+  it('does not apply the incoming personal speed a second time and keeps the base on handoff', async () => {
+    const s = setup({ bpmA: 150, bpmB: 145, tempoTarget: target, soundB: { rate: 1.22, pitch: 0, linked: true } })
+    await s.toPreroll()
+    await s.until(() => s.bPlaying(), 10)
+    const b = s.deckB()!
+    expect(b.el.preservesPitch).toBe(true)
+    expect(s.ctl.current?.plan).toMatchObject({ tempoA: 150, tempoB: 150, beatRatio: 1 })
+    s.deckA.el.pause()
+    s.ctl.pause()
+    expect(b.el.paused).toBe(true)
+    await s.deckA.el.play()
+    s.ctl.resume()
+    await s.until(() => s.log.promoted.length === 1, 25)
+    expect(b.el.playbackRate).toBeCloseTo(150 / 145, 8)
+    expect(s.deckA.el.playbackRate).toBe(1)
+    expect(s.log.released).not.toContain(b)
+  })
+
+  it('refuses to pass an unrelated half-tempo grid off as the same fixed tempo', async () => {
+    const s = setup({ bpmA: 150, bpmB: 75, tempoTarget: target })
+    await s.advance(STEP)
+    expect(s.ctl.next).toBeNull()
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.log.loads).toBe(0)
   })
 })

@@ -7,6 +7,7 @@ import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck
 import { type BlendCurves, curvesFor, tempoAt } from './curves'
 import type { TransitionStat } from '../../lib/telemetry'
 import type { VocalTiming } from './tail'
+import { fixedTempoRate, pitchAtUserRate, type FixedTempoTarget } from './fixed-tempo'
 import { barMs, type BlendKind, type BlendTiming, type BlendType, plan as planTransitions, type TransitionPlan } from './planner'
 import { newTraceId } from './trace'
 
@@ -106,6 +107,7 @@ export interface Consider<T, D> {
   /** Своя скорость A («Для этого трека») и связан ли с ней тон. */
   rateA: number
   linkedA: boolean
+  tempoTarget?: FixedTempoTarget
 }
 
 export const TICK_MS = 50
@@ -150,6 +152,7 @@ interface Pair<T, D> {
   key: string
   rateA: number
   soundB: OwnSound
+  fixedTempo: boolean
   plan: TransitionPlan
   curves: BlendCurves
   gainMul: number
@@ -257,7 +260,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (this.failed === pairKey) return false
     const settings = this.host.settings()
     const vocals = settings.timing?.mode === 'auto' ? this.host.vocals?.(c.a.ref) : undefined
-    const key = `${pairKey}|${c.rateA}|${c.linkedA}|${JSON.stringify(settings)}|${vocals?.revision ?? ''}`
+    const key = `${pairKey}|${c.rateA}|${c.linkedA}|${JSON.stringify(settings)}|${vocals?.revision ?? ''}|${c.tempoTarget?.bpm ?? ''}`
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null
     if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing !== key)) this.drop()
@@ -401,6 +404,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     c: Consider<T, D> & { b: T }, key: string, anA: BlendAnalysis, anB: BlendAnalysis,
     soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming,
   ) {
+    if (c.tempoTarget) {
+      const rate = fixedTempoRate(c.tempoTarget, anB)
+      if (rate === undefined) return null
+      soundB = { rate, linked: false, pitch: pitchAtUserRate(soundB.linked, soundB.rate, soundB.pitch) }
+    }
     const input = {
       ...settings, vocalsA,
       rateA: c.rateA,
@@ -422,13 +430,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const want = prefer?.pairKey === `${c.a.ref}>${c.b.ref}` ? fits.find((plan) => sameMoment(plan, prefer.plan)) : undefined
     const plan = want ?? fits[0]
     if (!plan) return null
-    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, key, rateA: c.rateA, soundB }, plan)
+    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget }, plan)
   }
 
   private build(base: PairBase<T, D>, plan: TransitionPlan): Pair<T, D> {
-    const { a, b, deckA, anA, anB, key, rateA, soundB } = base
     const curves = curvesFor(plan, this.host.nyquist)
-    return { a, b, deckA, anA, anB, key, rateA, soundB, plan, curves, gainMul: 10 ** (plan.gainDb / 20), bStartBar: startBar(plan, anB) }
+    return { ...base, plan, curves, gainMul: 10 ** (plan.gainDb / 20), bStartBar: startBar(plan, base.anB) }
   }
 
   private setPair(pair: Pair<T, D> | null) {
@@ -658,6 +665,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   private syncA(bar: number) {
     const p = this.pair!
+    if (p.fixedTempo) return
     const tempo = tempoAt(p.plan, bar)
     if (tempo !== null) setRate(p.deckA.el, tempo / p.anA.bpm)
   }
@@ -665,6 +673,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Своя скорость B на такте: с синком — общий темп в его сетке, без — собственная. */
   private rateB(bar: number): number {
     const p = this.pair!
+    if (p.fixedTempo) return p.soundB.rate
     const tempo = tempoAt(p.plan, bar)
     return tempo === null ? p.soundB.rate : (tempo * p.plan.beatRatio) / p.anB.bpm
   }
