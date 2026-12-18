@@ -674,6 +674,14 @@ CREATE TABLE webhooks (                        -- webhooks.py; не больше
 CREATE INDEX webhooks_user ON webhooks(user_id);
 -- player_state: + started_json — {device_id: ref}, какой трек на каждом устройстве уже дал track.started (до 5 устройств;
 --   пауза и продолжение того же трека — не событие, два устройства с разными треками не перебивают друг друга)
+-- player_streams — порядок снимков плеера (API.md «/player/stream»): одна запись на login-сессию,
+--   generation растёт при открытии потока, nonce делает повтор открытия идемпотентным, seq — последний принятый снимок
+CREATE TABLE player_streams (
+  session_id    TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  generation    INTEGER NOT NULL,
+  nonce         TEXT NOT NULL,
+  seq           INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
 ```
 
 ## Свои тексты и промахи (сервер, PACK_1 §5, 2026-11-29)

@@ -936,6 +936,9 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 |---|---|---|
 | PUT | `/player/state` | `PlayerState` → `204` |
 | GET | `/player/state` | `PlayerState` (для восстановления на другом устройстве) |
+| GET | `/player/stream` | `{generation}` — текущее поколение потока снимков этой login-сессии (`0`, пока не открывали); `Cache-Control: no-store` |
+| POST | `/player/stream` | `{expected_generation, nonce}` (JSON до 512 байт, `nonce` — 32 hex) → `{generation}`: открывает следующее поколение (`expected_generation + 1`), номер снимка обнуляется; повтор с тем же `nonce` после потерянного ответа возвращает то же поколение; другой владелец потока — `409 player_stream_conflict` |
+| PUT | `/player/stream/state` | то же тело, что `PUT /player/state`, плюс заголовки `X-Sonar-Player-Generation` и `X-Sonar-Player-Seq` (оба обязательны, целые > 0) → `204`. Снимок с номером не больше уже принятого в этом поколении игнорируется, старое поколение — `409 player_stream_conflict`; нет заголовков — `400 bad_player_order`. Клиент, не знающий порядка, по-прежнему шлёт `PUT /player/state` |
 | GET | `/player/elsewhere` | «Продолжить с …»: `{state: PlayerState, updated_at, device: {id, name, platform}, tracks: [{ref, title, artist, cover_url?, duration_ms?, album?}]}` (`tracks` — с 2026-12-02: карточки треков окна очереди из кэша сервера, до 200; каких нет — клиент дотягивает у сервиса) — если последним **играло** (не просто прислало состояние на паузе) **другое** устройство, не раньше 7 дней назад и не прямо сейчас (пульс свежее 90 с); иначе `204` |
 | POST | `/plays` | `{plays: [{ref, played_at, listened_ms, context}]}` → `{accepted: n}` |
 | POST | `/plays/import` (сессия или ключ API) | тело — JSON Lines выгрузки ListenBrainz / Last.fm → `{read, added, matched, skipped, bad}` |
