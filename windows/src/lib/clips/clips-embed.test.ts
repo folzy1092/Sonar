@@ -78,6 +78,12 @@ describe('встройка YouTube', () => {
     for (const junk of ['nope', '{', 42, null, { event: 'onError', info: 'x' }, 'x'.repeat(70_000)]) expect(parseYtMessage(junk)).toEqual([])
     expect(JSON.parse(listeningMessage(1))).toEqual({ event: 'listening', id: 1, channel: 'widget' })
     expect(JSON.parse(commandMessage(1, 'pauseVideo'))).toMatchObject({ event: 'command', func: 'pauseVideo', args: [] })
+    // длительность — из сводки; нулевую (ролик ещё не загружен) не берём
+    expect(parseYtMessage({ event: 'infoDelivery', info: { currentTime: 3, duration: 214.2 } }))
+      .toEqual([{ type: 'time', sec: 3 }, { type: 'duration', sec: 214.2 }])
+    expect(parseYtMessage({ event: 'initialDelivery', info: { duration: 0 } })).toEqual([])
+    expect(JSON.parse(commandMessage(2, 'seekTo', [61.5, true]))).toMatchObject({ func: 'seekTo', args: [61.5, true], id: 2 })
+    expect(JSON.parse(commandMessage(2, 'setVolume', [36]))).toMatchObject({ func: 'setVolume', args: [36] })
   })
   it.each([[2, 'bad_request'], [5, 'player'], [100, 'unavailable'], [101, 'not_embeddable'], [150, 'not_embeddable'],
     [152, 'not_embeddable'], [153, 'identity'], [999, 'player']] as const)('ошибка %i → %s', (code, failure) => {

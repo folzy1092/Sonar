@@ -16,6 +16,7 @@ import { router } from '../app/router.svelte'
 import { lyricsAvail, sidePane } from '../app/side-pane.svelte'
 import { settingsPanel } from '../pages/settings-section.svelte'
 import { actionFor, comboFrom, globalMap, hasCommandMod, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
+import { clips } from './clips/session.svelte'
 
 export { comboFrom, comboLabel, HOTKEY_ACTIONS, isLocalAction, isOutsideAction, windowOnly, type HotkeyAction, type HotkeyScope } from './hotkeys-core'
 
@@ -108,6 +109,7 @@ class Hotkeys {
   }
 
   run(action: string) {
+    if (clips.handles(action)) return
     switch (action) {
       case 'toggle':
         return player.toggle()

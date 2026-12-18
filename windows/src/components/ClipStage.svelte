@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  // Экран клипа на месте обложки (SONAR_1_2_0 §3): видимый плеер YouTube со своим звуком, поиск, выбор и честная
-  // причина, если клипа нет. Ничего Sonar не лежит поверх iframe: подписи и кнопки — под видео, а когда открыто меню,
-  // видео на паузе и спрятано («временно выходить из просмотра»). Удалённой странице — песочница без доступа к Tauri.
+  // Кадр клипа в полноэкранном плеере (docs/WINDOWS_CLIP_LYRICS_UI.md): видимый плеер YouTube со своим звуком, поиск,
+  // выбор и честная причина, если клипа нет. Размер задаёт родитель (player/clip-layout.ts), кадр заполняет его.
+  // Ничего Sonar не лежит поверх iframe: подписи, источник и меню видео — под кадром и на кнопке видео; когда открыто
+  // меню, видео на паузе и спрятано. Удалённой странице — песочница без доступа к Tauri, сообщения — только от нашего
+  // iframe и только с youtube-nocookie. Команды плееру (играть, пауза, перемотка, громкость) шлёт `clips.video`.
   import { clips } from '../lib/clips/session.svelte'
   import type { ClipNone, ClipOption } from '../lib/clips/controller'
   import { commandMessage, embedUrl, listeningMessage, parseYtMessage, YT_ORIGIN, type ClipFailure } from '../lib/clips/yt-embed'
@@ -10,6 +12,7 @@
   import { t } from '../lib/i18n.svelte'
   import { api } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
+  import { player } from '../player/player.svelte'
   import ManualClipLink from './ManualClipLink.svelte'
 
   let { covered = false }: { covered?: boolean } = $props()
@@ -22,7 +25,7 @@
   let showManual = $state(false)
 
   const video = $derived(view.kind === 'video' ? view : null)
-  // плеер пересоздаётся только при смене записи или видео, а не при смене фазы (иначе сбивался бы просмотр)
+  // плеер пересоздаётся только при смене записи или видео, а не при смене фазы или раскладки (иначе сбивался бы просмотр)
   const playKey = $derived(video ? `${video.ref}|${video.video.id}` : null)
   const src = $derived.by(() => {
     if (!playKey) return undefined
@@ -58,14 +61,17 @@
 
   function post(message: string) { frame?.contentWindow?.postMessage(message, YT_ORIGIN) }
 
-  // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie
+  // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie;
+  // события прошлого ролика не доходят — у каждого ролика свой обработчик и свой ключ в `clips.video`
   $effect(() => {
     const key = playKey, node = frame
     if (!key || !node) return
     const cut = key.lastIndexOf('|')
     const ref = key.slice(0, cut), id = key.slice(cut + 1)
+    const tv = clips.video
     ready = false
     let heard = false
+    clips.connect((func, args) => post(commandMessage(BRIDGE, func, args)))
     const onMessage = (e: MessageEvent) => {
       if (e.source !== node.contentWindow || e.origin !== YT_ORIGIN) return
       heard = true
@@ -76,9 +82,11 @@
           post(commandMessage(BRIDGE, 'addEventListener', ['onStateChange']))
           post(commandMessage(BRIDGE, 'addEventListener', ['onError']))
           ctl.videoReady(ref, id)
-        } else if (ev.type === 'state') ctl.videoState(ref, id, ev.state)
+          tv.onReady(key)
+        } else if (ev.type === 'state') { tv.onState(key, ev.state); ctl.videoState(ref, id, ev.state) }
         else if (ev.type === 'error') ctl.videoError(ref, id, ev.code)
-        else ctl.videoTime(ref, id, ev.sec)
+        else if (ev.type === 'duration') tv.onDuration(key, ev.sec)
+        else { tv.onTime(key, ev.sec); ctl.videoTime(ref, id, ev.sec) }
       }
     }
     window.addEventListener('message', onMessage)
@@ -89,13 +97,15 @@
       clearInterval(knock)
       clearTimeout(giveUp)
       post(commandMessage(BRIDGE, 'stopVideo'))
+      clips.connect(null)
     }
   })
-  // одна дорожка за раз: видео играет только в фазе `playing` и когда его ничто не закрывает
+  // одна дорожка за раз: видео играет, только когда оно источник, его ничто не закрывает и пользователь не на паузе
+  $effect(() => { clips.video.setCovered(covered) })
+  // громкость Sonar — и для видео (та же кривая, что у музыки)
   $effect(() => {
-    const phase = video?.phase
-    if (!ready || !phase) return
-    post(commandMessage(BRIDGE, phase === 'playing' && !covered ? 'playVideo' : 'pauseVideo'))
+    const v = player.volume
+    if (ready) untrack(() => clips.video.setVolume(v))
   })
 </script>
 
@@ -105,13 +115,8 @@
   </button></li>
 {/snippet}
 
-{#snippet actions(withOther: boolean, withReject: boolean, id?: string)}
-  <div class="actions">
-    {#if withOther}<button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>{/if}
-    {#if withReject}<button type="button" onclick={() => ctl.reject()}>{t('Это не тот клип')}</button>{/if}
-    {#if id}<button type="button" disabled={offline.on} onclick={() => external(id)}>{t('Открыть на YouTube')}</button>{/if}
-    <button type="button" class="main" onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
-  </div>
+{#snippet back(main = true)}
+  <button type="button" class:main onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
 {/snippet}
 
 <div class="stage" role="region" aria-label={t('Клип')}>
@@ -125,18 +130,12 @@
       {/key}
       {#if covered}<p class="cover-note">{t('Видео на паузе, пока открыто меню')}</p>{/if}
     </div>
-    <p class="source">
-      <b>{t('YouTube · свой звук клипа')}</b>
-      {#if view.phase === 'loading'}<span>{t('Загружаю видео… Sonar пока играет')}</span>
-      {:else if view.phase === 'held'}<span>{t('Жду конца перехода')}</span>
-      {:else if view.phase === 'yielded'}<span>{t('Играет Sonar — видео на паузе')}</span>
-      {:else if view.video.channel}<span>{view.video.channel}</span>{/if}
-    </p>
-    {@render actions(true, true, view.video.id)}
   {:else if view.kind === 'searching'}
-    <div class="screen note"><p role="status" class="busy">{t('Ищу клип…')}</p></div>
-    <p class="source"><span>{t('Пока играет Sonar')}</span></p>
-    <div class="actions"><button type="button" onclick={() => ctl.skip()}>{t('Пропустить клип')}</button></div>
+    <div class="screen note">
+      <p role="status" class="busy">{t('Ищу клип…')}</p>
+      <small>{t('Пока играет Sonar')}</small>
+      <div class="actions"><button type="button" onclick={() => ctl.skip()}>{t('Пропустить клип')}</button></div>
+    </div>
   {:else if view.kind === 'confirm'}
     <div class="screen note">
       <p role="status">{t('Сейчас играет сведение. Клип YouTube звучит сам — сведение для этого трека остановится.')}</p>
@@ -149,38 +148,43 @@
     <div class="screen note list">
       <p role="status">{view.close ? t('Два похожих клипа — выбери нужный') : view.options.length ? t('Выбери клип') : t('Других клипов не нашлось')}</p>
       {#if view.options.length}<ul>{#each view.options as o (o.id)}{@render option(o)}{/each}</ul>{/if}
-    </div>
-    {#if showManual}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
-    <div class="actions">
-      <button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>
-      <button type="button" class="main" onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
+      {#if showManual}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
+      <div class="actions">
+        <button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>
+        {@render back()}
+      </div>
     </div>
   {:else if view.kind === 'none'}
-    <div class="screen note">
+    <div class="screen note" class:list={showManual || view.reason === 'unconfigured'}>
       <p role="status">{noneText(view.reason)}</p>
       {#if view.reason === 'unconfigured'}<small>{t('Автоматический поиск не проверен — можно вставить ссылку YouTube вручную.')}</small>{/if}
       {#if view.reason === 'weak' || view.reason === 'not_found'}<small>{t('Sonar играет дальше и попробует на следующем треке.')}</small>{/if}
-    </div>
-    {#if showManual || view.reason === 'unconfigured'}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
-    <div class="actions">
-      {#if retryable(view.reason) && !offline.on}<button type="button" onclick={() => ctl.retry()}>{t('Повторить')}</button>{/if}
-      {#if view.options.length}<button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>{/if}
-      {#if view.reason !== 'unconfigured'}<button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>{/if}
-      <button type="button" class="main" onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
+      {#if showManual || view.reason === 'unconfigured'}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
+      <div class="actions">
+        {#if retryable(view.reason) && !offline.on}<button type="button" onclick={() => ctl.retry()}>{t('Повторить')}</button>{/if}
+        {#if view.options.length}<button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>{/if}
+        {#if view.reason !== 'unconfigured'}<button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>{/if}
+        {@render back()}
+      </div>
     </div>
   {:else if view.kind === 'failed'}
     <div class="screen note">
       <p role="status">{failureText(view.failure)}</p>
       <small>{t('Sonar продолжает играть. Видео можно открыть на YouTube.')}</small>
+      <div class="actions">
+        <button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>
+        <button type="button" onclick={() => ctl.reject()}>{t('Это не тот клип')}</button>
+        <button type="button" disabled={offline.on} onclick={() => external(view.video.id)}>{t('Открыть на YouTube')}</button>
+        {@render back()}
+      </div>
     </div>
-    {@render actions(true, true, view.video.id)}
   {/if}
 </div>
 
 <style>
-  .stage { display: grid; gap: var(--sp-3); width: 100%; min-width: 0; }
+  .stage { width: 100%; height: 100%; min-width: 0; }
   .screen {
-    position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden;
+    position: relative; width: 100%; height: 100%; border-radius: 14px; overflow: hidden;
     background: #000; box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.8);
   }
   /* видео не обрезается и не растягивается: плеер YouTube сам вписывает кадр в 16:9 */
@@ -199,9 +203,7 @@
   .option:hover, .option:focus-visible { background: rgba(255, 255, 255, 0.14); }
   .option b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .option small { color: rgba(255, 255, 255, 0.65); }
-  .source { display: flex; flex-wrap: wrap; gap: 0 var(--sp-2); margin: 0; font-size: var(--fs-2); color: rgba(255, 255, 255, 0.65); }
-  .source b { color: #fff; font-weight: 650; }
-  .actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); }
   .actions button { height: var(--ctl-s); padding: 0 var(--sp-4); border-radius: 999px; font-weight: 600; color: #fff;
     background: rgba(255, 255, 255, 0.1); }
   .actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }

@@ -8,8 +8,14 @@ import { player } from '../../player/player.svelte'
 import { deviceVideo } from '../local-video/device.svelte'
 import { ClipController, type ClipTrack, type ClipView } from './controller'
 import { readClipMemory, type ClipMemory } from './memory'
+import { VideoTransport } from './transport'
+import type { YtCommand } from './yt-embed'
+import { INTRO_STEP, readIntro, setIntro, songSec, videoSecFor } from './clip-time'
 
 const MEMORY_KEY = 'sonar.clip.watch-links.v1'
+const INTRO_KEY = 'sonar.clip.intro.v1'
+/** Шаг клавиш перемотки — как у Sonar (hotkeys.svelte.ts). */
+const SEEK_STEP_SEC = 10
 
 export function loadClipMemory(): ClipMemory {
   try { return readClipMemory(JSON.parse(localStorage.getItem(MEMORY_KEY) ?? 'null')) } catch { return readClipMemory(null) }
@@ -34,14 +40,93 @@ class ClipSession {
     currentRef: () => player.current?.ref ?? null,
     pause: () => player.pause(),
     resume: () => { void player.play(false) },
+    position: () => player.positionMs,
+    seek: (ms) => player.seek(ms),
     next: () => { void player.next(false) },
     transitioning: () => player.transitioning,
     blending: () => player.blendOn,
     later: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t) },
   })
 
+  /** Видео — источник звука и времени (снимок для панели; меняется по событиям плеера YouTube). */
+  driving = $state(false)
+  /** Видео играет / пользователь не на паузе — для кнопки «играть/пауза». */
+  videoPlaying = $state(false)
+  videoWant = $state(true)
+  videoDurationMs = $state(0)
+  /** С какой секунды ролика начинается песня — для текущей пары «запись + ролик». */
+  introSec = $state(0)
+  private intro = readIntroSafe()
+
+  /** Мост к плееру YouTube: команды отправляет `ClipStage` (он владеет iframe). */
+  private sender: ((func: YtCommand, args?: unknown[]) => void) | null = null
+  readonly video = new VideoTransport({
+    send: (func, args) => this.sender?.(func, args),
+    now: () => performance.now(),
+    later: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t) },
+    paused: (key, paused) => { const [ref, id] = splitKey(key); this.ctl.videoPaused(ref, id, paused) },
+    blocked: (key) => { const [ref, id] = splitKey(key); this.ctl.videoBlocked(ref, id) },
+  })
+
   constructor() {
-    this.ctl.subscribe(v => { this.view = v })
+    this.ctl.subscribe(v => {
+      this.view = v
+      const key = v.kind === 'video' ? `${v.ref}|${v.video.id}` : null
+      if (key !== this.video.key) {
+        this.video.bind(key, v.kind === 'video' ? v.video.startSec : 0)
+        this.introSec = key ? this.intro[key] ?? 0 : 0
+      }
+      this.video.setActive(this.ctl.driving)
+      this.driving = this.ctl.driving
+    })
+    this.video.subscribe(() => {
+      this.videoPlaying = this.video.playing
+      this.videoWant = this.video.want
+      this.videoDurationMs = Math.round(this.video.durationSec * 1000)
+    })
+  }
+
+  /** `ClipStage` подключает отправку команд своему iframe; null — плеера нет. */
+  connect(send: ((func: YtCommand, args?: unknown[]) => void) | null) { this.sender = send }
+
+  // ——— нижняя панель Sonar, пока источник — видео ———
+
+  /** Секунда песни сейчас (по видео, с учётом начала песни в ролике). */
+  songMs(ts?: number) { return Math.max(0, songSec(this.video.positionSec(ts), this.introSec) * 1000) }
+  /** Секунда ролика сейчас, мс — для ползунка и времени. */
+  videoMs(ts?: number) { return this.video.positionSec(ts) * 1000 }
+  toggle() { this.video.toggle() }
+  seekVideoMs(ms: number) { this.video.seek(ms / 1000) }
+  /** Клик по строке песни: время песни → время ролика. */
+  seekSongSec(sec: number) { this.video.seek(videoSecFor(sec, this.introSec)) }
+  /** «Назад»: в начало ролика, а с самого начала — предыдущий трек очереди Sonar. */
+  prev() {
+    if (this.video.positionSec() > 3) { this.video.seek(0); return }
+    // у музыки своя позиция (она на паузе) — без сброса «назад» перемотал бы её, а не сменил трек
+    player.seek(0)
+    void player.prev()
+  }
+
+  /** Клавиша-команда (hotkeys.svelte.ts `run`): пока источник — видео, играть/пауза и перемотка идут ему. */
+  handles(action: string): boolean {
+    if (!this.driving) return false
+    switch (action) {
+      case 'toggle': this.toggle(); return true
+      case 'seek_back': this.video.seek(this.video.positionSec() - SEEK_STEP_SEC); return true
+      case 'seek_fwd': this.video.seek(this.video.positionSec() + SEEK_STEP_SEC); return true
+      case 'prev': this.prev(); return true
+      default: return false
+    }
+  }
+
+  /** Подстройка начала песни в ролике (меню видео): шаг ±0,5 с, 0 — сброс. */
+  nudgeIntro(steps: number) { this.setIntroSec(steps === 0 ? 0 : this.introSec + steps * INTRO_STEP) }
+  setIntroSec(sec: number) {
+    const key = this.video.key
+    if (!key) return
+    this.intro = setIntro(this.intro, key, sec)
+    this.introSec = this.intro[key] ?? 0
+    try { localStorage.setItem(INTRO_KEY, JSON.stringify(this.intro)) } catch { /* до конца сессии */ }
   }
 
   saveMemory(memory: ClipMemory) {
@@ -53,6 +138,15 @@ class ClipSession {
   /** На месте обложки — экран клипа (видео, поиск, выбор, причина). Локальный файл и пропуск — обычный плеер. */
   get staged() { return !['off', 'idle', 'local', 'skipped'].includes(this.view.kind) }
   get local() { return this.view.kind === 'local' }
+}
+
+function splitKey(key: string): [string, string] {
+  const cut = key.lastIndexOf('|')
+  return [key.slice(0, cut), key.slice(cut + 1)]
+}
+
+function readIntroSafe() {
+  try { return readIntro(JSON.parse(localStorage.getItem(INTRO_KEY) ?? 'null')) } catch { return readIntro(null) }
 }
 
 export const clips = new ClipSession()

@@ -22,6 +22,7 @@ export type YtEvent =
   | { type: 'state'; state: number }
   | { type: 'error'; code: number }
   | { type: 'time'; sec: number }
+  | { type: 'duration'; sec: number }
 
 /** Сообщение iframe → события. Чужие форматы и мусор — пустой список. */
 export function parseYtMessage(data: unknown): YtEvent[] {
@@ -43,10 +44,12 @@ export function parseYtMessage(data: unknown): YtEvent[] {
       const out: YtEvent[] = []
       const s = num((info as { playerState?: unknown }).playerState)
       const t = num((info as { currentTime?: unknown }).currentTime)
+      const d = num((info as { duration?: unknown }).duration)
       // из сводок берём только конец видео: «играет» оттуда может прийти с опозданием, уже после нашей паузы,
       // и снова забрал бы звук у Sonar; переходы «играет/пауза» приходят событием onStateChange
       if (s === 0) out.push({ type: 'state', state: s })
       if (t !== undefined && t >= 0) out.push({ type: 'time', sec: t })
+      if (d !== undefined && d > 0) out.push({ type: 'duration', sec: d })
       return out
     }
     default: return []
@@ -54,7 +57,8 @@ export function parseYtMessage(data: unknown): YtEvent[] {
 }
 
 export const listeningMessage = (id: number) => JSON.stringify({ event: 'listening', id, channel: 'widget' })
-export const commandMessage = (id: number, func: 'playVideo' | 'pauseVideo' | 'stopVideo' | 'addEventListener', args: unknown[] = []) =>
+export type YtCommand = 'playVideo' | 'pauseVideo' | 'stopVideo' | 'seekTo' | 'setVolume' | 'addEventListener'
+export const commandMessage = (id: number, func: YtCommand, args: unknown[] = []) =>
   JSON.stringify({ event: 'command', func, args, id, channel: 'widget' })
 
 /** Состояния плеера IFrame API. */

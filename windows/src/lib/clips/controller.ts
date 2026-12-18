@@ -7,7 +7,9 @@
 //   повторный рендер, повтор того же трека и возврат из меню заново не ищут (результат поиска — в памяти сессии);
 // - один активный поиск: ответы прошлой записи, выключенного режима и старого запроса отбрасываются по номеру запроса;
 // - музыка Sonar играет, пока видео не готово, и при любой ошибке; Sonar ставится на паузу перед стартом видео и
-//   возобновляется, только если паузу поставил клип и пользователь с тех пор ничего не менял.
+//   возобновляется, только если паузу поставил клип и пользователь с тех пор ничего не менял;
+// - пока видео — источник (фаза `playing`), его пауза — пауза видео, а не возврат к музыке; после ручной паузы
+//   музыка сама не запускается. Позиция музыки на момент входа в клип возвращается при выходе.
 import { validId } from '../share-link'
 import { serverClips, toCandidate, type ServerClip } from './candidates'
 import { rankClips, scoreClip, type ClipRecording } from './match'
@@ -34,7 +36,10 @@ export type ClipView =
   | { kind: 'none'; ref: string; reason: ClipNone; options: ClipOption[] }
   | { kind: 'skipped'; ref: string }
   | { kind: 'confirm'; ref: string; video: ClipVideo }
-  | { kind: 'video'; ref: string; video: ClipVideo; phase: 'loading' | 'held' | 'playing' | 'yielded' }
+  /** loading — плеер грузится, играет Sonar; held — ждём конца перехода; playing — источник звука и времени видео
+   *  (в том числе на ручной паузе); yielded — Sonar заиграл сам, видео уступило; blocked — окно не дало запустить
+   *  видео без нажатия, играет Sonar, пока не нажмут «играть» в кадре. */
+  | { kind: 'video'; ref: string; video: ClipVideo; phase: 'loading' | 'held' | 'playing' | 'yielded' | 'blocked' }
   | { kind: 'failed'; ref: string; video: ClipVideo; failure: ClipFailure }
 
 export interface ClipHost {
@@ -49,6 +54,9 @@ export interface ClipHost {
   currentRef(): string | null
   pause(): void
   resume(): void
+  /** Позиция музыки Sonar, мс: запоминается при входе в клип и возвращается при выходе. */
+  position(): number
+  seek(ms: number): void
   next(): void
   /** Идёт переход (кроссфейд или сведение): посреди него в клип не входим. */
   transitioning(): boolean
@@ -81,6 +89,8 @@ export class ClipController {
   private skipped = new Set<string>()
   private positions = new Map<string, number>()
   private pausedFor: string | null = null
+  private musicMs: number | null = null
+  private userPaused = false
   private confirmed = false
   private ended: string | null = null
   private cancelHold: (() => void) | null = null
@@ -258,8 +268,16 @@ export class ClipController {
   }
 
   private takeOver(ref: string) {
-    if (this.host.playing() && this.host.currentRef() === ref) { this.pausedFor = ref; this.host.pause() }
+    if (this.host.playing() && this.host.currentRef() === ref) {
+      this.pausedFor = ref
+      this.musicMs = this.host.position()
+      this.host.pause()
+    }
+    this.userPaused = false
   }
+
+  /** Видео — источник звука и времени: нижние кнопки, время и перемотка Sonar управляют им. */
+  get driving() { return this.view.kind === 'video' && this.view.phase === 'playing' }
 
   /** Состояние плеера YouTube. Конец видео продвигает очередь один раз; реклама и ошибки — не конец песни. */
   videoState(ref: string, id: string, state: number) {
@@ -272,13 +290,29 @@ export class ClipController {
       this.positions.delete(key)
       this.seq++
       this.pausedFor = null
+      this.musicMs = null
+      this.userPaused = false
       this.set({ kind: 'skipped', ref })
       if (this.host.currentRef() === ref) this.host.next()
-    } else if (state === YT_PLAYING && v.phase === 'yielded') {
+    } else if (state === YT_PLAYING && (v.phase === 'yielded' || v.phase === 'blocked')) {
       // пользователь сам нажал «играть» в плеере YouTube — звук Sonar снова уступает
       this.takeOver(ref)
       this.set({ ...v, phase: 'playing' })
     }
+  }
+
+  /** Пользователь поставил видео на паузу или снова запустил — кнопкой Sonar или в самом плеере YouTube. */
+  videoPaused(ref: string, id: string, paused: boolean) {
+    const v = this.current(ref, id)
+    if (v && v.phase === 'playing') this.userPaused = paused
+  }
+
+  /** Видео не пошло после команды «играть» (окно не дало запустить без нажатия): музыка — как была. */
+  videoBlocked(ref: string, id: string) {
+    const v = this.current(ref, id)
+    if (!v || v.phase !== 'playing' || this.userPaused) return
+    this.restore()
+    this.set({ ...v, phase: 'blocked' })
   }
 
   videoTime(ref: string, id: string, sec: number) {
@@ -300,6 +334,8 @@ export class ClipController {
     const v = this.view
     if (v.kind !== 'video' || v.phase !== 'playing') return
     this.pausedFor = null
+    this.musicMs = null
+    this.userPaused = false
     this.set({ ...v, phase: 'yielded' })
   }
 
@@ -393,14 +429,20 @@ export class ClipController {
   private leave(trackChanged = false) {
     this.cancelHold?.()
     this.cancelHold = null
-    if (trackChanged) { this.pausedFor = null; return }
+    if (trackChanged) { this.pausedFor = null; this.musicMs = null; this.userPaused = false; return }
     this.restore()
   }
 
   /** Вернуть звук Sonar, только если паузу поставил переход к клипу и с тех пор ничего не меняли. */
   private restore() {
-    const ref = this.pausedFor
+    const ref = this.pausedFor, at = this.musicMs, held = this.userPaused
     this.pausedFor = null
-    if (ref && this.host.currentRef() === ref && !this.host.playing()) this.host.resume()
+    this.musicMs = null
+    this.userPaused = false
+    if (!ref || this.host.currentRef() !== ref || this.host.playing()) return
+    // музыку за время клипа могли сдвинуть (клавиши перемотки) — возвращаем место, где её прервал клип
+    if (at !== null && Math.abs(this.host.position() - at) > 1000) this.host.seek(at)
+    // ручная пауза видео — музыка сама не запускается
+    if (!held) this.host.resume()
   }
 }

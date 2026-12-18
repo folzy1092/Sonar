@@ -18,7 +18,7 @@ function setup(opts: { local?: string[]; blending?: boolean; transitioning?: boo
   const timers: (() => void)[] = []
   let memory: ClipMemory = readClipMemory(null)
   const state = { offline: false, playing: true, current: null as string | null, pauses: 0, resumes: 0, nexts: 0,
-    blending: !!opts.blending, transitioning: !!opts.transitioning }
+    blending: !!opts.blending, transitioning: !!opts.transitioning, posMs: 0, seeks: [] as number[] }
   const host: ClipHost = {
     offline: () => state.offline,
     search: q => new Promise((resolve, reject) => { calls.push({ q, resolve, reject }) }),
@@ -30,6 +30,8 @@ function setup(opts: { local?: string[]; blending?: boolean; transitioning?: boo
     pause: () => { state.pauses++; state.playing = false },
     resume: () => { state.resumes++; state.playing = true },
     next: () => { state.nexts++ },
+    position: () => state.posMs,
+    seek: ms => { state.seeks.push(ms); state.posMs = ms },
     transitioning: () => state.transitioning,
     blending: () => state.blending,
     later: fn => { timers.push(fn); return () => { const i = timers.indexOf(fn); if (i >= 0) timers.splice(i, 1) } },
@@ -326,5 +328,109 @@ describe('звук: одна дорожка за раз', () => {
     expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'manualAAAA1', source: 'manual' } })
     expect(clipChoices(s.memory(), A.ref).selected).toBe('manualAAAA1')
     expect(s.calls).toHaveLength(0)
+  })
+})
+
+describe('клип — единственный источник: пауза, возврат, запрет автозапуска', () => {
+  async function driving(s: ReturnType<typeof setup>) {
+    await open(s, A)
+    s.calls[0].resolve({ items: [ok(A, 'clipAAAAAA1')] })
+    await flush()
+    s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+  }
+
+  it('пока клип играет — driving; пауза клипа не переключает источник и не включает музыку', async () => {
+    const s = setup()
+    s.state.posMs = 42_000
+    await driving(s)
+    expect(s.ctl.driving).toBe(true)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PAUSED)
+    expect(s.ctl.driving).toBe(true)
+    expect(s.state.resumes).toBe(0)
+    expect(s.state.playing).toBe(false)
+  })
+
+  it('возврат к треку после ручной паузы клипа: место музыки на месте, сама не стартует', async () => {
+    const s = setup()
+    s.state.posMs = 42_000
+    await driving(s)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.skip()
+    expect(s.state.resumes).toBe(0)
+    expect(s.state.playing).toBe(false)
+    expect(s.state.posMs).toBe(42_000)
+  })
+
+  it('возврат к треку: позиция музыки, сдвинутая за время клипа, восстанавливается', async () => {
+    const s = setup()
+    s.state.posMs = 42_000
+    await driving(s)
+    s.state.posMs = 90_000 // кто-то перемотал Sonar, пока звучал клип
+    s.ctl.skip()
+    expect(s.state.seeks).toEqual([42_000])
+    expect(s.state.resumes).toBe(1)
+    // мелкий дрейф не дёргает перемотку
+    const t = setup()
+    t.state.posMs = 42_000
+    await driving(t)
+    t.state.posMs = 42_400
+    t.ctl.skip()
+    expect(t.state.seeks).toEqual([])
+  })
+
+  it('пауза снята — музыка при выходе снова продолжается', async () => {
+    const s = setup()
+    await driving(s)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', false)
+    s.ctl.skip()
+    expect(s.state.resumes).toBe(1)
+  })
+
+  it('браузер не дал запустить видео: музыка как была, фаза blocked; потом клик в кадре — снова клип', async () => {
+    const s = setup()
+    await driving(s)
+    s.ctl.videoBlocked(A.ref, 'clipAAAAAA1')
+    expect(s.ctl.view).toMatchObject({ kind: 'video', phase: 'blocked' })
+    expect(s.ctl.driving).toBe(false)
+    expect(s.state.resumes).toBe(1)
+    expect(s.state.playing).toBe(true)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
+    expect(s.ctl.view).toMatchObject({ phase: 'playing' })
+    expect(s.state.pauses).toBe(2)
+  })
+
+  it('блок после ручной паузы — не блок: музыку не запускаем', async () => {
+    const s = setup()
+    await driving(s)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.videoBlocked(A.ref, 'clipAAAAAA1')
+    expect(s.state.resumes).toBe(0)
+    expect(s.ctl.view).toMatchObject({ phase: 'playing' })
+  })
+
+  it('события старого клипа (пауза, блок, конец) после смены трека ничего не делают', async () => {
+    const s = setup()
+    await driving(s)
+    await s.play(B)
+    const before = { ...s.state }
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.videoBlocked(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
+    expect(s.state.nexts).toBe(before.nexts)
+    expect(s.state.resumes).toBe(before.resumes)
+    expect(s.ctl.view).toEqual({ kind: 'searching', ref: B.ref })
+  })
+
+  it('конец клипа после паузы и снятия паузы — всё равно ровно один переход', async () => {
+    const s = setup()
+    await driving(s)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', false)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
+    expect(s.state.nexts).toBe(1)
+    expect(s.state.resumes).toBe(0)
   })
 })

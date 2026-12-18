@@ -43,7 +43,11 @@
 
   import LocalVideoBackdrop from '../components/LocalVideoBackdrop.svelte'
   import ClipStage from '../components/ClipStage.svelte'
+  import ClipLines from './ClipLines.svelte'
+  import ClipSeek from './ClipSeek.svelte'
+  import ClipMenu from './ClipMenu.svelte'
   import { clips, clipTrack, useClipScreen } from '../lib/clips/session.svelte'
+  import { clipLayout } from './clip-layout'
 
   let mediaRate = $state(1)
   $effect(() => {
@@ -61,10 +65,77 @@
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   const withText = $derived(lyrics.shown)
   const withCover = $derived(lyrics.coverShown)
-  /** Режим «Клипы»: экран клипа встаёт на место обложки, даже если обложка была скрыта ради текста. */
+  /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
+   *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
   const clipStaged = $derived(clips.staged)
-  const withCol = $derived(withCover || clipStaged)
+  const withCol = $derived(withCover)
+  /** «Обложка и текст» — строки под кадром; «только текст» — кадр слева, весь текст справа; «только обложка» — без слов. */
+  const clipSide = $derived(clipStaged && withText && lyrics.view === 'lyrics')
+  const clipWords = $derived(clipStaged && withText && !clipSide)
+  /** Видео — источник: нижние «играть/пауза», время и перемотка управляют им. */
+  const driving = $derived(clips.driving)
+  const clipVideo = $derived(clips.view.kind === 'video' ? clips.view : null)
+  let clipMenu = $state<HTMLElement | null>(null)
+  /** Кнопка видео: при показанном клипе — меню видео, иначе — включить или выключить режим. */
+  const clipMenuOn = $derived(clips.view.kind === 'video' || clips.view.kind === 'failed')
+  function videoButton(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (clipMenu) { clipMenu = null; return }
+    if (clipMenuOn) clipMenu = e.currentTarget
+    else clips.ctl.toggle()
+  }
+  function closeClipMenu(restoreFocus: boolean) {
+    const opener = clipMenu
+    clipMenu = null
+    if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true })
+  }
+  $effect(() => { if (!clipMenuOn) clipMenu = null })
+
+  // размеры кадра — по измеренному содержимому (player/clip-layout.ts)
+  let winW = $state(innerWidth)
+  let winH = $state(innerHeight)
+  let footerH = $state(78)
+  let notch = $state({ w: 150, h: 36 })
+  let seekH = $state(18)
+  let fsScale = $state(1)
+  $effect(() => {
+    void winW
+    void winH
+    if (!root) return
+    fsScale = parseFloat(getComputedStyle(root).getPropertyValue('--fs')) || 1
+    const sides = [...root.querySelectorAll<HTMLElement>(':scope > header .notch')]
+    if (sides.length) notch = { w: Math.max(...sides.map((n) => n.offsetWidth)), h: Math.max(...sides.map((n) => n.offsetHeight)) }
+  })
+  // подпись считается по шрифтам, а не замером: замер зависит от выбранного уровня и качал бы раскладку.
+  // Полная: название 20 px × 1,2, зазор 2, артисты 14 px × 1,3 (не ниже аватарки 16); сжатая — одна строка
+  // не ниже пилюль источника (24)
+  const clipMeta = $derived({
+    full: Math.ceil(20 * 1.2 * fsScale) + 2 + Math.max(16, Math.ceil(14 * 1.3 * fsScale)),
+    compact: Math.max(24, Math.ceil(17 * 1.2 * fsScale), Math.ceil(14 * 1.3 * fsScale)),
+  })
+  const clipBox = $derived(clipLayout({
+    width: winW,
+    height: winH,
+    footer: footerH,
+    notchW: notch.w,
+    notchH: notch.h,
+    // ClipLines: текущая строка 22 px × 1,3 (умножается на размер текста интерфейса)
+    lineCurrent: clipWords ? Math.ceil(22 * 1.3 * fsScale) : 0,
+    lineNext: clipWords ? Math.ceil(22 * 1.3 * fsScale) : 0,
+    metaFull: clipMeta.full,
+    metaCompact: clipMeta.compact,
+    seek: seekH,
+    side: clipSide,
+  }))
+  function clipPhaseText(phase: string): string {
+    switch (phase) {
+      case 'loading': return t('Загружаю видео… Sonar пока играет')
+      case 'held': return t('Жду конца перехода')
+      case 'yielded': return t('Играет Sonar — видео на паузе')
+      case 'blocked': return t('Нажми ▶ в кадре, чтобы запустить клип')
+      default: return ''
+    }
+  }
   const dl = $derived(track && !isLocalRef(track.ref) ? downloads.stateOf(track.ref) : 'unsupported')
   const dlBusy = $derived(dl === 'queued' || dl === 'active')
   /** Подпись состояния скачивания на «⋯»: пусто, пока трек не качался (и у своих файлов). */
@@ -146,7 +217,7 @@
 
   onMount(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || menuAt || card || otherPopover || trackMenu.target) return
+      if (e.key !== 'Escape' || menuAt || card || otherPopover || trackMenu.target || clipMenu) return
       if (lyricPick.on) lyricPick.cancel()
       else lyrics.close()
     }
@@ -173,8 +244,8 @@
   const idle = fullscreenIdle(hidden => { away = hidden })
 
   $effect(() => {
-    idle.allow(player.playing && !player.loading && !menuAt && !card && !trackMenu.target && !lyricPick.on &&
-      !selected && !pointerHeld && !keyboardFocus && !otherPopover && !scrubbing)
+    idle.allow((player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
+      !lyricPick.on && !selected && !pointerHeld && !keyboardFocus && !otherPopover && !scrubbing && !clipMenu)
   })
 
   onMount(() => {
@@ -242,6 +313,9 @@
     idle.input()
   }
 
+  /** Кадр клипа закрыт меню или карточкой: видео на паузе и спрятано (на iframe ничего не кладём). */
+  const clipCovered = $derived(!!menuAt || !!card || !!trackMenu.target || otherPopover || !!clipMenu)
+
   function revealClick(e: MouseEvent) {
     if (!ignoreClick) return
     ignoreClick = false
@@ -250,7 +324,9 @@
   }
 </script>
 
-<div class="fs" data-fx-overlay class:away bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
+<svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
+
+<div class="fs" data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
   onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
   <ArtBackdrop />
   {#if track}
@@ -270,7 +346,7 @@
       </button>
     </div>
     <div class="center">
-      {#if !withCol && track}
+      {#if !withCol && !clipStaged && track}
         <!-- «только текст»: сверху плашка с обложкой, названием и исполнителем -->
         <div class="pill" transition:fade={{ duration: 200 }}>
           <Cover url={track.cover_url} size={30} radius="50%" />
@@ -285,18 +361,69 @@
     <div class="win fullscreen-control top-control" inert={away}><div class="notch right"><WindowControls history={false} /></div></div>
   </header>
 
+  {#snippet artists()}
+    {#if avatar && !shown}<img src={offline.src(avatar)} alt="" />{/if}
+    {#if shown}<span>{shown.artist}</span>{/if}
+    {#if track}
+      <!-- у перезалива весь хвост «· залил <ник>» мельче и тише настоящего артиста -->
+      <span class:by={shown}
+        >{#if shown}&nbsp;· {t('залил')}&nbsp;{/if}{#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
+            class="link"
+            role="link"
+            tabindex="0"
+            onclick={() => openArtist(a.ref)}
+            onkeydown={(e) => e.key === 'Enter' && openArtist(a.ref)}>{a.name}</span
+          >{:else}{track.artist}{/each}</span
+      >
+    {/if}
+  {/snippet}
+
+  {#if clipStaged}
+    <!-- режим клипа: кадр 16:9 сверху по центру, размеры — player/clip-layout.ts; ClipStage не переезжает между
+         видами (иначе iframe перезагрузился бы), меняются только размеры и соседняя колонка текста -->
+    <div class="clip-body" class:side={clipSide} style:--top="{clipBox.top}px">
+      <section class="clip-main" style:width="{clipBox.frameW}px">
+        <div class="frame" style:height="{clipBox.frameH}px">
+          <!-- клип YouTube со своим звуком; пока открыто меню или карточка, видео на паузе и спрятано -->
+          <ClipStage covered={clipCovered} />
+        </div>
+        {#if clipWords && clipBox.rows}
+          <div class="clip-lines" style:height="{clipBox.linesH}px"><ClipLines rows={clipBox.rows} /></div>
+        {/if}
+        <div class="clip-meta" class:compact={clipBox.compact} style:height="{clipBox.compact ? clipMeta.compact : clipMeta.full}px">
+          <p class="who">
+            <b class="ttl selectable" {title} use:replay={track?.ref}>{title}</b>
+            <span class="artists selectable">{@render artists()}</span>
+          </p>
+          {#if clipVideo}
+            <div class="clip-src fullscreen-control bottom-control" inert={away}>
+              <span class="tag" title={clipVideo.video.channel ? `YouTube · ${clipVideo.video.channel}` : 'YouTube'}>
+                <Icon name="video" size={14} />
+                {clipPhaseText(clipVideo.phase) || 'YouTube'}
+              </span>
+              <button type="button" class="leave" title={t('Вернуться к треку')} onclick={() => clips.ctl.skip()}>
+                <Icon name="x" size={14} />{t('К треку')}
+              </button>
+            </div>
+          {/if}
+        </div>
+        <div class="seek fullscreen-control bottom-control" inert={away} bind:offsetHeight={seekH}>
+          {#if driving}<ClipSeek onscrub={ms => { scrubbing = ms !== null }} />
+          {:else}<SeekBar onscrub={ms => { scrubbing = ms !== null }} />{/if}
+        </div>
+      </section>
+      {#if clipSide}
+        <section class="clip-text" style:width="{clipBox.textW}px"><ClipLines mode="full" /></section>
+      {/if}
+    </div>
+  {:else}
   <div class="body" class:text={withText && withCol} class:only-text={!withCol}>
     {#if withCol}
-    <section class="col" class:clip={clipStaged && !withText} transition:fade={{ duration: 220 }}>
-      {#if clipStaged}
-        <!-- клип YouTube со своим звуком; пока открыто меню или карточка, видео на паузе и спрятано -->
-        <ClipStage covered={!!menuAt || !!card || !!trackMenu.target || otherPopover} />
-      {:else}
-        <div class="art">
-          <Cover url={track?.cover_url} size={640} radius="14px" />
-        </div>
-        {#if clips.local}<p class="clip-local">{t('Локальное видео · играет звук Sonar')}</p>{/if}
-      {/if}
+    <section class="col" transition:fade={{ duration: 220 }}>
+      <div class="art">
+        <Cover url={track?.cover_url} size={640} radius="14px" />
+      </div>
+      {#if clips.local}<p class="clip-local">{t('Локальное видео · играет звук Sonar')}</p>{/if}
 
       <h1
         class="selectable"
@@ -304,22 +431,7 @@
         use:replay={track?.ref}
         use:fitTitle={{ lines: withText ? COMPACT_LINES : FULL_LINES, text: title }}
       >{title}</h1>
-      <p class="artist selectable" use:replay={track?.ref}>
-        {#if avatar && !shown}<img src={offline.src(avatar)} alt="" />{/if}
-        {#if shown}<span>{shown.artist}</span>{/if}
-        {#if track}
-          <!-- у перезалива весь хвост «· залил <ник>» мельче и тише настоящего артиста -->
-          <span class:by={shown}
-            >{#if shown}&nbsp;· {t('залил')}&nbsp;{/if}{#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
-                class="link"
-                role="link"
-                tabindex="0"
-                onclick={() => openArtist(a.ref)}
-                onkeydown={(e) => e.key === 'Enter' && openArtist(a.ref)}>{a.name}</span
-              >{:else}{track.artist}{/each}</span
-          >
-        {/if}
-      </p>
+      <p class="artist selectable" use:replay={track?.ref}>{@render artists()}</p>
       <div class="own-slot fullscreen-control bottom-control" inert={away}><OwnSoundChip onopen={() => speed?.show()} /></div>
       <WhyLine {track} />
       <FixedTempoBadge controlsVisible={!away} />
@@ -346,10 +458,11 @@
       </section>
     {/if}
   </div>
+  {/if}
 
   <!-- одна раскладка во всех видах (PACK_3 §3, порядок — controls-layout.ts): слева трек, по центру транспорт,
        справа громкость, текст и звук; переключение Т ничего не двигает -->
-  <footer class="fullscreen-control bottom-control" inert={away}>
+  <footer class="fullscreen-control bottom-control" inert={away} bind:offsetHeight={footerH}>
     <div class="group left">
       {#if track}{#each trackGroup as b (b)}{@render control(b)}{/each}{/if}
     </div>
@@ -389,17 +502,19 @@
         onclick={() => player.cycleRepeat()}
       />
     {:else if b === 'previous'}
-      <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => player.prev()} />
+      <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => (driving ? clips.prev() : player.prev())} />
     {:else if b === 'play'}
+      {@const on = driving ? clips.videoWant : player.playing}
+      <!-- пока источник — видео, кнопка ставит на паузу и запускает его, а не музыку -->
       <button
         class="play"
-        class:loading={player.loading}
-        aria-label={player.playing ? t('Пауза') : t('Играть')}
-        title={player.playing ? t('Пауза') : t('Играть')}
+        class:loading={driving ? false : player.loading}
+        aria-label={on ? t('Пауза') : t('Играть')}
+        title={on ? t('Пауза') : t('Играть')}
         disabled={!track}
-        onclick={() => player.toggle()}
+        onclick={() => (driving ? clips.toggle() : player.toggle())}
       >
-        <PlayPause playing={player.playing} size={30} />
+        <PlayPause playing={on} size={30} />
       </button>
     {:else if b === 'next'}
       <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => player.next()} />
@@ -441,9 +556,11 @@
         class="g-btn"
         class:on={clips.enabled}
         aria-label={t('Клипы')}
-        aria-pressed={clips.enabled}
-        title={clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
-        onclick={() => clips.ctl.toggle()}
+        aria-pressed={clipMenuOn ? undefined : clips.enabled}
+        aria-haspopup={clipMenuOn ? 'menu' : undefined}
+        aria-expanded={clipMenuOn ? !!clipMenu : undefined}
+        title={clipMenuOn ? t('Клип: другой, ссылка, начало песни') : clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
+        onclick={videoButton}
       >
         <Icon name="video" size={18} />
       </button>
@@ -459,10 +576,21 @@
         <Icon name="lyrics" size={18} />
       </button>
     {:else if b === 'sound'}
-      <BlendButton /><SpeedButton bind:this={speed} />
+      {#if driving}
+        <!-- звук клипа — YouTube: сведение и скорость Sonar к нему не применяются -->
+        <span class="na" title={t('Сведение и скорость не действуют на звук клипа YouTube')}>
+          <span class="sr">{t('Сведение и скорость не действуют на звук клипа YouTube')}</span>
+          <span class="na-in" inert><BlendButton /><SpeedButton bind:this={speed} /></span>
+        </span>
+      {:else}
+        <BlendButton /><SpeedButton bind:this={speed} />
+      {/if}
     {/if}
   {/snippet}
 
+  {#if clipMenu}
+    <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
+  {/if}
   {#if menuAt}
     <LyricsMenu trackRef={track?.ref} x={menuAt.x} y={menuAt.y} opener={menuTrigger} onclose={closeMenu} />
   {/if}
@@ -649,9 +777,172 @@
     min-width: 0;
     animation: col-in 0.45s var(--ease);
   }
-  /* клип 16:9 без текста — шире квадратной обложки, но не выше неё */
-  .col.clip {
-    --art: min(110vh, 960px, 77vw);
+  /* режим клипа: шапка — только чёлки по углам поверх, кадр сам обходит их (clip-layout.ts) */
+  .fs.clipmode {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .fs.clipmode > header {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 3;
+    pointer-events: none;
+  }
+  .fs.clipmode > header > :global(*) {
+    pointer-events: auto;
+  }
+  .clip-body {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 32px;
+    min-height: 0;
+    padding: var(--top) 24px 8px;
+    box-sizing: border-box;
+  }
+  .clip-body.side {
+    align-items: stretch;
+  }
+  .clip-main {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    align-self: center;
+    min-width: 0;
+  }
+  .frame {
+    flex: none;
+    width: 100%;
+  }
+  .clip-lines {
+    flex: none;
+    margin-top: 12px;
+  }
+  .clip-meta {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    min-width: 0;
+    margin-top: 10px;
+  }
+  .who {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .compact .who {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--sp-2);
+  }
+  .ttl {
+    max-width: 100%;
+    font-size: calc(20px * var(--fs, 1));
+    font-weight: 800;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .compact .ttl {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: calc(17px * var(--fs, 1));
+  }
+  .artists {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+    line-height: 1.3;
+    color: rgba(255, 255, 255, 0.6);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  /* в одну строку артисты видны целиком, сжимается название (с многоточием) */
+  .compact .artists {
+    flex: 0 0 auto;
+    max-width: 45%;
+  }
+  .artists img {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+  .artists .by {
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+  .clip-main .seek {
+    margin-top: 6px;
+  }
+  .clip-src {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    max-width: 55%;
+    min-width: 0;
+  }
+  .tag,
+  .leave {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: var(--fs-meta);
+    white-space: nowrap;
+  }
+  .tag {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: rgba(255, 255, 255, 0.7);
+    background: rgba(255, 255, 255, 0.07);
+  }
+  .leave {
+    flex: none;
+    font-weight: 600;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+    transition: background var(--fast) var(--ease);
+  }
+  .leave:hover {
+    background: rgba(255, 255, 255, 0.2);
+  }
+  .clip-text {
+    flex: none;
+    min-height: 0;
+  }
+  /* сведение и скорость, пока звучит клип: видны, но не нажимаются — причина в подсказке */
+  .na {
+    position: relative;
+    display: inline-flex;
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .na-in {
+    display: inline-flex;
+    gap: var(--sp-1);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .clip-local {
     margin: var(--sp-2) 0 0;
