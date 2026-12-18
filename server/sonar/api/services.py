@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from ..db import now_ms, tx
 from ..events import Device
+from ..onboarding_artists import service_changed
 from .auth import body
 from .deps import device
 from .errors import ApiError
@@ -31,6 +32,7 @@ ALIASES = {"sc": "soundcloud", "ym": "yandex", "yt": "youtube", "sp": "spotify"}
 # Cookie YouTube — самое длинное (несколько КБ); 16 КБ с запасом, больше — не ключ, а мусор.
 MAX_VALUE = 16 * 1024
 MAX_NAME = 200
+_SOURCE = {full: short for short, full in ALIASES.items()}
 
 
 def service_key(raw: str) -> str:
@@ -98,6 +100,7 @@ async def put_credentials(request: Request, dev: Device = Depends(device)):
         for svc, fields, name in plan:
             if fields is None:
                 st.con.execute("DELETE FROM service_accounts WHERE user_id = ? AND service = ?", (dev.user_id, svc))
+                service_changed(st.con, dev.user_id, _SOURCE[svc], False)
                 continue
             blob = st.accounts.fernet.encrypt(json.dumps(fields, separators=(",", ":"), sort_keys=True).encode())
             st.con.execute(
@@ -114,4 +117,5 @@ async def delete_service(service: str, request: Request, dev: Device = Depends(d
     svc = service_key(service)
     with tx(con):
         con.execute("DELETE FROM service_accounts WHERE user_id = ? AND service = ?", (dev.user_id, svc))
+        service_changed(con, dev.user_id, _SOURCE[svc], False)
     return Response(status_code=204)
