@@ -11,11 +11,14 @@ final class RegionalWaveTests: XCTestCase {
 
     func testTasteIsDefaultAndNeverUsesARoster() {
         XCTAssertTrue(WaveDiscovery.taste.profiles.isEmpty)
-        XCTAssertNil(WaveDiscovery.region(context: WaveDiscovery.taste.context))
-        XCTAssertEqual(WaveDiscovery.region(context: WaveDiscovery.us.context), .us)
-        XCTAssertEqual(WaveDiscovery.region(context: WaveDiscovery.ru.context), .ru)
         XCTAssertTrue(Set(WaveDiscovery.us.profiles).isDisjoint(with: WaveDiscovery.ru.profiles))
         XCTAssertEqual(WaveDiscovery.initial, .taste)
+    }
+
+    func testRegionalPlayIsFailClosedWithoutAConnectedStreamPolicy() {
+        XCTAssertTrue(WaveDiscovery.initial.canStartPlayback)
+        XCTAssertFalse(WaveDiscovery.us.canStartPlayback)
+        XCTAssertFalse(WaveDiscovery.ru.canStartPlayback)
     }
 
     func testLineupPartitionsRegionAndHonorsDislikesAndProvider() {

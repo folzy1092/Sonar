@@ -47,11 +47,11 @@ struct WaveModeSheet: View {
                     .id(picked)
                     .transition(.opacity)
             } else {
-                Text(t("Подборка артистов сцены из SoundCloud, не чарт. Понадобится подключить SoundCloud."))
+                Text(t(WaveDiscovery.unavailable))
                     .font(.system(size: 16))
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.top, 18)
-                Text(t("Выбор применится при следующем запуске Sonar Mix. Сейчас музыка не поменяется."))
+                Text(t("В этой проверочной версии доступен запуск только «По вкусу». Текущая очередь не изменится."))
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.top, 10)

@@ -6,6 +6,11 @@ enum WaveDiscovery: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     static let initial: Self = .taste
 
+    /// This QA has no session-bound full-stream resolver. Scene selection must never enter playback.
+    var canStartPlayback: Bool { self == .taste }
+
+    static let unavailable = "Воспроизведение подборок США и России пока отключено"
+
     var id: Self { self }
 
     var title: String {
@@ -16,17 +21,13 @@ enum WaveDiscovery: String, CaseIterable, Hashable, Sendable, Identifiable {
         }
     }
 
-    /// Stable queue marker so restored regional queues do not fall into taste-based autoplay.
+    /// Display only. The title must never identify the security or playback policy of a queue.
     var context: String {
         switch self {
         case .taste: "Sonar Mix"
         case .us: "Sonar Mix · США"
         case .ru: "Sonar Mix · Россия"
         }
-    }
-
-    static func region(context: String) -> Self? {
-        [.us, .ru].first { $0.context == context }
     }
 
     /// Canonical artist accounts, selected by scene, never guessed from their names or a search result.

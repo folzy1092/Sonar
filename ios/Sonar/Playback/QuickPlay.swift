@@ -22,6 +22,10 @@ enum QuickPlay {
     /// Включить цель. Ошибку (пусто, сервис не подключён) отдаёт наверх — Siri её проговорит.
     static func play(_ target: PlayTarget) async throws {
         let engine = PlaybackEngine.shared
+        // Widget, Control Center and Siri ask to play, not to toggle an already-playing queue.
+        if target == .wave, !engine.waveDiscovery.canStartPlayback {
+            throw Failure(message: t(WaveDiscovery.unavailable))
+        }
         let settings = SettingsStore.shared
         // запуск из Siri мог обойти `.task` приложения — качество из настроек на всякий случай
         await MusicCore.shared.configure(maxKbps: MusicCore.qualityKbps(settings.string("audio.quality")),
@@ -33,6 +37,8 @@ enum QuickPlay {
         case .liked:
             try playList(LibraryStore.shared.liked, context: "Любимые", empty: t("В Любимых пока пусто"))
         case .wave:
+            // Selection might change while configuring the services above.
+            guard engine.waveDiscovery.canStartPlayback else { throw Failure(message: t(WaveDiscovery.unavailable)) }
             if engine.isWave, engine.waveSeed == nil, engine.current != nil {
                 if !engine.isPlaying { engine.resume() }
             } else {
