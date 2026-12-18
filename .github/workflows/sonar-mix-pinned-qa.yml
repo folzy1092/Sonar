@@ -1,0 +1,71 @@
+name: Sonar Mix native QA (read only)
+on:
+  push:
+    branches: ['qa/sonar12-wave-native-ci']
+permissions:
+  contents: read
+env:
+  PRODUCT_SHA: '09d7b3cb37f8d44e09efa77602d6021124c9b8b5'
+  PRODUCT_TREE: 'd8cff415753fbc4bd1ae5a9d982b57e37bbab3f9'
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '09d7b3cb37f8d44e09efa77602d6021124c9b8b5'
+          persist-credentials: false
+      - name: Verify the exact product checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$PRODUCT_TREE"
+      - name: Compile iOS and test Sonar Mix
+        working-directory: ios
+        shell: bash
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+          brew install xcodegen
+          xcodegen generate
+          DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(x['udid'] for k,v in json.load(sys.stdin)['devices'].items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$DEST" CODE_SIGNING_ALLOWED=NO \
+            -only-testing:SonarTests/WaveTests -only-testing:SonarTests/WaveDiscoveryTests \
+            -only-testing:SonarTests/WaveStyleTests -only-testing:SonarTests/WaveControlTests \
+            -only-testing:SonarTests/WavePickRevisionTests | tee "$RUNNER_TEMP/sonar-mix-ios.log" | xcbeautify
+      - name: Compiler errors
+        if: failure()
+        run: grep -E 'error:|failed' "$RUNNER_TEMP/sonar-mix-ios.log" | tail -100 || true
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '09d7b3cb37f8d44e09efa77602d6021124c9b8b5'
+          persist-credentials: false
+      - name: Verify the exact product checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$PRODUCT_TREE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify committed locale mirrors
+        run: |
+          node android/scripts/gen-i18n.mjs
+          node ios/scripts/gen-i18n.mjs
+          git diff --exit-code
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: JVM suite and debug APK only
+        working-directory: android
+        shell: bash
+        run: bash ./gradlew testDebugUnitTest assembleDebug --no-daemon
