@@ -96,6 +96,24 @@ class ServicesControllerTest {
     private fun controller(scope: TestScope, backend: FakeBackend, offline: Boolean = false) =
         ServicesController(scope, backend, isOffline = { offline }, deviceId = { "phone-1" }, describe = { error, _ -> "ошибка: ${error.message}" })
 
+    @Test fun onlySuccessfulInteractiveLoginsAndExplicitDisconnectArmStarterArtists() = runTest {
+        val backend = FakeBackend()
+        val events = mutableListOf<Pair<String, Boolean>>()
+        val ctl = ServicesController(this, backend, { false }, { "phone" }, starterEvent = {
+            { id, connected -> events += id to connected }
+        })
+        ctl.refresh()
+        ctl.openYouTubeLogin(); ctl.closeYouTubeLogin()
+        backend.failure = IllegalStateException("test failure")
+        ctl.connectYouTube("synthetic"); runCurrent()
+        backend.failure = null
+        ctl.connectSoundCloud("public-only", ""); runCurrent()
+        assertTrue(events.isEmpty())
+        ctl.connectYouTube("synthetic"); runCurrent(); ctl.disconnect(Service.Youtube)
+        ctl.startYandexLogin(); runCurrent()
+        assertEquals(listOf("yt" to true, "yt" to false, "ym" to true), events)
+    }
+
     @Test
     fun refreshMarksSoundCloudStaleWhenTokenRejected() = runTest {
         val backend = FakeBackend().apply { signedIn = false; status.value = MusicCore.Status(soundCloud = ServiceAccount(name = "a")) }

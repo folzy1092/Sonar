@@ -217,6 +217,15 @@ class ApiClient(
         }
     }
 
+    /** The onboarding event is tied to the account that started it, not to whichever account is current
+     * after a suspension or account switch. Never persist/pass the token outside this process. */
+    internal suspend fun <T> sendForSession(method: String, path: String, response: KSerializer<T>, expectedSession: String,
+                                            body: JsonElement? = null, query: List<Pair<String, String>> = emptyList()): T {
+        val bytes = execute(method, path, query, body = body, expectedSession = expectedSession)
+        return try { SonarJson.decodeFromString(response, bytes.decodeToString()) }
+        catch (_: IllegalArgumentException) { throw ApiError.badResponse }
+    }
+
     /** Запрос с ответом как есть — разбирает вызывающий (большие ответы, свои конверты). */
     suspend fun data(
         method: String,
@@ -260,8 +269,10 @@ class ApiClient(
         headers: Map<String, String> = emptyMap(),
         body: JsonElement? = null,
         authorized: Boolean = true,
+        expectedSession: String? = null,
     ): ByteArray {
         val token = if (authorized) vault.token else null
+        if (expectedSession != null && token != expectedSession) throw kotlinx.coroutines.CancellationException("Account changed")
         val request = buildRequest(method, path, query, headers, body, token)
         try {
             return Http.data(request, client)

@@ -131,6 +131,7 @@ class ServicesController(
     private val deviceId: () -> String,
     /** Ошибка → причина человеческим языком (`ServiceErrorText`); `null` вместо сервиса — Spotify. */
     private val describe: (Throwable, Service?) -> String = { error, service -> ServiceErrorText.text(error, service) },
+    private val starterEvent: () -> ((String, Boolean) -> Unit) = { { _, _ -> } },
 ) {
     private val mutable = MutableStateFlow(ServicesState())
     val state: StateFlow<ServicesState> = mutable.asStateFlow()
@@ -166,7 +167,7 @@ class ServicesController(
 
     /** Свои ключи: client_id и, если есть, OAuth-токен. */
     fun connectSoundCloud(clientId: String, oauthToken: String) {
-        connect(Service.Soundcloud) { backend.connectSoundCloud(SoundCloudCreds(clientId, oauthToken)) }
+        connect(Service.Soundcloud, confirmed = oauthToken.isNotBlank()) { backend.connectSoundCloud(SoundCloudCreds(clientId, oauthToken)) }
     }
 
     // Яндекс
@@ -179,6 +180,7 @@ class ServicesController(
     fun startYandexLogin() {
         if (busy) return
         mutable.update { it.copy(error = null, busy = Service.Yandex, yandex = YandexStep.Starting) }
+        val report = starterEvent()
         yandexJob = scope.launch {
             try {
                 val code = backend.yandexStart(deviceId())
@@ -186,6 +188,7 @@ class ServicesController(
                 val token = backend.yandexWaitToken(code)
                 mutable.update { it.copy(yandex = YandexStep.Connecting) }
                 backend.connectYandex(token)
+                report("ym", true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -249,7 +252,9 @@ class ServicesController(
 
     /** «Отключить» Spotify: ключ и токен забыты; окно входа стирает свой вход при закрытии. */
     fun disconnectSpotify() {
+        val report = starterEvent()
         backend.disconnectSpotify()
+        report("sp", false)
     }
 
     /** «Другой аккаунт» Spotify: отключить и сразу открыть вход. */
@@ -267,7 +272,9 @@ class ServicesController(
      * Spotify стирают свой вход при закрытии).
      */
     fun disconnect(service: Service) {
+        val report = starterEvent()
         backend.disconnect(service)
+        report(service.id.raw, false)
         if (service == Service.Soundcloud) {
             backend.forgetSoundCloudSession()
             mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
@@ -293,12 +300,14 @@ class ServicesController(
     }
 
     /** [service] — `null` для Spotify: его «занят» — отдельный флаг. */
-    private fun connect(service: Service?, action: suspend () -> Unit) {
+    private fun connect(service: Service?, confirmed: Boolean = true, action: suspend () -> Unit) {
         if (busy) return
         mutable.update { it.copy(busy = service, spotifyBusy = service == null, error = null) }
+        val report = starterEvent()
         scope.launch {
             try {
                 action()
+                if (confirmed) report(service?.id?.raw ?: "sp", true)
                 if (service == Service.Soundcloud) mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
             } catch (cancelled: CancellationException) {
                 throw cancelled

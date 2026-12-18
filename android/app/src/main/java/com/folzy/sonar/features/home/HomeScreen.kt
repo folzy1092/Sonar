@@ -388,7 +388,10 @@ private fun Mixes(player: PlayerController, onOpenMix: ((HomeMix) -> Unit)?, mod
     val forYou by feed.forYou.collectAsState()
     val discoveries by feed.discoveries.collectAsState()
     val loading by feed.loading.collectAsState()
-    when (val content = HomeLogic.mixes(capsule, forYou, discoveries, loading)) {
+    val starters = rememberStarterShelves()
+    val base = HomeLogic.mixes(capsule, forYou, discoveries, loading)
+    val content = if (starters.isNotEmpty() && base !is MixesContent.Cards) MixesContent.Cards(emptyList()) else base
+    when (content) {
         MixesContent.Loading -> Row(
             modifier.padding(horizontal = Sp.gutter),
             horizontalArrangement = Arrangement.spacedBy(ShelfGap),
@@ -410,6 +413,11 @@ private fun Mixes(player: PlayerController, onOpenMix: ((HomeMix) -> Unit)?, mod
                 horizontalArrangement = Arrangement.spacedBy(ShelfGap),
                 flingBehavior = rememberSnapFlingBehavior(rowState),
             ) {
+                items(starters, key = { it.artist.ref }) { shelf ->
+                    val title = t("Похоже на {list}", mapOf("list" to shelf.artist.name))
+                    MosaicCard(title = title, subtitle = feed.subtitle(shelf.tracks), tracks = shelf.tracks,
+                               onClick = { player.play(shelf.tracks, 0, title) })
+                }
                 items(content.cards, key = { it.mix }) { card ->
                     val title = t(card.mix.titleKey)
                     MosaicCard(

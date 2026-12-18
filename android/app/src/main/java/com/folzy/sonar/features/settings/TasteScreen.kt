@@ -140,6 +140,7 @@ fun TasteScreen(onPlayMix: () -> Unit, contentPadding: PaddingValues, modifier: 
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
     ) {
+        item { com.folzy.sonar.features.onboarding.StarterTasteSection() }
         item {
             SettingsSection(
                 title = t("Оттенки"),
