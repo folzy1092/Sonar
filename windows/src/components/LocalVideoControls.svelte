@@ -6,11 +6,14 @@
   let { trackRef }: { trackRef: string } = $props()
   let picker: HTMLInputElement
   let pickerRef = '', error = $state('')
+  let mayEnable = () => false
   const entry = $derived(deviceVideo.entry(trackRef))
   $effect(() => { const ref = trackRef; error = ''; untrack(() => { void deviceVideo.load(ref) }) })
   function choose() {
     pickerRef = trackRef; error = ''
-    void deviceVideo.choose(trackRef, picker).catch(() => { error = t('Не удалось открыть видеофайл') })
+    const source = picker, ref = trackRef
+    mayEnable = deviceVideo.chooseIntent(() => source.isConnected && trackRef === ref && (source.closest('details')?.open ?? true))
+    void deviceVideo.choose(ref, picker, mayEnable).catch(() => { error = t('Не удалось открыть видеофайл') })
   }
 </script>
 
@@ -20,7 +23,7 @@
   <div class="actions">
     <button type="button" onclick={choose}>{t('Выбрать видеофайл')}</button>
     <input bind:this={picker} type="file" accept="video/mp4,video/webm,video/quicktime,video/ogg,.m4v,.mkv" hidden
-      onchange={(e) => { const input = e.currentTarget; void deviceVideo.sessionFile(pickerRef, input.files?.[0]); input.value = '' }} />
+      onchange={(e) => { const input = e.currentTarget; void deviceVideo.sessionFile(pickerRef, input.files?.[0], mayEnable); input.value = '' }} />
     {#if entry.state === 'permission'}
       <button type="button" onclick={() => deviceVideo.grant(trackRef)}>{t('Разрешить доступ к видео')}</button>
     {/if}

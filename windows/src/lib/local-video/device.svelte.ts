@@ -18,10 +18,15 @@ class DeviceVideo {
   private generation = new Map<string, number>()
   private writes = new Map<string, Promise<void>>()
   enabled = $state(false)
+  private modeRevision = 0
 
   // Keep the file permission/binding on this device, not the current playback mode.
   // Starting Sonar must never start a video decoder without choosing the mode again.
-  toggle(value: boolean) { this.enabled = value }
+  toggle(value: boolean) { this.modeRevision++; this.enabled = value }
+  chooseIntent(stillOpen: () => boolean) {
+    const revision = ++this.modeRevision
+    return () => revision === this.modeRevision && stillOpen()
+  }
   entry(ref: string) { return this.entries.get(ref) ?? blank() }
   private next(ref: string) { const seq = (this.generation.get(ref) ?? 0) + 1; this.generation.set(ref, seq); return seq }
   private current(ref: string, seq: number) { return seq === this.generation.get(ref) }
@@ -66,7 +71,7 @@ class DeviceVideo {
     try { if (await e.handle.requestPermission({ mode: 'read' }) === 'granted') await this.readFile(ref, seq, e) }
     catch { /* cancelled or denied by the user; no automatic prompt */ }
   }
-  async choose(ref: string, fallback: HTMLInputElement) {
+  async choose(ref: string, fallback: HTMLInputElement, mayEnable: () => boolean) {
     if (!validRef(ref)) return
     const picker = (window as Window & { showOpenFilePicker?: FilePicker }).showOpenFilePicker
     if (!picker) { fallback.click(); return }
@@ -77,19 +82,20 @@ class DeviceVideo {
       if (!handle || !this.current(ref, seq)) return
       const file = await handle.getFile()
       if (!this.current(ref, seq)) return
-      await this.useFile(ref, seq, file, handle)
+      await this.useFile(ref, seq, file, mayEnable, handle)
     } catch (e) {
       // A host may expose the method without granting the capability; standard file input remains usable.
-      if ((e as DOMException)?.name !== 'AbortError' && this.current(ref, seq)) fallback.click()
+      if ((e as DOMException)?.name !== 'AbortError' && this.current(ref, seq) && mayEnable()) fallback.click()
     }
   }
-  async sessionFile(ref: string, file?: File) {
-    if (file && validRef(ref)) await this.useFile(ref, this.next(ref), file)
+  async sessionFile(ref: string, file: File | undefined, mayEnable: () => boolean) {
+    if (file && validRef(ref)) await this.useFile(ref, this.next(ref), file, mayEnable)
   }
-  private async useFile(ref: string, seq: number, file: File, handle?: VideoHandle) {
+  private async useFile(ref: string, seq: number, file: File, mayEnable: () => boolean, handle?: VideoHandle) {
     if (!videoFile(file)) { if (!this.entry(ref).file) this.entries.set(ref, { ...blank(), state: 'invalid' }); return }
     const e: Entry = { file, handle, offset: 0, persistent: !!handle, state: 'available' }
-    this.entries.set(ref, e); this.toggle(true)
+    this.entries.set(ref, e)
+    if (mayEnable()) this.toggle(true)
     try { await this.write(ref, () => saveVideo(ref, handle ? { handle, offset: 0 } : null)) }
     catch { if (this.current(ref, seq)) this.entries.set(ref, { ...this.entry(ref), persistent: false }) }
   }

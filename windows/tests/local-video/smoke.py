@@ -59,4 +59,16 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     wait("!document.querySelector('video')")
     page.reload(); wait("document.querySelector('input[type=file]')"); assert not page.locator("video").count()
     print("PASS: device handle survives restart, unlink persists, no upload or remote media")
+    # The file chooser may finish after the listener explicitly disabled this mode.
+    page.evaluate("""() => {
+        Object.defineProperty(window,'showOpenFilePicker',{configurable:true,value:()=>new Promise(resolve=>{
+            window.releasePickedFile = () => resolve([{getFile: async()=>new File(['test'],'late.webm',{type:'video/webm'})}])
+        })})
+    }""")
+    box = page.locator("input[type=checkbox]")
+    box.check(); select.click(); box.uncheck()
+    page.evaluate("window.releasePickedFile()")
+    page.get_by_text("late.webm", exact=True).wait_for()
+    assert not box.is_checked() and not page.locator("video").count()
+    print("PASS: delayed chooser cannot re-enable explicitly disabled mode")
     browser.close()
