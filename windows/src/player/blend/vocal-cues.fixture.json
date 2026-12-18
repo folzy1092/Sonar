@@ -1,0 +1,780 @@
+{
+ "cases": [
+  {
+   "name": "Last line is not stretched and the local offset applies",
+   "synced": true,
+   "offsetSec": 0.5,
+   "durationMs": 225000,
+   "lines": [
+    {
+     "time": 3,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 18,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 30,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 52,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 70,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 88,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 98,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 134,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 174,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 178,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 182,
+     "text": "Yeah",
+     "isBackground": true,
+     "duration": 100
+    }
+   ],
+   "expected": {
+    "confidence": 0.78,
+    "spans": [
+     {
+      "startMs": 2500,
+      "endMs": 3980.0000000000005,
+      "role": "main"
+     },
+     {
+      "startMs": 17500,
+      "endMs": 18980,
+      "role": "main"
+     },
+     {
+      "startMs": 29500,
+      "endMs": 30980,
+      "role": "main"
+     },
+     {
+      "startMs": 51500,
+      "endMs": 52980,
+      "role": "main"
+     },
+     {
+      "startMs": 69500,
+      "endMs": 70980,
+      "role": "main"
+     },
+     {
+      "startMs": 87500,
+      "endMs": 88980,
+      "role": "main"
+     },
+     {
+      "startMs": 97500,
+      "endMs": 98980,
+      "role": "main"
+     },
+     {
+      "startMs": 133500,
+      "endMs": 134980,
+      "role": "main"
+     },
+     {
+      "startMs": 173500,
+      "endMs": 174980,
+      "role": "main"
+     },
+     {
+      "startMs": 177500,
+      "endMs": 178980,
+      "role": "main"
+     },
+     {
+      "startMs": 181500,
+      "endMs": 182250,
+      "role": "adlib"
+     }
+    ]
+   }
+  },
+  {
+   "name": "Late short refrain and a response by another performer stay main",
+   "synced": true,
+   "offsetSec": 0,
+   "durationMs": 225000,
+   "lines": [
+    {
+     "time": 3,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 18,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 30,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 52,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 70,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 88,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 98,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 134,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 174,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 178,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 211,
+     "text": "Go",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 212,
+     "text": "Go",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 213,
+     "text": "Go",
+     "isBackground": false,
+     "duration": 100,
+     "agent": "other"
+    }
+   ],
+   "expected": {
+    "confidence": 0.78,
+    "spans": [
+     {
+      "startMs": 3000,
+      "endMs": 4480,
+      "role": "main"
+     },
+     {
+      "startMs": 18000,
+      "endMs": 19480,
+      "role": "main"
+     },
+     {
+      "startMs": 30000,
+      "endMs": 31480,
+      "role": "main"
+     },
+     {
+      "startMs": 52000,
+      "endMs": 53480,
+      "role": "main"
+     },
+     {
+      "startMs": 70000,
+      "endMs": 71480,
+      "role": "main"
+     },
+     {
+      "startMs": 88000,
+      "endMs": 89480,
+      "role": "main"
+     },
+     {
+      "startMs": 98000,
+      "endMs": 99480,
+      "role": "main"
+     },
+     {
+      "startMs": 134000,
+      "endMs": 135480,
+      "role": "main"
+     },
+     {
+      "startMs": 174000,
+      "endMs": 175480,
+      "role": "main"
+     },
+     {
+      "startMs": 178000,
+      "endMs": 179480,
+      "role": "main"
+     },
+     {
+      "startMs": 211000,
+      "endMs": 211750,
+      "role": "main"
+     },
+     {
+      "startMs": 212000,
+      "endMs": 212750,
+      "role": "main"
+     },
+     {
+      "startMs": 213000,
+      "endMs": 213750,
+      "role": "main"
+     }
+    ]
+   }
+  },
+  {
+   "name": "Unsynchronized text is ignored",
+   "synced": false,
+   "offsetSec": 0,
+   "durationMs": 225000,
+   "lines": [
+    {
+     "time": 3,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 18,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 30,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 52,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 70,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 88,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 98,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 134,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 174,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 178,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    }
+   ],
+   "expected": null
+  },
+  {
+   "name": "Too few lines are ignored",
+   "synced": true,
+   "offsetSec": 0,
+   "durationMs": 225000,
+   "lines": [
+    {
+     "time": 3,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 18,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    }
+   ],
+   "expected": null
+  },
+  {
+   "name": "Text that ends far before the recording is ignored",
+   "synced": true,
+   "offsetSec": 0,
+   "durationMs": 600000,
+   "lines": [
+    {
+     "time": 3,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 18,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 30,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 52,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 70,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 88,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 98,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 134,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 174,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 178,
+     "text": "A complete sung line",
+     "isBackground": false,
+     "duration": 100
+    }
+   ],
+   "expected": null
+  },
+  {
+   "name": "Word timing bounds the line end",
+   "synced": true,
+   "offsetSec": -0.25,
+   "durationMs": 200000,
+   "lines": [
+    {
+     "time": 10,
+     "text": "First word timed line here",
+     "isBackground": false,
+     "duration": 6,
+     "words": [
+      {
+       "time": 10,
+       "duration": 0.5,
+       "isBackground": false
+      },
+      {
+       "time": 10.6,
+       "duration": 0.4,
+       "isBackground": false
+      },
+      {
+       "time": 11.2,
+       "duration": 3,
+       "isBackground": false
+      }
+     ]
+    },
+    {
+     "time": 30,
+     "text": "Second word timed line",
+     "isBackground": false,
+     "duration": 0,
+     "words": [
+      {
+       "time": 29.5,
+       "duration": 0.3,
+       "isBackground": false
+      },
+      {
+       "time": 30.2,
+       "duration": 0.5,
+       "isBackground": true
+      },
+      {
+       "time": 30.4,
+       "duration": 0.6,
+       "isBackground": false
+      }
+     ]
+    },
+    {
+     "time": 50,
+     "text": "Third line words",
+     "isBackground": false,
+     "duration": 100,
+     "words": [
+      {
+       "time": 50,
+       "duration": 0.5,
+       "isBackground": false
+      },
+      {
+       "time": 70,
+       "duration": 1,
+       "isBackground": false
+      }
+     ]
+    },
+    {
+     "time": 52,
+     "text": "Fourth line close by",
+     "isBackground": false,
+     "duration": 2,
+     "words": [
+      {
+       "time": 52,
+       "duration": 0,
+       "isBackground": false
+      },
+      {
+       "time": 52.5,
+       "duration": 0.2,
+       "isBackground": false
+      }
+     ]
+    },
+    {
+     "time": 80,
+     "text": "Fifth line without words",
+     "isBackground": false,
+     "duration": 1
+    },
+    {
+     "time": 110,
+     "text": "Sixth line with words",
+     "isBackground": false,
+     "duration": 100,
+     "words": [
+      {
+       "time": 110,
+       "duration": 1,
+       "isBackground": false
+      },
+      {
+       "time": 111.5,
+       "duration": 2.5,
+       "isBackground": false
+      }
+     ]
+    },
+    {
+     "time": 150,
+     "text": "Seventh one",
+     "isBackground": false,
+     "duration": 100,
+     "words": [
+      {
+       "time": 150,
+       "duration": 0.7,
+       "isBackground": false
+      }
+     ]
+    },
+    {
+     "time": 170,
+     "text": "Eighth line at the end",
+     "isBackground": false,
+     "duration": 50,
+     "words": [
+      {
+       "time": 170,
+       "duration": 1,
+       "isBackground": false
+      },
+      {
+       "time": 171.2,
+       "duration": 1.1,
+       "isBackground": false
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "confidence": 0.88,
+    "spans": [
+     {
+      "startMs": 10250,
+      "endMs": 13250,
+      "role": "main"
+     },
+     {
+      "startMs": 30250,
+      "endMs": 31250,
+      "role": "main"
+     },
+     {
+      "startMs": 50250,
+      "endMs": 50750,
+      "role": "main"
+     },
+     {
+      "startMs": 52250,
+      "endMs": 52950,
+      "role": "main"
+     },
+     {
+      "startMs": 80250,
+      "endMs": 81250,
+      "role": "main"
+     },
+     {
+      "startMs": 110250,
+      "endMs": 113550,
+      "role": "main"
+     },
+     {
+      "startMs": 150250,
+      "endMs": 150950,
+      "role": "main"
+     },
+     {
+      "startMs": 170250,
+      "endMs": 172549.99999999997,
+      "role": "main"
+     }
+    ]
+   }
+  },
+  {
+   "name": "Unicode tokens, unsorted lines and lines outside the recording",
+   "synced": true,
+   "offsetSec": 1,
+   "durationMs": 180000,
+   "lines": [
+    {
+     "time": 120,
+     "text": "Ты помнишь, как всё начиналось?",
+     "isBackground": false,
+     "duration": 3
+    },
+    {
+     "time": -5,
+     "text": "Слишком рано для трека",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 5,
+     "text": "Вступление: раз, два, три, четыре",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": 25,
+     "text": "…!?",
+     "isBackground": false,
+     "duration": 2
+    },
+    {
+     "time": 40,
+     "text": "Ｆｕｌｌ ｗｉｄｔｈ ＬＩＮＥ ２０２４",
+     "isBackground": false,
+     "duration": 0
+    },
+    {
+     "time": 60,
+     "text": "Да!",
+     "isBackground": false,
+     "duration": 1
+    },
+    {
+     "time": 75,
+     "text": "Пам’ятаю тебе, моє серце",
+     "isBackground": false,
+     "duration": 4
+    },
+    {
+     "time": 95,
+     "text": "Ой-ой-ой",
+     "isBackground": false,
+     "duration": 9
+    },
+    {
+     "time": 140,
+     "text": "Сто сорок секунд и всё ещё поём",
+     "isBackground": false,
+     "duration": 4
+    },
+    {
+     "time": 150,
+     "text": "Хей",
+     "isBackground": true,
+     "duration": 0.5
+    },
+    {
+     "time": 165,
+     "text": "Последняя строка песни здесь",
+     "isBackground": false,
+     "duration": 30
+    },
+    {
+     "time": 185,
+     "text": "За концом записи",
+     "isBackground": false,
+     "duration": 100
+    },
+    {
+     "time": null,
+     "text": "Без времени",
+     "isBackground": false,
+     "duration": 100
+    }
+   ],
+   "expected": {
+    "confidence": 0.78,
+    "spans": [
+     {
+      "startMs": 4000,
+      "endMs": 5850,
+      "role": "main"
+     },
+     {
+      "startMs": 39000,
+      "endMs": 40480,
+      "role": "main"
+     },
+     {
+      "startMs": 59000,
+      "endMs": 59750,
+      "role": "adlib"
+     },
+     {
+      "startMs": 74000,
+      "endMs": 75850,
+      "role": "main"
+     },
+     {
+      "startMs": 94000,
+      "endMs": 95110,
+      "role": "main"
+     },
+     {
+      "startMs": 119000,
+      "endMs": 120850,
+      "role": "main"
+     },
+     {
+      "startMs": 139000,
+      "endMs": 141590,
+      "role": "main"
+     },
+     {
+      "startMs": 149000,
+      "endMs": 149500,
+      "role": "adlib"
+     },
+     {
+      "startMs": 164000,
+      "endMs": 165480,
+      "role": "main"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -201,18 +201,26 @@ object BlendPlanner {
         val p = BlendPair(a, b, opts)
         val cutMs = max(0.0, opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
         val rankTiming = timingRank(a, b, opts)
-        val anchors = anchorsOf(a, cutMs)
+        val kinds = kindsFor(opts.type, p.syncOk)
+        // «Начать за N с» сдвигает только конец A: окно якорей A расширяется до N секунд плюс длина перехода,
+        // а сколько можно пропустить у начала B, по-прежнему решает «Можно срезать».
+        val wanted = requestedStartMs(a, opts)
+        val anchorCutMs = if (wanted == null) cutMs else {
+            val longest = kinds.maxOfOrNull { shapeOf(it, p.base).bars } ?: 0
+            max(cutMs, a.endMs - wanted + longest * barMs(a))
+        }
+        val anchors = anchorsOf(a, anchorCutMs)
         val entries = entriesOf(b, cutMs)
         val seen = HashSet<PlanId>()
         val out = ArrayList<RankedPlan>()
-        for (kind in kindsFor(opts.type, p.syncOk)) {
+        for (kind in kinds) {
             for (anchor in anchors) {
                 for (entry in entries) {
                     val t = evaluate(p, kind, anchor, entry) ?: continue
                     // `+ 0.0` склеивает −0 и 0, как `==` в Swift
                     if (!seen.add(PlanId(t.kind, t.outMs + 0.0, t.inMs + 0.0))) continue
                     val rank = rankTiming?.invoke(t, entry)
-                    out.add(RankedPlan(if (rank == null) t else t.copy(timingReason = rank.reason), rank))
+                    out.add(RankedPlan(if (rank?.reason == null) t else t.copy(timingReason = rank.reason), rank))
                 }
             }
         }
@@ -227,16 +235,40 @@ object BlendPlanner {
         }.take(TOP_PLANS).map { it.plan }
     }
 
-    private data class TimingRank(val reason: BlendTimingReason, val distance: Double)
+    /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
+    private data class TimingRank(val reason: BlendTimingReason?, val distance: Double)
     private data class RankedPlan(val plan: TransitionPlan, val rank: TimingRank?)
 
-    private fun timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): ((TransitionPlan, Int) -> TimingRank?)? {
+    /** Попал ли план в выбранный момент: не дальше такта A от него (такты A — шаг, ближе не бывает). */
+    private const val REQUESTED_SLACK_MS = 1.0
+
+    /** Позиция A (мс записи), с которой просили начать переход при «Начать за N с»; иначе `null`. */
+    private fun requestedStartMs(a: BlendAnalysis, opts: PlanOpts): Double? {
         val timing = opts.timing
-        if (timing is BlendTiming.StartBefore && a.gridStable && timing.seconds.isFinite() && timing.seconds > 0) {
-            val wanted = min(a.endMs, max(a.startMs, a.endMs - timing.seconds * 1000 * opts.rateA))
-            return { plan, _ -> TimingRank(BlendTimingReason.REQUESTED_START, abs(plan.outMs - wanted)) }
+        if (timing !is BlendTiming.StartBefore || !a.gridStable || !timing.seconds.isFinite() || timing.seconds <= 0) return null
+        // Секунды — время воспроизведения: на скорости A они длиннее или короче в записи.
+        return min(a.endMs, max(a.startMs, a.endMs - timing.seconds * 1000 * opts.rateA))
+    }
+
+    private fun timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): ((TransitionPlan, Int) -> TimingRank?)? {
+        val wanted = requestedStartMs(a, opts)
+        if (wanted != null) {
+            // Ранжируем по близости к выбранному моменту; если ближайший план не попал в него (не влез в трек),
+            // причина — та, что у плана на самом деле (после вокала, до затухания или никакой).
+            val tail = tailRank(a, b, opts)
+            val bar = barMs(a)
+            return { plan, entry ->
+                val distance = abs(plan.outMs - wanted)
+                if (distance <= bar + REQUESTED_SLACK_MS) TimingRank(BlendTimingReason.REQUESTED_START, distance)
+                else TimingRank(tail?.invoke(plan, entry)?.reason, distance)
+            }
         }
-        if (timing != BlendTiming.Auto) return null
+        if (opts.timing != BlendTiming.Auto) return null
+        return tailRank(a, b, opts)
+    }
+
+    /** Автоматический момент по хвосту A: после последнего вокала или до затухания. */
+    private fun tailRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): ((TransitionPlan, Int) -> TimingRank?)? {
         val tail = BlendTailAnalysis.analyze(a, opts.vocalsA)
         if (tail.coda == null && tail.fadeStart == null) return null
         val entries = BlendTailAnalysis.rhythmicEntries(b)

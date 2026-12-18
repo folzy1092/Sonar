@@ -52,6 +52,31 @@
       "outMs": 198000
     },
     {
+      "name": "Manual start beyond the cut limit",
+      "mode": "startBefore",
+      "seconds": 40,
+      "cut": 10,
+      "expectedReason": "requestedStart",
+      "outMs": 184000
+    },
+    {
+      "name": "Manual start that does not fit reports the actual moment",
+      "mode": "startBefore",
+      "seconds": 2,
+      "cut": 10,
+      "vocals": true,
+      "expectedReason": "afterVocal",
+      "outMs": 208000
+    },
+    {
+      "name": "Manual start that does not fit has no reason without a tail cue",
+      "mode": "startBefore",
+      "seconds": 2,
+      "cut": 10,
+      "expectedReason": null,
+      "outMs": 208000
+    },
+    {
       "name": "Prior cut limit is unchanged",
       "mode": "cutLimit",
       "vocals": true,

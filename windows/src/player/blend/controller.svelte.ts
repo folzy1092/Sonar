@@ -265,7 +265,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const pairKey = `${c.a.ref}>${c.b.ref}`
     if (this.failed === pairKey) return false
     const settings = this.host.settings()
-    const vocals = settings.timing?.mode === 'auto' ? this.host.vocals?.(c.a.ref) : undefined
+    // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
+    const vocals = settings.timing && settings.timing.mode !== 'cutLimit' ? this.host.vocals?.(c.a.ref) : undefined
     const key = `${pairKey}|${c.rateA}|${c.linkedA}|${JSON.stringify(settings)}|${vocals?.revision ?? ''}|${c.tempoTarget?.bpm ?? ''}`
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null

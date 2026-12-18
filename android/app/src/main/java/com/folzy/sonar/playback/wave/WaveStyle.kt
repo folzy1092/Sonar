@@ -20,7 +20,9 @@ object WaveStyle {
             }
         }
     }
-    private val separators = Regex("[^\\p{L}]+")
+    /** Апостроф внутри слова: «пам'ятаю», «пам’ятаю» и «памʼятаю» — одно слово в форме с ’ (как в словаре). */
+    private val apostrophes = setOf('\''.code, 0x2019, 0x02BC)
+    private const val APOSTROPHE = '\u2019'
 
     sealed interface Language {
         data object Unknown : Language
@@ -29,7 +31,33 @@ object WaveStyle {
         data class Mixed(val counts: List<Int>, val recognized: Int) : Language
     }
 
-    private fun tokens(text: String): List<String> = text.lowercase().split(separators).filter(String::isNotEmpty)
+    /**
+     * Слова строки — одинаково на ПК, iPhone и Android (`wave_style.rs`, `WaveStyle.swift`, общий набор —
+     * docs/fixtures/wave-style.tsv): нижний регистр, буквы по свойству Unicode Alphabetic, апострофы внутри слова
+     * остаются (приводятся к ’), по краям слова — отбрасываются; всё остальное разделяет слова.
+     */
+    internal fun tokens(text: String): List<String> {
+        val out = ArrayList<String>()
+        val word = StringBuilder()
+        fun flush() {
+            val trimmed = word.trim(APOSTROPHE)
+            if (trimmed.isNotEmpty()) out.add(trimmed.toString())
+            word.setLength(0)
+        }
+        val lower = text.lowercase()
+        var i = 0
+        while (i < lower.length) {
+            val cp = lower.codePointAt(i)
+            when {
+                cp in apostrophes -> word.append(APOSTROPHE)
+                Character.isAlphabetic(cp) -> word.appendCodePoint(cp)
+                else -> flush()
+            }
+            i += Character.charCount(cp)
+        }
+        flush()
+        return out
+    }
 
     fun classify(lyrics: List<String>): Language {
         val counts = IntArray(codes.size)

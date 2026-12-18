@@ -29,8 +29,28 @@ pub enum Language {
   Mixed { counts: [usize; 6], recognized: usize },
 }
 
-fn tokens(value: &str) -> Vec<String> {
-  value.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+/// Апостроф внутри слова: «пам'ятаю», «пам’ятаю» и «памʼятаю» — одно слово в форме с ’ (как в словаре).
+const APOSTROPHES: [char; 3] = ['\'', '\u{2019}', '\u{02BC}'];
+const APOSTROPHE: char = '\u{2019}';
+
+/// Слова строки — одинаково на ПК, iPhone и Android (`WaveStyle.swift`, `WaveStyle.kt`, общий набор —
+/// docs/fixtures/wave-style.tsv): нижний регистр, буквы по свойству Unicode Alphabetic, апострофы внутри слова
+/// остаются (приводятся к ’), по краям слова — отбрасываются; всё остальное разделяет слова.
+pub(crate) fn tokens(value: &str) -> Vec<String> {
+  let mut out = Vec::new();
+  let mut word = String::new();
+  fn flush(word: &mut String, out: &mut Vec<String>) {
+    let trimmed = word.trim_matches(APOSTROPHE);
+    if !trimmed.is_empty() { out.push(trimmed.to_owned()); }
+    word.clear();
+  }
+  for c in value.to_lowercase().chars() {
+    if APOSTROPHES.contains(&c) { word.push(APOSTROPHE); }
+    else if c.is_alphabetic() { word.push(c); }
+    else { flush(&mut word, &mut out); }
+  }
+  flush(&mut word, &mut out);
+  out
 }
 
 fn words_in_line(line: &str) -> Vec<String> {
@@ -148,7 +168,13 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
-  use super::{classify, Language, Memo, Policy};
+  use super::{classify, tokens, Language, Memo, Policy};
+
+  /// Тот же разбор — в WaveStyleTests.swift и WaveStyleTest.kt.
+  #[test]
+  fn apostrophes_stay_inside_words_in_one_form() {
+    assert_eq!(tokens("Я пам'ятаю, памʼятаю і ПАМ’ЯТАЮ — 'rock'n'roll' l’amour ''тихо'' 42ночи"), ["я", "пам’ятаю", "пам’ятаю", "і", "пам’ятаю", "rock’n’roll", "l’amour", "тихо", "ночи"]);
+  }
 
   #[test]
   fn shared_language_and_genre_fixture() {

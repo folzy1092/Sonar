@@ -106,6 +106,12 @@ interface BlendHost {
      * тихий снимается, план заново не строится. Ручное выключение сюда не относится. По умолчанию — нет.
      */
     fun disabledRemotely(): Boolean = false
+
+    /**
+     * Где поют в треке [ref] длиной [durationMs] — по уже загруженному синхронному тексту (`LyricsStore.blendVocals`).
+     * null — текста нет: «После вокала» ищется только по звуку. По умолчанию — null.
+     */
+    fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? = null
 }
 
 /** Что плеер знает на каждом тике текущего трека. */

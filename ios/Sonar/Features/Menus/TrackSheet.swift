@@ -74,7 +74,7 @@ struct TrackSheet: View {
                             engine.enqueue(track, next: true)
                             done("Сыграет следующим")
                         }
-                        SheetMenuRow(icon: .wave, title: "Sonar Mix по треку", subtitle: "Подборка похожего") {
+                        SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {
                             engine.playWave(from: track)
                             done(nil)
                         }

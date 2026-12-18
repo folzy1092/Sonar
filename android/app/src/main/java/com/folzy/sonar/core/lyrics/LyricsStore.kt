@@ -1,5 +1,7 @@
 package com.folzy.sonar.core.lyrics
 
+import com.folzy.sonar.core.blend.BlendVocalCues
+import com.folzy.sonar.core.blend.BlendVocalSnapshot
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
@@ -412,6 +414,34 @@ class LyricsStore(
         previous.wordSynced && !fresh.wordSynced -> false
         previous.source == LyricsServer.SOURCE -> fresh.source == LyricsServer.SOURCE
         else -> previous.source == Lyrics.LRCLIB || previous.source == Lyrics.GENIUS
+    }
+
+    // MARK: вокал для сведения (docs/BLEND.md, «После вокала»)
+
+    private data class VocalMemo(
+        val ref: String, val lyrics: Lyrics, val offset: Double, val durationMs: Double, val result: BlendVocalSnapshot?,
+    )
+    private var vocalMemo: VocalMemo? = null
+    private var vocalRevision = 0
+
+    /**
+     * Где поют в треке [ref] — по уже загруженному синхронному тексту (сеть не трогает: нет текста — нет подсказки,
+     * сведение работает по звуку). Тот же текст, сдвиг и длина — тот же снимок и та же версия.
+     */
+    fun blendVocals(ref: String, durationMs: Double): BlendVocalSnapshot? {
+        val offset = offset(ref)
+        return synchronized(lock) {
+            val shown = (stateFlow.value as? LyricsState.Found)?.lyrics?.takeIf { trackRefFlow.value == ref }
+            val loaded = shown ?: memory[ref]?.lyrics
+            if (loaded == null || !loaded.synced) return@synchronized null
+            val saved = vocalMemo
+            if (saved != null && saved.ref == ref && saved.lyrics == loaded && saved.offset == offset &&
+                saved.durationMs == durationMs
+            ) return@synchronized saved.result
+            val result = BlendVocalCues.timing(loaded, offset, durationMs)?.let { BlendVocalSnapshot(++vocalRevision, it) }
+            vocalMemo = VocalMemo(ref, loaded, offset, durationMs, result)
+            result
+        }
     }
 
     // MARK: сдвиг синхронизации (LYRICS.md §5)

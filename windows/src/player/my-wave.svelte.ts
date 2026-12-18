@@ -50,7 +50,7 @@ export type WaveMode = (typeof WAVE_MODES)[number]['id']
 /** Режим, часовой пояс и сессия — в каждый запрос порции (сессия нужна журналу `wave_events`). */
 const preferences = () => waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre'))
 function ctx(sid: string) {
-  return { mode: settings.get('wave.mode'), starter_artists: firstArtists.selected.slice(0, 2), ...preferences(), tz_min: new Date().getTimezoneOffset(), session_id: sid }
+  return { mode: settings.get('wave.mode'), starter_artists: firstArtists.selected, ...preferences(), tz_min: new Date().getTimezoneOffset(), session_id: sid }
 }
 const waveErrorText = (error: unknown) => String(error).includes(WAVE_FILTER_EMPTY) ? t(WAVE_FILTER_EMPTY) : errorText(error)
 

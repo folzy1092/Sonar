@@ -22,6 +22,60 @@ class BlendControllerTest {
 
     private fun <T> need(v: T?): T = assertNotNull(v)
 
+    /**
+     * Плана нет (A уже у конца): пара не пересчитывается на каждом тике, но и не помечается навсегда —
+     * новая настройка или отмена (перемотка) дают план снова (как ПК `noPlan`).
+     */
+    @Test
+    fun noPlanIsKeyedBySettingsAndClearedByCancel() {
+        val rig = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.StartBefore(20.0), lengthSec = 6.0))
+        rig.deckA.currentTime = rig.durMs / 1000 - 1
+        rig.consider()
+        assertNull(rig.ctl.next)
+        assertTrue(rig.ctl.failedFor("a", "b"))
+        val planned = rig.analysisOfA
+        rig.deckA.currentTime = 60.0
+        assertFalse(rig.consider())
+        assertEquals(planned, rig.analysisOfA, "тот же ключ — без пересчёта")
+        rig.editSettings = { it.copy(lengthSec = 8.0) }
+        assertTrue(rig.consider())
+        assertNotNull(rig.ctl.next)
+        assertFalse(rig.ctl.failedFor("a", "b"))
+
+        val again = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.Auto, lengthSec = 6.0))
+        again.deckA.currentTime = again.durMs / 1000 - 1
+        again.consider()
+        assertTrue(again.ctl.failedFor("a", "b"))
+        again.deckA.currentTime = 60.0
+        again.ctl.cancel()
+        assertTrue(again.consider())
+        assertNotNull(again.ctl.next)
+    }
+
+    /** Текст пришёл позже плана: ещё не начатый план собирается заново с вокалом; «Срез по лимиту» текст не спрашивает. */
+    @Test
+    fun lateLyricsReplanNotStartedPlan() {
+        val rig = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.Auto, lengthSec = 6.0))
+        rig.deckA.currentTime = 60.0
+        assertTrue(rig.consider())
+        assertTrue(rig.consider())
+        val planned = rig.analysisOfA
+        assertEquals("a" to rig.durMs, rig.vocalQueries.last())
+        rig.vocalSnapshot = BlendVocalSnapshot(
+            1, BlendVocalTiming(0.88, listOf(BlendVocalTiming.Span(100_000.0, 104_000.0, BlendVocalTiming.Role.MAIN))),
+        )
+        assertTrue(rig.consider())
+        assertEquals(planned + 1, rig.analysisOfA, "новая версия текста — новый план")
+        assertTrue(rig.consider())
+        assertEquals(planned + 1, rig.analysisOfA, "та же версия — план остаётся")
+        assertNotNull(rig.ctl.next)
+
+        val cut = Rig(RigSetup(type = BlendType.SMOOTH, timing = BlendTiming.CutLimit, lengthSec = 6.0))
+        cut.deckA.currentTime = 60.0
+        cut.consider()
+        assertTrue(cut.vocalQueries.isEmpty())
+    }
+
     @Test
     fun fixedTempoKeepsOneTargetAcrossCandidatesAndHandoff() {
         val target = need(BlendFixedTempoTarget.of(BlendFixtures.track("a", bpm = 150.0), 1.0))

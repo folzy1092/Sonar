@@ -58,7 +58,9 @@ class BlendTimingTest {
             assertEquals(v.expectedReason?.let(reasonNames::getValue), best.timingReason, v.name)
             v.outMs?.let { assertEquals(it, best.outMs, v.name) }
             v.endAMs?.let { assertEquals(it, best.endAMs, v.name) }
-            assertTrue(plans.all { it.cutInMs <= v.cut * 1000 && it.cutOutMs <= v.cut * 1000 }, v.name)
+            // «Начать за N с» может уйти от конца A дальше «Можно срезать», но начало B режет только он
+            assertTrue(plans.all { it.cutInMs <= v.cut * 1000 }, v.name)
+            if (v.mode != "startBefore") assertTrue(plans.all { it.cutOutMs <= v.cut * 1000 }, v.name)
         }
     }
 }

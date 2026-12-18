@@ -1319,6 +1319,20 @@ fn platform_service(platform: Option<&str>, has_ym: bool) -> ServiceId {
   }
 }
 
+/// Артисты, выбранные при регистрации (docs/WAVE.md): знакомыми считаются **все** выбранные — по точному ID сервиса,
+/// как на iPhone и Android; стартовую порцию дают первые два из тех, что не в «Не предлагать» и действительно артисты.
+fn starter_split<'a>(
+  artists: &'a [crate::providers::ArtistRef],
+  never: &std::collections::HashSet<String>,
+) -> (Vec<String>, Vec<&'a crate::providers::ArtistRef>) {
+  let known = artists.iter().map(|a| a.ref_.clone()).collect();
+  let pool = artists.iter().filter(|a| {
+    !never.contains(&a.name.trim().to_lowercase()) &&
+      [ServiceId::Sc, ServiceId::Ym, ServiceId::Sp, ServiceId::Yt].into_iter().any(|s| is_kind(&a.ref_, s, RefKind::Artist))
+  }).take(2).collect();
+  (known, pool)
+}
+
 #[tauri::command]
 pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>, req: WaveRequest) -> Res<Vec<serde_json::Value>> {
   crate::offline::guard()?;
@@ -1443,10 +1457,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     (seeds, taste, filter, platform, fav_artists, style)
   };
 
-  let starter: Vec<_> = req.starter_artists.iter().take(2).filter(|a| {
-    !filter.never_artists.contains(&a.name.trim().to_lowercase()) &&
-      [ServiceId::Sc, ServiceId::Ym, ServiceId::Sp, ServiceId::Yt].into_iter().any(|s| is_kind(&a.ref_, s, RefKind::Artist))
-  }).collect();
+  let (starter_known, starter) = starter_split(&req.starter_artists, &filter.never_artists);
   let has_ym = core.has_yandex().await;
   // старые лайки VK похожих не дают — сервис убран
   let mut seeds: Vec<String> = seedable(seeds)
@@ -1455,7 +1466,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     .collect();
   let platform = platform_service(platform.as_deref(), has_ym);
   let mut taste = taste;
-  taste.starter_refs.extend(starter.iter().map(|a| a.ref_.clone()));
+  taste.starter_refs.extend(starter_known);
   let mut starter_pool = Vec::new();
   if mode == "own" && req.seed.is_none() && !starter.is_empty() {
     let (slots, liked) = {
@@ -2230,6 +2241,19 @@ pub fn set_tray_mode(on: bool) {
 mod tests {
   use super::*;
   use crate::providers::registry::info;
+
+  #[test]
+  fn starter_artists_are_all_known_and_two_seed_the_pool() {
+    // то же правило, что iOS `MyWave` и Android `MyWave.kt`: знакомы все выбранные, стартовая порция — от первых двух
+    let artist = |r: &str, name: &str| crate::providers::ArtistRef { ref_: r.into(), name: name.into(), avatar_url: None };
+    let picked = vec![artist("sca:1", "Banned "), artist("sca:2", "Two"), artist("sc:9", "A track, not an artist"), artist("sca:3", "Three"),
+      artist("sca:4", "Four")];
+    let never: std::collections::HashSet<String> = ["banned".to_string()].into();
+    let (known, pool) = starter_split(&picked, &never);
+    assert_eq!(known, ["sca:1", "sca:2", "sc:9", "sca:3", "sca:4"]);
+    assert_eq!(pool.iter().map(|a| a.ref_.as_str()).collect::<Vec<_>>(), ["sca:2", "sca:3"]);
+    assert!(starter_split(&[], &never).0.is_empty());
+  }
 
   fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

@@ -18,6 +18,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.blend.BlendTrace
+import com.folzy.sonar.core.blend.BlendVocalSnapshot
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.PRELOAD_LEAD_MS
@@ -99,6 +100,9 @@ internal interface DecksHost {
 
     /** Готовый анализ; нет — хозяин ставит трек в очередь анализа и отвечает null. */
     fun analysis(ref: String): BlendAnalysis?
+
+    /** Вокал трека по уже загруженному синхронному тексту (`LyricsStore.blendVocals`); нет текста — null. */
+    fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? = null
 
     /** Каждый тик со сведением: анализ текущего и следующего заранее, склейка следующего. */
     fun warmUp(current: Track, next: Track?)
@@ -506,6 +510,8 @@ internal class ServiceDecks(
         override fun disabledRemotely(): Boolean = host.blendDisabledRemotely
 
         override fun analysis(ref: String): BlendAnalysis? = host.analysis(ref)
+
+        override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? = host.vocals(ref, durationMs)
 
         override fun sound(ref: String): BlendSound = host.blendSound(ref)
 

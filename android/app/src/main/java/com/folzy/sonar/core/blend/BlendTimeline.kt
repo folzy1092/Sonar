@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.blend
 
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -27,6 +28,25 @@ object BlendTimeline {
 
     /** У синка B стартует за столько тактов до входа. */
     const val LEAD_BARS = 2.0
+
+    /**
+     * Сколько мс на часах займут такты перехода `fromBar…toBar` (зеркало `plannedWallMs` в `controller.svelte.ts`,
+     * общие векторы — `windows/src/player/blend/wall-time.fixture.json`). [held] — темп A держится весь переход
+     * (так играет телефон, `BlendController.heldTempo`, и «Ровный темп»); иначе — плавный ход `BlendMix.tempoAt`,
+     * как на ПК: интеграл по 32 точкам на такт. Перемотки, остановки и поправка фазы сюда не входят.
+     */
+    fun plannedWallMs(plan: TransitionPlan, fromBar: Double, toBar: Double, held: Boolean): Double {
+        val width = max(0.0, toBar - fromBar)
+        if (width <= 0 || plan.tempoA <= 0) return 0.0
+        if (held || !plan.sync) return 240_000 * width / plan.tempoA
+        val samples = ceil(width * 32).toInt()
+        val step = width / samples
+        var ms = 0.0
+        for (i in 0 until samples) {
+            ms += 240_000 * step / (BlendMix.tempoAt(plan, fromBar + (i + 0.5) * step) ?: plan.tempoA)
+        }
+        return ms
+    }
 
     /**
      * Поправка громкости на такте (`gainMul` = громкость B под A), как `trimAt` на ПК. Только убавляем — тихий

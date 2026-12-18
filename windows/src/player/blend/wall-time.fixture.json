@@ -1,0 +1,95 @@
+{
+ "cases": [
+  {
+   "name": "Same tempo, whole transition",
+   "kind": "smooth",
+   "sync": true,
+   "bars": 16,
+   "tempoA": 128,
+   "tempoB": 128,
+   "beatRatio": 1,
+   "fromBar": 0,
+   "toBar": 16,
+   "smoothMs": 30000,
+   "heldMs": 30000
+  },
+  {
+   "name": "Speeding up across the transition",
+   "kind": "smooth",
+   "sync": true,
+   "bars": 16,
+   "tempoA": 120,
+   "tempoB": 128,
+   "beatRatio": 1,
+   "fromBar": 0,
+   "toBar": 16,
+   "smoothMs": 30983.40591083679,
+   "heldMs": 32000
+  },
+  {
+   "name": "Slowing down, B lead-in before bar 0",
+   "kind": "bass",
+   "sync": true,
+   "bars": 8,
+   "tempoA": 126,
+   "tempoB": 118,
+   "beatRatio": 1,
+   "fromBar": -2,
+   "toBar": 8.5,
+   "smoothMs": 20572.401606188963,
+   "heldMs": 20000
+  },
+  {
+   "name": "Half-time grid of B, partial range",
+   "kind": "filter",
+   "sync": true,
+   "bars": 8,
+   "tempoA": 87.5,
+   "tempoB": 172,
+   "beatRatio": 2,
+   "fromBar": 1.25,
+   "toBar": 6.75,
+   "smoothMs": 15216.469574420453,
+   "heldMs": 15085.714285714286
+  },
+  {
+   "name": "Past the end of the curve the tempo stays at B",
+   "kind": "drop",
+   "sync": true,
+   "bars": 4,
+   "tempoA": 124,
+   "tempoB": 130,
+   "beatRatio": 1,
+   "fromBar": 0,
+   "toBar": 10,
+   "smoothMs": 18638.027766359788,
+   "heldMs": 19354.83870967742
+  },
+  {
+   "name": "No sync keeps tempo A",
+   "kind": "echo",
+   "sync": false,
+   "bars": 3,
+   "tempoA": 140,
+   "tempoB": 100,
+   "beatRatio": 1,
+   "fromBar": 1,
+   "toBar": 4.5,
+   "smoothMs": 6000,
+   "heldMs": 6000
+  },
+  {
+   "name": "Empty range",
+   "kind": "smooth",
+   "sync": true,
+   "bars": 16,
+   "tempoA": 120,
+   "tempoB": 128,
+   "beatRatio": 1,
+   "fromBar": 5,
+   "toBar": 5,
+   "smoothMs": 0,
+   "heldMs": 0
+  }
+ ]
+}

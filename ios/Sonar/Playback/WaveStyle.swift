@@ -27,8 +27,39 @@ enum WaveStyle {
         case mixed([Int], recognized: Int)
     }
 
-    private static func tokens(_ text: String) -> [String] {
-        text.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+    /// Апостроф внутри слова: «пам'ятаю», «пам’ятаю» и «памʼятаю» — одно слово в форме с ’ (как в словаре).
+    private static let apostrophes: Set<Unicode.Scalar> = ["\u{27}", "\u{2019}", "\u{2BC}"]
+    private static let apostrophe: Unicode.Scalar = "\u{2019}"
+
+    /// Слова строки — одинаково на ПК, iPhone и Android (`wave_style.rs`, `WaveStyle.kt`, общий набор —
+    /// docs/fixtures/wave-style.tsv): нижний регистр, буквы по свойству Unicode Alphabetic, апострофы внутри слова
+    /// остаются (приводятся к ’), по краям слова — отбрасываются; всё остальное разделяет слова.
+    static func tokens(_ text: String) -> [String] {
+        var out: [String] = []
+        var word: [Unicode.Scalar] = []
+        func flush() {
+            var from = word.startIndex
+            var to = word.endIndex
+            while from < to, word[from] == apostrophe { from += 1 }
+            while to > from, word[to - 1] == apostrophe { to -= 1 }
+            if from < to {
+                var view = String.UnicodeScalarView()
+                view.append(contentsOf: word[from ..< to])
+                out.append(String(view))
+            }
+            word.removeAll(keepingCapacity: true)
+        }
+        for scalar in text.lowercased().unicodeScalars {
+            if apostrophes.contains(scalar) {
+                word.append(apostrophe)
+            } else if scalar.properties.isAlphabetic {
+                word.append(scalar)
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return out
     }
 
     static func classify(_ lyrics: [String]) -> Language {

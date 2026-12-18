@@ -406,5 +406,9 @@
  "На GitHub нет подходящих сборок": "Keine passenden Builds auf GitHub",
  "Сборка с GitHub не прошла проверку — файл не установлен": "Der GitHub-Build hat die Prüfung nicht bestanden, die Datei wurde nicht installiert",
  "Сборка подписана другим ключом — файл не установлен": "Der Build ist mit einem anderen Schlüssel signiert, die Datei wurde nicht installiert",
- "GitHub не ответил вовремя": "GitHub hat nicht rechtzeitig geantwortet"
+ "GitHub не ответил вовремя": "GitHub hat nicht rechtzeitig geantwortet",
+ "Подборка похожего": "Ähnliche Musik",
+ "Пропустить всё": "Alles überspringen",
+ "Найти в списке": "In der Liste suchen",
+ "Поиск в списке": "Suche in der Liste"
 }

@@ -2324,6 +2324,11 @@ extension PlaybackEngine: BlendHost {
 
     func blendDisabledRemotely() -> Bool { blendRemotelyOff }
 
+    /// Вокал трека для «После вокала» — только из уже загруженного текста (сеть ради сведения не трогаем).
+    func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
+        LyricsStore.shared.blendVocals(ref, durationMs: durationMs)
+    }
+
     /// Длина наложения для обычного перехода: кроссфейд из настроек, а со сведением — запасной, если пара не сложится.
     fileprivate var overlapSec: Double {
         crossfade > 0 ? crossfade : (blendOn ? BlendPrefs.crossfadeDefaultSec : 0)

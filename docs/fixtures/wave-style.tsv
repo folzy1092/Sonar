@@ -25,3 +25,4 @@ mixed-ignore-sections	en	any	sc:20		3	[Verse 1: Название]|the heart will
 secondary-mixed-too-low	ru	any	sc:20		-1	the heart will always feel your light tonight without you|when your lonely streets were cold learn how we wait|they will never take your heart away while your city sleeps|если ты знаешь что сердце помню всегда мы вместе здесь
 conflicting-vocal-hints	en	any	sc:20	vocals:en vocals:ru language:en	-1	-
 exact-repeat-as-chorus	en	any	sc:21		0	the heart will always feel your light tonight without you|the heart will always feel your light tonight without you
+uk-apostrophes	ru	any	sc:22		3	если ты знаешь что сердце помню всегда мы вместе здесь|вокруг дома тихо слышу светят звёзды утром будет холод снова|я пам'ятаю твій тихий голос|я памʼятаю місто де ми жили|ти пам’ятаю серце нашої весни|'я пам'ятаю ніч і світло'

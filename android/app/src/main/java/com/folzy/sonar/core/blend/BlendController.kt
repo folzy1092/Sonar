@@ -105,6 +105,13 @@ class BlendController(internal val host: BlendHost) {
     internal var pair: Pairing? = null
     internal var live: Live? = null
     internal var failed: String? = null
+
+    /**
+     * Для пары не нашлось плана при этих настройках, скорости, темпе и тексте ([key], как ПК `noPlan`): не пересчитываем
+     * на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
+     */
+    internal data class NoPlan(val pair: String, val key: String, val settings: BlendSettings)
+    internal var noPlan: NoPlan? = null
     internal var options: List<TransitionPlan> = emptyList()
     internal var prefer: PreferredMoment? = null
     internal var token = 0
@@ -145,11 +152,17 @@ class BlendController(internal val host: BlendHost) {
         if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) return drop()
         val pairKey = "${c.a}>$b"
         if (failed == pairKey) return false
-        val key = "$pairKey|${c.rateA}|${c.linkedA}|${c.tempoTarget?.bpm ?: 0.0}"
         val settings = host.settings()
+        // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
+        val vocals = if (settings.timing == BlendTiming.CutLimit) null else host.vocals(c.a, c.durMs)
+        // версия текста в ключе: текст пришёл позже — ещё не начатый план пересчитывается
+        val key = "$pairKey|${c.rateA}|${c.linkedA}|${c.tempoTarget?.bpm ?: 0.0}|${vocals?.revision ?: 0}"
+        val missing = noPlan
+        if (missing != null && missing.key == key && missing.settings == settings) return false
+        noPlan = null
         val old = pair
         if (old != null && (old.key != key || old.settings != settings)) drop()
-        if (pair == null) return prepare(c, b, key, settings)
+        if (pair == null) return prepare(c, b, key, settings, vocals?.timing)
         if (phase == BlendPhase.PLANNED && prerollDue(c.posMs)) preroll()
         return true
     }
@@ -178,6 +191,7 @@ class BlendController(internal val host: BlendHost) {
      * (`TRANSITION_FAILED reason=…`).
      */
     fun cancel(reason: String = "отмена") {
+        noPlan = null
         val p = pair
         val l = live
         if (p == null || l == null) {
@@ -218,6 +232,7 @@ class BlendController(internal val host: BlendHost) {
      * `TRANSITION_FAILED reason=прервано`, после — `TRANSITION_COMPLETED aborted=1`.
      */
     fun abort() {
+        noPlan = null
         val p = pair
         val l = live
         if (p == null || l == null || !l.promoted) {
@@ -279,13 +294,15 @@ class BlendController(internal val host: BlendHost) {
     /** Переход идёт (B играет или уже текущий). */
     val isActive: Boolean get() = started()
 
-    fun failedFor(a: String, b: String): Boolean = failed == "$a>$b"
+    fun failedFor(a: String, b: String): Boolean = failed == "$a>$b" || noPlan?.pair == "$a>$b"
 
     // MARK: - план
 
     internal fun started(): Boolean = phase == BlendPhase.RUNNING || phase == BlendPhase.PROMOTING
 
-    private fun prepare(c: BlendConsider, b: String, key: String, settings: BlendSettings): Boolean {
+    private fun prepare(
+        c: BlendConsider, b: String, key: String, settings: BlendSettings, vocalsA: BlendVocalTiming? = null,
+    ): Boolean {
         val anA = host.analysis(c.a) ?: return false
         val anB = host.analysis(b) ?: return false
         val fixedRate = c.tempoTarget?.rate(anB)
@@ -299,7 +316,7 @@ class BlendController(internal val host: BlendHost) {
             type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
             tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
             rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
-            ratings = settings.ratings, timing = settings.timing,
+            ratings = settings.ratings, timing = settings.timing, vocalsA = vocalsA,
         )
         options = BlendPlanner.plan(anA, anB, opts)
         val pairKey = "${c.a}>$b"
@@ -314,7 +331,7 @@ class BlendController(internal val host: BlendHost) {
         val plan = wanted ?: fits.firstOrNull()
         if (plan == null) {
             choosePair(null)
-            failed = pairKey
+            noPlan = NoPlan(pairKey, key, settings)
             onFallback?.invoke(stat(null, anA, anB))
             return true
         }
@@ -330,8 +347,11 @@ class BlendController(internal val host: BlendHost) {
             BlendNext(
                 from = it.a, to = it.b, plan = it.plan,
                 rank = max(0, options.indexOf(it.plan)) + 1, total = options.size,
-                durationMs = max(0.0, it.curves.endBar - minOf(0.0, it.bStartBar)) * BlendPlanner.barMs(it.anA) / max(it.rateA, 0.01),
-                overlapMs = max(0.0, it.curves.promoteBar - max(0.0, it.plan.inAtBar.toDouble())) * BlendPlanner.barMs(it.anA) / max(it.rateA, 0.01),
+                // телефон держит темп A весь переход (`heldTempo`), поэтому и время на часах — по ровному темпу
+                durationMs = BlendTimeline.plannedWallMs(it.plan, minOf(0.0, it.bStartBar), it.curves.endBar, held = true),
+                overlapMs = BlendTimeline.plannedWallMs(
+                    it.plan, max(0.0, it.plan.inAtBar.toDouble()), it.curves.promoteBar, held = true,
+                ),
             )
         }
     }

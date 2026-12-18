@@ -406,5 +406,9 @@
  "На GitHub нет подходящих сборок": "No suitable builds on GitHub",
  "Сборка с GitHub не прошла проверку — файл не установлен": "The GitHub build failed verification, the file was not installed",
  "Сборка подписана другим ключом — файл не установлен": "The build is signed with a different key, the file was not installed",
- "GitHub не ответил вовремя": "GitHub didn't respond in time"
+ "GitHub не ответил вовремя": "GitHub didn't respond in time",
+ "Подборка похожего": "Similar music",
+ "Пропустить всё": "Skip all",
+ "Найти в списке": "Find in list",
+ "Поиск в списке": "Search in list"
 }

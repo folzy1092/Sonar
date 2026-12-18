@@ -152,7 +152,8 @@ extension BlendPlanner {
             .key: key.term,
             .energy: 1 - abs(energyA - energyB),
             .phrases: (phraseA + inPhrase) / 2,
-            .cut: cutMs > 0 ? 1 - (cutOutMs + cutInMs) / (2 * cutMs) : 1,
+            // за пределом «Можно срезать» A бывает только при «Начать за N с»: там срез не штрафуется ниже нуля
+            .cut: cutMs > 0 ? max(0, 1 - (cutOutMs + cutInMs) / (2 * cutMs)) : 1,
             .vocal: overlapKinds.contains(kind) ? 1 - BlendMath.clamp((min(midA, midB) - vocalFrom) * 2, 0, 1) : 1,
             .fit: kindFit(kind, facts),
             .rating: 1 + min(0, rating),

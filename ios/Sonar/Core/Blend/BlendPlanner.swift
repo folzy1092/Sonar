@@ -171,11 +171,19 @@ enum BlendPlanner {
         let p = BlendPair(a, b, opts: opts)
         let cutMs = max(0, opts.cutSec.isFinite ? opts.cutSec : 0) * 1000
         let rankTiming = timingRank(a, b, opts)
-        let anchors = anchorsOf(a, cutMs: cutMs)
+        let kinds = kindsFor(opts.type, syncOk: p.syncOk)
+        // «Начать за N с» сдвигает только конец A: окно якорей A расширяется до N секунд плюс длина перехода,
+        // а сколько можно пропустить у начала B, по-прежнему решает «Можно срезать».
+        var anchorCutMs = cutMs
+        if let wanted = requestedStartMs(a, opts) {
+            let longest = kinds.map { shapeOf($0, base: p.base).bars }.max() ?? 0
+            anchorCutMs = max(cutMs, a.endMs - wanted + Double(longest) * barMs(a))
+        }
+        let anchors = anchorsOf(a, cutMs: anchorCutMs)
         let entries = entriesOf(b, cutMs: cutMs)
         var seen = Set<PlanID>()
         var out: [(plan: TransitionPlan, rank: TimingRank?)] = []
-        for kind in kindsFor(opts.type, syncOk: p.syncOk) {
+        for kind in kinds {
             for anchor in anchors {
                 for entry in entries {
                     guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry) else { continue }
@@ -195,18 +203,42 @@ enum BlendPlanner {
         }.prefix(topPlans).map { $0.plan }
     }
 
+    /// `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них.
     private struct TimingRank {
-        let reason: BlendTimingReason
+        let reason: BlendTimingReason?
         let distance: Double
     }
 
-    private static func timingRank(_ a: BlendAnalysis, _ b: BlendAnalysis, _ opts: PlanOpts)
-    -> ((TransitionPlan, Int) -> TimingRank?)? {
-        if case let .startBefore(seconds)? = opts.timing, a.gridStable, seconds.isFinite, seconds > 0 {
-            let wanted = min(a.endMs, max(a.startMs, a.endMs - seconds * 1000 * opts.rateA))
-            return { plan, _ in .init(reason: .requestedStart, distance: abs(plan.outMs - wanted)) }
+    private typealias Ranker = (TransitionPlan, Int) -> TimingRank?
+
+    /// Попал ли план в выбранный момент: не дальше такта A от него (такты A — шаг, ближе не бывает).
+    private static let requestedSlackMs = 1.0
+
+    /// Позиция A (мс записи), с которой просили начать переход при «Начать за N с»; иначе `nil`.
+    private static func requestedStartMs(_ a: BlendAnalysis, _ opts: PlanOpts) -> Double? {
+        guard case let .startBefore(seconds)? = opts.timing, a.gridStable, seconds.isFinite, seconds > 0 else { return nil }
+        // Секунды — время воспроизведения: на скорости A они длиннее или короче в записи.
+        return min(a.endMs, max(a.startMs, a.endMs - seconds * 1000 * opts.rateA))
+    }
+
+    private static func timingRank(_ a: BlendAnalysis, _ b: BlendAnalysis, _ opts: PlanOpts) -> Ranker? {
+        if let wanted = requestedStartMs(a, opts) {
+            // Ранжируем по близости к выбранному моменту; если ближайший план не попал в него (не влез в трек),
+            // причина — та, что у плана на самом деле (после вокала, до затухания или никакой).
+            let tail = tailRank(a, b, opts)
+            let bar = barMs(a)
+            return { plan, entry in
+                let distance = abs(plan.outMs - wanted)
+                if distance <= bar + requestedSlackMs { return .init(reason: .requestedStart, distance: distance) }
+                return .init(reason: tail?(plan, entry)?.reason, distance: distance)
+            }
         }
         guard opts.timing == .auto else { return nil }
+        return tailRank(a, b, opts)
+    }
+
+    /// Автоматический момент по хвосту A: после последнего вокала или до затухания.
+    private static func tailRank(_ a: BlendAnalysis, _ b: BlendAnalysis, _ opts: PlanOpts) -> Ranker? {
         let tail = BlendTailAnalysis.analyze(a, vocals: opts.vocalsA)
         guard tail.coda != nil || tail.fadeStart != nil else { return nil }
         let entries = BlendTailAnalysis.rhythmicEntries(b)

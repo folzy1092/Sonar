@@ -33,4 +33,9 @@ final class WaveStyleTests: XCTestCase {
         XCTAssertEqual(memo.assess("sc:777", try lines("ru-60-40")), .primary(1))
         XCTAssertEqual(memo.assess("sc:777", []), .unknown)
     }
+
+    /// Тот же разбор — в wave_style.rs и WaveStyleTest.kt.
+    func testApostrophesStayInsideWordsInOneForm() {
+        XCTAssertEqual(WaveStyle.tokens("Я пам'ятаю, памʼятаю і ПАМ’ЯТАЮ — 'rock'n'roll' l’amour ''тихо'' 42ночи"), ["я", "пам’ятаю", "пам’ятаю", "і", "пам’ятаю", "rock’n’roll", "l’amour", "тихо", "ночи"])
+    }
 }

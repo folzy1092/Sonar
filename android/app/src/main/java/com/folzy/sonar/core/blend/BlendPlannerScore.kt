@@ -161,7 +161,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         ScorePart.KEY to key.term,
         ScorePart.ENERGY to 1 - abs(energyA - energyB),
         ScorePart.PHRASES to (phraseA + inPhrase) / 2,
-        ScorePart.CUT to (if (cutMs > 0) 1 - (cutOutMs + cutInMs) / (2 * cutMs) else 1.0),
+        // за пределом «Можно срезать» A бывает только при «Начать за N с»: там срез не штрафуется ниже нуля
+        ScorePart.CUT to (if (cutMs > 0) max(0.0, 1 - (cutOutMs + cutInMs) / (2 * cutMs)) else 1.0),
         ScorePart.VOCAL to (if (kind in overlapKinds) 1 - BlendMath.clamp((min(midA, midB) - VOCAL_FROM) * 2, 0.0, 1.0) else 1.0),
         ScorePart.FIT to kindFit(kind, facts),
         ScorePart.RATING to 1 + min(0.0, rating),

@@ -405,5 +405,19 @@ extension I18n {
         "ПК синхронизируется с сервером Sonar": "PC synchronizuje się z serwerem Sonar",
         "Слишком большая пачка изменений": "Za dużo zmian naraz",
         "ПК не принял синхронизацию": "PC nie przyjął synchronizacji",
+        // строки экранов iPhone без перевода (ревью сведения 1.2.0): меню трека, офлайн, итоги, общие настройки, журнал сведения, аккаунт, сообщения
+        "ПК": "PC",
+        "Подборка похожего": "Podobna muzyka",
+        "Пока ничего нет: послушай треки, пока есть сеть, — они останутся в кэше.": "Na razie pusto: słuchaj utworów, póki masz sieć, a zostaną w pamięci podręcznej.",
+        "Твой год в музыке — листай карточки": "Twój rok w muzyce: przeglądaj karty",
+        "Твой месяц в музыке — листай карточки": "Twój miesiąc w muzyce: przeglądaj karty",
+        "Откуда главная берёт волну и рекомендации": "Skąd Główna bierze falę i rekomendacje",
+        "Отправить журнал сведения": "Wyślij dziennik miksowania",
+        "Отправляю журнал…": "Wysyłam dziennik…",
+        "Журнал отправлен": "Dziennik wysłany",
+        "Журнал не ушёл — нет связи с сервером": "Dziennik nie wysłany: brak połączenia z serwerem",
+        "Сразу после неудачного перехода: журнал уйдёт владельцу Sonar": "Zaraz po nieudanym przejściu: dziennik trafi do właściciela Sonar",
+        "Лайки, плейлисты и настройки — на всех твоих устройствах": "Polubienia, playlisty i ustawienia na wszystkich twoich urządzeniach",
+        "Открой профиль друга и нажми «Написать» — там же можно кинуть трек.": "Otwórz profil znajomego i naciśnij „Napisz”. Tam też wyślesz utwór.",
     ]
 }

@@ -29,6 +29,8 @@ for (const v of fixture.cases) {
     expect(plans[0].timingReason ?? null).toBe(v.expectedReason)
     if (v.outMs !== undefined) expect(plans[0].outMs).toBe(v.outMs)
     if (v.endAMs !== undefined) expect(plans[0].endAMs).toBe(v.endAMs)
-    expect(plans.every((p) => p.cutInMs <= cutSec * 1000 && p.cutOutMs <= cutSec * 1000)).toBe(true)
+    // «Начать за N с» может уйти от конца A дальше «Можно срезать», но начало B режет только он
+    expect(plans.every((p) => p.cutInMs <= cutSec * 1000)).toBe(true)
+    if (v.mode !== 'startBefore') expect(plans.every((p) => p.cutOutMs <= cutSec * 1000)).toBe(true)
   })
 }

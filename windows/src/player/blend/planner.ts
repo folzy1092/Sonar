@@ -352,7 +352,8 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     key: key.term,
     energy: 1 - Math.abs(energyA - energyB),
     phrases: (phraseA + inPhrase) / 2,
-    cut: cutMs > 0 ? 1 - (cutOutMs + cutInMs) / (2 * cutMs) : 1,
+    // за пределом «Можно срезать» A бывает только при «Начать за N с»: там срез не штрафуется ниже нуля
+    cut: cutMs > 0 ? Math.max(0, 1 - (cutOutMs + cutInMs) / (2 * cutMs)) : 1,
     vocal: OVERLAP_KINDS.has(c.kind) ? 1 - clamp((Math.min(midA, midB) - VOCAL_FROM) * 2, 0, 1) : 1,
     fit: kindFit(c.kind, facts),
     rating: 1 + Math.min(0, clamp(opts.ratings?.[c.kind] ?? 0, -1, 1)),
@@ -397,11 +398,17 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
   const p = pairOf(a, b, opts)
   const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000
   const rankTiming = timingRank(a, b, opts)
-  const anchors = anchorsOf(a, cutMs)
+  const kinds = kindsFor(opts.type, p.syncOk)
+  // «Начать за N с» сдвигает только конец A: окно якорей A расширяется до N секунд плюс длина перехода,
+  // а сколько можно пропустить у начала B, по-прежнему решает «Можно срезать».
+  const wanted = requestedStartMs(a, opts)
+  const anchorCutMs = wanted === undefined ? cutMs
+    : Math.max(cutMs, a.endMs - wanted + Math.max(...kinds.map((k) => shapeOf(k, p.base).bars)) * barMs(a))
+  const anchors = anchorsOf(a, anchorCutMs)
   const entries = entriesOf(b, cutMs)
   const seen = new Set<string>()
   const out: { plan: TransitionPlan; rank?: TimingRank }[] = []
-  for (const kind of kindsFor(opts.type, p.syncOk)) {
+  for (const kind of kinds) {
     for (const anchor of anchors) {
       for (const entry of entries) {
         const t = evaluate(p, { kind, anchor, entry })
@@ -409,7 +416,7 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
         if (!t || !id || seen.has(id)) continue
         seen.add(id)
         const rank = rankTiming?.(t, entry)
-        out.push({ plan: rank ? { ...t, timingReason: rank.reason } : t, rank })
+        out.push({ plan: rank?.reason ? { ...t, timingReason: rank.reason } : t, rank })
       }
     }
   }
@@ -420,17 +427,40 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
   }).slice(0, TOP_PLANS).map((x) => x.plan)
 }
 
-interface TimingRank { reason: BlendTimingReason; distance: number }
+/** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
+interface TimingRank { reason?: BlendTimingReason; distance: number }
+type Ranker = (plan: TransitionPlan, entry: number) => TimingRank | undefined
 
-function timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts):
-  ((plan: TransitionPlan, entry: number) => TimingRank | undefined) | undefined {
+/** Позиция A (мс записи), с которой просили начать переход при «Начать за N с»; иначе `undefined`. */
+function requestedStartMs(a: BlendAnalysis, opts: PlanOpts): number | undefined {
   const timing = opts.timing
-  if (timing?.mode === 'startBefore' && a.gridStable && Number.isFinite(timing.seconds) && timing.seconds > 0) {
-    // The chosen wall-clock time affects the start of the overlap, not what B may skip.
-    const wantedMs = clamp(a.endMs - timing.seconds * 1000 * opts.rateA, a.startMs, a.endMs)
-    return (plan) => ({ reason: 'requestedStart', distance: Math.abs(plan.outMs - wantedMs) })
+  if (timing?.mode !== 'startBefore' || !a.gridStable || !Number.isFinite(timing.seconds) || timing.seconds <= 0) return
+  // Секунды — время воспроизведения: на скорости A они длиннее или короче в записи.
+  return clamp(a.endMs - timing.seconds * 1000 * opts.rateA, a.startMs, a.endMs)
+}
+
+/** Попал ли план в выбранный момент: не дальше такта A от него (такты A — шаг, ближе не бывает). */
+const REQUESTED_SLACK_MS = 1
+
+function timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Ranker | undefined {
+  const wantedMs = requestedStartMs(a, opts)
+  if (wantedMs !== undefined) {
+    // Ранжируем по близости к выбранному моменту; если ближайший план не попал в него (не влез в трек),
+    // причина — та, что у плана на самом деле (после вокала, до затухания или никакой).
+    const tail = tailRank(a, b, opts)
+    return (plan, entry) => {
+      const distance = Math.abs(plan.outMs - wantedMs)
+      if (distance <= barMs(a) + REQUESTED_SLACK_MS) return { reason: 'requestedStart', distance }
+      const actual = tail?.(plan, entry)
+      return { reason: actual?.reason, distance }
+    }
   }
-  if (timing?.mode !== 'auto') return
+  if (opts.timing?.mode !== 'auto') return
+  return tailRank(a, b, opts)
+}
+
+/** Автоматический момент по хвосту A: после последнего вокала или до затухания. */
+function tailRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Ranker | undefined {
   const tail = analyzeBlendTail(a, opts.vocalsA)
   if (!tail.coda && !tail.fadeStart) return
   const bEntries = rhythmicEntries(b)

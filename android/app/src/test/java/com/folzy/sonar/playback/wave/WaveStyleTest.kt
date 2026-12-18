@@ -30,4 +30,10 @@ class WaveStyleTest {
         assertEquals(WaveStyle.Language.Primary(1), memo.assess("sc:777", lines("ru-60-40")))
         assertEquals(WaveStyle.Language.Unknown, memo.assess("sc:777", emptyList()))
     }
+
+    /** Тот же разбор — в wave_style.rs и WaveStyleTests.swift. */
+    @Test
+    fun apostrophesStayInsideWordsInOneForm() {
+        assertEquals(listOf("я", "пам’ятаю", "пам’ятаю", "і", "пам’ятаю", "rock’n’roll", "l’amour", "тихо", "ночи"), WaveStyle.tokens("Я пам'ятаю, памʼятаю і ПАМ’ЯТАЮ — 'rock'n'roll' l’amour ''тихо'' 42ночи"))
+    }
 }

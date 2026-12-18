@@ -9,6 +9,7 @@ import com.folzy.sonar.core.blend.BlendCoroutineTimer
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
+import com.folzy.sonar.core.blend.BlendVocalSnapshot
 import com.folzy.sonar.core.flags.FeatureFlags
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
@@ -82,6 +83,10 @@ internal class ServiceDeckHost(
         hub.request(ref)
         return null
     }
+
+    // «После вокала»: только уже загруженный текст — сеть ради сведения не трогаем
+    override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? =
+        SonarApp.lyrics.blendVocals(ref, durationMs)
 
     override fun warmUp(current: Track, next: Track?) {
         val hub = SonarApp.blend

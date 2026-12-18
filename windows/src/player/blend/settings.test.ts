@@ -67,7 +67,10 @@ describe('blendTiming', () => {
     expect(blendTiming(undefined, 20)).toBeUndefined()
     expect(blendTiming('auto', 20)).toEqual({ mode: 'auto' })
     expect(blendTiming('cutLimit', 20)).toEqual({ mode: 'cutLimit' })
-    expect(blendTiming('startBefore', Infinity)).toBeUndefined()
+    expect(blendTiming('startBefore', Infinity)).toEqual({ mode: 'startBefore', seconds: 16 })
+    expect(blendTiming('startBefore', undefined)).toEqual({ mode: 'startBefore', seconds: 16 })
+    expect(blendTiming('startBefore', '20')).toEqual({ mode: 'startBefore', seconds: 16 })
+    expect(blendSettings({ ...keys(), timing: 'startBefore' })).toMatchObject({ timing: { mode: 'startBefore', seconds: 16 } })
     expect(blendTiming('startBefore', 99)).toEqual({ mode: 'startBefore', seconds: 45 })
     expect(blendSettings({ ...keys(), timing: 'startBefore', startBefore: 30 })).toMatchObject({
       cutSec: 16, timing: { mode: 'startBefore', seconds: 30 },

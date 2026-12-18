@@ -34,10 +34,15 @@ function nearestLength(sec: number): number {
   return BLEND_LENGTHS.reduce<number>((best, l) => (Math.abs(l - sec) < Math.abs(best - sec) ? l : best), 10)
 }
 
+/** «Начать за N с» без сохранённых секунд. */
+export const START_BEFORE_DEFAULT_SEC = 16
+
 export function blendTiming(mode: unknown, seconds: unknown): BlendTiming | undefined {
   if (mode === 'auto' || mode === 'cutLimit') return { mode }
-  if (mode === 'startBefore' && typeof seconds === 'number' && Number.isFinite(seconds)) {
-    return { mode, seconds: clamp(Math.round(seconds), 1, CUT_MAX_SEC) }
+  if (mode === 'startBefore') {
+    // секунд нет или они не число — 16 с, как на iPhone и Android (`BlendSettings.swift` / `.kt`)
+    const n = typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : START_BEFORE_DEFAULT_SEC
+    return { mode, seconds: clamp(Math.round(n), 1, CUT_MAX_SEC) }
   }
   return undefined
 }

@@ -224,6 +224,13 @@ private final class Rig: BlendHost {
     /// Сведение отключено дистанционно (`RemoteFlags`): `BlendHost.blendDisabledRemotely`.
     var remotelyOff = false
     var nextRef = "b"
+    /// Правка настроек поверх `setup` (сменили настройку на ходу).
+    var editSettings: ((inout BlendSettings) -> Void)?
+    /// Вокал трека по тексту (`BlendHost.vocals`) и сколько раз его спросили.
+    var vocalSnapshot: BlendVocalSnapshot?
+    private(set) var vocalQueries: [(ref: String, durationMs: Double)] = []
+    /// Сколько раз контроллер брал анализ A — столько раз собирал план.
+    private(set) var analysisOfA = 0
     private(set) var ctl: BlendController!
     private var ticks = 0
     private var timers: [Int: (at: Double, run: @MainActor () -> Void)] = [:]
@@ -262,10 +269,19 @@ private final class Rig: BlendHost {
         s.timing = setup.timing
         s.cutSec = setup.cutSec
         s.lengthSec = setup.lengthSec
+        editSettings?(&s)
         return s
     }
 
-    func analysis(_ ref: String) -> BlendAnalysis? { analyses[ref] }
+    func analysis(_ ref: String) -> BlendAnalysis? {
+        if ref == "a" { analysisOfA += 1 }
+        return analyses[ref]
+    }
+
+    func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
+        vocalQueries.append((ref, durationMs))
+        return vocalSnapshot
+    }
     func sound(_ ref: String) -> BlendSound { .none }
 
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
@@ -415,6 +431,57 @@ final class BlendControllerTests: XCTestCase {
         let best = try XCTUnwrap(explicit.ctl.next?.plan)
         XCTAssertEqual(best, original.ctl.next?.plan)
         XCTAssertNil(best.timingReason)
+    }
+
+    /// Плана нет (A уже у конца): пара не пересчитывается на каждом тике, но и не помечается навсегда —
+    /// новая настройка или отмена (перемотка) дают план снова (как ПК `noPlan`).
+    func testNoPlanIsKeyedBySettingsAndClearedByCancel() throws {
+        let rig = Rig(.init(type: .smooth, timing: .startBefore(seconds: 20), lengthSec: 6))
+        rig.deckA.currentTime = rig.durMs / 1000 - 1
+        rig.consider()
+        XCTAssertNil(rig.ctl.next)
+        XCTAssertTrue(rig.ctl.failedFor("a", "b"))
+        let planned = rig.analysisOfA
+        rig.deckA.currentTime = 60
+        XCTAssertFalse(rig.consider())
+        XCTAssertEqual(rig.analysisOfA, planned, "тот же ключ — без пересчёта")
+        rig.editSettings = { $0.lengthSec = 8 }
+        XCTAssertTrue(rig.consider())
+        XCTAssertNotNil(rig.ctl.next)
+        XCTAssertFalse(rig.ctl.failedFor("a", "b"))
+
+        let again = Rig(.init(type: .smooth, timing: .auto, lengthSec: 6))
+        again.deckA.currentTime = again.durMs / 1000 - 1
+        again.consider()
+        XCTAssertTrue(again.ctl.failedFor("a", "b"))
+        again.deckA.currentTime = 60
+        again.ctl.cancel()
+        XCTAssertTrue(again.consider())
+        XCTAssertNotNil(again.ctl.next)
+    }
+
+    /// Текст пришёл позже плана: ещё не начатый план собирается заново с вокалом; «Срез по лимиту» текст не спрашивает.
+    func testLateLyricsReplanNotStartedPlan() throws {
+        let rig = Rig(.init(type: .smooth, timing: .auto, lengthSec: 6))
+        rig.deckA.currentTime = 60
+        XCTAssertTrue(rig.consider())
+        XCTAssertTrue(rig.consider())
+        let planned = rig.analysisOfA
+        XCTAssertEqual(rig.vocalQueries.last?.ref, "a")
+        XCTAssertEqual(rig.vocalQueries.last?.durationMs, rig.durMs)
+        rig.vocalSnapshot = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.88, spans: [
+            .init(startMs: 100_000, endMs: 104_000, role: .main),
+        ]))
+        XCTAssertTrue(rig.consider())
+        XCTAssertEqual(rig.analysisOfA, planned + 1, "новая версия текста — новый план")
+        XCTAssertTrue(rig.consider())
+        XCTAssertEqual(rig.analysisOfA, planned + 1, "та же версия — план остаётся")
+        XCTAssertNotNil(rig.ctl.next)
+
+        let cut = Rig(.init(type: .smooth, timing: .cutLimit, lengthSec: 6))
+        cut.deckA.currentTime = 60
+        cut.consider()
+        XCTAssertTrue(cut.vocalQueries.isEmpty)
     }
 
     func testNotTakenWithoutAnalysisShortTrackNoNextOrDisabled() {

@@ -69,6 +69,10 @@ final class LyricsStore {
     @ObservationIgnored private let settings: SettingsStore
     /// ref → текст (nil — «не найдено»), новые в конце.
     @ObservationIgnored private var memory: [String: Lyrics?] = [:]
+    /// Последний снимок вокала для сведения (`blendVocals`) и счётчик его версий.
+    @ObservationIgnored private var vocalSnapshot: (ref: String, lyrics: Lyrics, offset: Double, durationMs: Double,
+                                                    result: BlendVocalSnapshot?)?
+    @ObservationIgnored private var vocalRevision = 0
     @ObservationIgnored private var memoryOrder: [String] = []
     @ObservationIgnored private var inflight: [String: Task<Lyrics?, Error>] = [:]
     /// ref → когда сверяли текст из кэша со своим текстом на сервере (раз в `LyricsServer.recheck`).
@@ -348,6 +352,26 @@ final class LyricsStore {
         notes = Dictionary(uniqueKeysWithValues: byIndex.compactMap { index, note in
             lyrics.lines.indices.contains(index) ? (lyrics.lines[index].id, note) : nil
         })
+    }
+
+    // MARK: вокал для сведения (docs/BLEND.md, «После вокала»)
+
+    /// Где поют в треке `ref` — по уже загруженному синхронному тексту (сеть не трогает: нет текста — нет
+    /// подсказки, сведение работает по звуку). Тот же текст, сдвиг и длина — тот же снимок и та же версия.
+    func blendVocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
+        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil)
+        guard let loaded, loaded.synced else { return nil }
+        let offset = offset(for: ref)
+        if let saved = vocalSnapshot, saved.ref == ref, saved.lyrics == loaded, saved.offset == offset,
+           saved.durationMs == durationMs {
+            return saved.result
+        }
+        let result = BlendVocalCues.timing(loaded, offsetSec: offset, durationMs: durationMs).map { timing in
+            vocalRevision += 1
+            return BlendVocalSnapshot(revision: vocalRevision, timing: timing)
+        }
+        vocalSnapshot = (ref, loaded, offset, durationMs, result)
+        return result
     }
 
     // MARK: сдвиг синхронизации (LYRICS.md §5)

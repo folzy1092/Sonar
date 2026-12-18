@@ -183,11 +183,31 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         return FakeTimer { timers.remove(id) }
     }
 
-    override fun settings(): BlendSettings = BlendSettings.defaults.copy(type = setup.type, timing = setup.timing, cutSec = setup.cutSec, lengthSec = setup.lengthSec)
+    /** Правка настроек поверх [setup] (сменили настройку на ходу). */
+    var editSettings: (BlendSettings) -> BlendSettings = { it }
+
+    override fun settings(): BlendSettings =
+        editSettings(BlendSettings.defaults.copy(type = setup.type, timing = setup.timing, cutSec = setup.cutSec, lengthSec = setup.lengthSec))
 
     override fun disabledRemotely(): Boolean = remotelyOff
 
-    override fun analysis(ref: String): BlendAnalysis? = analyses[ref]
+    /** Сколько раз контроллер брал анализ A — столько раз собирал план. */
+    var analysisOfA = 0
+        private set
+
+    override fun analysis(ref: String): BlendAnalysis? {
+        if (ref == "a") analysisOfA += 1
+        return analyses[ref]
+    }
+
+    /** Вокал трека по тексту (`BlendHost.vocals`) и кто его спрашивал. */
+    var vocalSnapshot: BlendVocalSnapshot? = null
+    val vocalQueries = ArrayList<Pair<String, Double>>()
+
+    override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? {
+        vocalQueries.add(ref to durationMs)
+        return vocalSnapshot
+    }
 
     /** Свой звук B (`track_pref.sound`): тон и связь со скоростью. */
     var soundB = BlendSound.none

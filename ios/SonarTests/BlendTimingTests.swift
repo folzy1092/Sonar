@@ -58,7 +58,9 @@ final class BlendTimingTests: XCTestCase {
             XCTAssertEqual(best.timingReason, v.expectedReason, v.name)
             if let out = v.outMs { XCTAssertEqual(best.outMs, out, v.name) }
             if let end = v.endAMs { XCTAssertEqual(best.endAMs, end, v.name) }
-            XCTAssertTrue(plans.allSatisfy { $0.cutInMs <= cutSec * 1000 && $0.cutOutMs <= cutSec * 1000 }, v.name)
+            // «Начать за N с» может уйти от конца A дальше «Можно срезать», но начало B режет только он
+            XCTAssertTrue(plans.allSatisfy { $0.cutInMs <= cutSec * 1000 }, v.name)
+            if v.mode != "startBefore" { XCTAssertTrue(plans.allSatisfy { $0.cutOutMs <= cutSec * 1000 }, v.name) }
         }
     }
 }

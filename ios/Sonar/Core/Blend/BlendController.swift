@@ -101,6 +101,9 @@ protocol BlendHost: AnyObject {
     /// Сведение отключено дистанционно (`RemoteFlags`, docs/RELIABILITY_7.md п. 6): уже слышный B доигрывает, новый
     /// переход не начинается. Настройку пользователя это не меняет. По умолчанию — нет.
     func blendDisabledRemotely() -> Bool
+    /// Где поют в треке `ref` длиной `durationMs` — по уже загруженному синхронному тексту (`LyricsStore.blendVocals`).
+    /// nil — текста нет: «После вокала» ищется только по звуку. По умолчанию — nil.
+    func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot?
 }
 
 extension BlendHost {
@@ -108,6 +111,7 @@ extension BlendHost {
     func blendNote(_ text: String) { CrashLog.note(text) }
     func blendEvent(_ name: String, _ extra: String) {}
     func blendDisabledRemotely() -> Bool { false }
+    func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? { nil }
 }
 
 /// Что плеер знает на каждом тике текущего трека.
@@ -321,6 +325,9 @@ final class BlendController {
     /// События перехода ещё идут: между `TRANSITION_STARTED` и `TRANSITION_COMPLETED` / `TRANSITION_FAILED`.
     @ObservationIgnored private(set) var traceActive = false
     @ObservationIgnored private var failed: String?
+    /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
+    /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
+    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings)?
     @ObservationIgnored private var options: [TransitionPlan] = []
     @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
     @ObservationIgnored private var token = 0
@@ -370,10 +377,15 @@ final class BlendController {
         guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { return drop() }
         let pairKey = "\(c.a)>\(b)"
         if failed == pairKey { return false }
-        let key = "\(pairKey)|\(c.rateA)|\(c.linkedA)|\(c.tempoTarget?.bpm ?? 0)"
         let settings = host.settings()
+        // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
+        let vocals = settings.timing == .cutLimit ? nil : host.vocals(c.a, durationMs: c.durMs)
+        // версия текста в ключе: текст пришёл позже — ещё не начатый план пересчитывается
+        let key = "\(pairKey)|\(c.rateA)|\(c.linkedA)|\(c.tempoTarget?.bpm ?? 0)|\(vocals?.revision ?? 0)"
+        if let noPlan, noPlan.key == key, noPlan.settings == settings { return false }
+        noPlan = nil
         if let pair, pair.key != key || pair.settings != settings { drop() }
-        guard pair != nil else { return prepare(c, b: b, key: key, settings: settings) }
+        guard pair != nil else { return prepare(c, b: b, key: key, settings: settings, vocalsA: vocals?.timing) }
         if phase == .planned && prerollDue(c.posMs) { preroll() }
         return true
     }
@@ -410,6 +422,7 @@ final class BlendController {
     /// Отменить переход (перемотка, «Следующий», выключили): A возвращается, B затихает.
     /// `reason` — только для журнала (`TRANSITION_FAILED reason=…`).
     func cancel(reason: String = "отмена") {
+        noPlan = nil
         guard let pair, let l = live else {
             reset()
             return
@@ -450,6 +463,7 @@ final class BlendController {
 
     /// Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу.
     func abort() {
+        noPlan = nil
         guard let pair, let l = live, l.promoted else {
             cancel(reason: "прервано")
             return
@@ -515,7 +529,7 @@ final class BlendController {
     var generation: Int { token }
 
     func failedFor(_ a: String, _ b: String) -> Bool {
-        failed == "\(a)>\(b)"
+        failed == "\(a)>\(b)" || noPlan?.pair == "\(a)>\(b)"
     }
 
     // MARK: - план
@@ -524,7 +538,8 @@ final class BlendController {
         phase == .running || phase == .promoting
     }
 
-    private func prepare(_ c: BlendConsider, b: String, key: String, settings: BlendSettings) -> Bool {
+    private func prepare(_ c: BlendConsider, b: String, key: String, settings: BlendSettings,
+                         vocalsA: BlendVocalTiming? = nil) -> Bool {
         guard let anA = host.analysis(c.a), let anB = host.analysis(b) else { return false }
         let fixedRate = c.tempoTarget?.rate(for: anB)
         if c.tempoTarget != nil, fixedRate == nil { return false }
@@ -538,7 +553,7 @@ final class BlendController {
             type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
             tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
             rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings,
-            timing: settings.timing
+            timing: settings.timing, vocalsA: vocalsA
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"
@@ -552,7 +567,7 @@ final class BlendController {
         let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
         guard let plan = wanted ?? fits.first else {
             setPair(nil)
-            failed = pairKey
+            noPlan = (pairKey, key, settings)
             onFallback?(Self.stat(of: nil, anA, anB))
             return true
         }
@@ -575,8 +590,10 @@ final class BlendController {
             BlendNext(
                 from: p.a, to: p.b, plan: p.plan,
                 rank: (options.firstIndex(of: p.plan) ?? 0) + 1, total: options.count,
-                durationMs: max(0, p.curves.endBar - min(0, p.bStartBar)) * BlendPlanner.barMs(p.anA) / max(p.rateA, 0.01),
-                overlapMs: max(0, p.curves.promoteBar - max(0, Double(p.plan.inAtBar))) * BlendPlanner.barMs(p.anA) / max(p.rateA, 0.01)
+                // телефон держит темп A весь переход (`heldTempo`), поэтому и время на часах — по ровному темпу
+                durationMs: BlendTimeline.plannedWallMs(p.plan, fromBar: min(0, p.bStartBar), toBar: p.curves.endBar, held: true),
+                overlapMs: BlendTimeline.plannedWallMs(
+                    p.plan, fromBar: max(0, Double(p.plan.inAtBar)), toBar: p.curves.promoteBar, held: true)
             )
         }
     }
