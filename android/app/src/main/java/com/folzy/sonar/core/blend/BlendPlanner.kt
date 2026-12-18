@@ -58,6 +58,14 @@ enum class ScorePart(val weight: Double) {
     RATING(0.5),
 }
 
+sealed interface BlendTiming {
+    data object Auto : BlendTiming
+    data object CutLimit : BlendTiming
+    data class StartBefore(val seconds: Double) : BlendTiming
+}
+
+enum class BlendTimingReason { AFTER_VOCAL, BEFORE_FADE, REQUESTED_START }
+
 data class PlanOpts(
     /** `audio.blend_type`. */
     val type: BlendType,
@@ -76,6 +84,8 @@ data class PlanOpts(
     val linkedB: Boolean,
     /** Перевес 👍/👎 по видам за 60 дней, −1…1 (§8.6). */
     val ratings: Map<BlendKind, Double> = emptyMap(),
+    val timing: BlendTiming? = null,
+    val vocalsA: BlendVocalTiming? = null,
 )
 
 data class TransitionPlan(
@@ -107,6 +117,7 @@ data class TransitionPlan(
     /** 0…1. */
     val score: Double,
     val parts: Map<ScorePart, Double>,
+    val timingReason: BlendTimingReason? = null,
 )
 
 object BlendPlanner {
@@ -185,26 +196,72 @@ object BlendPlanner {
 
     /** Лучшие варианты перехода A → B, лучший первым; пусто — свести нечем (обычный кроссфейд). */
     fun plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): List<TransitionPlan> {
-        if (!(a.bpm > 0 && b.bpm > 0 && opts.rateA > 0 && opts.rateB > 0)) return emptyList()
-        // на ПК битая длина доли повесила бы перебор тактов; у живого анализа она всегда 60000 / bpm > 0
-        if (!(a.beatMs > 0 && b.beatMs > 0)) return emptyList()
+        val required = listOf(a.bpm, b.bpm, a.beatMs, b.beatMs, a.durationMs, b.durationMs, opts.rateA, opts.rateB)
+        if (!required.all { it.isFinite() && it > 0 }) return emptyList()
         val p = BlendPair(a, b, opts)
-        val cutMs = max(0.0, opts.cutSec) * 1000
+        val cutMs = max(0.0, opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
+        val rankTiming = timingRank(a, b, opts)
         val anchors = anchorsOf(a, cutMs)
         val entries = entriesOf(b, cutMs)
         val seen = HashSet<PlanId>()
-        val out = ArrayList<TransitionPlan>()
+        val out = ArrayList<RankedPlan>()
         for (kind in kindsFor(opts.type, p.syncOk)) {
             for (anchor in anchors) {
                 for (entry in entries) {
                     val t = evaluate(p, kind, anchor, entry) ?: continue
                     // `+ 0.0` склеивает −0 и 0, как `==` в Swift
                     if (!seen.add(PlanId(t.kind, t.outMs + 0.0, t.inMs + 0.0))) continue
-                    out.add(t)
+                    val rank = rankTiming?.invoke(t, entry)
+                    out.add(RankedPlan(if (rank == null) t else t.copy(timingReason = rank.reason), rank))
                 }
             }
         }
-        return out.sortedWith(::compare).take(TOP_PLANS)
+        return out.sortedWith { x, y ->
+            val left = x.rank
+            val right = y.rank
+            when {
+                left != null && right != null && left.distance != right.distance -> left.distance.compareTo(right.distance)
+                (left != null) != (right != null) -> if (left != null) -1 else 1
+                else -> compare(x.plan, y.plan)
+            }
+        }.take(TOP_PLANS).map { it.plan }
+    }
+
+    private data class TimingRank(val reason: BlendTimingReason, val distance: Double)
+    private data class RankedPlan(val plan: TransitionPlan, val rank: TimingRank?)
+
+    private fun timingRank(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): ((TransitionPlan, Int) -> TimingRank?)? {
+        val timing = opts.timing
+        if (timing is BlendTiming.StartBefore && a.gridStable && timing.seconds.isFinite() && timing.seconds > 0) {
+            val wanted = min(a.endMs, max(a.startMs, a.endMs - timing.seconds * 1000 * opts.rateA))
+            return { plan, _ -> TimingRank(BlendTimingReason.REQUESTED_START, abs(plan.outMs - wanted)) }
+        }
+        if (timing != BlendTiming.Auto) return null
+        val tail = BlendTailAnalysis.analyze(a, opts.vocalsA)
+        if (tail.coda == null && tail.fadeStart == null) return null
+        val entries = BlendTailAnalysis.rhythmicEntries(b)
+        val bar = barMs(a)
+        return rank@{ plan, entry ->
+            val vocalEnd = tail.vocalEnd
+            if (vocalEnd != null && plan.outMs + plan.inAtBar * bar < vocalEnd.atMs) return@rank null
+            val ready = entries.getOrNull(entry) ?: return@rank null
+            val ratio = if (plan.sync) plan.beatRatio else (b.bpm * opts.rateB) / (a.bpm * opts.rateA)
+            val free = if (plan.inAtBar > 0) 0.0 else plan.bars / 2.0
+            if (ready - entry > free * ratio) return@rank null
+            val fade = tail.fadeStart
+            val last = tail.lastBeat
+            if (fade != null && last != null) {
+                val transfer = plan.outMs + (if (plan.inAtBar > 0) plan.inAtBar.toDouble() else free) * bar
+                if (transfer <= last.atMs && transfer <= fade.atMs && transfer >= fade.atMs - 2 * bar) {
+                    return@rank TimingRank(BlendTimingReason.BEFORE_FADE, fade.atMs - transfer)
+                }
+            }
+            val coda = tail.coda
+            if (coda != null && plan.outMs >= coda.startMs && plan.endAMs <= coda.endMs) {
+                return@rank TimingRank(BlendTimingReason.AFTER_VOCAL, abs(plan.outMs - (coda.startMs + 2 * bar)))
+            }
+            null
+        }
     }
 
     private data class PlanId(val kind: BlendKind, val outMs: Double, val inMs: Double)
@@ -215,7 +272,7 @@ object BlendPlanner {
         val to = min(a.durationMs, a.endMs + barMs(a))
         val out = ArrayList<Int>()
         var k = 0
-        while (barTime(a, k) <= to) {
+        while (k <= a.bars.energy.size + 1 && barTime(a, k) <= to) {
             if (barTime(a, k) >= from) out.add(k)
             k += 1
         }
