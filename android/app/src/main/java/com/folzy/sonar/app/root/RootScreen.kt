@@ -1,6 +1,7 @@
 package com.folzy.sonar.app.root
 
 import com.folzy.sonar.Action
+import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.Actions
 
 import androidx.activity.compose.BackHandler
@@ -330,7 +331,41 @@ private fun RootContent(
                 playerOpen = false
                 nav.push(tab, Route.Album(link.ref, title))
             }
-            ReleaseLink.Kind.Track -> ReleaseNotifier.track(rootContext, link.ref)?.let { player.play(listOf(it), 0, t("Новинки")) }
+            ReleaseLink.Kind.Track -> {
+                val local = SonarApp.offline
+                val owner = SonarApp.account.user?.id
+                val track = try {
+                    if (local.isOn) local.availableTracks.firstOrNull { it.ref == link.ref }
+                    else player.state.value.queue.firstOrNull { it.ref == link.ref && it.available }
+                        ?: ReleaseNotifier.track(rootContext, link.ref)
+                        ?: SonarApp.music.sharedTrack(link.ref)
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+                // Resolve the audio before handing off: a deleted/locked track must not replace the playing queue.
+                val ready = track != null && track.ref == link.ref && track.available && when {
+                    local.isAvailable(link.ref) || player.state.value.current?.ref == link.ref -> true
+                    local.isOn -> false
+                    else -> try {
+                        SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
+                        true
+                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (_: Exception) { false }
+                }
+                if (ReleaseLinkInbox.pending.value != link) return@LaunchedEffect
+                if (owner != SonarApp.account.user?.id) {
+                    ReleaseLinkInbox.take(link)
+                    return@LaunchedEffect
+                }
+                if (!ready || track == null || (local.isOn && !local.isAvailable(link.ref))) {
+                    toast(rootContext, t("Трек не найден"))
+                } else {
+                    val state = player.state.value
+                    if (state.current?.ref == link.ref) {
+                        if (!state.isPlaying && !state.isLoading) player.toggle()
+                    } else player.play(listOf(track), 0, null)
+                    playerOpen = true
+                }
+            }
         }
         ReleaseLinkInbox.take(link)
     }

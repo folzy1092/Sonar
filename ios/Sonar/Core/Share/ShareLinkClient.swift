@@ -109,9 +109,10 @@ enum ShareLinkClient {
             self.continuation = continuation
         }
 
-        func finish(_ value: String?) {
+        func finish(_ value: String?, reason: String? = nil) {
             guard let continuation = continuation else { return }
             self.continuation = nil
+            if let reason { CrashLog.note("share: long link / " + reason) }
             timer?.cancel()
             continuation.resume(returning: value)
         }
@@ -134,7 +135,7 @@ enum ShareLinkClient {
             Task { @MainActor in
                 let code = await fetch()
                 guard let code = code, ShareLinkCodec.validCode(code) else {
-                    once.finish(nil)
+                    once.finish(nil, reason: "error")
                     return
                 }
                 ShareLinkClient.storeCode(code, ref: ref, userId: userId, currentUserId: currentUserId)
@@ -142,7 +143,7 @@ enum ShareLinkClient {
             }
             once.timer = Task { @MainActor in
                 try? await Task.sleep(for: wait)
-                once.finish(nil)
+                once.finish(nil, reason: "timeout")
             }
         }
     }
@@ -163,9 +164,10 @@ enum ShareLinkClient {
         wait: Duration,
         fetch: (@Sendable () async -> String?)?
     ) async -> Quick {
-        guard let userId = userId, let ref = cacheKey(data) else { return Quick(code: nil, asked: false) }
+        guard let userId else { CrashLog.note("share: long link / signed-out"); return Quick(code: nil, asked: false) }
+        guard let ref = cacheKey(data) else { return Quick(code: nil, asked: false) }
         if let hit = cachedCode(ref: ref, userId: userId) { return Quick(code: hit, asked: true) }
-        guard let fetch = fetch else { return Quick(code: nil, asked: false) }
+        guard let fetch else { CrashLog.note("share: long link / offline-or-unavailable"); return Quick(code: nil, asked: false) }
         let code = await resolveCode(ref: ref, userId: userId, wait: wait, currentUserId: currentUserId, fetch: fetch)
         return Quick(code: code, asked: true)
     }

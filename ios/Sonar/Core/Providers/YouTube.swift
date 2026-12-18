@@ -221,7 +221,7 @@ struct YouTube: Sendable {
     }
 
     /// Очередь «радио» по треку (`RDAMVM<id>`) — похожие треки.
-    func similar(_ videoID: String) async throws -> [Track] {
+    private func radioPanel(_ videoID: String) async throws -> JSONValue {
         let body: [String: JSONValue] = [
             "videoId": .string(videoID),
             "playlistId": .string("RDAMVM\(videoID)"),
@@ -229,7 +229,16 @@ struct YouTube: Sendable {
             "enablePersistentPlaylistPanel": .bool(true),
             "tunerSettingValue": .string("AUTOMIX_SETTING_NORMAL"),
         ]
-        return YTParse.nextTracks(try await post("next", body), seed: videoID)
+        return try await post("next", body)
+    }
+
+    func similar(_ videoID: String) async throws -> [Track] {
+        YTParse.nextTracks(try await radioPanel(videoID), seed: videoID)
+    }
+
+    func sharedTrack(_ videoID: String) async throws -> Track? {
+        YTParse.findAll(try await radioPanel(videoID), "playlistPanelVideoRenderer")
+            .compactMap(YTParse.track(panel:)).first { $0.ref == "yt:\(videoID)" }
     }
 
     /// Плейлисты библиотеки (нужен вход), без «Понравившихся».

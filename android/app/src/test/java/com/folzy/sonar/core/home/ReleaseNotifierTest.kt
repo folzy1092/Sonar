@@ -134,10 +134,10 @@ class ReleaseNotifierTest {
         assertEquals("sonar://track/sc:5", trackLink)
         assertEquals(ReleaseLink(ReleaseLink.Kind.Track, "sc:5"), ReleaseNotices.parseLink(trackLink))
 
-        // ref со служебными символами переживает ссылку
+        // Ref трека с лишними разделами не открывается внешней ссылкой
         val odd = "ym:12 34/абв"
         val oddGroup = ReleaseMath.group(listOf(single(odd, "2026-12-09", "X"))).single()
-        assertEquals(ReleaseLink(ReleaseLink.Kind.Track, odd), ReleaseNotices.parseLink(ReleaseNotices.link(oddGroup)))
+        assertNull(ReleaseNotices.parseLink(ReleaseNotices.link(oddGroup)))
     }
 
     @Test

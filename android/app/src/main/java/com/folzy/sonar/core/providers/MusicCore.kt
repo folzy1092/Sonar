@@ -469,6 +469,20 @@ class MusicCore(
         }
     }
 
+    /** Ссылки сайта берут только карточку с запрошенным ID, а не первый похожий результат. */
+    suspend fun sharedTrack(ref: String): Track? {
+        val service = ref.substringBefore(':')
+        val id = ref.substringAfter(':', "")
+        if (!com.folzy.sonar.core.share.ShareLinkCodec.validId(service, id)) return null
+        return when (service) {
+            "sc" -> keep(listOf(withSoundCloud { it.trackJson(id) })).firstOrNull()
+            "ym" -> yandex().tracks(listOf(id)).firstOrNull()
+            "sp" -> spotify.track(id)
+            "yt" -> youTubeClient().sharedTrack(id)
+            else -> null
+        }?.takeIf { it.ref == ref && it.available }
+    }
+
     /** Как `resolve_link` на ПК: альбом, исполнитель и плейлист — любого сервиса, трек — Яндекса и Spotify (YouTube Music — пока нет). */
     private suspend fun resolveRef(ref: String): LinkItem {
         val parts = ref.split(":", limit = 2)
