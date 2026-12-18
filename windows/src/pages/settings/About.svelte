@@ -13,15 +13,14 @@
   import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
   import { toast } from '../../lib/toast.svelte'
-  import { updater } from '../../lib/updater.svelte'
+  import { channelRights, selectedChannel, updater } from '../../lib/updater.svelte'
   import { buildOf, stripBuild } from '../../lib/update-core'
   import { settingsPanel } from '../settings-section.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { SITE_URL as SITE } from '../../lib/site'
   import { offline } from '../../lib/offline.svelte'
   import { onboarding } from '../../lib/onboarding.svelte'
-  import { account } from '../../lib/account.svelte'
-  import { allowedChannels, channelSetting, showChannelPicker, updateChannel, type Channel } from '../../lib/beta'
+  import { allowedChannels, channelSetting, showChannelPicker, type Channel } from '../../lib/beta'
   import { isTauri } from '../../lib/tauri'
   import { invoke } from '@tauri-apps/api/core'
   import { onMount } from 'svelte'
@@ -60,9 +59,16 @@
     beta: t('Бета'),
     dev: t('Только мне'),
   }
-  const channels = $derived(allowedChannels(account.user))
+  /** Права — из последнего `/me`, без сервера — из сохранённых на устройстве (docs/UPDATE_CHANNELS.md). */
+  const channels = $derived(allowedChannels(channelRights()))
   /** Показываем уже пониженное значение: права отозвали — видно «Для всех». */
-  const channel = $derived(updateChannel(settings.get('update.channel'), account.user))
+  const channel = $derived(selectedChannel())
+  /** Откуда берутся сборки выбранного канала — одной строкой под переключателем. */
+  const CHANNEL_SOURCES: Record<Channel, string> = {
+    release: t('Релиз с сервера Sonar'),
+    beta: t('Бета-сборки владельца, нужен доступ и сервер Sonar'),
+    dev: t('Свежие сборки main прямо с GitHub, сервер Sonar не нужен'),
+  }
 
   function pickChannel(c: Channel) {
     if (c === channel) return
@@ -198,7 +204,7 @@
   </button>
 </Card>
 
-{#if showChannelPicker(account.user)}
+{#if showChannelPicker(channelRights())}
   <Card>
     <Choice
       title={t('Канал обновлений')}
@@ -208,6 +214,11 @@
       options={channels.map((id) => ({ id, label: CHANNEL_LABELS[id] }))}
       onchange={pickChannel}
     />
+    <small class="source" class:warn={updater.notice === 'beta_denied'}>
+      {updater.notice === 'beta_denied'
+        ? t('Бета недоступна для этого аккаунта — показан релиз «Для всех»')
+        : CHANNEL_SOURCES[channel]}
+    </small>
   </Card>
 {/if}
 
@@ -424,6 +435,16 @@
     font-size: calc(11px * var(--fs, 1));
     font-weight: 400;
     color: var(--text-3);
+  }
+  .source {
+    display: block;
+    padding: 0 0 10px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: 1.45;
+    color: var(--text-3);
+  }
+  .source.warn {
+    color: var(--text-2);
   }
   .out {
     font-size: calc(15px * var(--fs, 1));

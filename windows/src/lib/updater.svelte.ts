@@ -1,9 +1,9 @@
-// Автообновление (ROADMAP W6): `tauri-plugin-updater` читает сначала сервер Sonar
-// (`/api/updates/windows/<канал>.json`, канал и язык — заголовками; сборки выпускает владелец в админке),
-// нет там сборки или сервер лежит — `latest.json` релиза `windows-latest` на GitHub (подпись проверяется
-// ключом из tauri.conf.json в обоих случаях), качает установщик
-// NSIS и ставит его поверх. Проверка — при запуске и раз в 6 ч (`update.auto_check`), скачивание
-// в фоне — `update.auto_download`. Найденное обновление показывает app/UpdatePopup.svelte.
+// Автообновление (ROADMAP W6, каналы — docs/UPDATE_CHANNELS.md). «Для всех» и «Бета» — сервер Sonar (Rust
+// `update_commands.rs`: подписанная лента, сборки выпускает владелец в админке); перед каждой проверкой беты права
+// перечитываются из `/me`. «Только мне» (`dev`) — прямо GitHub Releases (Rust `github_dev.rs`), сервер Sonar не нужен и
+// не вызывается. Подпись Tauri проверяется ключом из tauri.conf.json в обоих случаях, установщик NSIS ставится поверх.
+// Проверка — при запуске и раз в 6 ч (`update.auto_check`), скачивание в фоне — `update.auto_download`. Найденное
+// обновление показывает app/UpdatePopup.svelte.
 import { getVersion } from '@tauri-apps/api/app'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { isTauri } from './tauri'
@@ -12,7 +12,7 @@ import { lang, t } from './i18n.svelte'
 import { offline } from './offline.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
-import { updateChannel } from './beta'
+import { allowedChannels, channelSource, knownRights, updateChannel, type Channel as BuildChannel } from './beta'
 import { stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
@@ -23,6 +23,12 @@ const EVERY = 6 * 3_600_000
 const FIRST_DELAY = 8_000
 /** Как часто мегабайты и полоса в карточке обновляются при скачивании, мс. */
 const PROGRESS_EVERY = 150
+/** Потолки проверки в окне: Rust сам ограничивает запросы (GitHub — 45 с на всю проверку, сервер — 20 с), а это
+ *  страховка, чтобы «Проверяю…» не висело никогда. */
+const GITHUB_CHECK_TIMEOUT = 50_000
+const SERVER_CHECK_TIMEOUT = 60_000
+const ME_TIMEOUT = 20_000
+const BETA_UNREACHABLE = 'update:beta_unreachable: Sonar server did not answer the beta access check'
 
 class Updater {
   phase = $state<UpdatePhase>('idle')
@@ -40,6 +46,10 @@ class Updater {
   popup = $state(false)
   /** Обязательное обновление (версия ниже `minimum_version` сервера): без «Позже», скачивается само. */
   mandatory = $state(false)
+  /** Выбрана бета, а у аккаунта её нет: проверен релиз «Для всех», и интерфейс так и пишет. */
+  notice = $state<'beta_denied' | null>(null)
+  /** Откуда последняя проверка: скачивание и установка идут тем же путём и с тем же каналом. */
+  private route: Route | null = null
   /** Версия, которую пользователь отложил кнопкой «Позже» — всплывашка про неё больше не выскочит. */
   private snoozed = ''
   private failedAt: 'check' | 'download' | 'install' = 'check'
@@ -86,8 +96,12 @@ class Updater {
     }
     this.phase = 'checking'
     this.error = ''
+    this.notice = null
     try {
-      const u = await find()
+      const r = isTauri ? await route() : null
+      this.route = r
+      this.notice = r?.notice ?? null
+      const u = await find(r)
       this.checkedAt = Date.now()
       if (!u) {
         this.hasUpdate = false
@@ -126,7 +140,8 @@ class Updater {
           if (e.event === 'Started') this.total = e.data.contentLength ?? null
           else if (e.event === 'Progress') this.onProgress(e.data.chunkLength)
         }
-        await invoke('signed_update_download', { ...updateContext(), onProgress })
+        if (this.route?.source === 'github') await invoke('dev_update_download', { onProgress })
+        else await invoke('signed_update_download', { ...this.context(), onProgress })
         this.got = this.received
       } else await fakeDownload(this)
       this.phase = 'ready'
@@ -154,7 +169,8 @@ class Updater {
     if (!this.hasUpdate) return
     this.phase = 'installing'
     try {
-      await invoke('signed_update_install', updateContext())
+      if (this.route?.source === 'github') await invoke('dev_update_install')
+      else await invoke('signed_update_install', this.context())
       await relaunch()
     } catch (e) {
       // установщик не запустился — скачанный файл уже не годится, качаем заново
@@ -162,6 +178,11 @@ class Updater {
       this.failedAt = needsNewDecision(e) ? 'check' : 'download'
       this.error = humanUpdateError(e)
     }
+  }
+
+  /** Канал и аккаунт для сервера: те, с которыми проверяли (до первой проверки — из настроек). */
+  private context() {
+    return this.route ? { channel: this.route.channel, accountId: account.user?.id ?? null } : updateContext()
   }
 
   /** После ошибки: сорвалось скачивание — качаем заново, иначе проверяем ещё раз. */
@@ -178,8 +199,9 @@ class Updater {
   async loadChangelog() {
     if (this.changelog || offline.on) return
     try {
-      // сначала наш сервер (репо закроют — GitHub пропадёт); не ответил или записей нет — прежний путь через GitHub
-      const fromServer = await serverHistory()
+      // сначала наш сервер (репо закроют — GitHub пропадёт); не ответил или записей нет — прежний путь через GitHub.
+      // «Только мне» сервер не зовёт вовсе: история — из GitHub (changelog.json и релизы)
+      const fromServer = selectedChannel() === 'dev' ? null : await serverHistory()
       if (fromServer) {
         this.changelog = fromServer
         return
@@ -215,18 +237,71 @@ type DownloadProgress =
   | { event: 'Started'; data: { contentLength?: number } }
   | { event: 'Progress'; data: { chunkLength: number } }
 
+type Details = { version: string; date: string; notes: string | null; mandatory: boolean; pinned: boolean }
+
+/** Куда идёт проверка: `github` — «Только мне» (Rust `github_dev.rs`), `server` — сервер Sonar с каналом. */
+export interface Route {
+  source: 'github' | 'server'
+  channel: BuildChannel
+  notice: 'beta_denied' | null
+}
+
+/** Права на каналы: последний `/me`, а без него — сохранённый на устройстве список (docs/UPDATE_CHANNELS.md). */
+export function channelRights() {
+  return knownRights(account.user, settings.get('update.known_channels'))
+}
+
+/** Канал из настроек, не выше известных прав. */
+export function selectedChannel(): BuildChannel {
+  return updateChannel(settings.get('update.channel'), channelRights())
+}
+
+/** Путь проверки. «Только мне» — GitHub, сервер не нужен. Бета — права заново из `/me` при каждой проверке: нет беты —
+ *  релиз «Для всех» с пометкой, сервер не ответил — ошибка (никакого тихого перехода на другой источник). */
+export async function route(): Promise<Route> {
+  const setting = settings.get('update.channel')
+  const channel = selectedChannel()
+  if (channelSource(channel) === 'github') return { source: 'github', channel, notice: null }
+  if ((channel !== 'beta' && setting !== 'beta') || !account.signedIn) return { source: 'server', channel: 'release', notice: null }
+  let user: { build_channels?: unknown } | null
+  try {
+    user = await withTimeout(account.reread(), ME_TIMEOUT, BETA_UNREACHABLE)
+  } catch {
+    throw new Error(BETA_UNREACHABLE)
+  }
+  const fresh = updateChannel(setting, user)
+  if (fresh === 'dev') return { source: 'github', channel: fresh, notice: null }
+  if (fresh === 'beta' && allowedChannels(user).includes('beta')) return { source: 'server', channel: 'beta', notice: null }
+  return { source: 'server', channel: 'release', notice: 'beta_denied' }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
 function updateContext() {
   return {
-    channel: updateChannel(settings.get('update.channel'), account.user),
+    channel: selectedChannel(),
     accountId: account.user?.id ?? null,
   }
 }
 
-async function find(): Promise<Found | null> {
+async function find(r: Route | null): Promise<Found | null> {
+  if (isTauri && r?.source === 'github') {
+    const u = await withTimeout(invoke<Details | null>('dev_update_check'), GITHUB_CHECK_TIMEOUT, 'update:timeout: GitHub did not respond in time')
+    if (!u) return null
+    return { version: u.version, date: u.date, notes: releaseNotes(u.notes), mandatory: false }
+  }
   if (isTauri) {
-    const context = updateContext()
-    const u = await invoke<{ version: string; date: string; notes: string | null; mandatory: boolean; pinned: boolean } | null>(
-      'signed_update_check', { ...context, lang: lang() },
+    const context = { channel: r?.channel ?? 'release', accountId: account.user?.id ?? null }
+    const u = await withTimeout(
+      invoke<Details | null>('signed_update_check', { ...context, lang: lang() }),
+      SERVER_CHECK_TIMEOUT,
+      'Update check timed out',
     )
     if (!u) return null
     // пре-релизы (-beta, -rc …) — только не в канале «Для всех»; `+N` (номер сборки CI) — не пре-релиз
@@ -250,7 +325,7 @@ async function find(): Promise<Found | null> {
 async function serverHistory(): Promise<ChangelogEntry[] | null> {
   if (!isTauri) return null
   try {
-    const channel = updateChannel(settings.get('update.channel'), account.user)
+    const channel = selectedChannel()
     const raw = await invoke<unknown>('update_history', { since: '', channel, lang: lang().slice(0, 2).toLowerCase() })
     return parseServerHistory(raw)
   } catch {

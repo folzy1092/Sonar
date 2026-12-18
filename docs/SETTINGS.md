@@ -667,7 +667,9 @@ iOS (2026-11-17, Система → **Хранилище**, `StorageSettingsView
 
 `update.auto_check` (true) — при запуске и раз в 6 ч, `update.auto_download` (true, Windows) —
 скачивать найденное в фоне, ставить по кнопке «Установить», `update.channel` (`release` / `beta` /
-`dev` — список из `build_channels` в `/me`, переключатель только у кого каналов больше одного; WEB_ACCOUNT Э9). Windows: `tauri-plugin-updater`, `latest.json` в релизе `windows-latest`, история версий —
+`dev` — список из `build_channels` в `/me`, переключатель только у кого каналов больше одного; WEB_ACCOUNT Э9),
+`update.known_channels` (Windows, только устройство) — `build_channels` последнего успешного `/me`: «Только мне» видно
+без сервера Sonar, выход стирает (источники каналов — [UPDATE_CHANNELS.md](UPDATE_CHANNELS.md)). Windows: `tauri-plugin-updater`, `latest.json` в релизе `windows-latest`, история версий —
 `updates/changelog.json` (поле `platform`: `windows` / `ios` / нет — общая). iOS: Сертификат (`.p12`, пароль,
 `.mobileprovision`) — только Keychain/файлы устройства, не sync.
 

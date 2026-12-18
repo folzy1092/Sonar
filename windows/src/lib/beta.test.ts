@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allowedChannels, channelSetting, showChannelPicker, updateChannel } from './beta'
+import { allowedChannels, channelSetting, channelSource, channelsToRemember, knownRights, showChannelPicker, updateChannel } from './beta'
 
 const user = (build_channels: unknown) => ({ build_channels })
 
@@ -62,5 +62,42 @@ describe('channelSetting', () => {
     expect(channelSetting('release')).toBe('stable')
     expect(channelSetting('beta')).toBe('beta')
     expect(channelSetting('dev')).toBe('dev')
+  })
+})
+
+describe('knownRights: права без сервера (docs/UPDATE_CHANNELS.md)', () => {
+  it('у пользователя есть список из /me — он главнее сохранённого', () => {
+    expect(knownRights(user(['release']), ['dev', 'beta', 'release'])).toEqual(user(['release']))
+  })
+  it('сервер не ответил (пользователя нет или без поля) — сохранённый список, «Только мне» остаётся', () => {
+    const rights = knownRights(null, ['dev', 'beta', 'release'])
+    expect(allowedChannels(rights)).toEqual(['dev', 'beta', 'release'])
+    expect(updateChannel('dev', rights)).toBe('dev')
+    expect(showChannelPicker(knownRights({ id: 'a' } as { build_channels?: unknown }, ['dev', 'release']))).toBe(true)
+  })
+  it('нет ни ответа, ни сохранённого (после выхода список пуст) — только релиз', () => {
+    for (const cached of [[], null, undefined, 'dev', 5]) {
+      expect(allowedChannels(knownRights(null, cached))).toEqual(['release'])
+      expect(updateChannel('dev', knownRights(null, cached))).toBe('release')
+    }
+  })
+})
+
+describe('channelsToRemember', () => {
+  it('сохраняется нормализованный список из ответа /me', () => {
+    expect(channelsToRemember(user(['release', 'dev', 'beta']))).toEqual(['dev', 'beta', 'release'])
+    expect(channelsToRemember(user(['release']))).toEqual(['release'])
+  })
+  it('поля в ответе нет — сохранённое не трогаем', () => {
+    expect(channelsToRemember({})).toBeNull()
+    expect(channelsToRemember(null)).toBeNull()
+  })
+})
+
+describe('channelSource', () => {
+  it('«Только мне» — GitHub, остальные — сервер Sonar', () => {
+    expect(channelSource('dev')).toBe('github')
+    expect(channelSource('beta')).toBe('server')
+    expect(channelSource('release')).toBe('server')
   })
 })

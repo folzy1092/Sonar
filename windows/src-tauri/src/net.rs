@@ -23,10 +23,23 @@ pub fn update_client() -> reqwest::Client {
   build_client(true, true)
 }
 
+/// Канал «Только мне» (`github_dev.rs`): GitHub Releases. Перенаправления решает `redirect` (только HTTPS и хосты
+/// GitHub из списка), без пула, с тем же TLS и офлайн-сторожем. Куки reqwest не хранит (нет фичи `cookies`).
+pub fn github_client(redirect: fn() -> reqwest::redirect::Policy) -> reqwest::Client {
+  build(true, Some(redirect))
+}
+
 fn build_client(no_pool: bool, no_redirects: bool) -> reqwest::Client {
+  build(no_pool, if no_redirects { Some(reqwest::redirect::Policy::none) } else { None })
+}
+
+fn build(no_pool: bool, redirect: Option<fn() -> reqwest::redirect::Policy>) -> reqwest::Client {
   let base = || {
     let b = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).gzip(true).connector_layer(OfflineLayer);
-    let b = if no_redirects { b.redirect(reqwest::redirect::Policy::none()) } else { b };
+    let b = match redirect {
+      Some(policy) => b.redirect(policy()),
+      None => b,
+    };
     if no_pool { b.pool_max_idle_per_host(0) } else { b }
   };
   // своя проверка сертификатов (`tls.rs`: UnknownIssuer → встроенные корни); не собралась или reqwest её не принял

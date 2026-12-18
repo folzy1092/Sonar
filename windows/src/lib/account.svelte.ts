@@ -10,6 +10,7 @@ import { parseBan, sessionEnded, type Ban } from './account-ban'
 import { t } from './i18n.svelte'
 import { expiryDelay, type ServerSubscription } from './subscription'
 import { clearShareCodes } from './share'
+import { channelsToRemember } from './beta'
 
 export interface AccountUser {
   id: string
@@ -155,6 +156,8 @@ class Account {
     this.firstSync = null
     this.watchExpiry(null)
     clearShareCodes() // коды коротких ссылок — по аккаунту: выход, отзыв сессии и бан их стирают
+    // каналы сборок — права этого аккаунта: после выхода «Только мне» не показываем (docs/UPDATE_CHANNELS.md)
+    if (settings.get('update.known_channels').length) settings.set('update.known_channels', [])
     for (const cb of this.signedOutHooks) {
       try {
         cb()
@@ -194,6 +197,9 @@ class Account {
     // Профиль на ПК — из аккаунта: имя и @username те же, что видят друзья и сайт.
     settings.set('profile.name', user.display_name)
     settings.set('profile.username', user.username)
+    // каналы сборок из ответа сервера — на устройство: «Только мне» остаётся видно, пока сервер Sonar лежит
+    const channels = channelsToRemember(user)
+    if (channels && channels.join() !== settings.get('update.known_channels').join()) settings.set('update.known_channels', channels)
   }
 
   async refresh() {
@@ -201,6 +207,20 @@ class Account {
       this.apply(await call<AccountUser>('account_me'))
     } catch (e) {
       if (sessionEnded(e)) this.ended(e)
+    }
+  }
+
+  /** Свежий `/me` для проверки беты (docs/UPDATE_CHANNELS.md): права читаются заново при каждой проверке. Сессии нет —
+   *  `null` (и выход, как у `refresh`); сервер не ответил — ошибка, без тихого перехода на старые права. */
+  async reread(): Promise<AccountUser | null> {
+    try {
+      const user = await call<AccountUser>('account_me')
+      this.apply(user)
+      return user
+    } catch (e) {
+      if (!sessionEnded(e)) throw e
+      this.ended(e)
+      return null
     }
   }
 

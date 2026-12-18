@@ -348,10 +348,24 @@ export function sizeText(got: number, total: number | null): string {
   return total ? t('{got} из {total} МБ', { got: mb(got), total: mb(total) }) : t('{n} МБ', { n: mb(got) })
 }
 
-/** Причина ошибки обновления из Rust (`update_commands.rs`): код стоит в начале текста — `update:<код>: …`. */
-export type UpdateErrorCode = 'mismatch' | 'expired' | 'replaced' | 'network' | 'scope' | 'not_ready'
+/** Причина ошибки обновления из Rust (`update_commands.rs`, канал «Только мне» — `github_dev.rs`): код стоит в начале
+ *  текста — `update:<код>: …`, у лимита GitHub ещё минуты до повтора — `update:rate_limited:<минуты>: …`.
+ *  `beta_unreachable` ставит само окно: права на бету не проверить, сервер Sonar не ответил. */
+export type UpdateErrorCode =
+  | 'mismatch' | 'expired' | 'replaced' | 'network' | 'scope' | 'not_ready'
+  | 'offline' | 'github_unavailable' | 'rate_limited' | 'no_builds' | 'verification_failed' | 'timeout' | 'beta_unreachable'
 
-const UPDATE_ERROR_CODES: readonly string[] = ['mismatch', 'expired', 'replaced', 'network', 'scope', 'not_ready']
+const UPDATE_ERROR_CODES: readonly string[] = [
+  'mismatch', 'expired', 'replaced', 'network', 'scope', 'not_ready',
+  'offline', 'github_unavailable', 'rate_limited', 'no_builds', 'verification_failed', 'timeout', 'beta_unreachable',
+]
+
+/** Через сколько минут повторить после лимита GitHub (`update:rate_limited:<минуты>:`), не меньше минуты. */
+export function rateLimitMinutes(error: unknown): number {
+  const text = String(error instanceof Error ? error.message : error)
+  const minutes = Number(/^update:rate_limited:(\d+):/.exec(text)?.[1])
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : 1
+}
 
 /** Код причины или `null`, если ошибка пришла без него. По слову «signature» в тексте причину не определяем. */
 export function updateErrorCode(error: unknown): UpdateErrorCode | null {
@@ -377,6 +391,13 @@ export function humanUpdateError(error: unknown): string {
     case 'scope':
     case 'not_ready': return t('Обновление отменено или заменено — проверь ещё раз')
     case 'network': return t('Нет связи с сервером обновлений')
+    case 'offline': return t('Нет связи с GitHub — проверь интернет')
+    case 'github_unavailable': return t('GitHub не отвечает — попробуй позже')
+    case 'rate_limited': return t('GitHub ограничил число запросов — повтори через {n} мин', { n: rateLimitMinutes(error) })
+    case 'no_builds': return t('На GitHub нет подходящих сборок')
+    case 'verification_failed': return t('Сборка не прошла проверку — файл не установлен')
+    case 'timeout': return t('GitHub не ответил вовремя')
+    case 'beta_unreachable': return t('Не удалось проверить доступ к бете: сервер Sonar не отвечает')
     default:
   }
   if (/timed? ?out|timeout/i.test(s)) return t('Сервер обновлений не ответил')

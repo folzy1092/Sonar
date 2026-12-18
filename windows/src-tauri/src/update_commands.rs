@@ -107,11 +107,11 @@ impl Candidate {
 
 #[derive(Serialize)]
 pub(crate) struct UpdateDetails {
-  version: String,
-  date: String,
-  notes: Option<String>,
-  mandatory: bool,
-  pinned: bool,
+  pub(crate) version: String,
+  pub(crate) date: String,
+  pub(crate) notes: Option<String>,
+  pub(crate) mandatory: bool,
+  pub(crate) pinned: bool,
 }
 
 #[derive(Serialize)]

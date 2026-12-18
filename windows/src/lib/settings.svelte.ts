@@ -369,6 +369,9 @@ export const DEFAULTS = {
   'update.auto_check': true,
   'update.auto_download': true,
   'update.channel': 'stable' as 'stable' | 'beta' | 'dev',
+  /** `build_channels` из последнего успешного `/me` (docs/UPDATE_CHANNELS.md): по нему «Только мне» видно и без
+   *  сервера Sonar. Только это устройство (`update.*` в синк не идёт), выход из аккаунта стирает. */
+  'update.known_channels': [] as string[],
 }
 export type SettingKey = keyof typeof DEFAULTS
 type Value<K extends SettingKey> = (typeof DEFAULTS)[K]

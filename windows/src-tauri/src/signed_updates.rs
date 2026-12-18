@@ -135,7 +135,29 @@ impl Trust {
     &self.decision_keys
   }
 
-  fn new(ci: &str, decision: &str) -> Result<Self, Error> {
+  /// Вшиты ли ключи CI: тогда канал «Только мне» требует `sonar-artifact.jws` у сборки с GitHub (`github_dev.rs`).
+  pub(crate) fn has_ci_keys(&self) -> bool {
+    !self.ci_keys.is_empty()
+  }
+
+  /// Подпись CI сборки с GitHub (канал «Только мне», docs/UPDATE_CHANNELS.md): та же проверка JWS, что у подписанной
+  /// ленты, и совпадение `platform`, `id` (тег), `size` и `sha256` с файлом релиза. Решение сервера здесь не нужно.
+  pub(crate) fn verify_ci_artifact(&self, token: &str, platform: &str, id: &str, size: u64, sha256: &str) -> Result<(), Error> {
+    let artifact: Artifact = verify_jws(token.trim(), ARTIFACT_TYPE, &self.ci_keys)?;
+    if artifact.platform != platform
+      || artifact.id != id
+      || artifact.size != size
+      || artifact.sha256 != sha256
+      || !is_lower_hex_digest(&artifact.sha256)
+      || !(1..=MAX_FILE_BYTES).contains(&artifact.size)
+      || !(1..=MAX_SAFE_INTEGER).contains(&artifact.published_at)
+    {
+      return Err(Error::Metadata);
+    }
+    Ok(())
+  }
+
+  pub(crate) fn new(ci: &str, decision: &str) -> Result<Self, Error> {
     let ci_keys = key_set(ci)?;
     let decision_keys = key_set(decision)?;
     if ci_keys.keys().any(|kid| decision_keys.contains_key(kid)) {
