@@ -275,6 +275,7 @@ enum GitHubBuilds {
     /// Настоящая сеть: своя сессия на запрос, редиректы — только на `hosts`.
     nonisolated static func liveFetch(hosts: Set<String> = apiHosts) -> GitHubBuildSource.Fetch {
         { request in
+            // конфигурация — `sessionConfiguration`, она строится из Net.configuration(.ephemeral)
             let session = URLSession(configuration: GitHubBuilds.sessionConfiguration(timeout: request.timeoutInterval),
                                      delegate: GitHubRedirectPolicy(hosts: hosts), delegateQueue: nil)
             defer { session.finishTasksAndInvalidate() }
