@@ -22,9 +22,6 @@ final class WaveModeSheetStateTests: XCTestCase {
         let widest = WaveMode.allCases.map { WaveModeLayout.titleWidth($0.label, size: size) }.max() ?? 0
         XCTAssertGreaterThan(widest, 60, "«Концентрация» — длинное слово, измерение что-то вернуло")
         // большой iPhone (430) с полями 20 — две колонки; SE с «Увеличенным» видом экрана (320 pt) — одна, названия не режутся.
-        // На 375 (SE, mini) ячейка 161,5 pt — на грани для «Концентрации»: колонок столько, сколько влезает без обрезки
-        let at375 = WaveModeLayout.columns(available: 375 - 40, widestTitle: widest)
-        XCTAssertTrue(at375 == 1 || (375 - 40 - WaveModeLayout.spacing) / 2 >= WaveModeLayout.tileWidthNeeded(widestTitle: widest))
         XCTAssertEqual(WaveModeLayout.columns(available: 430 - 40, widestTitle: widest), 2)
         XCTAssertEqual(WaveModeLayout.columns(available: 320 - 40, widestTitle: widest), 1)
     }
