@@ -95,10 +95,10 @@ struct SpotifyServiceSection: View {
             RowDivider()
             Button {
                 error = nil
-                let accountID = AccountStore.shared.user?.id
+                let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)
                 Task {
                     await SpotifyCore.shared.disconnect()
-                    FirstArtistsStore.shared.serviceEvent(accountID, .sp, connected: false)
+                    FirstArtistsStore.shared.serviceEvent(change, connected: false)
                     self.account = nil
                     showLogin = true
                 }
@@ -125,10 +125,10 @@ struct SpotifyServiceSection: View {
             }
             Spacer()
             Button(t("Отключить"), role: .destructive) {
-                let accountID = AccountStore.shared.user?.id
+                let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)
                 Task {
                     await SpotifyCore.shared.disconnect()
-                    FirstArtistsStore.shared.serviceEvent(accountID, .sp, connected: false)
+                    FirstArtistsStore.shared.serviceEvent(change, connected: false)
                     self.account = nil
                 }
             }
@@ -140,14 +140,14 @@ struct SpotifyServiceSection: View {
 
     /// Ключ из окна входа или из поля → проверка токеном и `/me` → Keychain; после подключения поле очищается.
     private func connect(_ raw: String) {
-        let accountID = AccountStore.shared.user?.id
+        let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .sp)
         busy = true
         error = nil
         Task {
             defer { busy = false }
             do {
                 account = try await SpotifyCore.shared.connect(spDc: raw)
-                FirstArtistsStore.shared.serviceEvent(accountID, .sp, connected: true)
+                FirstArtistsStore.shared.serviceEvent(change, connected: true)
                 spDc = ""
             } catch {
                 self.error = t(error.localizedDescription)

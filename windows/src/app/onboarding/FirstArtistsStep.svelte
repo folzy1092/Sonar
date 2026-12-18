@@ -6,7 +6,7 @@
   import { firstArtists } from '../../lib/first-artists.svelte'
   import { toggleStarter, type ArtistOption, type ArtistSource } from '../../lib/first-artists'
 
-  let { source }: { source: ArtistSource } = $props()
+  let { source, generation }: { source: ArtistSource; generation: number } = $props()
   let likes = $state<ArtistOption[]>([])
   let matches = $state<ArtistOption[]>([])
   let selected = $state<ArtistOption[]>([])
@@ -79,7 +79,7 @@
     {/if}
     {#if firstArtists.failed}<p class="note" role="alert">{t('Не удалось сохранить выбор. Попробуй ещё раз.')}</p>{/if}
     <footer>
-      <button class="primary" onclick={() => void firstArtists.submit(selected)} disabled={!selected.length || firstArtists.saving}>{t('Продолжить')}</button>
+      <button class="primary" onclick={() => void firstArtists.submit(selected, generation)} disabled={!selected.length || firstArtists.saving}>{t('Продолжить')}</button>
       <button class="ghost" onclick={() => void firstArtists.submit([])} disabled={firstArtists.saving}>{t('Пропустить')}</button>
     </footer>
   </div>

@@ -275,6 +275,7 @@ pub fn run() {
       first_artists::starter_artists_state,
       first_artists::starter_artists_service,
       first_artists::starter_artists_commit,
+      first_artists::starter_artists_remove,
       first_artists::starter_artists_likes,
       account::account_ping,
       account::account_login,

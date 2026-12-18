@@ -99,14 +99,22 @@ final class FirstArtistsStore {
         enum Status: String, Decodable, Sendable { case legacy, pending, selected, skipped }
         var status: Status
         var pendingService: ServiceID?
+        var connectionGeneration: Int?
+        var serviceGenerations: [String: Int]?
         var artists: [StarterArtist]
     }
 
     private struct ServiceEvent: Codable, Equatable, Sendable {
         var source: ServiceID
         var connected: Bool
+        var expectedGeneration: Int
     }
-    private struct Save: Encodable, Sendable { var artists: [StarterArtist] }
+    struct ServiceChange: Sendable { let id: String; let source: ServiceID; let revision: Int; let serial: Int }
+
+    private struct Save: Encodable, Sendable {
+        var artists: [StarterArtist]
+        var connectionGeneration: Int? = nil
+    }
 
     private(set) var accountID: String?
     private(set) var decision: Decision?
@@ -118,10 +126,49 @@ final class FirstArtistsStore {
     private var events: [ServiceEvent] = []
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var eventSerial = 0
+    @ObservationIgnored private var changes: [ServiceID: Int] = [:]
 
     var source: ServiceID? {
-        guard decision?.status == .pending, !pendingSkip, let source = decision?.pendingService, connected.contains(source) else { return nil }
+        guard decision?.status == .pending, decision?.connectionGeneration != nil, !pendingSkip,
+              let source = decision?.pendingService, connected.contains(source),
+              !events.contains(where: { $0.source == source }) else { return nil }
         return source
+    }
+
+    var generation: Int? { source == nil ? nil : decision?.connectionGeneration }
+
+    var selected: [StarterArtist] {
+        guard accountID == AccountStore.shared.user?.id, decision?.status == .selected else { return [] }
+        return decision?.artists ?? []
+    }
+
+    var selectedKey: String? {
+        guard let accountID, !selected.isEmpty else { return nil }
+        return accountID + ":" + selected.map(\.ref).joined(separator: "|")
+    }
+
+    func samples(for artists: [StarterArtist], disliked: Set<String>) async -> [(artist: StarterArtist, track: Track)] {
+        let start = selectedKey
+        let distinct = Array(Set(artists.map(\.source)))
+        var byService: [ServiceID: [Track]] = [:]
+        await withTaskGroup(of: (ServiceID, [Track]).self) { group in
+            for source in distinct {
+                group.addTask { (source, (try? await MusicCore.shared.starterLikes(source)) ?? []) }
+            }
+            for await (key, tracks) in group { byService[key] = tracks }
+        }
+        guard !Task.isCancelled, !OfflineMode.shared.isOn, start == selectedKey else { return [] }
+        var result: [(artist: StarterArtist, track: Track)] = []
+        for artist in artists {
+            let eligible: (Track) -> Bool = { $0.available && !disliked.contains($0.ref) && $0.artists.contains { $0.ref == artist.ref } }
+            if let liked = byService[artist.source]?.first(where: eligible) {
+                result.append((artist, liked))
+            } else if let top = try? await MusicCore.shared.artist(artist.ref).tracks, let next = top.first(where: eligible) {
+                result.append((artist, next))
+            }
+        }
+        return !Task.isCancelled && !OfflineMode.shared.isOn && start == selectedKey ? result : []
     }
 
     private func key(_ id: String, _ field: String) -> String { "sonar.firstArtists.\(id).\(field)" }
@@ -129,6 +176,7 @@ final class FirstArtistsStore {
     func selectAccount(_ id: String?) {
         guard id != accountID else { return }
         epoch &+= 1
+        changes.removeAll()
         request?.cancel()
         request = nil
         decision = nil
@@ -143,11 +191,22 @@ final class FirstArtistsStore {
             .flatMap { try? JSONDecoder().decode([ServiceEvent].self, from: $0) } ?? []
     }
 
-    func serviceEvent(_ accountID: String?, _ source: ServiceID, connected: Bool) {
-        guard let accountID, accountID == AccountStore.shared.user?.id else { return }
-        selectAccount(accountID)
-        let event = ServiceEvent(source: source, connected: connected)
-        if events.last != event { events = Array((events + [event]).suffix(16)); persist(accountID) }
+    func beginServiceChange(_ id: String?, _ source: ServiceID) -> ServiceChange? {
+        guard let id, id == AccountStore.shared.user?.id else { return nil }
+        selectAccount(id)
+        eventSerial &+= 1
+        changes[source] = eventSerial
+        let latest = decision?.serviceGenerations?[source.rawValue] ?? 0
+        let pending = events.filter { $0.source == source }.map { $0.expectedGeneration + 1 }.max() ?? 0
+        return ServiceChange(id: id, source: source, revision: max(latest, pending), serial: eventSerial)
+    }
+
+    func serviceEvent(_ change: ServiceChange?, connected: Bool) {
+        guard let change, change.id == AccountStore.shared.user?.id, change.id == accountID,
+              changes[change.source] == change.serial else { return }
+        changes[change.source] = nil
+        let event = ServiceEvent(source: change.source, connected: connected, expectedGeneration: change.revision)
+        if events.last != event { events = Array((events + [event]).suffix(16)); persist(change.id) }
         refresh()
     }
 
@@ -196,9 +255,19 @@ final class FirstArtistsStore {
                 accept(state, account: id)
                 while let event = events.first, active(id, generation) {
                     if decision?.status == .pending {
-                        let after = try await api.send("PUT", "onboarding/artists/service", body: event, as: Decision.self)
-                        guard active(id, generation) else { return }
-                        accept(after, account: id)
+                        do {
+                            let after = try await api.send("PUT", "onboarding/artists/service", body: event, as: Decision.self)
+                            guard active(id, generation) else { return }
+                            accept(after, account: id)
+                        } catch let error as APIError where error.status == 409 {
+                            guard active(id, generation) else { return }
+                            events.removeAll { $0.source == event.source }
+                            persist(id)
+                            let synced = try await api.send("GET", "onboarding/artists", as: Decision.self)
+                            guard active(id, generation) else { return }
+                            accept(synced, account: id)
+                            continue
+                        }
                     }
                     events.removeFirst()
                     persist(id)
@@ -213,10 +282,29 @@ final class FirstArtistsStore {
         }
     }
 
-    func submit(_ options: [StarterArtistOption]) async {
-        guard let id = accountID, !saving, active(id, epoch), options.isEmpty || source != nil else { return }
+    func remove(_ artist: StarterArtist) async -> Bool {
+        guard let id = accountID, !saving, active(id, epoch) else { return false }
         let generation = epoch
+        saving = true
+        defer { if generation == epoch { saving = false } }
+        await request?.value
+        guard active(id, generation) else { return false }
+        do {
+            let result = try await AccountStore.shared.api().client.send("DELETE", "onboarding/artists/\(artist.source.rawValue)",
+                query: [("ref", artist.ref)], as: Decision.self)
+            guard active(id, generation) else { return false }
+            accept(result, account: id)
+            return true
+        } catch { return false }
+    }
+
+    func submit(_ options: [StarterArtistOption], expected: Int? = nil) async {
+        guard let id = accountID, !saving, active(id, epoch) else { return }
         let pending = source
+        if !options.isEmpty {
+            guard let pending, expected != nil, expected == self.generation, changes[pending] == nil else { return }
+        }
+        let generation = epoch
         saving = true
         failed = false
         if options.isEmpty {
@@ -230,10 +318,10 @@ final class FirstArtistsStore {
             }
         }
         await request?.value
-        guard active(id, generation), options.isEmpty || pending == source else { return }
+        guard active(id, generation), options.isEmpty || (pending == source && expected == self.generation) else { return }
         do {
             let result = try await AccountStore.shared.api().client.send("PUT", "onboarding/artists",
-                body: Save(artists: options.map(\.artist)), as: Decision.self)
+                body: Save(artists: options.map(\.artist), connectionGeneration: expected), as: Decision.self)
             if active(id, generation) { accept(result, account: id) }
         } catch {
             if active(id, generation) { failed = !options.isEmpty }

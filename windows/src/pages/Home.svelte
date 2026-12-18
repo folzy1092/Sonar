@@ -3,6 +3,7 @@
   // обложки следующих треков, большая кнопка); ниже по порядку — «Для тебя» (карточки подборок →
   // MixPage), «Релизы недели» тех, на кого стоят лайки, «Похоже на» трёх последних исполнителей;
   // потом тренды, плейлисты пользователей и чарты Sonar (с сервера, до него — заготовка).
+  import { firstArtists } from '../lib/first-artists.svelte'
   import { untrack } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import Tile from '../components/Tile.svelte'
@@ -84,6 +85,11 @@
       void home.load().then(() => mixes.load())
       wave.ensureCovers()
     })
+  })
+
+  $effect(() => {
+    firstArtists.selected
+    if (!offline.on) untrack(() => void home.loadSimilar())
   })
 
   const playingWave = $derived(wave.active && player.playing)
@@ -216,7 +222,7 @@
       <h2>{t('Похоже на')}</h2>
       {#if home.similarArtists.length}
         <div class="seeds" use:cascade={home.similarArtists.map((a) => a.name).join('|')}>
-          {#each home.similarArtists as a (a.name)}
+          {#each home.similarArtists as a (a.ref || a.name)}
             <button class="seed press" disabled={!a.ref} title={a.ref ? t('Открыть исполнителя') : a.name} onclick={() => openRef(a.ref)}>
               {#if a.avatar_url}<img src={offline.src(a.avatar_url)} alt="" />{:else}<span class="seed-ph">{a.name.slice(0, 1).toUpperCase()}</span>{/if}
               <span class="seed-name">{a.name}</span>

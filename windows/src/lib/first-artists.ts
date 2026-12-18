@@ -8,9 +8,17 @@ export interface ArtistOption extends StarterArtist { avatar: string | null; exa
 export interface ArtistDecision {
   status: 'legacy' | 'pending' | 'selected' | 'skipped'
   pendingService: ArtistSource | null
+  connectionGeneration: number | null
+  serviceGenerations: Partial<Record<ArtistSource, number>>
   artists: StarterArtist[]
 }
-export interface ServiceEvent { source: ArtistSource; connected: boolean }
+export interface ServiceEvent { source: ArtistSource; connected: boolean; expectedGeneration: number }
+export interface ServiceChange { id: string; source: ArtistSource; rev: number; serial: number }
+
+export function serviceRevision(decision: ArtistDecision | null, queue: readonly ServiceEvent[], source: ArtistSource): number {
+  return queue.reduce((rev, e) => e.source === source ? Math.max(rev, e.expectedGeneration + 1) : rev,
+    decision?.serviceGenerations?.[source] ?? 0)
+}
 
 export function starterRef(ref: string, source: ArtistSource): boolean {
   const match = /^(sca|yma|spa|yta):([A-Za-z0-9_-]{1,128})$/.exec(ref)
@@ -63,17 +71,18 @@ export function pendingEvents(raw: string | null): ServiceEvent[] {
   try {
     const value: unknown = JSON.parse(raw ?? '[]')
     if (!Array.isArray(value)) return []
-    return value.filter((e): e is ServiceEvent => Boolean(e && isArtistSource(e.source) && typeof e.connected === 'boolean')).slice(-16)
+    return value.filter((e): e is ServiceEvent => Boolean(e && isArtistSource(e.source) && typeof e.connected === 'boolean' && Number.isSafeInteger(e.expectedGeneration) && e.expectedGeneration >= 0)).slice(-16)
   } catch {
     return []
   }
 }
 
 export function enqueueServiceEvent(queue: readonly ServiceEvent[], event: ServiceEvent): ServiceEvent[] {
-  if (queue.at(-1)?.source === event.source && queue.at(-1)?.connected === event.connected) return [...queue]
+  if (queue.at(-1)?.source === event.source && queue.at(-1)?.connected === event.connected && queue.at(-1)?.expectedGeneration === event.expectedGeneration) return [...queue]
   return [...queue, event].slice(-16)
 }
 
 export function canStartArtists(decision: ArtistDecision | null, connected: readonly ArtistSource[]): boolean {
-  return decision?.status === 'pending' && decision.pendingService !== null && connected.includes(decision.pendingService)
+  return decision?.status === 'pending' && decision.pendingService !== null && Number.isSafeInteger(decision.connectionGeneration)
+    && connected.includes(decision.pendingService)
 }

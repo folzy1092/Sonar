@@ -65,6 +65,7 @@
   })
 
   const source = $derived(firstArtists.source)
+  const generation = $derived(firstArtists.generation)
   const starter = $derived(!offline.on && !!account.user && !firstArtists.pendingSkip && !!source
     && canStartArtists(firstArtists.decision, firstArtists.connected)
     && (firstArtists.requested || (onboarding.screen === null && onboarding.phase !== 'loading')))
@@ -82,8 +83,8 @@
       {/each}
     </div>
     <div class="stage">
-      {#if starter && source}
-        {#key `${firstArtists.accountId}:${source}`}<FirstArtistsStep {source} />{/key}
+      {#if starter && source && generation !== null}
+        {#key `${firstArtists.accountId}:${source}:${generation}`}<FirstArtistsStep {source} {generation} />{/key}
       {:else if onboarding.screen === 'account'}
         <div class="slot" in:xfade={{ duration: 220, delay: 140 }} out:xfade={{ duration: 140 }}><AccountStep /></div>
       {:else if onboarding.screen === 'service'}

@@ -93,6 +93,8 @@ struct TasteSettingsView: View {
     /// Группы считаются раз — при загрузке; уровни оттенков — из `prefs` при каждой правке (дёшево).
     @State private var base = TasteView(shades: [], rest: nil, total: 0)
     @State private var byKey: [String: ShadeArtist] = [:]
+    @State private var starterRemovalFailed = false
+    private var starter: FirstArtistsStore { .shared }
 
     var body: some View {
         let prefs = settings.artistPrefs
@@ -147,6 +149,25 @@ struct TasteSettingsView: View {
             }
             .animation(Motion.spring, value: view.shades.map(\.id))
             .cascade(0)
+
+            if let artists = starter.decision?.artists, !artists.isEmpty {
+                PlayerCard(title: t("Для первых рекомендаций")) {
+                    ForEach(Array(artists.enumerated()), id: \.element.ref) { index, artist in
+                        if index > 0 { PlayerRowDivider() }
+                        HStack {
+                            Text(artist.name).sonarFont(.body, weight: .medium)
+                            Spacer()
+                            Button(t("Убрать")) {
+                                Task { starterRemovalFailed = !(await starter.remove(artist)) }
+                            }
+                            .sonarFont(.small).foregroundStyle(Theme.accent)
+                            .disabled(starter.saving || OfflineMode.shared.isOn)
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                    }
+                    if starterRemovalFailed { note(t("Не удалось убрать исполнителя. Попробуй ещё раз.")) }
+                }
+            }
 
             PlayerCard(title: t("Вручную"), footer: t("Кого ты отметил сам и кого нет в оттенках")) {
                 if all.count > 6 {
@@ -207,6 +228,7 @@ struct TasteSettingsView: View {
             }
             .cascade(2)
         }
+        .task { starter.refresh() }
         .task {
             source = TasteSources.build(rows: PlayLog.shared.rows, tracks: PlayLog.shared.tracks, liked: library.liked,
                                         signals: PlayHistory.shared.signals, now: Date())

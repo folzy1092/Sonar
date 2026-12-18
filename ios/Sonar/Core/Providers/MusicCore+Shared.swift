@@ -11,7 +11,7 @@ import FoundationNetworking
 extension MusicCore: MusicSource {}
 
 extension HomeFeed {
-    static let shared = HomeFeed(source: MusicCore.shared, library: .shared, history: .shared)
+    static let shared = HomeFeed(source: MusicCore.shared, library: .shared, history: .shared, starter: .shared)
 }
 
 extension DownloadStore {

@@ -9,7 +9,7 @@ import SwiftUI
 /// Что сейчас на экране потока. `checking` — вошли, но шаг ещё не выбран (читаем сервисы или ждём первый синк).
 enum OnboardingScreen: Equatable {
     case account, service, checking
-    case artists(ServiceID)
+    case artists(ServiceID, Int)
 
     /// Какая из трёх точек сверху горит.
     var dot: Int {
@@ -30,7 +30,7 @@ struct OnboardingView: View {
     private var starter: FirstArtistsStore { .shared }
 
     private var screen: OnboardingScreen {
-        if let source = starter.source, Self.showArtists(store.step, requested: starter.requested) { return .artists(source) }
+        if let source = starter.source, let generation = starter.generation, Self.showArtists(store.step, requested: starter.requested) { return .artists(source, generation) }
         switch store.step {
         case .some(.account): return .account
         case .some(.service): return .service
@@ -50,8 +50,8 @@ struct OnboardingView: View {
                 case .account: OnboardingAccountStep().transition(stepTransition)
                 case .service: OnboardingServiceStep().transition(stepTransition)
                 case .checking: OnboardingChecking().transition(.opacity)
-                case .artists(let source):
-                    FirstArtistsStep(source: source).id("\(starter.accountID ?? ""):\(source.rawValue)").transition(stepTransition)
+                case .artists(let source, let generation):
+                    FirstArtistsStep(source: source, generation: generation).id("\(starter.accountID ?? ""):\(source.rawValue):\(generation)").transition(stepTransition)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

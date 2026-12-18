@@ -94,9 +94,9 @@
     lock = { ...lock, waiting: info.id }
     err = null
     try {
-      const id = account.user?.id ?? null
+      const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
       const next = await api.loginService(info.key)
-      if (next.connected) firstArtists.serviceEvent(id, info.id, true)
+      if (next.connected) firstArtists.serviceEvent(change, true)
       onchange(next)
     } catch (e) {
       err = errorText(e)
@@ -110,10 +110,10 @@
     lock = { ...lock, busy: info.id }
     err = null
     try {
-      const id = account.user?.id ?? null
+      const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
       const next = await api.connectServiceKey(info.id, { ...values })
       // An anonymous SoundCloud client ID alone is not a successful sign-in.
-      if (next.connected && (info.id !== 'sc' || Boolean(values.oauth_token?.trim()))) firstArtists.serviceEvent(id, info.id, true)
+      if (next.connected) firstArtists.serviceEvent(change, info.id !== 'sc' || Boolean(values.oauth_token?.trim()))
       onchange(next)
       values = blankValues()
     } catch (e2) {
@@ -128,17 +128,17 @@
 
   /** Отключить и стереть вход на сайте сервиса. `true` — всё стёрто; ошибка — тост с причиной (что именно упало — по статусу). */
   async function wipe(): Promise<boolean> {
-    const id = account.user?.id ?? null
+    const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
     try {
       await api.disconnectService(info.key)
-      firstArtists.serviceEvent(id, info.id, false)
+      firstArtists.serviceEvent(change, false)
       onchange(DISCONNECTED)
       return true
     } catch (e) {
       // ключи могли уже стереться, а вход на сайте — нет: показываем то, что есть на самом деле
       const real = await api.servicesStatus().then((s) => statusOf(s, info)).catch(() => null)
       if (real) {
-        if (!real.connected) firstArtists.serviceEvent(id, info.id, false)
+        if (!real.connected) firstArtists.serviceEvent(change, false)
         onchange(real)
       }
       const reason = errorText(e)

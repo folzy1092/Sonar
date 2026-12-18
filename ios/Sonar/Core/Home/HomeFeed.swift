@@ -14,19 +14,19 @@ final class HomeFeed {
     static let ttl: TimeInterval = 6 * 3600
 
     /// «Для вас».
-    var forYou: [Track] { snapshot.forYou.filter { !library.isDisliked($0.ref) } }
+    var forYou: [Track] { displayed.forYou.filter { !library.isDisliked($0.ref) } }
     /// «Открытия».
-    var discoveries: [Track] { snapshot.discoveries.filter { !library.isDisliked($0.ref) } }
+    var discoveries: [Track] { displayed.discoveries.filter { !library.isDisliked($0.ref) } }
     /// Почему трек в «Открытиях»: «Похоже на <исполнители затравок>»; нет причины — пусто.
     func reason(for ref: String) -> String {
-        guard let seeds = snapshot.reasons[ref], !seeds.isEmpty else { return "" }
+        guard let seeds = displayed.reasons[ref], !seeds.isEmpty else { return "" }
         return t("Похоже на {list}", ["list": seeds.prefix(3).joined(separator: ", ")])
     }
     /// «Релизы», свежие первыми.
-    var releases: [Album] { snapshot.releases }
+    var releases: [Album] { displayed.releases }
     private(set) var loading = false
     /// Когда подборки обновлялись последний раз.
-    var updatedAt: Date? { snapshot.at }
+    var updatedAt: Date? { displayed.at }
 
     private struct Snapshot: Codable {
         var forYou: [Track] = []
@@ -61,6 +61,13 @@ final class HomeFeed {
     }
 
     private var snapshot = Snapshot()
+    // Не сохраняем подборки стартовых артистов в общий файловый кэш: при смене аккаунта сразу видна обычная Главная.
+    private var starterSnapshot: (key: String, snapshot: Snapshot)?
+    private var displayed: Snapshot {
+        if let starterSnapshot, starterSnapshot.key == starter?.selectedKey { return starterSnapshot.snapshot }
+        return snapshot
+    }
+    @ObservationIgnored private let starter: FirstArtistsStore?
     @ObservationIgnored private let source: MusicSource
     @ObservationIgnored private let library: LibraryStore
     @ObservationIgnored private let history: PlayHistory
@@ -69,7 +76,8 @@ final class HomeFeed {
     @ObservationIgnored private let random: () -> Double
 
     init(source: MusicSource, library: LibraryStore, history: PlayHistory, file: URL? = nil,
-         now: @escaping () -> Date = Date.init, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
+         now: @escaping () -> Date = Date.init, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) },
+         starter: FirstArtistsStore? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         self.source = source
@@ -78,6 +86,7 @@ final class HomeFeed {
         self.file = file ?? base.appendingPathComponent("Sonar/home.json")
         self.now = now
         self.random = random
+        self.starter = starter
         if let data = try? Data(contentsOf: self.file), let saved = try? JSONDecoder().decode(Snapshot.self, from: data) {
             snapshot = saved
         }
@@ -87,13 +96,20 @@ final class HomeFeed {
     /// пустые ряды (не ошибка). Сеть не ответила совсем — остаётся старое.
     func refresh(force: Bool = false) async {
         guard !loading else { return }
-        // снимок по старым правилам (1–3 трека без добора) не держим 6 часов — освежаем при первом открытии;
-        // недобор по новым правилам — честный (медиатека маленькая), его не перезапрашиваем чаще обычного
-        let outdated = (snapshot.version ?? 0) < HomeMath.rulesVersion
-        if !force, !outdated, let at = snapshot.at, now().timeIntervalSince(at) < Self.ttl, !snapshot.isEmpty { return }
+        let startKey = starter?.selectedKey
         let liked = library.liked
         let recent = history.recent
-        guard !liked.isEmpty || !recent.isEmpty else {
+        let recentArtists = Set(recent.flatMap(\.artists).map(\.ref).filter { !$0.isEmpty })
+        let missing = max(0, 3 - recentArtists.count)
+        let prefs = starter == nil ? [:] : SettingsStore.shared.artistPrefs
+        let selected = Array((starter?.selected ?? []).filter {
+            !recentArtists.contains($0.ref) && ArtistPrefs.level(prefs, name: $0.name) != .never
+        }.prefix(missing))
+        let needsStarter = !selected.isEmpty && starterSnapshot?.key != startKey
+        let cached = displayed
+        let outdated = (cached.version ?? 0) < HomeMath.rulesVersion
+        if !force, !needsStarter, !outdated, let at = cached.at, now().timeIntervalSince(at) < Self.ttl, !cached.isEmpty { return }
+        guard !liked.isEmpty || !recent.isEmpty || !selected.isEmpty else {
             snapshot = Snapshot(at: now())
             save()
             return
@@ -101,8 +117,12 @@ final class HomeFeed {
         loading = true
         defer { loading = false }
 
-        let seeds = HomeMath.seeds(liked: liked, recent: recent, random: random)
-        let artists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: HomeMath.topArtists)
+        let chosen = await starter?.samples(for: selected, disliked: library.disliked) ?? []
+        guard !Task.isCancelled, startKey == starter?.selectedKey else { return }
+        let baseSeeds = HomeMath.seeds(liked: liked, recent: recent, random: random)
+        let seeds = chosen.map { $0.track.ref } + baseSeeds.filter { ref in !chosen.contains { $0.track.ref == ref } }
+        let baseArtists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: HomeMath.topArtists)
+        let artists = chosen.map { $0.artist.ref } + baseArtists.filter { ref in !chosen.contains { $0.artist.ref == ref } }
         let releaseArtists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: 12)
         let source = source
         // запросов теперь больше (12 + 8 + 12) — не больше 6 разом, у сервисов лимиты
@@ -111,7 +131,7 @@ final class HomeFeed {
         async let albumLists = concurrentMap(releaseArtists, limit: HomeMath.parallel) { try await source.artistAlbums($0) }
         let (rawSimilar, tops, albums) = await (similarLists, topLists, albumLists)
         // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
-        let similar = rawSimilar.map { $0.map(HomeMath.cleanPool) }
+        let similar = rawSimilar.map { $0.map { HomeMath.cleanPool($0.filter { ArtistPrefs.level(prefs, track: $0) != .never }) } }
 
         let answered = (similar + tops).contains { $0 != nil } || albums.contains { $0 != nil }
         guard answered else { return }
@@ -120,16 +140,24 @@ final class HomeFeed {
         exclude.formUnion(library.disliked)
         // подпись затравки для «почему этот трек» — её исполнитель
         let byRef = Dictionary((liked + recent).map { ($0.ref, $0.mainArtistName) }, uniquingKeysWith: { first, _ in first })
-        let answeredSeeds = zip(seeds, similar).compactMap { ref, list in list.map { _ in byRef[ref] ?? "" } }
-        let split = HomeMath.split(similar: similar.compactMap { $0 }, tops: tops.compactMap { $0 },
+        let choiceNames = Dictionary(chosen.map { ($0.track.ref, $0.artist.name) }, uniquingKeysWith: { first, _ in first })
+        let answeredSeeds = zip(seeds, similar).compactMap { ref, list in list.map { _ in choiceNames[ref] ?? byRef[ref] ?? "" } }
+        let split = HomeMath.split(similar: similar.compactMap { $0 }, tops: tops.compactMap { $0 }.map { $0.filter { ArtistPrefs.level(prefs, track: $0) != .never } },
                                    taste: history.taste(liked: liked), exclude: exclude, seedLabels: answeredSeeds)
         var fresh = HomeMath.freshReleases(albums.compactMap { $0 }.flatMap { $0.prefix(8) }, now: now())
         if fresh.count < 4, let more = try? await source.newReleases(limit: 16) {
             fresh = HomeMath.mergeReleases(fresh, more)
         }
-        snapshot = Snapshot(forYou: split.forYou, discoveries: split.discoveries, releases: fresh, reasons: split.reasons, at: now())
-        snapshot.version = HomeMath.rulesVersion
-        save()
+        guard !Task.isCancelled, startKey == starter?.selectedKey else { return }
+        var next = Snapshot(forYou: split.forYou, discoveries: split.discoveries, releases: fresh, reasons: split.reasons, at: now())
+        next.version = HomeMath.rulesVersion
+        if let startKey, !chosen.isEmpty {
+            starterSnapshot = (startKey, next)
+        } else {
+            starterSnapshot = nil
+            snapshot = next
+            save()
+        }
     }
 
     /// «deadwilliam, gothviolence, lil peep…» — первые 3 уникальных артиста ряда.

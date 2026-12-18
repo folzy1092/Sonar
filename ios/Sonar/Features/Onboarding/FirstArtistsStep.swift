@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FirstArtistsStep: View {
     let source: ServiceID
+    let generation: Int
     private var store: FirstArtistsStore { .shared }
     @State private var liked: [StarterArtistOption] = []
     @State private var results: [StarterArtistOption] = []
@@ -57,7 +58,7 @@ struct FirstArtistsStep: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    Task { await store.submit(chosen) }
+                    Task { await store.submit(chosen, expected: generation) }
                 } label: {
                     Text(t("Продолжить")).sonarFont(.body, weight: .semibold).frame(maxWidth: .infinity, minHeight: 46)
                 }

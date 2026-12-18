@@ -4,8 +4,8 @@ import { api } from './api'
 import { offline } from './offline.svelte'
 import { isTauri } from './tauri'
 import {
-  enqueueServiceEvent, isArtistSource, pendingEvents, searchArtistOptions, starterFromLikes,
-  type ArtistDecision, type ArtistOption, type ServiceEvent, type StarterArtist, type ArtistSource,
+  enqueueServiceEvent, isArtistSource, pendingEvents, searchArtistOptions, serviceRevision, starterFromLikes,
+  type ArtistDecision, type ArtistOption, type ServiceEvent, type ServiceChange, type StarterArtist, type ArtistSource,
 } from './first-artists'
 
 const local = {
@@ -21,15 +21,18 @@ class FirstArtists {
   failed = $state(false)
   pendingSkip = $state(false)
   connected = $state<ArtistSource[]>([])
-  private events: ServiceEvent[] = []
+  private events = $state<ServiceEvent[]>([])
   private running: Promise<void> | null = null
   private epoch = 0
+  private eventSerial = 0
+  private changes = new Map<ArtistSource, number>()
 
   private key(id: string, what: string): string { return `sonar.firstArtists.${id}.${what}` }
 
   selectAccount(id: string | null) {
     if (this.accountId === id) return
     this.epoch++
+    this.changes.clear()
     this.running = null
     this.saving = false
     this.failed = false
@@ -52,7 +55,13 @@ class FirstArtists {
   }
 
   get source(): ArtistSource | null {
-    return this.decision?.status === 'pending' ? this.decision.pendingService : null
+    return this.decision?.status === 'pending' && Number.isSafeInteger(this.decision.connectionGeneration)
+      && !this.events.some((event) => event.source === this.decision?.pendingService)
+      ? this.decision.pendingService : null
+  }
+
+  get generation(): number | null {
+    return this.source ? this.decision?.connectionGeneration ?? null : null
   }
 
   request() {
@@ -61,12 +70,21 @@ class FirstArtists {
     void this.refresh()
   }
 
-  /** A service event follows a successful explicit connect/disconnect, never the status poll. */
-  serviceEvent(id: string | null, source: string, connected: boolean) {
-    if (!id || id !== account.user?.id || !isArtistSource(source) || !isTauri) return
+  /** Capture the revision before opening the provider flow, not when a late callback completes. */
+  beginServiceChange(id: string | null, source: string): ServiceChange | null {
+    if (!id || id !== account.user?.id || !isArtistSource(source) || !isTauri) return null
     this.selectAccount(id)
-    this.events = enqueueServiceEvent(this.events, { source, connected })
-    local.write(this.key(id, 'events'), JSON.stringify(this.events))
+    const serial = ++this.eventSerial
+    this.changes.set(source, serial)
+    return { id, source, rev: serviceRevision(this.decision, this.events, source), serial }
+  }
+
+  serviceEvent(change: ServiceChange | null, connected: boolean) {
+    if (!change || change.id !== account.user?.id || change.id !== this.accountId ||
+        change.serial !== this.changes.get(change.source)) return
+    this.changes.delete(change.source)
+    this.events = enqueueServiceEvent(this.events, { source: change.source, connected, expectedGeneration: change.rev })
+    local.write(this.key(change.id, 'events'), JSON.stringify(this.events))
     void this.refresh()
   }
 
@@ -90,8 +108,17 @@ class FirstArtists {
         while (active() && this.events.length) {
           const event = this.events[0]
           if (this.decision?.status === 'pending') {
-            const response = await invoke<ArtistDecision>('starter_artists_service', { ...event })
+            const response = await invoke<ArtistDecision | null>('starter_artists_service', { ...event })
             if (!active()) return
+            if (response === null) {
+              // This operation belonged to an older provider connection. Dependent queued revisions are stale too.
+              this.events = this.events.filter((e) => e.source !== event.source)
+              local.write(this.key(id, 'events'), JSON.stringify(this.events))
+              const synced = await invoke<ArtistDecision>('starter_artists_state')
+              if (!active()) return
+              this.accept(synced)
+              continue
+            }
             this.accept(response)
           }
           this.events = this.events.slice(1)
@@ -108,10 +135,10 @@ class FirstArtists {
     return this.running
   }
 
-  async submit(options: readonly ArtistOption[]) {
+  async submit(options: readonly ArtistOption[], expected: number | null = null) {
     const id = this.accountId
     if (!id || id !== account.user?.id || this.saving || offline.on || !isTauri) return
-    if (options.length && !this.source) return
+    if (options.length && (!this.source || this.changes.has(this.source) || expected === null || expected !== this.generation)) return
     const epoch = this.epoch
     const source = this.source
     this.saving = true
@@ -124,8 +151,8 @@ class FirstArtists {
     try {
       await this.running
       if (epoch !== this.epoch || id !== account.user?.id || offline.on) return
-      if (options.length && this.source !== source) return
-      const response = await invoke<ArtistDecision>('starter_artists_commit', { artists })
+      if (options.length && (this.source !== source || this.generation !== expected)) return
+      const response = await invoke<ArtistDecision>('starter_artists_commit', { artists, connectionGeneration: expected })
       if (epoch === this.epoch && id === account.user?.id) this.accept(response)
     } catch {
       if (epoch === this.epoch) this.failed = options.length > 0
@@ -133,6 +160,47 @@ class FirstArtists {
       if (epoch === this.epoch) this.saving = false
     }
     if (epoch === this.epoch && this.failed) void this.refresh()
+  }
+
+  get selected(): StarterArtist[] {
+    return this.accountId && this.accountId === account.user?.id && this.decision?.status === 'selected'
+      ? this.decision.artists : []
+  }
+
+  async samples(artists: readonly StarterArtist[]) {
+    const id = this.accountId
+    const sources = [...new Set(artists.map((a) => a.source))]
+    const bySource = new Map(await Promise.all(sources.map(async (source) =>
+      [source, await invoke<Parameters<typeof starterFromLikes>[0]>('starter_artists_likes', { source }).catch(() => [])] as const,
+    )))
+    if (id !== account.user?.id || offline.on) return []
+    const disliked = new Set(await api.dislikedRefs().catch(() => []))
+    const rows = await Promise.all(artists.map(async (artist) => {
+      const match = (track: Parameters<typeof starterFromLikes>[0][number]) =>
+        track.available && !disliked.has(track.ref) && track.artists.some((a) => a.ref === artist.ref)
+      const liked = bySource.get(artist.source)?.find(match)
+      const page = liked ? null : await api.artistPage(artist.ref).catch(() => null)
+      const track = liked ?? page?.top.find(match)
+      return track ? { track, artist: { ref: artist.ref, name: artist.name,
+        avatar_url: track.artists.find((a) => a.ref === artist.ref)?.avatar_url ?? page?.artist.avatar_url ?? null } } : null
+    }))
+    return id === account.user?.id && !offline.on ? rows.filter((a) => a !== null) : []
+  }
+
+  async remove(artist: StarterArtist): Promise<boolean> {
+    const id = this.accountId
+    if (!id || id !== account.user?.id || offline.on || this.saving || !isTauri) return false
+    const epoch = this.epoch
+    this.saving = true
+    try {
+      await this.running
+      if (epoch !== this.epoch || id !== account.user?.id) return false
+      const result = await invoke<ArtistDecision>('starter_artists_remove', { source: artist.source, artistRef: artist.ref })
+      if (epoch !== this.epoch || id !== account.user?.id) return false
+      this.accept(result)
+      return true
+    } catch { return false }
+    finally { if (epoch === this.epoch) this.saving = false }
   }
 
   likes(source: ArtistSource) {
