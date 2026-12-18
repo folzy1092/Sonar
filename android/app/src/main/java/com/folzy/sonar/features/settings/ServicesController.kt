@@ -131,12 +131,13 @@ class ServicesController(
     private val deviceId: () -> String,
     /** Ошибка → причина человеческим языком (`ServiceErrorText`); `null` вместо сервиса — Spotify. */
     private val describe: (Throwable, Service?) -> String = { error, service -> ServiceErrorText.text(error, service) },
-    private val starterEvent: () -> ((String, Boolean) -> Unit) = { { _, _ -> } },
+    private val starterEvent: (String) -> ((Boolean) -> Unit) = { { _ -> } },
 ) {
     private val mutable = MutableStateFlow(ServicesState())
     val state: StateFlow<ServicesState> = mutable.asStateFlow()
 
     private var yandexJob: Job? = null
+    private val webAttempt = mutableMapOf<String,(Boolean) -> Unit>()
 
     private val busy: Boolean get() = mutable.value.anyBusy
 
@@ -152,17 +153,20 @@ class ServicesController(
     /** Окно входа SoundCloud; в офлайне не открываем (WebView ходит в сеть мимо сторожа). */
     fun openSoundCloudLogin() {
         if (isOffline() || busy) return
+        webAttempt["sc"] = starterEvent("sc")
         mutable.update { it.copy(error = null, staleToken = backend.soundCloudToken(), soundCloudLoginOpen = true) }
     }
 
     fun closeSoundCloudLogin() {
+        webAttempt.remove("sc")
         mutable.update { it.copy(soundCloudLoginOpen = false) }
     }
 
     /** Окно входа отдало `oauth_token`. */
     fun soundCloudTokenReceived(token: String) {
+        val auth = webAttempt.remove("sc") ?: return
         closeSoundCloudLogin()
-        connect(Service.Soundcloud) { backend.connectSoundCloudWithToken(token) }
+        connect(Service.Soundcloud, report = auth) { backend.connectSoundCloudWithToken(token) }
     }
 
     /** Свои ключи: client_id и, если есть, OAuth-токен. */
@@ -180,7 +184,7 @@ class ServicesController(
     fun startYandexLogin() {
         if (busy) return
         mutable.update { it.copy(error = null, busy = Service.Yandex, yandex = YandexStep.Starting) }
-        val report = starterEvent()
+        val report = starterEvent("ym")
         yandexJob = scope.launch {
             try {
                 val code = backend.yandexStart(deviceId())
@@ -188,7 +192,7 @@ class ServicesController(
                 val token = backend.yandexWaitToken(code)
                 mutable.update { it.copy(yandex = YandexStep.Connecting) }
                 backend.connectYandex(token)
-                report("ym", true)
+                report(true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -209,17 +213,20 @@ class ServicesController(
     /** Окно входа Google; в офлайне не открываем (WebView ходит в сеть мимо сторожа). */
     fun openYouTubeLogin() {
         if (isOffline() || busy) return
+        webAttempt["yt"] = starterEvent("yt")
         mutable.update { it.copy(error = null, youTubeLoginOpen = true) }
     }
 
     fun closeYouTubeLogin() {
+        webAttempt.remove("yt")
         mutable.update { it.copy(youTubeLoginOpen = false) }
     }
 
     /** Окно входа отдало cookie music.youtube.com. */
     fun youTubeCookieReceived(cookie: String) {
+        val auth = webAttempt.remove("yt") ?: return
         closeYouTubeLogin()
-        connectYouTube(cookie)
+        connect(Service.Youtube, report = auth) { backend.connectYouTube(cookie) }
     }
 
     /** Cookie из окна входа или вставленный руками (если Google не пустил во встроенный браузер). */
@@ -232,17 +239,20 @@ class ServicesController(
     /** Окно входа Spotify; в офлайне не открываем (WebView ходит в сеть мимо сторожа). */
     fun openSpotifyLogin() {
         if (isOffline() || busy) return
+        webAttempt["sp"] = starterEvent("sp")
         mutable.update { it.copy(error = null, spotifyLoginOpen = true) }
     }
 
     fun closeSpotifyLogin() {
+        webAttempt.remove("sp")
         mutable.update { it.copy(spotifyLoginOpen = false) }
     }
 
     /** Окно входа отдало `sp_dc`. */
     fun spotifyKeyReceived(spDc: String) {
+        val auth = webAttempt.remove("sp") ?: return
         closeSpotifyLogin()
-        connectSpotify(spDc)
+        connect(null, report = auth) { backend.connectSpotify(spDc) }
     }
 
     /** Ключ из окна входа или вставленный руками. */
@@ -252,9 +262,9 @@ class ServicesController(
 
     /** «Отключить» Spotify: ключ и токен забыты; окно входа стирает свой вход при закрытии. */
     fun disconnectSpotify() {
-        val report = starterEvent()
+        val report = starterEvent("sp")
         backend.disconnectSpotify()
-        report("sp", false)
+        report(false)
     }
 
     /** «Другой аккаунт» Spotify: отключить и сразу открыть вход. */
@@ -272,9 +282,9 @@ class ServicesController(
      * Spotify стирают свой вход при закрытии).
      */
     fun disconnect(service: Service) {
-        val report = starterEvent()
+        val report = starterEvent(service.id.raw)
         backend.disconnect(service)
-        report(service.id.raw, false)
+        report(false)
         if (service == Service.Soundcloud) {
             backend.forgetSoundCloudSession()
             mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
@@ -300,14 +310,14 @@ class ServicesController(
     }
 
     /** [service] — `null` для Spotify: его «занят» — отдельный флаг. */
-    private fun connect(service: Service?, confirmed: Boolean = true, action: suspend () -> Unit) {
+    private fun connect(service: Service?, confirmed: Boolean = true, report: ((Boolean) -> Unit)? = null, action: suspend () -> Unit) {
         if (busy) return
         mutable.update { it.copy(busy = service, spotifyBusy = service == null, error = null) }
-        val report = starterEvent()
+        val emit = report ?: starterEvent(service?.id?.raw ?: "sp")
         scope.launch {
             try {
                 action()
-                if (confirmed) report(service?.id?.raw ?: "sp", true)
+                if (confirmed) emit(true)
                 if (service == Service.Soundcloud) mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
             } catch (cancelled: CancellationException) {
                 throw cancelled

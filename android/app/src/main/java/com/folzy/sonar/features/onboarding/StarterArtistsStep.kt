@@ -56,9 +56,10 @@ fun StarterArtistsHost(onboarding: OnboardingStore) {
     val svc = ServiceID.entries.find { it.raw == gate?.pendingService }
     if (session == null || svc == null || gate?.status != "pending" || offline || !reachable || !foreground ||
         svc !in OnboardingStore.connectedIds(services)) return
-    key(uid, svc) {
+    val generation = gate.connectionGeneration ?: return
+    key(uid, svc, generation) {
         StarterArtistDialog(svc, onChoose = { artists ->
-            store.choose(session, artists)
+            store.choose(session, artists, generation)
             if (SonarApp.account.user?.id == uid && onboarding.step == OnboardingCore.Step.Service) onboarding.finishService()
         })
     }

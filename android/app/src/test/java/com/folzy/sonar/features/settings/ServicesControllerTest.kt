@@ -99,8 +99,8 @@ class ServicesControllerTest {
     @Test fun onlySuccessfulInteractiveLoginsAndExplicitDisconnectArmStarterArtists() = runTest {
         val backend = FakeBackend()
         val events = mutableListOf<Pair<String, Boolean>>()
-        val ctl = ServicesController(this, backend, { false }, { "phone" }, starterEvent = {
-            { id, connected -> events += id to connected }
+        val ctl = ServicesController(this, backend, { false }, { "phone" }, starterEvent = { id ->
+            { connected -> events += id to connected }
         })
         ctl.refresh()
         ctl.openYouTubeLogin(); ctl.closeYouTubeLogin()
