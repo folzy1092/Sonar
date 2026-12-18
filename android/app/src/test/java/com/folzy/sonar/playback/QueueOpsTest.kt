@@ -15,6 +15,19 @@ class QueueOpsTest {
     }
 
     @Test
+    fun fullCapsuleAppendsInOrderToColdAndWarmQueue() {
+        val batch = (1..15).map { "sc:$it" }
+        val cold = plain().append(batch)
+        assertEquals(batch, cold.ordered)
+        assertEquals(batch.first(), cold.current)
+        val before = shuffled()
+        val warm = before.append(batch)
+        assertEquals(before.ordered + batch, warm.ordered)
+        assertEquals(before.current, warm.current)
+        assertSame(before, before.append(emptyList()))
+    }
+
+    @Test
     fun playNextPutsTrackRightAfterCurrent() {
         val q = plain("a", "b", "c", pos = 1).enqueue("x", next = true)
         assertEquals(listOf("a", "b", "x", "c"), q.ordered)

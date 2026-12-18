@@ -170,6 +170,8 @@ internal class ControllerForwarder(private val controller: RemoteController) : P
 
     override fun forwardEnqueue(track: Track, next: Boolean): Boolean = controller.forwardEnqueue(track, next)
 
+    override fun forwardAppend(tracks: List<Track>): Boolean = controller.forwardAppend(tracks)
+
     override fun forwardWave(): Boolean = controller.forwardWave()
 }
 

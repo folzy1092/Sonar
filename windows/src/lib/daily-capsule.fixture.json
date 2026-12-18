@@ -305,6 +305,46 @@
         {
           "ref": "ym:p4",
           "slot": "random"
+        },
+        {
+          "ref": "sc:s9",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s12",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:n4",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:n3",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:p1",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:s17",
+          "slot": "stale"
+        },
+        {
+          "ref": "ym:p2",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:p3",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:s10",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s7",
+          "slot": "stale"
         }
       ]
     },
@@ -613,6 +653,46 @@
         {
           "ref": "sc:s3",
           "slot": "random"
+        },
+        {
+          "ref": "sc:s0",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s19",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:n4",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:n3",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:p4",
+          "slot": "random"
+        },
+        {
+          "ref": "ym:p1",
+          "slot": "random"
+        },
+        {
+          "ref": "ym:p2",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:p3",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:s18",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s17",
+          "slot": "stale"
         }
       ]
     },
@@ -887,6 +967,46 @@
         },
         {
           "ref": "sc:s5",
+          "slot": "stale"
+        },
+        {
+          "ref": "ym:p4",
+          "slot": "random"
+        },
+        {
+          "ref": "ym:p1",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:p3",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:s14",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s13",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s2",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s8",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s1",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:s7",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s22",
           "slot": "stale"
         }
       ]

@@ -89,12 +89,13 @@ class DailyCapsuleTest {
     }
 
     @Test
-    fun `same day gives the same capsule of five`() {
+    fun `same day gives the same capsule of fifteen`() {
         val list = (0 until 30).map { track("sc:$it", "a$it") }
         val a = DailyCapsule.pick("2026-12-03", list, emptyList(), list, emptyList())
         val b = DailyCapsule.pick("2026-12-03", list, emptyList(), list, emptyList())
         assertEquals(a, b)
-        assertEquals(DailyCapsule.SIZE, a.size)
+        assertEquals(15, a.size)
+        assertEquals(15, a.distinctBy { it.track.ref }.size)
     }
 
     @Test
@@ -136,6 +137,7 @@ class DailyCapsuleTest {
         var discoveries: List<Track> = emptyList()
         var never: List<String> = emptyList()
         var played: Map<String, Long> = emptyMap()
+        var disliked = emptySet<String>()
         var reasonText = ""
         val file = File(dir, "capsule.json")
         private val writer = inline
@@ -145,7 +147,7 @@ class DailyCapsuleTest {
             sources = CapsuleSources(
                 liked = { liked },
                 isLiked = { ref -> liked.any { it.ref == ref } },
-                isDisliked = { false },
+                isDisliked = { it in disliked },
                 recent = { recent },
                 lastPlayed = { { ref -> played[ref] } },
                 discoveries = { discoveries },
@@ -165,7 +167,7 @@ class DailyCapsuleTest {
     }
 
     @Test
-    fun `store builds five tracks with slots and notes`() {
+    fun `store builds up to fifteen tracks with slots and notes`() {
         val rig = rig()
         val store = rig.store()
         store.refresh()
@@ -183,7 +185,7 @@ class DailyCapsuleTest {
         rig.reasonText = "Похоже на Земфира"
         val withReason = rig.store().also { it.refresh() }
         val near = withReason.tracks.value.filter { it.ref.startsWith("ym:") }
-        assertEquals(DailyCapsule.NEAR_COUNT, near.size)
+        assertEquals(rig.discoveries.size, near.size)
         assertTrue(near.all { withReason.note(it.ref) == "Похоже на Земфира" })
 
         val plain = Rig(dir = Files.createTempDirectory(dir.toPath(), "plain").toFile(), inline = inline).apply {
@@ -243,6 +245,26 @@ class DailyCapsuleTest {
         store.refresh()
         assertTrue(store.tracks.value.none { it.ref == "ym:d9" })
         assertTrue(store.tracks.value.map { store.note(it.ref) }.none { it == "Новое рядом с твоим вкусом" }, "своих Любимых в «рядом» нет")
+    }
+
+    @Test
+    fun `a five track snapshot grows the same day and new exclusions replace cached tracks`() {
+        val rig = rig()
+        val all = rig.liked
+        rig.liked = all.take(5)
+        rig.recent = emptyList()
+        rig.discoveries = emptyList()
+        val first = rig.store().also { it.refresh() }
+        assertEquals(5, first.tracks.value.size)
+        rig.liked = all
+        rig.discoveries = (0 until 8).map { track("ym:new$it") }
+        val restored = rig.store().also { it.refresh() }
+        assertEquals(15, restored.tracks.value.size)
+        val blocked = restored.tracks.value.first { it.ref.startsWith("ym:") }.ref
+        rig.disliked = setOf(blocked)
+        restored.refresh()
+        assertEquals(15, restored.tracks.value.size)
+        assertTrue(restored.tracks.value.none { it.ref == blocked })
     }
 
     @Test

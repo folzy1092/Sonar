@@ -26,13 +26,12 @@ import kotlinx.serialization.Serializable
 // зависимости `CapsuleStore` — лямбды [CapsuleSources], а не синглтоны.
 
 /**
- * «Капсула дня»: пять треков на сегодня — два любимых, которые давно не играли, два новых рядом со вкусом (на ПК — соседи
- * по карте исполнителей, на телефоне карты нет — «Открытия» Главной), один случайный из медиатеки. Меняется в полночь по
- * местному времени (сид — дата). От одного исполнителя — один трек, пока хватает выбора; «Никогда» (`wave.artist_prefs`) —
- * мимо; не хватило доли — добиваем остальными.
+ * До 15 треков. В каждой пятерке сначала два давних любимых, два открытия и один случайный.
+ * Новые исполнители идут раньше повторных; если одна доля пуста, добираем из остальных.
  */
 object DailyCapsule {
-    const val SIZE = 5
+    const val SIZE = 15
+    private const val GROUP_SIZE = 5
     const val STALE_COUNT = 2
     const val NEAR_COUNT = 2
     const val RANDOM_COUNT = 1
@@ -70,10 +69,10 @@ object DailyCapsule {
         val out = ArrayList<Item>()
         val refs = HashSet<String>()
         val artists = HashSet<String>()
-        fun take(list: List<Track>, slot: Slot, limit: Int, oneEach: Boolean) {
+        fun take(end: Int, list: List<Track>, slot: Slot, limit: Int, oneEach: Boolean) {
             var taken = 0
             for (track in list) {
-                if (out.size >= SIZE || taken >= limit) return
+                if (out.size >= end || taken >= limit) return
                 val key = CapsuleRandom.key(track.artist)
                 if (track.ref in refs || (oneEach && key in artists)) continue
                 refs.add(track.ref)
@@ -82,13 +81,16 @@ object DailyCapsule {
                 taken++
             }
         }
-        take(staleList, Slot.Stale, STALE_COUNT, true)
-        take(nearList, Slot.Near, NEAR_COUNT, true)
-        take(poolList, Slot.Random, RANDOM_COUNT, true)
-        for (oneEach in listOf(true, false)) {
-            take(staleList, Slot.Stale, SIZE, oneEach)
-            take(nearList, Slot.Near, SIZE, oneEach)
-            take(poolList, Slot.Random, SIZE, oneEach)
+        for (end in GROUP_SIZE..SIZE step GROUP_SIZE) {
+            for (oneEach in listOf(true, false)) {
+                take(end, staleList, Slot.Stale, STALE_COUNT, oneEach)
+                take(end, nearList, Slot.Near, NEAR_COUNT, oneEach)
+                take(end, poolList, Slot.Random, RANDOM_COUNT, oneEach)
+                take(end, staleList, Slot.Stale, GROUP_SIZE, oneEach)
+                take(end, nearList, Slot.Near, GROUP_SIZE, oneEach)
+                take(end, poolList, Slot.Random, GROUP_SIZE, oneEach)
+            }
+            if (out.size < end) break
         }
         return out
     }
@@ -235,15 +237,20 @@ class CapsuleStore(
     private fun refreshLocked() {
         val nowMs = now()
         val today = DailyCapsule.day(nowMs, zone())
-        val near = sources.discoveries().filter { !sources.isLiked(it.ref) }
+        val never = sources.never()
+        val blocked = never.map(CapsuleRandom::key).filter { it.isNotEmpty() }.toSet()
+        fun eligible(t: Track) = t.available && !sources.isDisliked(t.ref) && CapsuleRandom.key(t.artist) !in blocked &&
+            t.artists.none { CapsuleRandom.key(it.name) in blocked }
+        val near = sources.discoveries().filter { eligible(it) && !sources.isLiked(it.ref) }
         val hadNear = saved.slots.contains(DailyCapsule.Slot.Near)
-        val due = saved.day != today || saved.tracks.size < DailyCapsule.SIZE || (!hadNear && near.isNotEmpty())
+        val due = saved.day != today || saved.tracks.size < DailyCapsule.SIZE || (!hadNear && near.isNotEmpty()) ||
+            saved.tracks.any { !eligible(it) }
         if (!due) return
 
-        val liked = sources.liked().filter { !sources.isDisliked(it.ref) }
+        val liked = sources.liked().filter(::eligible)
         val stale = DailyCapsule.staleOrder(liked, sources.lastPlayed(), nowMs)
-        val pool = liked + sources.recent().filter { !sources.isDisliked(it.ref) }
-        val items = DailyCapsule.pick(today, stale, near, pool, sources.never())
+        val pool = liked + sources.recent().filter(::eligible)
+        val items = DailyCapsule.pick(today, stale, near, pool, never)
         val next = Saved(today, items.map { it.track }, items.map { it.slot })
         if (next.day == saved.day && next.tracks.map { it.ref } == saved.tracks.map { it.ref }) return
         saved = next
