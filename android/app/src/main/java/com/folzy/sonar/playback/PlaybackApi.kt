@@ -160,6 +160,14 @@ object PlaybackCommands {
     /** «В очередь»: в конец. В пустую очередь — начать играть. */
     fun addToQueue(track: Track) = enqueue(track, next = false)
 
+    fun appendTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val batch = tracks.toList()
+        if (forwarder?.forwardAppend(batch) == true) return
+        // Один слот ожидания даже до подключения сервиса: MAX_WAITING меньше размера капсулы.
+        post { it.appendTracks(batch) }
+    }
+
     private fun enqueue(track: Track, next: Boolean) {
         if (forwarder?.forwardEnqueue(track, next) == true) return
         post { it.enqueue(track, next) }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fixture from './daily-capsule.fixture.json'
-import { CAPSULE_SIZE, capsuleSeed, dailyCapsule, type CapsuleInput } from './daily-capsule'
+import { capsuleSeed, dailyCapsule, type CapsuleInput } from './daily-capsule'
 import { duoKey } from './duo-mix'
 
 const cases = fixture.cases as unknown as { name: string; input: CapsuleInput; expect: { ref: string; slot: string }[] }[]
@@ -16,9 +16,13 @@ describe('daily-capsule: общий пример с iPhone', () => {
 })
 
 describe('daily-capsule: свойства', () => {
-  it('пять треков: два давних любимых, два от соседей, один случайный', () => {
-    const slots = dailyCapsule(base).map((i) => i.slot)
-    expect(slots).toEqual(['stale', 'stale', 'near', 'near', 'random'])
+  it('полный список содержит до 15 треков: каждая пятерка сочетает все три источника', () => {
+    const tracks = (source: string) => Array.from({ length: 20 }, (_, i) => ({
+      ref: source + i, artist: source + i, title: '', cover_url: null, duration_ms: 0,
+    }))
+    const items = dailyCapsule({ day: base.day, stale: tracks('s'), near: tracks('n'), pool: tracks('p'), never: [] })
+    expect(items.map((i) => i.slot)).toEqual(Array(3).fill(['stale', 'stale', 'near', 'near', 'random']).flat())
+    expect(new Set(items.map((i) => i.track.ref)).size).toBe(15)
   })
 
   it('в течение дня не меняется, порядок входа не важен', () => {
@@ -32,7 +36,8 @@ describe('daily-capsule: свойства', () => {
 
   it('исполнители не повторяются, пока хватает выбора', () => {
     const artists = dailyCapsule(base).map((i) => duoKey(i.track.artist))
-    expect(new Set(artists).size).toBe(CAPSULE_SIZE)
+    const firstRepeat = artists.findIndex((a, i) => artists.indexOf(a) !== i)
+    expect(firstRepeat === -1 || firstRepeat === new Set(artists).size).toBe(true)
   })
 
   it('«Никогда» не попадает ни в одну долю', () => {

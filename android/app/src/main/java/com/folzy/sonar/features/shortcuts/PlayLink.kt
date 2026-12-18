@@ -17,7 +17,7 @@ enum class PlayTarget(val id: String) {
     /** Sonar Mix. */
     Wave("wave"),
 
-    /** «Капсула дня» — пять треков на сегодня. */
+    /** «Капсула дня» — до 15 треков на сегодня. */
     Capsule("capsule"),
     ;
 

@@ -17,6 +17,11 @@ data class QueueModel<T>(val items: List<T>, val order: List<Int>, val pos: Int)
 
     val current: T? get() = order.getOrNull(pos)?.let { items.getOrNull(it) }
 
+    fun append(batch: List<T>): QueueModel<T> {
+        if (batch.isEmpty()) return this
+        return copy(items = items + batch, order = order + batch.indices.map { items.size + it }, pos = if (order.isEmpty()) 0 else pos)
+    }
+
     /** Добавить [item]: [next] — сразу после текущего, иначе в конец. В пустой очереди он становится текущим. */
     fun enqueue(item: T, next: Boolean): QueueModel<T> {
         val newIndex = items.size

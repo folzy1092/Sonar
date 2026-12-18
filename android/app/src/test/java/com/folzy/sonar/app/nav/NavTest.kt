@@ -283,7 +283,7 @@ class NavTest {
     /** По одному образцу на каждый маршрут. Новый `Route` без образца здесь — красный тест `every route has a sample`. */
     private val samples: List<Route> = listOf(
         Route.Home, Route.Search, Route.Artist("sca:1", "Radiohead"), Route.Album("ymb:2", "OK Computer"), Route.Settings,
-        Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update,
+        Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update, Route.DailyCapsule,
         Route.Playlist("pl_1", "Дорога"), Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("scpl:1", "Из сервиса"),
         Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.AppIcon, Route.Subscription,
         Route.Friends, Route.User("kostya"), Route.Messages, Route.Thread("t_1"), Route.Community, Route.Rooms, Route.Group("public"),
