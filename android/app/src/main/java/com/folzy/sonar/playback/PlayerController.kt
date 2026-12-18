@@ -118,6 +118,7 @@ class PlayerController internal constructor(
                 PlaybackCommands.forwarder?.isActive != true && kotlin.math.abs(PlaybackCommands.tempoSeedRate(seed.ref) - rate) < 0.0001
         }
         if (OfflineFlag.isOn) return "Нет сети для подбора по темпу"
+        if (initial.current?.ref != seed.ref) return "Сначала включи этот трек, затем выбери режим темпа."
         if (!valid() || !hub.canPrepareTempo()) return "Сейчас режим не включился. Попробуй ещё раз."
         return try {
             val analysis = hub.prepareTempo(seed) ?: return "Не удалось определить ритм трека"

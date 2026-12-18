@@ -368,7 +368,7 @@ class PlaybackService : MediaLibraryService() {
     private var shared: PendingShared? = null
     internal fun hasProvisional(ref: String) = shared?.audio?.ref == ref
     internal val sharedSessionProtected: Boolean get() = inRoom || recap.isActive ||
-        context?.startsWith("tempo:") == true || decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING ||
+        scopedFixedTempo != null || decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING ||
         waveState.value.let { it.active || it.loading } ||
         SonarApp.blendParty.isActive
 
@@ -423,7 +423,7 @@ class PlaybackService : MediaLibraryService() {
         if (loading || inRoom || recap.isActive || OfflineFlag.isOn || decks.holdingRate || decks.blend.isActive ||
             PlaybackCommands.forwarder?.isActive == true || !seed.available) return false
         val a = SonarApp.blend.peek(seed.ref) ?: return false
-        val sameSeed = currentTrack?.ref == seed.ref && exo.currentMediaItem?.mediaId == seed.ref && exo.playbackState != Player.STATE_ENDED
+        if (currentTrack?.ref != seed.ref || exo.currentMediaItem?.mediaId != seed.ref || exo.playbackState != Player.STATE_READY || exo.playerError != null || shared != null) return false
         val target = BlendFixedTempoTarget.of(a, tempoSeedRate(seed.ref)) ?: return false
         val seen = hashSetOf(seed.ref)
         val upcoming = candidates.filter { it.available && seen.add(it.ref) && SonarApp.blend.peek(it.ref)?.let(target::rate) != null }
@@ -431,11 +431,6 @@ class PlaybackService : MediaLibraryService() {
         val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, target)
         fixedTempo = tempo
         shuffle = false
-        if (!sameSeed) {
-            startQueue(listOf(seed) + upcoming, 0, tempo.scope)
-            return context == tempo.scope
-        }
-
         touched()
         waveDriver.queueReplaced()
         tracks = listOf(currentTrack ?: seed) + upcoming

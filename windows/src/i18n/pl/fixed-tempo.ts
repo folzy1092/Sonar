@@ -1,4 +1,5 @@
 export default {
+  "Сначала включи этот трек, затем выбери режим темпа.": "Najpierw włącz ten utwór, a potem wybierz tryb tempa.",
   'В темпе трека': 'W tempie utworu',
   'В темпе трека · {bpm} BPM': 'W tempie utworu · {bpm} BPM',
   'Выйти из режима темпа': 'Wyjdź z trybu tempa',

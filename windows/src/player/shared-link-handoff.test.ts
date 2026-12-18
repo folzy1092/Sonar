@@ -37,7 +37,7 @@ it('decoder refusal restores ordered tracks and context without consuming the ne
   expect(player.intentGeneration).toBe(gen)
 })
 
-it.each(['room:42', 'wave', 'artist-walk', 'recap', 'tempo:session-id', partyContext('party')])(
+it.each(['room:42', 'wave', 'artist-walk', 'recap', partyContext('party')])(
   'does not mutate or start a decoder over protected session %s', async context => {
     player.context = context
     const load = vi.spyOn(player as unknown as { load: () => Promise<void> }, 'load')
@@ -47,3 +47,25 @@ it.each(['room:42', 'wave', 'artist-walk', 'recap', 'tempo:session-id', partyCon
     expect(load).not.toHaveBeenCalled()
   },
 )
+
+it('protects the active tempo session but an explicit exit frees links without replacing the queue', () => {
+  player.context = 'tempo:session-id'
+  player['fixedTempo'] = { scope: player.context, target: { bpm: 120 } as never }
+  expect(player.sharedSessionProtected).toBe(true)
+  player.endFixedTempo()
+  expect(player.sharedSessionProtected).toBe(false)
+  expect(player.order).toEqual([1, 0])
+})
+
+it('rejects a different seed or an unready decoder before mutating shuffle, session or queue', async () => {
+  player.shuffle = true
+  const queue = player.order
+  for (const [ref, readyState] of [['sc:99', 4], ['sc:1', 1]] as const) {
+    player['audio'] = { readyState } as HTMLAudioElement
+    expect(await player.launchFixedTempo(tr(ref), [tr('sc:3')], 'tempo:test', 'Tempo', 1)).toBe(false)
+    expect(player.order).toBe(queue)
+    expect(player.context).toBe('library')
+    expect(player.shuffle).toBe(true)
+  }
+  player.shuffle = false
+})

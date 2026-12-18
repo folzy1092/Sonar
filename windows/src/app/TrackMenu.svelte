@@ -195,6 +195,7 @@
     toast.show(t('Ищу треки в этом темпе…'))
     const status = await fixedTempoWave.start(track, t('В темпе трека'))
     if (status === 'offline') toast.show(t('Нет сети для подбора по темпу'))
+    else if (status === 'start-seed') toast.show(t('Сначала включи этот трек, затем выбери режим темпа.'))
     else if (status === 'no-grid') toast.show(t('Не удалось определить ритм трека'))
     else if (status === 'no-matches') toast.show(t('Нет треков, которые подходят по темпу'))
     else if (status === 'unsafe') toast.show(t('Сейчас режим не включился. Попробуй ещё раз.'))

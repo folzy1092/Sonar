@@ -78,9 +78,9 @@ struct TrackSheet: View {
                             engine.playWave(from: track)
                             done(nil)
                         }
-                        if let bpm = engine.fixedTempoBpm {
+                        if engine.fixedTempoActive {
                             SheetMenuRow(icon: .wave, title: t("Выйти из режима темпа"),
-                                         subtitle: t("В темпе трека · {bpm} BPM", ["bpm": String(Int(bpm.rounded()))])) {
+                                         subtitle: engine.fixedTempoBpm.map { t("В темпе трека · {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("В темпе трека")) {
                                 engine.endFixedTempo()
                                 done(nil)
                             }

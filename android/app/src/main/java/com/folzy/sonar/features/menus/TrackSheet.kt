@@ -80,6 +80,7 @@ fun TrackSheet(
     /** Трек играет сейчас — есть строка «Устройства» (куда играть: этот телефон или ПК). */
     isCurrent: Boolean,
     tempoPending: Boolean,
+    tempoActive: Boolean,
     tempoBpm: Double?,
     actions: TrackSheetActions,
     onDismiss: () -> Unit,
@@ -93,12 +94,12 @@ fun TrackSheet(
             SheetMenuRow(
                 icon = R.drawable.ic_crossfade,
                 title = t(when {
-                    tempoBpm != null -> "Выйти из режима темпа"
+                    tempoActive -> "Выйти из режима темпа"
                     tempoPending -> "Отменить подбор по темпу"
                     else -> "В темпе трека"
                 }),
                 subtitle = tempoBpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
-                    ?: if (tempoPending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
+                    ?: if (tempoActive) t("В темпе трека") else if (tempoPending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
                 onClick = actions.onTempo,
             )
             val menu = TrackMenuLogic.actions(track, canRemove, CoverSaveAction.available(track.coverUrl), sleepTimer = sleepTimerOn != null, devices = isCurrent, blend = isCurrent)

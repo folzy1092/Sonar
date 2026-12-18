@@ -147,7 +147,7 @@ fun TrackMenuHost(
             download = downloadRow,
             sleepTimerOn = sleepRow,
             isCurrent = playing.current?.ref == track.ref,
-            tempoPending = tempoJob != null,
+            tempoPending = tempoJob != null, tempoActive = playing.fixedTempoTitle != null,
             tempoBpm = playing.fixedTempoBpm,
             actions = TrackSheetActions(
                 onToggleLike = { library.toggleLike(track) },
@@ -179,7 +179,7 @@ fun TrackMenuHost(
                 onDevices = closing { devicesOpen = true },
                 onTempo = {
                     when {
-                        playing.fixedTempoBpm != null -> { player.endFixedTempo(); request = null }
+                        playing.fixedTempoTitle != null -> { player.endFixedTempo(); request = null }
                         tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
                         else -> {
                             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {

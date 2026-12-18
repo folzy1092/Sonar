@@ -71,3 +71,10 @@ it('does not replace a queue edited while candidates were loading', async () => 
   expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('idle')
   expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
 })
+
+it('rejects a different seed without probes, recommended candidates or queue mutation', async () => {
+  expect(await fixedTempoWave.start({ ref: 'other' } as never, 'Tempo')).toBe('start-seed')
+  expect(deps.candidates).not.toHaveBeenCalled()
+  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+  expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+})

@@ -2061,6 +2061,7 @@ extension I18n {
         "Смещение текста, мс": "Versatz des Songtexts, ms",
         "Смещение: больше": "Versatz vergrößern",
         "Смещение: меньше": "Versatz verkleinern",
+        "Сначала включи этот трек, затем выбери режим темпа.": "Spiele zuerst diesen Titel und wähle dann den Tempomodus.",
         "Сначала задай @username": "Lege zuerst einen @username fest",
         "Сначала задай пароль": "Leg zuerst ein Passwort fest",
         "Сначала задай пароль — иначе в аккаунт будет не войти": "Leg zuerst ein Passwort fest — sonst kommst du nicht mehr ins Konto",

@@ -2061,6 +2061,7 @@ extension I18n {
         "Смещение текста, мс": "Przesunięcie tekstu, ms",
         "Смещение: больше": "Zwiększ przesunięcie",
         "Смещение: меньше": "Zmniejsz przesunięcie",
+        "Сначала включи этот трек, затем выбери режим темпа.": "Najpierw włącz ten utwór, a potem wybierz tryb tempa.",
         "Сначала задай @username": "Najpierw ustaw @username",
         "Сначала задай пароль": "Najpierw ustaw hasło",
         "Сначала задай пароль — иначе в аккаунт будет не войти": "Najpierw ustaw hasło — inaczej nie wejdziesz na konto",

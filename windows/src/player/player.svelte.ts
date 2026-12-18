@@ -535,7 +535,7 @@ class Player {
   settledRef(ref: string) { return this.current?.ref === ref && this.provisionalRef !== ref }
   get sharedSessionProtected() {
     return this.crossing || this.blend.started() || this.blend.phase === 'prerolling' ||
-      !!this.context?.startsWith('tempo:') || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
+      !!this.scopedTempoTarget || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
       this.context === 'wave' || this.context === 'artist-walk'
   }
 
@@ -573,6 +573,8 @@ class Player {
 
   async launchFixedTempo(seed: Track, upcoming: Track[], scope: string, title: string, seedRate: number): Promise<boolean> {
     if (!scope.startsWith('tempo:') || this.loading || this.crossing || this.blend.started() || isRoomContext(this.context)) return false
+    const media = this.audio
+    if (this.current?.ref !== seed.ref || !media || this.ended || media.error || media.readyState < 2 || this.provisionalRef) return false
     const analysis = this.blendAnalysisOf(seed.ref)
     const target = analysis && makeFixedTempoTarget(analysis, seedRate)
     if (!target || !offline.allows(seed)) return false
@@ -584,11 +586,6 @@ class Player {
     if (tracks.length < 2 || tracks[0].ref !== seed.ref) return false
     this.fixedTempo = { scope, target }
     this.shuffle = false
-    if (this.current?.ref !== seed.ref || !this.audio || this.ended) {
-      await this.playList(tracks, 0, scope, title)
-      return this.context === scope && this.fixedTempo?.scope === scope
-    }
-
     // Keep the live media element, clock, play/pause state and current listening entry.
     this.touch()
     this.blend.cancel()

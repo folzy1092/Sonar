@@ -9,7 +9,7 @@ import type { BlendAnalysis } from './analysis'
 import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
 import { pickFixedTempoTracks } from './fixed-tempo-wave'
 
-export type FixedTempoStatus = 'idle' | 'loading' | 'active' | 'offline' | 'no-grid' | 'no-matches' | 'unsafe' | 'failed'
+export type FixedTempoStatus = 'idle' | 'loading' | 'active' | 'offline' | 'start-seed' | 'no-grid' | 'no-matches' | 'unsafe' | 'failed'
 
 interface Session {
   id: string
@@ -80,6 +80,7 @@ class FixedTempoWave {
       return status
     }
     if (offline.on) return result('offline')
+    if (seed.ref !== player.current?.ref) return result('start-seed')
     this.status = 'loading'
     try {
       await api.cacheTracks([seed])

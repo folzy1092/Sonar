@@ -2061,6 +2061,7 @@ extension I18n {
         "Смещение текста, мс": "Desfase de la letra, ms",
         "Смещение: больше": "Aumentar desfase",
         "Смещение: меньше": "Reducir desfase",
+        "Сначала включи этот трек, затем выбери режим темпа.": "Primero reproduce esta canción y luego elige el modo de tempo.",
         "Сначала задай @username": "Primero define un @username",
         "Сначала задай пароль": "Primero pon una contraseña",
         "Сначала задай пароль — иначе в аккаунт будет не войти": "Primero pon una contraseña — si no, no podrás entrar",

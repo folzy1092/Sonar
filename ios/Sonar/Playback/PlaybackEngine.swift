@@ -90,6 +90,7 @@ final class PlaybackEngine {
         return target.rate(for: a)
     }
 
+    var fixedTempoActive: Bool { scopedTempoTarget != nil }
     var fixedTempoBpm: Double? { currentTempoRate == nil ? nil : scopedTempoTarget?.bpm }
     fileprivate var effectiveRate: Float { currentTempoRate.map(Float.init) ?? rate }
     /// Свой тон в полутонах −12…+12, когда не связан со скоростью (`AudioTap` — только файлы, не HLS).
@@ -480,6 +481,7 @@ final class PlaybackEngine {
                 abs(rate - tempoSeedRate(seed.ref)) < 0.0001
         }
         guard !OfflineFlag.isOn else { return "Нет сети для подбора по темпу" }
+        guard current?.ref == seed.ref else { return "Сначала включи этот трек, затем выбери режим темпа." }
         guard stillCurrent(), hub.canPrepareTempo else { return "Сейчас режим не включился. Попробуй ещё раз." }
         guard let a = await hub.prepareTempo(seed), let target = BlendFixedTempoTarget(a, effectiveRate: rate)
         else { return "Не удалось определить ритм трека" }
@@ -516,7 +518,7 @@ final class PlaybackEngine {
         guard !isLoading, outgoing == nil, !blendHold, !blend.isActive, !isRecapQueue, !inRoom, !RemoteControl.shared.isActive,
               !OfflineFlag.isOn, seed.available, let analysis = BlendAnalysisHub.shared.peek(seed.ref)
         else { return false }
-        let seedAlreadyPlaying = current?.ref == seed.ref && currentItem != nil && !queueEnded
+        guard current?.ref == seed.ref, let item = currentItem, player.currentItem === item, item.status == .readyToPlay, provisionalItem == nil, !queueEnded else { return false }
         guard let target = BlendFixedTempoTarget(analysis, effectiveRate: tempoSeedRate(seed.ref)) else { return false }
         var seen = Set([seed.ref])
         let eligible = candidates.filter { candidate in
@@ -528,13 +530,6 @@ final class PlaybackEngine {
         let nextQueue = queueId + 1
         fixedTempo = (nextQueue, target)
         shuffle = false
-        if !seedAlreadyPlaying {
-            play([seed] + eligible, at: 0, context: title)
-            if queueId == nextQueue { return true }
-            fixedTempo = nil
-            return false
-        }
-
         touch()
         blend.cancel()
         dropPreload()
