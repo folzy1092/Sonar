@@ -333,13 +333,19 @@ class PlaybackService : MediaLibraryService() {
     private class PendingShared(val audio: SharedAudio, val before: RecapSnapshot, val resume: Boolean,
         val result: kotlinx.coroutines.CompletableDeferred<Boolean>)
     private var shared: PendingShared? = null
+    internal fun hasProvisional(ref: String) = shared?.audio?.ref == ref
+    internal val sharedSessionProtected: Boolean get() = inRoom || recap.isActive ||
+        waveState.value.let { it.active || it.loading } ||
+        SonarApp.blendParty.isActive
 
     /** Accept only after Exo has actually prepared the expected recording; do not throw away the old queue on failure. */
     internal fun startShared(track: Track, audio: SharedAudio, result: kotlinx.coroutines.CompletableDeferred<Boolean>) {
+        shared?.let { finishShared(it.result, false) }
+        if (sharedSessionProtected || PlaybackCommands.forwarder?.isActive == true) { result.complete(false); return }
         val old = ServiceRecapHost(this).capture()
         val resume = isWantingToPlay()
-        startQueue(listOf(track), 0, null, audio)
         shared = PendingShared(audio, old, resume, result)
+        startQueue(listOf(track), 0, null, audio)
     }
 
     internal fun finishShared(result: kotlinx.coroutines.CompletableDeferred<Boolean>, success: Boolean) {
@@ -358,7 +364,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null) {
-        touched()
+        if (prepared == null) touched() else fromSnapshot = false
         Actions.note(Action.PLAY)
         if (index !in newTracks.indices) return
         recap.takenOver()
@@ -1119,7 +1125,7 @@ class PlaybackService : MediaLibraryService() {
         override val context: String? get() = this@PlaybackService.context
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
-        override val snapshotAllowed: Boolean get() = !recap.isActive && !inRoom
+        override val snapshotAllowed: Boolean get() = shared == null && !recap.isActive && !inRoom
         override val wantsToPlay: Boolean get() = isWantingToPlay()
         override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
 

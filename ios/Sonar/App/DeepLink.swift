@@ -58,16 +58,20 @@ enum DeepLink: Equatable {
     @MainActor
     static func handle(_ url: URL, router: Router, chrome: ChromeState) {
         guard let link = DeepLink(url) else { return }
-        opening?.cancel()
-        opening = nil
+        let previous = opening
+        previous?.cancel()
         switch link {
         case let .album(ref):
             router.push(.album(ref: ref, title: ""), on: chrome.tab, chrome: chrome)
         case let .track(ref):
             let owner = AccountStore.shared.user?.id
+            let engine = PlaybackEngine.shared
+            let intent = engine.intentGeneration
             opening = Task { @MainActor in
-                let engine = PlaybackEngine.shared
-                let intent = engine.intentGeneration
+                // Finish any rollback before inspecting the current queue. A superseded
+                // provisional track is not an already-playing recording for this click.
+                await previous?.value
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
                 let local = OfflineMode.shared
                 let known = local.isOn ? local.availableTracks.first(where: { $0.ref == ref }) :
                     (engine.tracks.first { $0.ref == ref && $0.available } ?? ReleaseNotifier.shared.track(ref))
@@ -75,6 +79,10 @@ enum DeepLink: Equatable {
                 if let known { track = known }
                 else if !local.isOn { track = await MusicCore.shared.track(ref: ref) }
                 else { track = nil }
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
+                if let track, track.ref == ref, track.available, engine.sharedSessionProtected {
+                    router.showMenu(track); return
+                }
                 let same = engine.current?.ref == ref
                 let prepared: PlaybackEngine.SharedItem?
                 if !same, let track, track.ref == ref, track.available, !Task.isCancelled {
@@ -86,12 +94,14 @@ enum DeepLink: Equatable {
                     router.say(t("Не получилось открыть трек: подключи сервис, откуда им поделились"))
                     return
                 }
+                if engine.sharedSessionProtected { router.showMenu(track); return }
                 if engine.current?.ref != ref {
                     guard let prepared, await engine.playShared(track, prepared: prepared, context: t("Поделились")) else {
-                        if !Task.isCancelled, owner == AccountStore.shared.user?.id { router.say(t("Трек не найден")) }
+                        if !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration { router.say(t("Трек не найден")) }
                         return
                     }
                 } else if !engine.isPlaying && !engine.isLoading { engine.resume() }
+                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, engine.current?.ref == ref else { return }
                 router.trackMenu = nil
                 router.playerOpen = true
             }

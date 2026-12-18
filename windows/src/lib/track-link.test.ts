@@ -28,3 +28,34 @@ it('rechecks availability after an asynchronous lookup: an offline switch cannot
   expect(open).not.toHaveBeenCalled()
   expect(fail).toHaveBeenCalledOnce()
 })
+
+function gate<T>() {
+  let resolve!: (value: T) => void
+  return { promise: new Promise<T>(res => { resolve = res }), resolve }
+}
+
+it.each([[false, true], [true, true], [false, false], [true, false]])(
+  'serializes decoder/rollback: A=%s, B=%s; a stale install cannot discard the accepted successor',
+  async (okA, okB) => {
+    const installedA = gate<void>(), installedB = gate<void>(), a = gate<boolean>(), b = gate<boolean>()
+    let queue = 'prior', userIntent = 4
+    const snapshots: string[] = [], shown: string[] = []
+    const link = trackOpener(async ref => ({ ref, available: true }), async (track, latest) => {
+      const was = queue
+      snapshots.push(was)
+      queue = track.ref
+      const first = track.ref === 'sc:1'
+      ;(first ? installedA : installedB).resolve()
+      const ready = await (first ? a : b).promise
+      if (ready && latest()) shown.push(track.ref)
+      else queue = was // a rollback is internal, not a new intention
+    }, () => {}, () => String(userIntent))
+    const A = link('sc:1'); await installedA.promise
+    const B = link('sc:2'); a.resolve(okA); await installedB.promise; b.resolve(okB)
+    await Promise.all([A, B])
+    expect(snapshots).toEqual(['prior', 'prior'])
+    expect(queue).toBe(okB ? 'sc:2' : 'prior')
+    expect(shown).toEqual(okB ? ['sc:2'] : [])
+    expect(userIntent).toBe(4)
+  },
+)

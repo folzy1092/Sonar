@@ -7,11 +7,12 @@ import { api, type StreamUrl, type Track } from './api'
 import { t } from './i18n.svelte'
 import { offline } from './offline.svelte'
 import { toast } from './toast.svelte'
+import { trackMenu } from './menu.svelte'
 import { trackOpener } from './track-link'
 
 async function exactTrack(ref: string): Promise<Track | undefined> {
   if (offline.on) return (await api.offlineTracks()).find(tr => tr.ref === ref)
-  if (player.current?.ref === ref) return player.current
+  if (player.current?.ref === ref && player.settledRef(ref)) return player.current
   const cached = (await api.cachedTracks([ref])).find(tr => tr.ref === ref && tr.available)
   if (cached) return cached
   const [service, id] = ref.split(':')
@@ -28,18 +29,22 @@ export async function watchSharedTracks(): Promise<void> {
     const track = await exactTrack(ref)
     if (!track?.available || track.ref !== ref || !offline.allows(track) || mode !== offline.on) return undefined
     // streamUrl uses the existing local-first backend. The first play consumes this exact reply.
-    const stream: StreamUrl | null = player.current?.ref === ref ? null : await api.streamUrl(ref, track)
+    const stream: StreamUrl | null = player.settledRef(ref) || player.sharedSessionProtected ? null : await api.streamUrl(ref, track)
     return { ref, available: true, track, stream, offline: mode }
-  }, (hit, latest) => {
-    if (player.current?.ref === hit.ref) {
+  }, async (hit, latest) => {
+    if (player.sharedSessionProtected) {
+      // The room, live mix or recap owns playback. Keep it intact and show the actual record.
+      trackMenu.open({ track: hit.track }, innerWidth / 2, innerHeight / 2)
+    } else if (player.settledRef(hit.ref)) {
       if (!player.playing && !player.loading) void player.play()
       router.go('player')
     } else if (hit.stream) {
-      void player.playShared(hit.track, hit.stream, () => account.user?.id ?? null).then(ok => {
-        if (ok && latest()) router.go('player')
-        else if (!ok && latest()) toast.show(t('Трек не найден'))
-      }).catch(() => toast.show(t('Трек не найден')))
-    }
+      const ok = await player.playShared(hit.track, hit.stream, () => account.user?.id ?? null, () => latest() && hit.offline === offline.on)
+      if (latest()) {
+        if (ok) router.go('player')
+        else toast.show(t('Трек не найден'))
+      }
+    } else if (latest()) toast.show(t('Трек не найден'))
   }, () => toast.show(t('Трек не найден')),
     () => JSON.stringify([account.user?.id ?? null, player.intentGeneration]),
     hit => hit.offline === offline.on && offline.allows(hit.track))

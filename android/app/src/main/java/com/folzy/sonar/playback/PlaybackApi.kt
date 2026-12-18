@@ -83,6 +83,9 @@ object PlaybackCommands {
     internal var intentGeneration = 0L
         private set
     internal fun userActed() { intentGeneration++ }
+    /** UI and service operations both run on the main looper. */
+    internal fun isSettled(ref: String) = service?.hasProvisional(ref) != true
+    internal fun sessionProtected() = forwarder?.isActive == true || service?.sharedSessionProtected == true
 
     /** Do not keep a stale link alive while the service starts. A cancelled waiter is harmless. */
     internal suspend fun shared(track: Track, audio: SharedAudio, intent: Long): Boolean {
@@ -91,7 +94,7 @@ object PlaybackCommands {
             post { service ->
                 if (!result.isActive) return@post
                 if (intent != intentGeneration || !audio.allowed(track.ref, SonarApp.account.user?.id,
-                        com.folzy.sonar.core.net.OfflineFlag.isOn) || forwarder?.forward(listOf(track), 0) == true) {
+                        com.folzy.sonar.core.net.OfflineFlag.isOn) || sessionProtected()) {
                     result.complete(false)
                 } else service.startShared(track, audio, result)
             }
@@ -100,7 +103,8 @@ object PlaybackCommands {
             // Posting only against this instance of the deferred cannot cancel a later click.
             if (!result.isCompleted) {
                 result.cancel()
-                poster { service?.finishShared(result, false) }
+                if (onMain()) service?.finishShared(result, false)
+                else poster { service?.finishShared(result, false) }
             }
         }
     }

@@ -357,11 +357,21 @@ final class PlaybackEngine {
         return SharedItem(ref: track.ref, playable: playable, item: item)
     }
 
+    /// A snapshot cannot recreate a live session. Let the listener choose from the record's menu instead.
+    var sharedSessionProtected: Bool {
+        inRoom || isWave || waveLoading || walk != nil || walkMoreLoading || isMix || isRecapQueue ||
+            recapHolding || RemoteControl.shared.isActive || BlendPartyStore.shared.isActive
+    }
+
     /// Do not navigate until the exact AV item is ready. If the decoder refuses the prepared
     /// media, restore the previous queue/position. A newer user action or account always wins.
+    @ObservationIgnored private var provisionalItem: AVPlayerItem?
+
     func playShared(_ track: Track, prepared: SharedItem, context: String) async -> Bool {
-        guard prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
+        guard !sharedSessionProtected, prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
         let owner = AccountStore.shared.user?.id, before = currentSnapshot(), wasPlaying = isPlaying
+        provisionalItem = prepared.item
+        defer { if provisionalItem === prepared.item { provisionalItem = nil } }
         let oldWave = isWave, oldMix = isMix, oldSeed = waveSeed, oldReasons = waveReasons
         play([track], at: 0, context: context, tapped: true, prepared: prepared)
         guard current?.ref == track.ref else { return false }
@@ -369,7 +379,12 @@ final class PlaybackEngine {
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while !Task.isCancelled, ContinuousClock.now < deadline {
             guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
-            if current?.ref == track.ref, currentItem?.status == .readyToPlay { return true }
+            if OfflineMode.shared.isOn && !prepared.local { break }
+            if current?.ref == track.ref, currentItem === prepared.item, currentItem?.status == .readyToPlay {
+                provisionalItem = nil
+                saveSnapshot(force: true)
+                return true
+            }
             if lastFailedRef == track.ref { break }
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
@@ -391,7 +406,7 @@ final class PlaybackEngine {
     func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false, prepared: SharedItem? = nil) {
         Journal.shared.action(.play)
         guard list.indices.contains(index) else { return }
-        touch()
+        if prepared == nil { touch() } else { restoredUntouched = false }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
             play([list[index]], at: 0, context: context, mix: mix)
             return
@@ -1080,6 +1095,7 @@ final class PlaybackEngine {
                         }
                         self.nowPlaying.update()
                     case .failed:
+                        if item === self.provisionalItem { self.lastFailedRef = self.current?.ref; return }
                         if let deck = self.blendDecks[ObjectIdentifier(item)], self.blend.onDeckError(deck) { return }
                         guard let track = self.current else { return }
                         if !self.retried {
@@ -1139,6 +1155,7 @@ final class PlaybackEngine {
 
     private func failed(_ track: Track, _ error: Error) {
         lastFailedRef = track.ref
+        if provisionalItem != nil { return }
         if RemovedTracks.isRemoved(ref: track.ref, error: error) { RemovedTracks.shared.mark(track.ref, true) }
         // в итогах молча: неоткрывшийся трек топа заменяет следующий
         if !isRecapQueue {
@@ -2023,20 +2040,21 @@ final class PlaybackEngine {
     /// Что писать в снимок: итоги идут своей очередью — в файл тогда то, что играло до них (закрыли приложение — вернётся оно).
     private func snapshotToPersist() -> PlaybackSnapshot? {
         // «При запуске: ничего» — снимков не ведём
-        guard RestoreMode.current(SettingsStore.shared) != .none else { return nil }
+        guard provisionalItem == nil, RestoreMode.current(SettingsStore.shared) != .none else { return nil }
         return isRecapQueue ? recapBefore : currentSnapshot()
     }
 
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
     @ObservationIgnored private(set) var intentGeneration = 0
     private func touch() {
+        provisionalItem = nil
         intentGeneration &+= 1
         restoredUntouched = false
     }
 
     /// Запомнить, что играет: при смене трека и паузе сразу, во время игры — раз в 10 с.
     private func saveSnapshot(force: Bool = false) {
-        guard force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
+        guard provisionalItem == nil, force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
         lastSnapshot = Date()
         snapshotWriter.schedule()
         // в итогах на сервер ничего не уходит (как на ПК)

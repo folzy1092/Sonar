@@ -490,7 +490,8 @@ class Player {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const { tracks, index } = playableQueue(all, start, offline.allows)
     if (!tracks.length) return
-    this.touch()
+    if (prepared) this.restoredUntouched = false
+    else this.touch()
     this.finishPlay()
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
@@ -503,20 +504,37 @@ class Player {
     await this.load(true, startMs, false, 0, prepared)
   }
 
-  /** A shared link has already resolved its playable source. Keep a snapshot until playback accepts it. */
-  async playShared(track: Track, stream: StreamUrl, scope: () => string | null): Promise<boolean> {
-    if (!this.audio || !offline.allows(track) || !track.available) return false
-    const owner = scope(), before = this.snapshotQueue(), wasPlaying = this.playing
-    const work = this.playList([track], 0, null, null, 0, { ref: track.ref, stream })
-    const gen = this.intentGeneration
-    await work
-    if (owner !== scope() || this.intentGeneration !== gen || this.current?.ref !== track.ref) return false
-    if (!this.error && !this.fallbackNeeded && offline.allows(track)) return true
-    if (before) {
-      await this.restoreQueue(before)
-      if (wasPlaying && owner === scope() && this.intentGeneration === gen + 1) await this.play()
-    } else this.resetQueueAudio()
-    return false
+  private provisionalRef: string | null = null
+  settledRef(ref: string) { return this.current?.ref === ref && this.provisionalRef !== ref }
+  get sharedSessionProtected() {
+    return isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
+      this.context === 'wave' || this.context === 'artist-walk'
+  }
+
+  /** Only a user action changes intentGeneration. Internal install/restore cannot invalidate a newer URL. */
+  async playShared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean): Promise<boolean> {
+    if (!this.audio || !offline.allows(track) || !track.available || this.sharedSessionProtected) return false
+    const owner = scope(), gen = this.intentGeneration, before = this.snapshotQueue(), wasPlaying = this.playing
+    const owns = () => gen === this.intentGeneration && owner === scope()
+    this.provisionalRef = track.ref
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const accepted = await Promise.race([
+        this.playList([track], 0, null, null, 0, { ref: track.ref, stream }).then(() => true, () => false),
+        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 15_000) }),
+      ])
+      if (!owns() || this.current?.ref !== track.ref) return false
+      if (accepted && latest() && !this.error && !this.fallbackNeeded && offline.allows(track)) {
+        this.provisionalRef = null
+        this.saveState()
+        return true
+      }
+      if (before) {
+        await this.restoreQueue(before, false)
+        if (wasPlaying && owns() && this.current?.ref === before.tracks[before.order[before.pos]]?.ref) await this.play(false)
+      } else this.resetQueueAudio()
+      return false
+    } finally { clearTimeout(timer); this.provisionalRef = null }
   }
 
   /** «Перемешать»: включить перемешивание и начать со случайного трека. */
@@ -697,10 +715,10 @@ class Player {
     await this.load(this.playing || this.loading, this.positionMs)
   }
 
-  async play() {
+  async play(user = true) {
     action('play')
     if (!this.audio || !this.current) return
-    this.touch()
+    if (user) this.touch()
     if (!this.audio.src) return this.load(true, this.positionMs)
     try {
       await playEl(this.audio)
@@ -798,8 +816,8 @@ class Player {
   }
 
   /** Вернуть очередь из снимка: тот же трек, позиция и порядок, всегда на паузе. */
-  async restoreQueue(snap: QueueSnapshot) {
-    this.touch()
+  async restoreQueue(snap: QueueSnapshot, user = true) {
+    if (user) this.touch()
     try {
       this.finishPlay()
       this.tracks = snap.tracks.slice()
@@ -955,6 +973,7 @@ class Player {
       action(`${token !== this.loadToken ? "cancel" : "error"} ${token}`)
       // play() отклонён из-за ошибки потока — её уже подхватил onMediaError и ищет резервный сервис
       if (token !== this.loadToken || this.fallbackTried === token) return
+      if (prepared) return this.onError(errorText(e))
       if (isFallbackError(track.ref, e) && this.skipFallback(autoplay, fallbackSkips + 1)) return
       this.fallbackNeeded = isFallbackError(track.ref, e)
       if (isRemovedError(track.ref, rawError(e))) removedTracks.mark(track.ref, true)
@@ -1023,6 +1042,7 @@ class Player {
    *  сервиса (`stream_fallback`), с того же места. Не нашёлся или резерв выключен — ошибка как раньше. */
   private async onMediaError(message: string, orNext = false) {
     const track = this.current
+    if (track && this.provisionalRef === track.ref) return this.onError(message)
     const token = this.loadToken
     const tries = this.fallbackTried === token ? this.fallbackCount : 0
     const canRetry = track && !isLocalRef(track.ref) && tries < 2 && settings.get('audio.fallback')
@@ -1324,7 +1344,7 @@ class Player {
 
   private saveState() {
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
-    if (!this.current || this.context === RECAP_CONTEXT) return
+    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return
     this.snap.schedule()
     if (this.restoredUntouched) return // восстановленное состояние на сервер не шлём, пока пользователь ничего не сделал
     // длительность плеера — для «сейчас играет», если в кэше трека 0
@@ -1397,7 +1417,7 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
-    if (!this.current || this.context === RECAP_CONTEXT) return null
+    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
     return buildSnapshot({
       account: acc,
