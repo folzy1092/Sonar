@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback.wave
 
+import android.content.Context
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.history.Taste
 import com.folzy.sonar.core.library.ArtistPrefs
@@ -19,7 +20,11 @@ class SonarWaveSource(private val core: () -> MusicCore = { SonarApp.music }) : 
 }
 
 /** Медиатека, история, «Вкус» и подписки приложения как вход волны. */
-class SonarWaveInputs : WaveInputs {
+class SonarWaveInputs(context: Context) : WaveInputs {
+    private val appContext = context.applicationContext
+
+    override fun discovery(): String = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("wave.discovery", null) ?: "medium"
+
     override fun liked(): List<Track> = SonarApp.library.liked.value
 
     override fun disliked(): Set<String> = SonarApp.library.disliked.value

@@ -52,6 +52,7 @@ mod tls;
 mod tray;
 mod update_commands;
 mod wave;
+mod wave_discovery;
 mod zoom;
 
 use commands::{Db, StreamPort};

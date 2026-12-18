@@ -167,7 +167,7 @@ class PlaybackService : MediaLibraryService() {
 
     // волна пишет в обезличенную суточную сводку (`privacy.improve_mix`): выдачу и исходы треков; темп и тон — из кэша анализа сведения
     private fun newWave() = MyWave(
-        SonarWaveSource(), SonarWaveInputs(),
+        SonarWaveSource(), SonarWaveInputs(this),
         telemetry = SonarApp.telemetry, analysis = { ref -> SonarApp.blend.peek(ref) },
     )
 

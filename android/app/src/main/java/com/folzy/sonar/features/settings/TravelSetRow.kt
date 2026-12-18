@@ -101,7 +101,7 @@ internal fun TravelSetRow() {
 private suspend fun packToast(hours: Int, context: android.content.Context): String {
     val store = SonarApp.downloads
     val mode = WaveStore.storedMode(context)
-    val wave = MyWave(SonarWaveSource(), SonarWaveInputs()) // подбор впрок — это не выдача волны
+    val wave = MyWave(SonarWaveSource(), SonarWaveInputs(context)) // подбор впрок — это не выдача волны
     val plan = TravelSet.plan(
         hours = hours,
         wave = { wanted -> TravelSet.collectWave(wanted, start = { wave.start(null, mode) }, more = { wave.more() }) },

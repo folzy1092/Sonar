@@ -164,6 +164,9 @@ struct WaveFilter: Sendable {
     var pausedArtists: Set<String> = []
     /// Сколько треков незнакомых артистов пускать в порцию; nil — без лимита.
     var maxUnknown: Int?
+    var discovery: WaveDiscovery?
+    var fresh: Set<String> = []
+    var forgotten: Set<String> = []
     /// Трек SoundCloud незнакомого артиста с меньшим числом прослушиваний не берём (случайные заливы).
     var minPlaysUnknown = 0
     /// Артисты «Никогда» (экран «Вкус»): ни их треков, ни соавторских — даже в ослабленном проходе.
@@ -514,6 +517,16 @@ enum WaveMath {
             .sorted { $0.score > $1.score }
             .map(\.track)
 
+        if let discovery = filter.discovery {
+            let ranked = scored.map { track in
+                WaveDiscovery.Choice(reference: track.ref, artist: track.artistKey, seed: origin.seedOf[track.ref],
+                                     known: taste.isKnown(track), fresh: filter.fresh.contains(track.ref),
+                                     forgotten: filter.forgotten.contains(track.ref))
+            }
+            return discovery.order(ranked, count: n, served: served, tail: Set(session.servedArtists.suffix(3)),
+                                   artistCap: 2, sessionCap: sessionArtistCap, seedCap: Self.seedCap).map { scored[$0] }
+        }
+
         var out: [Track] = []
         var perArtist: [String: Int] = [:]
         var perSeed: [String: Int] = [:]
@@ -556,6 +569,13 @@ enum WaveMath {
     static func portion(_ candidates: [Track], taste: Taste, origin: WaveOrigin, session: WaveSession, filter: WaveFilter,
                         n: Int = portion, noise: () -> Double) -> [Track] {
         var out = pick(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n, noise: noise)
+        if filter.discovery != nil {
+            if out.count < min(n, 3), session.mode != .fresh {
+                let retry = pick(candidates, taste: taste, origin: origin, session: session, filter: filter, n: n, relaxed: true, noise: noise)
+                if retry.count > out.count { out = retry }
+            }
+            return out
+        }
         var open = filter
         open.maxUnknown = nil
         if out.count < n / 2, filter.maxUnknown != nil {
@@ -792,13 +812,13 @@ final class MyWave {
             banned: library.disliked,
             exclude: session.served,
             pausedArtists: session.paused,
-            maxUnknown: familiar.maxUnknown,
+            discovery: WaveDiscovery(SettingsStore.shared.string("wave.discovery")),
+            fresh: Set(fresh.map(\.ref)),
             minPlaysUnknown: familiar.minPlays,
             neverArtists: prefs.never
         )
         if let seed = session.seed { filter.exclude.insert(seed.ref) }
         let noise = random
-        var out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise)
         let share = WaveMath.likedShare(mode, bySeed: bySeed)
         var forgotten: [Track] = []
         if share > 0 {
@@ -810,8 +830,10 @@ final class MyWave {
             let playedMonth = history.playedRefs(withinDays: 30).subtracting(tagged)
             forgotten = WaveMath.pickLiked(liked + extra, taste: taste, session: session, filter: filter,
                                            playedMonth: playedMonth, k: share, noise: noise)
-            out = WaveMath.insertLiked(out, liked: forgotten)
+            filter.forgotten = Set(forgotten.map(\.ref))
+            candidates += forgotten
         }
+        let out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise)
         for track in out { session.serve(track) }
         if !out.isEmpty { telemetry?.mixServed(mode: statMode, n: out.count) }
         let forgottenRefs = Set(forgotten.map(\.ref))

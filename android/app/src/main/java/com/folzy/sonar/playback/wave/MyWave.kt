@@ -55,6 +55,8 @@ interface WaveInputs {
 
     /** ref исполнителей, на которых подписан пользователь. */
     fun followedArtists(): List<String>
+
+    fun discovery(): String = "medium"
 }
 
 /** Волна не смогла подобрать порцию. [ru] — русская строка для `t()`: переводит тот, кто показывает. */
@@ -223,16 +225,17 @@ class MyWave(
         val taste = inputs.taste(liked).copy(artistPref = prefs.pref, ownMoods = inputs.moods())
         val bySeed = session.seed != null
         val familiar = WaveMath.familiarity(mode, bySeed)
-        val filter = WaveFilter(
+        var filter = WaveFilter(
             recent = inputs.playedRefs(RECENT_DAYS),
             banned = inputs.disliked(),
             exclude = session.served + listOfNotNull(session.seed?.ref),
             pausedArtists = session.paused,
-            maxUnknown = familiar.maxUnknown,
+            discovery = inputs.discovery(),
+            fresh = fresh.mapTo(HashSet()) { it.ref },
             minPlaysUnknown = familiar.minPlays,
             neverArtists = prefs.never,
         )
-        var out = WaveMath.portion(pool, taste, origin, session, filter, noise = random)
+        var rankedPool = pool
         val share = WaveMath.likedShare(mode, bySeed)
         if (share > 0) {
             // свои теги под настроение — в пул «забытых любимых», даже если трек не в Любимых
@@ -242,8 +245,10 @@ class MyWave(
             // как на ПК: свои теги ограничены только недельным «недавно» (внутри `ownMoodRefs`), не месяцем
             val playedMonth = inputs.playedRefs(FORGOTTEN_DAYS) - tagged
             val forgotten = WaveMath.pickLiked(liked + extra, taste, session, filter, playedMonth, share, random)
-            out = WaveMath.insertLiked(out, forgotten)
+            filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
+            rankedPool = pool + forgotten
         }
+        val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random)
         for (track in out) session = session.serve(track)
         if (out.isNotEmpty()) telemetry?.mixServed(statMode, out.size)
         freshShort = if (mode == WaveMode.Fresh) {

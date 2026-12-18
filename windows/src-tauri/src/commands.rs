@@ -1353,9 +1353,9 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
         seeds
       }
     };
-    // знакомое и новое по режиму: «Обычное» — не больше 3 незнакомых артистов на 10 треков и без
-    // малоизвестных заливов SoundCloud от незнакомых (жалоба владельца «люди, которых я не знаю»)
-    let (max_unknown, min_plays_unknown) = crate::wave::familiarity(&mode, req.seed.is_some(), req.n.unwrap_or(PORTION));
+    let (_, min_plays_unknown) = crate::wave::familiarity(&mode, req.seed.is_some(), 0);
+    let raw = store.setting("wave.discovery").ok().flatten();
+    let discovery = crate::wave_discovery::Discovery::from_setting(raw.as_ref().and_then(|v| v.as_str()));
     // экран «Вкус»: «Больше» / «Меньше» — в оценку, «Никогда» — в фильтр
     let (artist_pref, never_artists) = crate::wave::artist_prefs(store.setting("wave.artist_prefs").ok().flatten().as_ref());
     let filter = Filter {
@@ -1364,8 +1364,9 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
       banned: store.disliked_refs().map_err(err)?.into_iter().collect(),
       exclude: req.exclude.into_iter().collect(),
       paused_artists: req.paused_artists.iter().map(|a| a.to_lowercase()).collect(),
-      max_unknown,
+      discovery: Some(discovery),
       min_plays_unknown,
+      ..Default::default()
     };
     // знакомое в котёл: популярные треки 1–2 любимых / слушаемых артистов, у волны по треку —
     // артиста этого трека (его другие треки)
@@ -1503,19 +1504,8 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
   }
   let prefer = platform.as_str();
   let n = req.n.unwrap_or(PORTION);
-  let mut out = if fresh_only {
-    pick_with(fresh.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng)
-  } else {
-    pick_with(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng)
-  };
-  // знакомого не хватило — лучше незнакомые, чем пустая волна
-  let open = Filter { max_unknown: None, ..filter.clone() };
-  if out.len() < n / 2 {
-    out = pick_with(cands.clone(), &taste, &origin, &session, &open, Some(prefer), &mode, n, false, &mut rng);
-  }
-  if out.len() < 3 {
-    out = pick_with(cands, &taste, &origin, &session, &open, Some(prefer), &mode, n, true, &mut rng);
-  }
+  let mut filter = filter;
+  filter.fresh = fresh.iter().map(|t| t.ref_.clone()).collect();
   // свои забытые лайки (docs/WAVE.md 4.1): «Обычное» — 3 из 10, настроение — до 2, на места 2, 5, 8
   let k = crate::wave::liked_share(&mode, req.seed.is_some());
   if k > 0 {
@@ -1530,7 +1520,13 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
       pool
     };
     let liked = crate::wave::pick_liked(pool, &taste, &session, &filter, &mode, k, &mut rng);
-    out = crate::wave::insert_liked(out, liked, n);
+    filter.forgotten = liked.iter().map(|p| p.track.ref_.clone()).collect();
+    cands.extend(liked.into_iter().map(|p| p.track));
+  }
+  let mut out = pick_with(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
+  if out.len() < n.min(3) && mode != "fresh" {
+    let relaxed = pick_with(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
+    if relaxed.len() > out.len() { out = relaxed; }
   }
   let tracks: Vec<Track> = out.iter().map(|p| p.track.clone()).collect();
   let mut store = db.0.lock().unwrap();

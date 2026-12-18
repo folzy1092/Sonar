@@ -83,6 +83,9 @@ pub struct Filter {
   /// Сколько треков **незнакомых** артистов (ни лайка, ни прослушиваний) пускать в порцию: «Обычное»
   /// волна — в основном знакомое, как у Яндекса. `None` — без лимита. См. [`familiarity`].
   pub max_unknown: Option<usize>,
+  pub discovery: Option<crate::wave_discovery::Discovery>,
+  pub fresh: HashSet<String>,
+  pub forgotten: HashSet<String>,
   /// Трек SoundCloud незнакомого артиста с меньшим числом прослушиваний не берём: в «похожих»
   /// SoundCloud много случайных заливов. 0 — без порога.
   pub min_plays_unknown: u64,
@@ -934,6 +937,7 @@ pub fn pick_with(
   relaxed: bool,
   rng: &mut Rng,
 ) -> Vec<Picked> {
+  if n == 0 { return Vec::new(); }
   let mut seen = HashSet::new();
   let mut pool: Vec<Track> = cands
     .into_iter()
@@ -961,7 +965,9 @@ pub fn pick_with(
     .into_iter()
     .map(|track| {
       let features = features(&track, taste, origin, session, prefer, mode, rng);
-      let source = if origin.hop2.contains(&track.ref_) {
+      let source = if filter.forgotten.contains(&track.ref_) {
+        "liked"
+      } else if origin.hop2.contains(&track.ref_) {
         "hop2"
       } else if origin.artist_top.contains(&track.ref_) {
         "artist"
@@ -972,6 +978,23 @@ pub fn pick_with(
     })
     .collect();
   scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+  if let Some(discovery) = filter.discovery {
+    use crate::wave_discovery::{order, Choice};
+    let names: Vec<_> = scored.iter().map(|(_, p)| artist_key(&p.track)).collect();
+    let ranked: Vec<_> = scored.iter().zip(&names).map(|((_, p), artist)| Choice {
+      reference: &p.track.ref_,
+      artist,
+      seed: origin.seed_of.get(&p.track.ref_).map(String::as_str),
+      known: p.features.known > 0.0,
+      fresh: filter.fresh.contains(&p.track.ref_),
+      forgotten: p.source == "liked",
+    }).collect();
+    let tail = session.recent_artists.iter().rev().take(3).map(String::as_str).collect();
+    let selected = order(&ranked, discovery, n, &session.served, &tail, 2, SESSION_ARTIST_CAP, SEED_CAP);
+    let mut tracks: Vec<_> = scored.into_iter().map(|(_, p)| Some(p)).collect();
+    return selected.into_iter().filter_map(|index| tracks[index].take()).collect();
+  }
 
   let mut out: Vec<Picked> = Vec::with_capacity(n);
   let mut per_artist: HashMap<String, usize> = HashMap::new();

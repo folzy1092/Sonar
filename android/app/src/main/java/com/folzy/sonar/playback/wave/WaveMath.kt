@@ -329,6 +329,19 @@ object WaveMath {
         val scored = pool.map { it to score(it, taste, origin, session) + noise() * NOISE }
             .sortedByDescending { it.second }
             .map { it.first }
+        val raw = filter.discovery
+        if (raw != null) {
+            val ranked = scored.map { track ->
+                WaveDiscovery.Choice(
+                    track.ref, track.artistKey, origin.seedOf[track.ref], taste.isKnown(track),
+                    track.ref in filter.fresh, track.ref in filter.forgotten,
+                )
+            }
+            return WaveDiscovery.fromSetting(raw).order(
+                ranked, n, served, session.servedArtists.takeLast(3).toSet(),
+                PORTION_ARTIST_CAP, SESSION_ARTIST_CAP, SEED_CAP,
+            ).map(scored::get)
+        }
         return arrange(scored, taste, origin, session, filter, n)
     }
 
@@ -390,6 +403,13 @@ object WaveMath {
         noise: () -> Double,
     ): List<Track> {
         var out = pick(candidates, taste, origin, session, filter, n, noise = noise)
+        if (filter.discovery != null) {
+            if (out.size < minOf(n, 3) && session.mode != WaveMode.Fresh) {
+                val retry = pick(candidates, taste, origin, session, filter, n, relaxed = true, noise = noise)
+                if (retry.size > out.size) out = retry
+            }
+            return out
+        }
         val open = filter.copy(maxUnknown = null)
         if (out.size < n / 2 && filter.maxUnknown != null) {
             out = pick(candidates, taste, origin, session, open, n, noise = noise)
