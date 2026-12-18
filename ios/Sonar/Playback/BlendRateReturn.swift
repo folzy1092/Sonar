@@ -110,9 +110,9 @@ final class BlendRateReturn {
     var heard: Float { temporary ?? target() }
 
     /// Разница меньше 0,3 % — та же скорость (`BlendController.rateEpsRel`): писать в плеер незачем.
-    static let epsRel = 3e-3
+    nonisolated static let epsRel = 3e-3
 
-    static func same(_ a: Float, _ b: Float) -> Bool {
+    nonisolated static func same(_ a: Float, _ b: Float) -> Bool {
         abs(Double(a) - Double(b)) <= Double(b) * epsRel
     }
 
