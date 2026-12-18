@@ -37,4 +37,6 @@ export default {
   "Не удалось сохранить выбор. Попробуй ещё раз.": "Nie udało się zapisać wyboru. Spróbuj ponownie.",
   "Результаты поиска": "Wyniki wyszukiwania",
   "Поиск…": "Wyszukiwanie…",
+  "Для первых рекомендаций": "Do pierwszych poleceń",
+  "Не удалось убрать исполнителя. Попробуй ещё раз.": "Nie udało się usunąć wykonawcy. Spróbuj ponownie.",
 }

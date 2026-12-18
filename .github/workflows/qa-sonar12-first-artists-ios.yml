@@ -19,12 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d096343dba9f73458df27a9fcb52ea13741a5052
+          ref: 9fd8f41888f6bdddf3d591adef978b5bc13a3a33
           persist-credentials: false
           fetch-depth: 0
 
       - name: Подтвердить точный SHA
-        run: test "$(git rev-parse HEAD)" = "d096343dba9f73458df27a9fcb52ea13741a5052"
+        run: test "$(git rev-parse HEAD)" = "9fd8f41888f6bdddf3d591adef978b5bc13a3a33"
 
       - name: Xcode 16
         run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
@@ -123,12 +123,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d096343dba9f73458df27a9fcb52ea13741a5052
+          ref: 9fd8f41888f6bdddf3d591adef978b5bc13a3a33
           persist-credentials: false
           fetch-depth: 0
 
       - name: Подтвердить точный SHA
-        run: test "$(git rev-parse HEAD)" = "d096343dba9f73458df27a9fcb52ea13741a5052"
+        run: test "$(git rev-parse HEAD)" = "9fd8f41888f6bdddf3d591adef978b5bc13a3a33"
 
       - name: Xcode 16
         run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app

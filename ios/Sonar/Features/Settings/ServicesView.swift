@@ -22,11 +22,13 @@ struct ServicesView: View {
     @State private var deviceCode: YandexLogin.DeviceCode?
     @State private var login: Task<Void, Never>?
     @State private var showSoundCloudLogin = false
+    @State private var soundCloudChange: FirstArtistsStore.ServiceChange?
     /// SoundCloud отверг сохранённый вход — вместо «Подключено» «Вход устарел» и «Войти заново».
     @State private var soundCloudStale = false
     /// Токен, который SoundCloud уже не принимает, — окно входа его не возьмёт.
     @State private var staleToken: String?
     @State private var showYouTubeLogin = false
+    @State private var youTubeChange: FirstArtistsStore.ServiceChange?
     @Environment(SettingsStore.self) private var settings
     @Environment(OfflineMode.self) private var offline
     @Environment(LibraryStore.self) private var library
@@ -57,7 +59,7 @@ struct ServicesView: View {
                             error = nil
                             Task {
                                 staleToken = await MusicCore.shared.soundCloudToken()
-                                showSoundCloudLogin = true
+                                startWebLogin(.soundcloud)
                             }
                         } label: {
                             Text(t("Войти заново"))
@@ -69,7 +71,7 @@ struct ServicesView: View {
                         .transition(.opacity)
                     }
                 } else {
-                    Button { error = nil; showSoundCloudLogin = true } label: {
+                    Button { error = nil; startWebLogin(.soundcloud) } label: {
                         Label("Войти в SoundCloud", systemImage: "person.badge.key")
                             .sonarFont(.body, weight: .semibold)
                             .foregroundStyle(Theme.accent)
@@ -124,7 +126,7 @@ struct ServicesView: View {
                 if let account = status.youtube {
                     connected(.youtube, account)
                 } else {
-                    Button { error = nil; showYouTubeLogin = true } label: {
+                    Button { error = nil; startWebLogin(.youtube) } label: {
                         Label(t("Войти в YouTube Music"), systemImage: "person.badge.key")
                             .sonarFont(.body, weight: .semibold)
                             .foregroundStyle(Theme.accent)
@@ -191,54 +193,75 @@ struct ServicesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in
             Task { status = await MusicCore.shared.status() }
         }
-        .sheet(isPresented: $showSoundCloudLogin) {
+        .sheet(isPresented: $showSoundCloudLogin, onDismiss: {
+            FirstArtistsStore.shared.cancelServiceChange(soundCloudChange)
+            soundCloudChange = nil
+        }) {
+            let change = soundCloudChange
             SoundCloudLoginSheet(ignore: staleToken) { token in
+                guard showSoundCloudLogin, change?.serial == soundCloudChange?.serial else { return }
+                soundCloudChange = nil
                 showSoundCloudLogin = false
-                connectSoundCloud(token: token)
+                connectSoundCloud(token: token, change: change)
             }
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showYouTubeLogin) {
+        .sheet(isPresented: $showYouTubeLogin, onDismiss: {
+            FirstArtistsStore.shared.cancelServiceChange(youTubeChange)
+            youTubeChange = nil
+        }) {
+            let change = youTubeChange
             YouTubeLoginSheet { cookie in
+                guard showYouTubeLogin, change?.serial == youTubeChange?.serial else { return }
+                youTubeChange = nil
                 showYouTubeLogin = false
-                connectYouTube(cookie: cookie)
+                connectYouTube(cookie: cookie, change: change)
             }
             .presentationDragIndicator(.visible)
         }
         .onChange(of: settings.bool("audio.sc_via_yandex")) { applySettings() }
     }
 
+    private func startWebLogin(_ service: Service) {
+        let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, service.id)
+        switch service {
+        case .soundcloud: soundCloudChange = change; showSoundCloudLogin = true
+        case .youtube: youTubeChange = change; showYouTubeLogin = true
+        case .yandex: return
+        }
+    }
+
     /// После входа в окне SoundCloud: публичный client_id с сайта + токен из cookie → подключение.
-    private func connectSoundCloud(token: String) {
-        let accountID = AccountStore.shared.user?.id
+    private func connectSoundCloud(token: String, change: FirstArtistsStore.ServiceChange?) {
         busy = .soundcloud
         Task {
             defer { busy = nil }
             do {
                 let id = try await SoundCloud.publicClientId()
                 _ = try await MusicCore.shared.connectSoundCloud(SoundCloudCreds(clientId: id, oauthToken: token))
-                FirstArtistsStore.shared.serviceEvent(accountID, .sc, connected: true)
+                FirstArtistsStore.shared.serviceEvent(change, connected: true)
                 withAnimation(Motion.spring) { error = nil; soundCloudStale = false }
                 staleToken = nil
                 status = await MusicCore.shared.status()
             } catch {
+                FirstArtistsStore.shared.cancelServiceChange(change)
                 withAnimation(Motion.spring) { self.error = error.localizedDescription }
             }
         }
     }
 
     /// После входа в окне Google: cookie music.youtube.com → проверка аккаунта → Keychain.
-    private func connectYouTube(cookie: String) {
-        let accountID = AccountStore.shared.user?.id
+    private func connectYouTube(cookie: String, change: FirstArtistsStore.ServiceChange?) {
         busy = .youtube
         Task {
             defer { busy = nil }
             do {
                 _ = try await MusicCore.shared.connectYouTube(cookie: cookie)
-                FirstArtistsStore.shared.serviceEvent(accountID, .yt, connected: true)
+                FirstArtistsStore.shared.serviceEvent(change, connected: true)
                 withAnimation(Motion.spring) { error = nil }
                 status = await MusicCore.shared.status()
             } catch {
+                FirstArtistsStore.shared.cancelServiceChange(change)
                 withAnimation(Motion.spring) { self.error = error.localizedDescription }
             }
         }
@@ -246,12 +269,13 @@ struct ServicesView: View {
 
     /// Код устройства → ya.ru/device в Safari → ждём подтверждения → токен → подключение.
     private func startYandexLogin() {
-        let accountID = AccountStore.shared.user?.id
+        let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, .ym)
         error = nil
         busy = .yandex
         login?.cancel()
         login = Task {
             defer {
+                FirstArtistsStore.shared.cancelServiceChange(change)
                 busy = nil
                 deviceCode = nil
             }
@@ -263,7 +287,7 @@ struct ServicesView: View {
                 let token = try await YandexLogin.waitToken(code)
                 LoginCodeNotice.clear()
                 _ = try await MusicCore.shared.connectYandex(token: token)
-                FirstArtistsStore.shared.serviceEvent(accountID, .ym, connected: true)
+                FirstArtistsStore.shared.serviceEvent(change, connected: true)
                 status = await MusicCore.shared.status()
             } catch is CancellationError {
             } catch {
@@ -331,14 +355,15 @@ struct ServicesView: View {
 
     private func connectButton(_ service: Service, enabled: Bool, _ connect: @escaping @MainActor () async throws -> ServiceAccount) -> some View {
         Button {
-            let accountID = AccountStore.shared.user?.id
+            let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, service.id)
             let hasCredentials = service != .soundcloud || !oauth.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             busy = service
             error = nil
             Task {
+                defer { FirstArtistsStore.shared.cancelServiceChange(change) }
                 do {
                     _ = try await connect()
-                    if hasCredentials { FirstArtistsStore.shared.serviceEvent(accountID, service.id, connected: true) }
+                    FirstArtistsStore.shared.serviceEvent(change, connected: hasCredentials)
                     status = await MusicCore.shared.status()
                 } catch {
                     self.error = t(error.localizedDescription)
@@ -361,9 +386,9 @@ struct ServicesView: View {
     /// хранилище окна входа) стираем; у YouTube и Spotify окно входа на временном хранилище, у Яндекса вход идёт
     /// по коду в Safari, окна нет — стирать нечего.
     private func disconnect(_ service: Service) async {
-        let accountID = AccountStore.shared.user?.id
+        let change = FirstArtistsStore.shared.beginServiceChange(AccountStore.shared.user?.id, service.id)
         await MusicCore.shared.disconnect(service)
-        FirstArtistsStore.shared.serviceEvent(accountID, service.id, connected: false)
+        FirstArtistsStore.shared.serviceEvent(change, connected: false)
         if service == .soundcloud {
             await SoundCloudWebStore.forget()
             soundCloudStale = false
@@ -381,8 +406,8 @@ struct ServicesView: View {
             await disconnect(service)
             busy = nil
             switch service {
-            case .soundcloud: showSoundCloudLogin = true
-            case .youtube: showYouTubeLogin = true
+            case .soundcloud: startWebLogin(.soundcloud)
+            case .youtube: startWebLogin(.youtube)
             case .yandex: startYandexLogin()
             }
         }

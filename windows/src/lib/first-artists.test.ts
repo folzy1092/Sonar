@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ArtistRef, Track } from './api'
-import { canStartArtists, enqueueServiceEvent, pendingEvents, searchArtistOptions, starterFromLikes, toggleStarter, type ArtistDecision } from './first-artists'
+import { canStartArtists, enqueueServiceEvent, pendingEvents, searchArtistOptions, serviceRevision, starterFromLikes, toggleStarter, type ArtistDecision } from './first-artists'
 
 const artist = (n: number, name = 'Artist', prefix = 'sca'): ArtistRef => ({ ref: `${prefix}:${n}`, name, avatar_url: null })
 const track = (n: number, ...artists: ArtistRef[]): Track =>
@@ -25,17 +25,21 @@ describe('first artists', () => {
     expect(toggleStarter([a, b], a)).toEqual([b])
   })
   it('replays confirmed events in order and guards stale/missing service decisions', () => {
-    const pending: ArtistDecision = { status: 'pending', pendingService: 'sc', artists: [] }
+    const pending: ArtistDecision = { status: 'pending', pendingService: 'sc', connectionGeneration: 3, serviceGenerations: { sc: 3 }, artists: [] }
     expect(canStartArtists(pending, ['ym'])).toBe(false)
+    expect(canStartArtists({ ...pending, connectionGeneration: null }, ['sc'])).toBe(false)
     expect(canStartArtists(pending, ['ym', 'sc'])).toBe(true)
     expect(canStartArtists({ ...pending, status: 'skipped' }, ['sc'])).toBe(false)
-    let events = enqueueServiceEvent([], { source: 'sc', connected: true })
-    events = enqueueServiceEvent(events, { source: 'sc', connected: true })
-    events = enqueueServiceEvent(events, { source: 'sp', connected: true })
-    events = enqueueServiceEvent(events, { source: 'sc', connected: false })
+    let events = enqueueServiceEvent([], { source: 'sc', connected: true, expectedGeneration: 3 })
+    events = enqueueServiceEvent(events, { source: 'sc', connected: true, expectedGeneration: 3 })
+    events = enqueueServiceEvent(events, { source: 'sp', connected: true, expectedGeneration: 0 })
+    events = enqueueServiceEvent(events, { source: 'sc', connected: false, expectedGeneration: 4 })
     expect(pendingEvents(JSON.stringify(events))).toEqual([
-      { source: 'sc', connected: true }, { source: 'sp', connected: true }, { source: 'sc', connected: false },
+      { source: 'sc', connected: true, expectedGeneration: 3 }, { source: 'sp', connected: true, expectedGeneration: 0 }, { source: 'sc', connected: false, expectedGeneration: 4 },
     ])
+    expect(serviceRevision(pending, events, 'sc')).toBe(5)
+    expect(serviceRevision(pending, events, 'sp')).toBe(1)
+    expect(pendingEvents('[{"source":"sc","connected":true}]')).toEqual([])
     expect(pendingEvents('corrupt')).toEqual([])
   })
 })
