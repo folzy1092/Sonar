@@ -94,7 +94,7 @@
                 {@const entry = row.entry}
                 <div class="dim" class:on={row.section === 'earlier'}>
                   {#if row.section === 'now'}
-                    <TrackRow track={entry.track} variant="queue" onplay={() => player.toggle()} />
+                    <TrackRow track={entry.track} variant="queue" onplay={() => void player.command('toggle')} />
                   {:else}
                     <TrackRow track={entry.track} variant="queue" onplay={() => player.playPos(entry.pos)} />
                   {/if}

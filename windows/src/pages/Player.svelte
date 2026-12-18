@@ -197,11 +197,11 @@
           disabled={!track}
           onclick={() => player.cycleRepeat()}
         />
-        <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => player.prev()} />
-        <button class="play" class:loading={player.loading} aria-label={player.playing ? t('Пауза') : t('Играть')} disabled={!track} onclick={() => player.toggle()}>
+        <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => void player.command('prev')} />
+        <button class="play" class:loading={player.loading} aria-label={player.playing ? t('Пауза') : t('Играть')} disabled={!track} onclick={() => void player.command('toggle')}>
           <PlayPause playing={player.playing} size={26} />
         </button>
-        <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => player.next()} />
+        <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => void player.command('next')} />
         <IconButton icon="shuffle" label={shuffleLabel(player.shuffle)} toggle active={player.shuffle} disabled={!track} onclick={() => player.toggleShuffle()} />
       </div>
       <IconButton
@@ -261,7 +261,7 @@
           {#if row.section === 'earlier'}
             <TrackRow track={entry.track} variant="queue" onplay={() => player.playPos(entry.pos)} />
           {:else if row.section === 'now'}
-            <TrackRow track={entry.track} variant="queue" onplay={() => player.toggle()} />
+            <TrackRow track={entry.track} variant="queue" onplay={() => void player.command('toggle')} />
           {:else}
             <TrackRow track={entry.track} variant="queue" queueAt={entry.pos - player.pos - 1} onplay={() => player.playPos(entry.pos)} />
           {/if}

@@ -12,6 +12,8 @@ const player = vi.hoisted(() => ({
   repeat: 'off',
   onQueueEnd: null as unknown,
   hook: null as null | ((t: unknown, ms: number, skipped: boolean) => void),
+  command: vi.fn(),
+  toggle: vi.fn(),
   onTrackEnd(cb: (t: unknown, ms: number, skipped: boolean) => void) {
     this.hook = cb
     return () => {}
@@ -405,4 +407,14 @@ it('переход в офлайн при подборе не заменяет �
     await wave.more()
     expect(api.wavePortion).toHaveBeenCalledTimes(1)
   } finally { offline.on = false }
+})
+
+it('кнопка «Играть» волны: пауза идёт через player.command, чтобы режим клипа успел забрать команду', async () => {
+  api.wavePortion.mockResolvedValueOnce(batch('w'))
+  await wave.start()
+  player.command.mockClear()
+  player.toggle.mockClear()
+  wave.toggle()
+  expect(player.command).toHaveBeenCalledWith('toggle')
+  expect(player.toggle).not.toHaveBeenCalled()
 })

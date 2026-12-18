@@ -332,7 +332,7 @@ class Wave {
 
   /** Играет волна — пауза/продолжить, иначе — включить. */
   toggle() {
-    if (this.active && player.current) player.toggle()
+    if (this.active && player.current) void player.command('toggle')
     else void this.start()
   }
 

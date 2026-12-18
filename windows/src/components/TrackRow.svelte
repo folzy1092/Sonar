@@ -79,7 +79,7 @@
     if (hasSelection()) return
     if (selecting) return onselect?.((e as MouseEvent | KeyboardEvent | undefined)?.shiftKey ?? false)
     if (missing) return findInServices()
-    if (isCurrent) player.toggle()
+    if (isCurrent) void player.command('toggle')
     // «Добавлять следующие» выключено — играет только нажатый трек, без хвоста списка
     else if (!settings.get('queue.add_following') && variant !== 'queue') void player.playList([track], 0, null)
     else onplay()

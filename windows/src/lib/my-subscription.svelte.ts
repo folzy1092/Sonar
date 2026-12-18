@@ -46,12 +46,12 @@ export const myAccessBasis = (): AccessBasis => accessBasis(myRealSubscription()
 /** Оплата на сервере включена — покупку предлагать. */
 export const myPaymentsOpen = (): boolean => paymentsOpen(myRealSubscription(), signedIn())
 
-/** Причина отказа в платном действии — для тоста у точки действия. */
 /** Пределы плейлистов / переноса / кэша действуют сейчас (`quotasOn`: тест Free или включённые владельцем). */
 export const myQuotasOn = (): boolean => quotasOn(mySubscription(), testFreeOn())
 
 /** Пометка к отказу по пределу в тесте Free: для настоящих Free предел ещё не включён (docs/DEEP.md). */
 export const quotaTestNote = (): string => t('Для всех этот предел ещё не включён — он действует только в режиме тестирования.')
 
+/** Причина отказа в платном действии — для тоста у точки действия. */
 export const deepReason = (): string =>
   testFreeOn() ? t('Режим тестирования Free: это только с Sonar Deep') : t('Только с Sonar Deep')

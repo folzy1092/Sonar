@@ -12,6 +12,7 @@
   import { api } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
   import { pop } from '../lib/motion'
+  import { clipMenuPos } from './clip-menu-pos'
   import { t } from '../lib/i18n.svelte'
 
   let { anchor, onclose }: { anchor: HTMLElement; onclose: (restoreFocus: boolean) => void } = $props()
@@ -22,10 +23,11 @@
   const ref = $derived('ref' in view ? view.ref : null)
   let manual = $state(false)
   let box = $state<HTMLDivElement>()
-  const at = (() => {
-    const r = anchor.getBoundingClientRect()
-    return { bottom: Math.max(8, innerHeight - r.top + 8), right: Math.max(8, innerWidth - r.right) }
-  })()
+  /** Положение над кнопкой; кнопка уезжает при изменении окна, поэтому считается заново (`place`). */
+  let at = $state(place())
+  function place() {
+    return clipMenuPos(anchor.getBoundingClientRect(), { width: innerWidth, height: innerHeight })
+  }
 
   function run(fn: () => void) {
     fn()
@@ -57,8 +59,13 @@
 
   onMount(() => {
     void tick().then(() => items()[0]?.focus())
+    const resize = () => { at = place() }
     window.addEventListener('pointerdown', outside, true)
-    return () => window.removeEventListener('pointerdown', outside, true)
+    window.addEventListener('resize', resize)
+    return () => {
+      window.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('resize', resize)
+    }
   })
 </script>
 

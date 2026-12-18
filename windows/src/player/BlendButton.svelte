@@ -32,8 +32,9 @@
 
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): кнопка неактивна, настройка `audio.blend` не трогается. */
   const blendOff = $derived(remoteFlags.off('blend'))
-  /** Сведение — Sonar Deep (docs/DEEP.md): без подписки при включённых пределах и в тесте Free тумблер не включить. */
-  const blendLocked = $derived(deepLocked(mySubscription()))
+  /** Сведение — Sonar Deep (docs/DEEP.md): без подписки при включённых пределах и в тесте Free тумблер не включить.
+   *  Исключение — «В темпе трека»: оно сводит и без Deep, подсказка «только с Sonar Deep» не нужна (iPhone: `BlendSheet.blendLocked`). */
+  const blendLocked = $derived(deepLocked(mySubscription()) && player.fixedTempoPlaying === null)
   const offNote = $derived(t('Сведение временно отключено. Ваша настройка сохранится.'))
   $effect(() => {
     if (blendOff) open = false

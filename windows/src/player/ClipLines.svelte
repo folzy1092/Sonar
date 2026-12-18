@@ -6,6 +6,8 @@
   // плюс сдвиг текста. Без таймингов строки не угадываем — текст листают руками.
   import { tick } from 'svelte'
   import { lyrics } from '../lyrics/lyrics.svelte'
+  import { lyricPick } from '../lyrics/lyric-pick.svelte'
+  import { lineSub, secondLine } from './clip-second-line'
   import { findLine } from '../lyrics/core/find'
   import { clips } from '../lib/clips/session.svelte'
   import { lyricSec } from '../lib/clips/clip-time'
@@ -58,8 +60,17 @@
   }
 
   const text = (i: number) => (lines[i]?.text ?? '').trim()
+  /** Транслитерация и перевод строки `i` — по настройкам меню текста (как под строкой в LyricsView). */
+  const sub = (i: number) => lineSub(lines[i]?.text, lyrics.translitOn ? lyrics.transliteration?.[i] : '', lyrics.translateOn ? lyrics.translation?.[i] : '')
   const cur = $derived(active >= 0 ? text(active) : '')
-  const next = $derived(synced ? text(active + 1) : '')
+  // вторая строка кадра: перевод текущей, а нет его — следующая строка песни
+  const second = $derived(secondLine(active, active >= 0 ? sub(active) : '', synced ? text(active + 1) : ''))
+
+  /** Выбирают строки для карточки (меню текста): клик отмечает строку, а не перематывает. */
+  function rowClick(i: number, time: number) {
+    if (!lyricPick.on) return seek(time)
+    if (lines[i]?.text) lyricPick.toggle(i)
+  }
 </script>
 
 {#if mode === 'lines'}
@@ -68,22 +79,24 @@
       {#key active}
         <p class="cur" class:rest={!cur}>{cur || '• • •'}</p>
       {/key}
-      {#if rows === 2 && next}<p class="next">{next}</p>{/if}
+      {#if rows === 2 && second.text}<p class="next" class:sub={second.sub}>{second.text}</p>{/if}
     </div>
   {:else}
     <!-- текст без таймингов: в поле строк — весь текст, листается руками (и стрелками — поэтому фокус) -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="lines plain" class:one={rows < 2} tabindex="0" role="region" aria-label={t('Текст песни')}>
-      {#each lines as l, i (i)}<p>{l.text}</p>{/each}
+      {#each lines as l, i (i)}<p>{l.text}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</p>{/each}
     </div>
   {/if}
 {:else}
-  <div class="full" bind:this={list} onwheel={() => (userScrollAt = performance.now())} role="region" aria-label={t('Текст песни')}>
+  <div class="full" class:picking={lyricPick.on} bind:this={list} onwheel={() => (userScrollAt = performance.now())} role="region" aria-label={t('Текст песни')}>
     {#each lines as l, i (i)}
-      {#if synced}
-        <button type="button" class="row" class:on={i === active} class:past={i < active} data-i={i} onclick={() => seek(l.time)}>{l.text || '• • •'}</button>
+      {#if synced || (lyricPick.on && l.text)}
+        <button type="button" class="row" class:on={synced && i === active} class:past={synced && i < active} class:unsynced={!synced} class:picked={lyricPick.picked.includes(i)}
+          aria-pressed={lyricPick.on && l.text ? lyricPick.picked.includes(i) : undefined} data-i={i} onclick={() => rowClick(i, l.time)}
+          >{l.text || '• • •'}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</button>
       {:else}
-        <p class="row">{l.text}</p>
+        <p class="row">{l.text}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</p>
       {/if}
     {/each}
   </div>
@@ -139,6 +152,9 @@
     text-overflow: ellipsis;
     flex: none;
   }
+  .next.sub {
+    color: rgba(255, 255, 255, 0.55);
+  }
   .plain {
     display: block;
     overflow-y: auto;
@@ -146,6 +162,11 @@
     line-height: 1.3;
     color: rgba(255, 255, 255, 0.8);
     scrollbar-width: thin;
+  }
+  .plain .tr {
+    display: block;
+    font-size: 0.85em;
+    color: rgba(255, 255, 255, 0.5);
   }
   .plain:focus-visible {
     outline: 2px solid rgba(255, 255, 255, 0.5);
@@ -178,7 +199,25 @@
   .row.on {
     color: #fff;
   }
-  p.row {
+  .tr {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.7em;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.5);
+  }
+  /* выбор строк для карточки: отмеченные заметны, как в LyricsView */
+  .picking .row {
+    cursor: pointer;
+  }
+  .row.picked,
+  button.row.picked {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+  }
+  p.row,
+  button.row.unsynced {
     color: rgba(255, 255, 255, 0.8);
     font-weight: 600;
   }

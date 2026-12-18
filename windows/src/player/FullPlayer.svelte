@@ -197,6 +197,10 @@
   $effect(() => {
     if (lyricPick.on && !withText && hasLyrics) lyrics.setView('both')
   })
+  // в режиме клипа строки для карточки выбирают в колонке всего текста («Только текст»): в двухстрочном виде нечего отмечать
+  $effect(() => {
+    if (lyricPick.on && clipStaged && hasLyrics && lyrics.view !== 'lyrics') lyrics.setView('lyrics')
+  })
   function makeCard() {
     const all = lyrics.data?.lines ?? []
     const picked = lyricPick.picked.map((i) => all[i]?.text ?? '').filter(Boolean)
@@ -361,6 +365,16 @@
     <div class="win fullscreen-control top-control" inert={away}><div class="notch right"><WindowControls history={false} /></div></div>
   </header>
 
+  {#snippet pickbar()}
+    {#if lyricPick.on}
+      <div class="pickbar" role="toolbar" aria-label={t('Карточка со строками')} transition:pop={{ y: 10 }}>
+        <span class="pick-n">{t('Выбрано {n} из {max}', { n: lyricPick.picked.length, max: LYRIC_MAX_LINES })}</span>
+        <button class="pick-btn" onclick={() => lyricPick.cancel()}>{t('Отмена')}</button>
+        <button class="pick-btn main" disabled={!lyricPick.picked.length} onclick={makeCard}>{t('Сделать карточку')}</button>
+      </div>
+    {/if}
+  {/snippet}
+
   {#snippet artists()}
     {#if avatar && !shown}<img src={offline.src(avatar)} alt="" />{/if}
     {#if shown}<span>{shown.artist}</span>{/if}
@@ -393,7 +407,9 @@
         <div class="clip-meta" class:compact={clipBox.compact} style:height="{clipBox.compact ? clipMeta.compact : clipMeta.full}px">
           <p class="who">
             <b class="ttl selectable" {title} use:replay={track?.ref}>{title}</b>
-            <span class="artists selectable">{@render artists()}</span>
+            <!-- ошибка воспроизведения (как `.err` в обычном виде): на месте артистов, чтобы не двигать раскладку кадра -->
+            {#if player.error}<span class="artists clip-err" role="alert" title={player.error}>{player.error}</span>
+            {:else}<span class="artists selectable">{@render artists()}</span>{/if}
           </p>
           {#if clipVideo}
             <div class="clip-src fullscreen-control bottom-control" inert={away}>
@@ -413,7 +429,10 @@
         </div>
       </section>
       {#if clipSide}
-        <section class="clip-text" style:width="{clipBox.textW}px"><ClipLines mode="full" /></section>
+        <section class="clip-text" style:width="{clipBox.textW}px">
+          <ClipLines mode="full" />
+          {@render pickbar()}
+        </section>
       {/if}
     </div>
   {:else}
@@ -448,13 +467,7 @@
         {#key lyrics.data}
           <div class="lyr-in"><LyricsView /></div>
         {/key}
-        {#if lyricPick.on}
-          <div class="pickbar" role="toolbar" aria-label={t('Карточка со строками')} transition:pop={{ y: 10 }}>
-            <span class="pick-n">{t('Выбрано {n} из {max}', { n: lyricPick.picked.length, max: LYRIC_MAX_LINES })}</span>
-            <button class="pick-btn" onclick={() => lyricPick.cancel()}>{t('Отмена')}</button>
-            <button class="pick-btn main" disabled={!lyricPick.picked.length} onclick={makeCard}>{t('Сделать карточку')}</button>
-          </div>
-        {/if}
+        {@render pickbar()}
       </section>
     {/if}
   </div>
@@ -517,7 +530,7 @@
         <PlayPause playing={on} size={30} />
       </button>
     {:else if b === 'next'}
-      <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => player.next()} />
+      <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => void player.command('next')} />
     {:else if b === 'shuffle'}
       <IconButton icon="shuffle" label={shuffleLabel(player.shuffle)} toggle active={player.shuffle} disabled={!track} onclick={() => player.toggleShuffle()} />
     {:else if b === 'like' && track}
@@ -789,7 +802,15 @@
     z-index: 3;
     pointer-events: none;
   }
+  /* клики ловят только сами чёлки: пустые части шапки (столбец .win на всю 1fr-ширину, .center) не должны
+     перекрывать верх iframe — кадр не маскируем */
   .fs.clipmode > header > :global(*) {
+    pointer-events: none;
+  }
+  .fs.clipmode > header .win {
+    justify-self: end;
+  }
+  .fs.clipmode > header .notch {
     pointer-events: auto;
   }
   .clip-body {
@@ -872,6 +893,11 @@
     flex: 0 0 auto;
     max-width: 45%;
   }
+  .artists.clip-err {
+    display: block;
+    color: var(--danger);
+    text-overflow: ellipsis;
+  }
   .artists img {
     width: 16px;
     height: 16px;
@@ -922,6 +948,7 @@
     background: rgba(255, 255, 255, 0.2);
   }
   .clip-text {
+    position: relative;
     flex: none;
     min-height: 0;
   }
