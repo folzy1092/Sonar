@@ -9,13 +9,16 @@
   "notes": {
     "ru": {
       "added": [
-        "На ПК в полноэкранном плеере появилась панель «Вид и текст»: настройки оформления и текста песни теперь рядом."
+        "На ПК в полноэкранном плеере появилась панель «Вид и текст»: настройки оформления и текста песни теперь рядом.",
+        "На ПК можно поставить свое видео фоном для трека и подвинуть его начало. Видео остается на компьютере, а музыку по-прежнему играет Sonar.",
+        "Для трека на ПК можно сохранить ссылку на клип и открыть его на YouTube."
       ],
       "changed": [
         "Главная приветствует тебя по местному времени устройства. На ПК в «Недавнем» помещается до 30 треков, а из списка можно перейти к исполнителю.",
         "На ПК кнопки полноэкранного плеера скрываются, когда ты не двигаешь мышь, и остаются на экране, пока открыто меню.",
         "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само, когда ты просто открываешь ссылку.",
-        "На ПК после «Найти текст заново» видно, нашелся ли новый текст или изменилось только время подсветки строк."
+        "На ПК после «Найти текст заново» видно, нашелся ли новый текст или изменилось только время подсветки строк.",
+        "На ПК в меню звука стало видно, какие настройки действуют только для этого трека, а какие сохраняются для следующих."
       ],
       "fixed": [
         "На ПК меню трека больше не прячется за нижним краем окна. Можно пролистать длинный список друзей и вернуться назад."
@@ -24,13 +27,16 @@
     },
     "en": {
       "added": [
-        "On Windows, the fullscreen player now has a single panel for appearance and lyrics."
+        "On Windows, the fullscreen player now has a single panel for appearance and lyrics.",
+        "On Windows, set a video from your computer as a track’s background and adjust where it starts. The file stays on your device; Sonar still plays the music.",
+        "On Windows, save a YouTube video link for a track and open it on YouTube."
       ],
       "changed": [
         "Home greets you using your device’s local time. On Windows, Recent shows up to 30 tracks and lets you open an artist from the list.",
         "On Windows, fullscreen controls disappear when the pointer is idle and stay visible while a menu is open.",
         "On a shared track page, “Listen in Sonar” opens the recording that was shared with you. Simply visiting the page no longer launches the app.",
-        "On Windows, searching for lyrics again now tells you whether the words changed or just the line timing."
+        "On Windows, searching for lyrics again now tells you whether the words changed or just the line timing.",
+        "On Windows, the sound menu now shows which settings apply just to this track and which carry over to upcoming tracks."
       ],
       "fixed": [
         "On Windows, track menus stay inside the window. You can scroll a long friends list and navigate back."
