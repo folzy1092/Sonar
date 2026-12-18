@@ -256,7 +256,7 @@ final class WaveTests: XCTestCase {
         XCTAssertEqual(WaveMode.allCases.map(\.rawValue),
                        ["own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus", "fresh"])
         XCTAssertEqual(WaveMode.allCases.map(\.label),
-                       ["Обычное", "Весёлое", "Спокойное", "Грустное", "Жёсткое", "Ночное", "Сон", "Популярное", "Концентрация", "Свежее"])
+                       ["Обычное", "Весёлое", "Спокойное", "Грустное", "Жёсткое", "Ночное", "Сон", "Популярное", "Концентрация", "Новые релизы"])
         XCTAssertEqual(WaveMode.own.title, "настроение::Обычное", "в стиле «Обычное» значит другое — ключ с контекстом")
         XCTAssertEqual(WaveMode.hard.subtitle, "фонк, рэйдж, рок")
         XCTAssertEqual(WaveMode.focus.next, .fresh)
