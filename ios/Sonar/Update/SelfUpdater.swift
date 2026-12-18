@@ -102,10 +102,20 @@ final class SelfUpdater {
 
     func start(_ release: UpdateRelease) {
         guard !isRunning, !OfflineFlag.isOn, release.downloadURL != nil else { return }
-        let strict = UpdateChecker.requiresSignedUpdates
+        // «Только мне» (dev): файл прямо с GitHub, проверка — размер и SHA-256 из GitHub (и подпись CI, если ключи
+        // вшиты); решение сервера Sonar не нужно и не запрашивается
+        let github = release.github
+        let strict = github == nil && UpdateChecker.requiresSignedUpdates
         guard !strict || release.signed != nil else {
             fail(SelfUpdateError.badSignature)
             return
+        }
+        if let github {
+            guard GitHubBuilds.allowsRedirect(to: github.downloadURL),
+                  github.ciVerified || SignedUpdateVerifier.ciPublicKeys() == nil else {
+                fail(GitHubBuilds.Failure.verification)
+                return
+            }
         }
         runId += 1
         let run = runId
@@ -125,6 +135,12 @@ final class SelfUpdater {
         let title = "Sonar" + (release.version.map { " \($0)" } ?? "")
         Task {
             do {
+                // пара, сроки и целевой bundle id — до скачивания: просроченный профиль не должен стоить 100 МБ
+                let installedId = installed.bundleId
+                let target = try await Task.detached(priority: .userInitiated) {
+                    try SigningStore.shared.preflight(installedBundleId: installedId)
+                }.value
+                guard self.runId == run else { return }
                 let selected: UpdateRelease
                 if strict {
                     // файла ещё нет: в ленте уже другая сборка или решение снято — это замена, а не подпись
@@ -140,9 +156,10 @@ final class SelfUpdater {
                     selected = release
                 }
                 guard self.runId == run else { return }
-                guard let url = selected.downloadURL else { throw SelfUpdateError.badSignature }
-                let signed = selected.signed
-                let download = IPADownload(destination: destination, signedSize: signed.map { Int64($0.size) }) { [weak self] received, total in
+                guard let url = github?.downloadURL ?? selected.downloadURL else { throw SelfUpdateError.badSignature }
+                let signed = github == nil ? selected.signed : nil
+                let download = IPADownload(destination: destination, signedSize: signed.map { Int64($0.size) },
+                                           githubSize: github.map { Int64($0.size) }) { [weak self] received, total in
                     Task { @MainActor in
                         guard let self, self.runId == run else { return }
                         self.stage = .downloading(received: received, total: total)
@@ -155,6 +172,9 @@ final class SelfUpdater {
                 // сначала содержимое: «подпись не сошлась» — только если не сошёлся файл
                 try await Task.detached(priority: .userInitiated) {
                     if let signed { try signed.verifyIPA(at: destination) }
+                    if let github {
+                        do { try github.verifyIPA(at: destination) } catch { throw GitHubBuilds.Failure.verification }
+                    }
                 }.value
                 guard self.runId == run else { return }
                 // срок решения мог кончиться, пока качался большой файл
@@ -168,14 +188,15 @@ final class SelfUpdater {
                 }
                 let prepared = try await Task.detached(priority: .userInitiated) {
                     try SelfUpdater.prepare(downloaded: destination, work: work, build: build, installed: installed,
-                                            store: .shared, cancelled: { flag.isSet }, progress: progress)
+                                            targetBundleId: target, store: .shared, cancelled: { flag.isSet },
+                                            progress: progress)
                 }.value
                 guard self.runId == run else { return }
                 let confirmed = try await Self.confirmDecision(afterDownload)
                 guard self.runId == run else { return }
                 self.signedIPA = prepared.ipa
                 self.installDecision = confirmed
-                await self.beginInstall(InstallServer.Item(ipaURL: prepared.ipa, bundleId: installed.bundleId,
+                await self.beginInstall(InstallServer.Item(ipaURL: prepared.ipa, bundleId: target,
                                                            bundleVersion: prepared.bundleVersion, title: title), run: run)
             } catch {
                 guard self.runId == run else { return }
@@ -238,12 +259,14 @@ final class SelfUpdater {
 
     // MARK: - Подготовка (не на главном потоке)
 
-    /// Распаковать → подготовить бандл → подписать → упаковать. Возвращает подписанную IPA.
+    /// Распаковать → подготовить бандл → подписать → проверить подпись → упаковать. Возвращает подписанную IPA.
+    /// `targetBundleId` — из профиля (`SigningStore.preflight`), не обязательно id установленной копии.
     nonisolated static func prepare(
         downloaded: URL,
         work: URL,
         build: Int,
         installed: BundlePreparer.Installed,
+        targetBundleId: String,
         store: SigningStore,
         cancelled: @Sendable () -> Bool,
         progress: @escaping @Sendable (SelfUpdateStage) -> Void
@@ -272,11 +295,16 @@ final class SelfUpdater {
         }
         // профиль на «*» подходит и к виджету — его можно оставить, даже если раньше его не было
         try BundlePreparer.prepare(app: app, installed: installed, profileURL: store.profileURL,
-                                   keepNewPlugIns: store.profile?.isWildcard ?? false)
+                                   keepNewPlugIns: store.profile?.isWildcard ?? false, targetBundleId: targetBundleId)
 
         progress(.signing)
         try AppSigner.sign(app: app, store: store)
         guard !cancelled() else { throw SelfUpdateError.cancelled }
+        // zsign не умеет проверять: bundle id, профиль внутри и подпись бинарников смотрим сами, до упаковки
+        guard let profileData = try? Data(contentsOf: store.profileURL) else {
+            throw SignedBundleCheck.Failure.profile(app.lastPathComponent)
+        }
+        try SignedBundleCheck.verify(app: app, targetBundleId: targetBundleId, profile: profileData)
         let bundleVersion = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "\(build)"
 
         progress(.packing(0))
@@ -545,8 +573,14 @@ final class SelfUpdater {
 
     private func fail(_ error: Error) {
         if (error as? SelfUpdateError) == .cancelled { return }
-        let message = error is SignedUpdateError ? "Подпись обновления не сошлась — файл не установлен" : error.localizedDescription
-        finish(.failed(t(message)))
+        let text: String
+        if let described = error as? UpdateMessage {
+            // GitHub, проверки пары и подписанной сборки: ключ и параметры переводятся целиком
+            text = t(described.messageKey, described.messageParams)
+        } else {
+            text = t(error is SignedUpdateError ? "Подпись обновления не сошлась — файл не установлен" : error.localizedDescription)
+        }
+        finish(.failed(text))
         server?.stop()
         server = nil
         InstallPage.shared.hide()
@@ -697,15 +731,20 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
     private let destination: URL
     private let progress: @Sendable (Int64, Int64) -> Void
     private let signedSize: Int64?
+    /// Сборка с GitHub (канал dev): размер из GitHub, редиректы только на хосты GitHub, без cookies; ошибки —
+    /// `GitHubBuilds.Failure`.
+    private let githubSize: Int64?
     private var session: URLSession?
     private var continuation: CheckedContinuation<Void, Error>?
     private var movedError: Error?
     private var didMove = false
     private var lastPermille: Int64 = -1
 
-    init(destination: URL, signedSize: Int64? = nil, progress: @escaping @Sendable (Int64, Int64) -> Void) {
+    init(destination: URL, signedSize: Int64? = nil, githubSize: Int64? = nil,
+         progress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.destination = destination
         self.signedSize = signedSize
+        self.githubSize = githubSize
         self.progress = progress
     }
 
@@ -713,8 +752,9 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // продолжение — до старта задачи: делегат не может ответить раньше
             self.continuation = continuation
-            let configuration = Net.configuration()
+            let configuration = githubSize == nil ? Net.configuration() : GitHubBuilds.sessionConfiguration(timeout: 60)
             configuration.timeoutIntervalForRequest = 60
+            if githubSize != nil { configuration.timeoutIntervalForResource = 30 * 60 }
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             let queue = OperationQueue()
             queue.maxConcurrentOperationCount = 1
@@ -730,6 +770,18 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        if githubSize != nil {
+            guard GitHubBuilds.allowsRedirect(to: request.url) else {
+                completionHandler(nil)
+                return
+            }
+            var clean = request
+            clean.setValue(nil, forHTTPHeaderField: "Authorization")
+            clean.setValue(nil, forHTTPHeaderField: "Cookie")
+            clean.httpShouldHandleCookies = false
+            completionHandler(clean)
+            return
+        }
         completionHandler(signedSize == nil ? request : nil)
     }
 
@@ -745,6 +797,18 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
             downloadTask.cancel()
             return
         }
+        if let githubSize {
+            if OfflineFlag.isOn {
+                movedError = GitHubBuilds.Failure.offline
+                downloadTask.cancel()
+                return
+            }
+            if totalBytesWritten > githubSize {
+                movedError = GitHubBuilds.Failure.verification
+                downloadTask.cancel()
+                return
+            }
+        }
         // вызывается на каждый пакет — экрану хватит шага 0,1 %
         let total = max(totalBytesExpectedToWrite, 0)
         let permille = total > 0 ? totalBytesWritten * 1000 / total : totalBytesWritten / (1024 * 1024)
@@ -756,7 +820,16 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         if let response = downloadTask.response as? HTTPURLResponse, !(200 ..< 300).contains(response.statusCode) {
-            movedError = SelfUpdateError.http(response.statusCode)
+            if githubSize != nil {
+                var headers: [String: String] = [:]
+                for (key, value) in response.allHeaderFields {
+                    if let name = key as? String, let text = value as? String { headers[name.lowercased()] = text }
+                }
+                movedError = GitHubBuilds.failure(for: GitHubReply(status: response.statusCode, headers: headers), now: Date())
+                    ?? GitHubBuilds.Failure.unavailable
+            } else {
+                movedError = SelfUpdateError.http(response.statusCode)
+            }
             return
         }
         do {
@@ -775,7 +848,14 @@ final class IPADownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendab
         if let movedError {
             result = .failure(movedError)
         } else if let error {
-            let failure = signedSize != nil ? SelfUpdateError.downloadFailed : error
+            let failure: Error
+            if githubSize != nil {
+                failure = GitHubBuilds.failure(transport: error)
+            } else if signedSize != nil {
+                failure = SelfUpdateError.downloadFailed
+            } else {
+                failure = error
+            }
             result = .failure((error as? URLError)?.code == .cancelled ? SelfUpdateError.cancelled : failure)
         } else if !didMove {
             result = .failure(SelfUpdateError.badArchive)

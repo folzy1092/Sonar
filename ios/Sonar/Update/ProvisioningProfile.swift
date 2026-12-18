@@ -15,11 +15,20 @@ struct ProvisioningProfile: Equatable, Sendable {
     var apsEnvironment: String?
     /// DER каждого сертификата, которому профиль разрешает подписывать.
     var developerCertificates: [Data]
+    /// `ApplicationIdentifierPrefix` профиля (обычно = Team ID; у старых App ID может быть свой префикс).
+    var applicationIdentifierPrefixes: [String] = []
+    /// `com.apple.developer.team-identifier` из Entitlements; nil — поля нет.
+    var entitlementsTeamId: String? = nil
+
+    /// Префикс `application-identifier` (Team ID или `ApplicationIdentifierPrefix`); nil — id без известного префикса.
+    var appIdPrefix: String? {
+        ([teamId] + applicationIdentifierPrefixes).first { !$0.isEmpty && applicationIdentifier.hasPrefix($0 + ".") }
+    }
 
     /// Шаблон bundle id без Team ID: "com.folzy.sonar" или "*".
     var bundleIdPattern: String {
-        let prefix = teamId + "."
-        return applicationIdentifier.hasPrefix(prefix) ? String(applicationIdentifier.dropFirst(prefix.count)) : applicationIdentifier
+        guard let prefix = appIdPrefix else { return applicationIdentifier }
+        return String(applicationIdentifier.dropFirst(prefix.count + 1))
     }
 
     var isWildcard: Bool {
@@ -66,7 +75,9 @@ struct ProvisioningProfile: Equatable, Sendable {
             deviceCount: (plist["ProvisionedDevices"] as? [String])?.count ?? 0,
             provisionsAllDevices: plist["ProvisionsAllDevices"] as? Bool ?? false,
             apsEnvironment: entitlements["aps-environment"] as? String,
-            developerCertificates: plist["DeveloperCertificates"] as? [Data] ?? []
+            developerCertificates: plist["DeveloperCertificates"] as? [Data] ?? [],
+            applicationIdentifierPrefixes: plist["ApplicationIdentifierPrefix"] as? [String] ?? [],
+            entitlementsTeamId: entitlements["com.apple.developer.team-identifier"] as? String
         )
     }
 }

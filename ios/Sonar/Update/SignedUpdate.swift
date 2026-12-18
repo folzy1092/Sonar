@@ -43,6 +43,14 @@ struct VerifiedSignedUpdate: Sendable, Equatable {
 
     /// Файл проверяется до распаковки и переподписи. Вызывать на задаче вне главного потока.
     func verifyIPA(at url: URL) throws {
+        try ArtifactDigest.verify(at: url, size: size, sha256: sha256)
+    }
+}
+
+/// Размер и SHA-256 скачанного файла, потоково (IPA до 200 МБ в память не читается). Общая для подписанного
+/// сервером пути и сборок с GitHub (`GitHubBuild.verifyIPA`). nonisolated, без состояния.
+enum ArtifactDigest {
+    nonisolated static func verify(at url: URL, size: Int, sha256: String) throws {
         guard url.isFileURL, let file = try? FileHandle(forReadingFrom: url) else {
             throw SignedUpdateError.invalidArtifact
         }
@@ -347,6 +355,30 @@ struct SignedUpdateVerifier: Sendable {
             skipSpace()
             guard next == nil else { throw SignedUpdateError.invalidManifest }
             return values
+        }
+    }
+}
+
+/// Подпись CI для канала «Только мне» (`sonar-artifact.jws` рядом с `Sonar.ipa` в релизе GitHub,
+/// docs/UPDATE_SIGNING.md): решение сервера не нужно, но если ключи CI вшиты, файл без подписи не ставится.
+extension SignedUpdateVerifier {
+    /// Ключи CI из Info.plist (`SonarUpdateCIPublicKeys`); nil — не вшиты (сборка без ключей).
+    static func ciPublicKeys(bundle: Bundle = .main) -> [String]? {
+        let raw = (bundle.object(forInfoDictionaryKey: "SonarUpdateCIPublicKeys") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        return raw.components(separatedBy: ",")
+    }
+
+    /// Подпись и поля артефакта: платформа, тег, размер и SHA-256 должны совпасть с ассетом GitHub.
+    static func verifyCIArtifact(_ token: String, ciKeys: [String], platform: String, tag: String,
+                                 size: Int, sha256: String) throws {
+        let artifact = try verifyToken(token, type: "sonar-artifact+jws", keys: keys(ciKeys))
+        guard Set(artifact.keys) == ["platform", "id", "published_at", "size", "sha256"],
+              case .integer(_) = artifact["published_at"] else { throw SignedUpdateError.invalidManifest }
+        guard validTag(tag, platform: platform), artifact["platform"] == .string(platform), artifact["id"] == .string(tag),
+              artifact["size"] == .integer(size), artifact["sha256"] == .string(sha256.lowercased()) else {
+            throw SignedUpdateError.invalidContext
         }
     }
 }

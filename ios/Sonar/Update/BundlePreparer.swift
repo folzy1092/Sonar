@@ -2,8 +2,8 @@ import Foundation
 
 /// Делает распакованную сборку из CI похожей на установленную копию до переподписи — тогда iOS считает её
 /// обновлением этого же приложения (данные, лайки и настройки остаются). Порт ShadowBundlePreparer:
-/// - главный bundle id = установленный (ESign мог его переименовать); id расширений и BGTask — на тот же
-///   префикс;
+/// - главный bundle id = целевой (`targetBundleId` из профиля, `SigningPreflight.targetBundleId`; без него —
+///   установленный: ESign мог его переименовать); id расширений и BGTask — на тот же префикс;
 /// - остаются только расширения, которые есть у установленной копии (что установщик оставил, то и
 ///   работает с этим сертификатом), то же для Watch; новые расширения (виджет Sonar) — только при
 ///   профиле на «*» (`keepNewPlugIns`): он подходит и к id `<приложение>.widget`, иначе установка бы упала;
@@ -61,15 +61,16 @@ enum BundlePreparer {
     }
 
     @discardableResult
-    static func prepare(app: URL, installed: Installed, profileURL: URL?, keepNewPlugIns: Bool = false) throws -> Summary {
-        guard !installed.bundleId.isEmpty else { throw PrepareError.noInstalledBundleId }
+    static func prepare(app: URL, installed: Installed, profileURL: URL?, keepNewPlugIns: Bool = false,
+                        targetBundleId: String? = nil) throws -> Summary {
+        let target = targetBundleId ?? installed.bundleId
+        guard !target.isEmpty else { throw PrepareError.noInstalledBundleId }
         let fileManager = FileManager.default
         let infoURL = app.appendingPathComponent("Info.plist")
         guard let (mainInfo, format) = readPlist(infoURL), let previous = mainInfo["CFBundleIdentifier"] as? String else {
             throw PrepareError.badInfoPlist
         }
         var info = mainInfo
-        let target = installed.bundleId
         info["CFBundleIdentifier"] = target
         if let tasks = info["BGTaskSchedulerPermittedIdentifiers"] as? [String] {
             info["BGTaskSchedulerPermittedIdentifiers"] = tasks.map { rebase($0, from: previous, to: target) }

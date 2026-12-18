@@ -43,6 +43,11 @@ final class AccountStore {
     // MARK: состояние
 
     private(set) var user: AccountUser?
+    /// `build_channels` последнего удачного /me (UserDefaults): каналы обновлений видны и без связи с сервером.
+    /// Стирается при выходе. nil — ещё не было ни одного /me с этим полем.
+    private(set) var cachedBuildChannels: [String]?
+    /// Каналы обновлений аккаунта для переключателя и выбора пути проверки: кэш /me, иначе профиль из связки.
+    var buildChannels: [String]? { cachedBuildChannels ?? user?.buildChannels }
     private(set) var devices: [AccountDevice] = []
     /// Код быстрой ссылки, открытой на этом устройстве (`sonar://auth/<code>`) — показать `ApproveLoginSheet`.
     var pendingApproval: String?
@@ -85,17 +90,27 @@ final class AccountStore {
     @ObservationIgnored private let fetch: APIClient.Fetch?
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let device: (String) -> DeviceDescriptor
+    @ObservationIgnored private let channelDefaults: UserDefaults
 
     init(settings: SettingsStore? = nil, secrets: SecretStore? = nil, plistURL: String?? = nil,
          fetch: APIClient.Fetch? = nil, pollInterval: Duration = .seconds(2),
-         device: ((String) -> DeviceDescriptor)? = nil) {
+         device: ((String) -> DeviceDescriptor)? = nil, channelDefaults: UserDefaults? = nil) {
         self.settings = settings ?? .shared
         self.vault = SessionVault(secrets: secrets ?? Self.defaultSecrets())
         self.plistURL = plistURL ?? Self.plistURL
         self.fetch = fetch
         self.pollInterval = pollInterval
         self.device = device ?? { DeviceInfo.descriptor(id: $0) }
+        self.channelDefaults = channelDefaults ?? .standard
         user = vault.token == nil ? nil : vault.user
+        // без сессии кэш чужой (выход мог не дойти до конца) — не показываем
+        cachedBuildChannels = vault.token == nil ? nil : BuildChannelsCache.load(self.channelDefaults)
+    }
+
+    /// Кэш каналов из удачного /me или входа: поля нет — кэш стирается (сервер решил «только релиз»).
+    private func rememberBuildChannels(_ channels: [String]?) {
+        cachedBuildChannels = BuildChannelsCache.known(channels)
+        BuildChannelsCache.save(channels, to: channelDefaults)
     }
 
     private static func defaultSecrets() -> SecretStore {
@@ -215,6 +230,7 @@ final class AccountStore {
         vault.save(result)
         banned = nil
         user = result.user
+        rememberBuildChannels(result.user.buildChannels)
         onAccountKey?(PlaybackSnapshotStore.accountKey(result.user.id))
         onSessionChange?(true)
         ListShareLive.shared.flushPending()
@@ -230,6 +246,7 @@ final class AccountStore {
         discardDiagnostics()
         vault.clear()
         user = nil
+        rememberBuildChannels(nil)
         firstSync = nil
         OnboardingStore.shared.reset()
         devices = []
@@ -305,6 +322,7 @@ final class AccountStore {
         let idChanged = user?.id != me.id
         user = me
         vault.saveUser(me)
+        rememberBuildChannels(me.buildChannels)
         // токен был, а профиль в связке пуст: ключ очереди оставался `local` до выхода — сообщаем, когда id определился или сменился
         if idChanged { onAccountKey?(PlaybackSnapshotStore.accountKey(me.id)) }
     }
@@ -410,5 +428,26 @@ final class AccountStore {
         } catch {
             // не вышло — сообщим при следующем запуске
         }
+    }
+}
+
+/// `build_channels` последнего удачного /me в UserDefaults (docs/UPDATE_CHANNELS.md «Видимость каналов»).
+/// Хранятся только известные имена каналов; ничего личного. nonisolated: UserDefaults потокобезопасен.
+enum BuildChannelsCache {
+    static let key = "sonar.update.build_channels"
+
+    /// Только известные каналы, от старшего к младшему; ни одного — nil.
+    nonisolated static func known(_ channels: [String]?) -> [String]? {
+        guard let channels else { return nil }
+        let known = UpdateFeed.channelOrder.filter { channels.contains($0) }
+        return known.isEmpty ? nil : known
+    }
+
+    nonisolated static func load(_ defaults: UserDefaults) -> [String]? {
+        known(defaults.array(forKey: key) as? [String])
+    }
+
+    nonisolated static func save(_ channels: [String]?, to defaults: UserDefaults) {
+        if let known = known(channels) { defaults.set(known, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 }

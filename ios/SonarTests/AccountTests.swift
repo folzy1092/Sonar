@@ -316,4 +316,56 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(settings.storedValues["appearance.cover_theme"], .bool(false), "чужие настройки не трогаем")
         XCTAssertEqual(PrivacyKey.all.count, 12)
     }
+
+    private func channelStore(api: FakeAPI, secrets: MemorySecrets, defaults: UserDefaults) -> AccountStore {
+        AccountStore(settings: settings(enabled: true), secrets: secrets, plistURL: "https://try-sonar.ru/api", fetch: api.fetch,
+                     pollInterval: .milliseconds(1),
+                     device: { DeviceDescriptor(id: $0, name: "iPhone 15 Pro", platform: .ios, os: "iOS 18.1", appVersion: "0.1.0", build: 7) },
+                     channelDefaults: defaults)
+    }
+
+    /// docs/UPDATE_CHANNELS.md «Видимость каналов»: `build_channels` из /me кэшируется, без сессии не показывается,
+    /// при выходе стирается; /me без поля — только релиз.
+    func testBuildChannelsCacheFollowsMeAndLogout() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "channels-\(UUID().uuidString)"))
+        let withChannels = userJSON.replacingOccurrences(of: #""has_password":true}"#,
+                                                         with: #""has_password":true,"build_channels":["release","junk","beta"]}"#)
+        XCTAssertNotEqual(withChannels, userJSON)
+        let api = FakeAPI()
+        api.on("POST /auth/login", 200, #"{"session":"tok_1","user":\#(withChannels)}"#)
+        api.on("GET /me", 200, withChannels)
+        api.on("POST /auth/logout", 200, "{}")
+        let store = channelStore(api: api, secrets: MemorySecrets(), defaults: defaults)
+        XCTAssertNil(store.buildChannels)
+
+        try await store.login("folzy", password: "12345678")
+        XCTAssertEqual(store.buildChannels, ["beta", "release"], "только известные каналы, от старшего")
+        XCTAssertEqual(BuildChannelsCache.load(defaults), ["beta", "release"])
+
+        // новый запуск без сети: профиль в связке без поля, каналы — из кэша
+        let offline = MemorySecrets()
+        SessionVault(secrets: offline).save(AuthResult(session: "t", user: AccountUser(id: "u_1", login: "folzy", username: "folzy",
+                                                                                       displayName: "F")))
+        XCTAssertEqual(channelStore(api: FakeAPI(), secrets: offline, defaults: defaults).buildChannels, ["beta", "release"])
+        // без сессии кэш не показывается
+        XCTAssertNil(channelStore(api: FakeAPI(), secrets: MemorySecrets(), defaults: defaults).buildChannels)
+
+        await store.logout()
+        XCTAssertNil(store.buildChannels)
+        XCTAssertNil(BuildChannelsCache.load(defaults), "выход стирает кэш")
+
+        // /me без поля: кэш стирается, остаётся только релиз
+        BuildChannelsCache.save(["beta"], to: defaults)
+        let me = FakeAPI()
+        me.on("GET /me", 200, userJSON)
+        let signed = MemorySecrets()
+        SessionVault(secrets: signed).save(AuthResult(session: "t", user: AccountUser(id: "u_1", login: "folzy", username: "folzy",
+                                                                                      displayName: "F")))
+        let refreshed = channelStore(api: me, secrets: signed, defaults: defaults)
+        XCTAssertEqual(refreshed.buildChannels, ["beta"])
+        try await refreshed.refreshMe()
+        XCTAssertNil(refreshed.buildChannels)
+        XCTAssertNil(BuildChannelsCache.load(defaults))
+        XCTAssertEqual(UpdateFeed.allowedChannels(refreshed.buildChannels), ["release"])
+    }
 }

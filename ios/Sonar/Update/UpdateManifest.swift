@@ -49,6 +49,33 @@ enum UpdateFeed {
         channel == "release" ? "stable" : channel
     }
 
+    /// Откуда брать обновление (docs/UPDATE_CHANNELS.md): `dev` — прямо GitHub, без сервера Sonar; бета — сервер
+    /// после проверки доступа; остальное — релиз с сервера. Выбранный dev без права dev — бета, если она доступна.
+    static func route(setting: String, allowed: [String]) -> UpdateRoute {
+        let allowed = allowedChannels(allowed)
+        switch setting {
+        case "dev" where allowed.contains("dev"): return .github
+        case "dev", "beta": return allowed.contains("beta") || setting == "beta" ? .beta : .release
+        default: return .release
+        }
+    }
+
+    /// Подпись под выбором канала в настройках: откуда придёт обновление (ключ для `t()`).
+    static func sourceLine(channel: String) -> String {
+        switch channel {
+        case "dev": "Свежие сборки main прямо с GitHub, сервер Sonar не нужен"
+        case "beta": "Бета-сборки владельца, нужен доступ и сервер Sonar"
+        default: "Релиз с сервера Sonar"
+        }
+    }
+
+    /// Доступ к бете по свежему /me: право есть, права нет или сервер не ответил (тогда — честная ошибка,
+    /// без тихого перехода на релиз).
+    static func betaAccess(channels: [String]?, serverReachable: Bool) -> UpdateBetaAccess {
+        guard serverReachable else { return .serverDown }
+        return allowedChannels(channels).contains("beta") ? .allowed : .denied
+    }
+
     static let repo = "https://github.com/folzy1092/Sonar"
     static let changelogURL = URL(string: "https://raw.githubusercontent.com/folzy1092/Sonar/main/updates/changelog.json")!
     static let releasesPageURL = URL(string: "\(repo)/releases")!
@@ -81,6 +108,19 @@ enum UpdateFeed {
     static func pageURL(build: Int) -> URL {
         URL(string: "\(repo)/releases/tag/\(tagPrefix)\(build)")!
     }
+}
+
+/// Путь проверки обновления: GitHub (dev), бета или релиз с сервера Sonar.
+enum UpdateRoute: Equatable, Sendable {
+    case github, beta, release
+}
+
+/// Итог проверки права на бету перед каждой проверкой беты.
+enum UpdateBetaAccess: Equatable, Sendable {
+    case allowed, denied, serverDown
+
+    static let deniedMessage = "Бета недоступна для этого аккаунта"
+    static let serverDownMessage = "Не удалось проверить доступ к бете: сервер Sonar не отвечает"
 }
 
 struct UpdateManifest: Equatable, Sendable {
@@ -457,6 +497,10 @@ struct UpdateRelease: Equatable, Sendable {
     /// Изменения всех сборок новее установленной, новые сверху.
     var changelog: [ChangelogEntry] = []
     var signed: VerifiedSignedUpdate?
+    /// Сборка «Только мне» с GitHub: ставится по размеру и SHA-256 из GitHub (и подписи CI, если ключи вшиты).
+    var github: GitHubBuild? = nil
+    /// Канал, из которого пришла сборка: dev / beta / release (бета без доступа проверяется как релиз).
+    var channel = "release"
 
     /// «Что нового» с установленной сборки до этой: изменения всех пропущенных сборок слиты в три раздела. Записи
     /// объявленной сборки в истории нет (сборка ещё не попала в changelog.json) — вместо неё её заметки с сервера.

@@ -9,11 +9,17 @@ struct UpdatesSettingsView: View {
     @Environment(SettingsStore.self) private var settings
     @State private var account = AccountStore.shared
 
-    private var allowedChannels: [String] { UpdateFeed.allowedChannels(account.user?.buildChannels) }
+    /// Каналы из кэша последнего /me (`AccountStore.buildChannels`): переключатель виден и без связи с сервером.
+    private var allowedChannels: [String] { UpdateFeed.allowedChannels(account.buildChannels) }
+
+    /// Канал, выбранный в настройках и понижённый до доступного.
+    private var selectedChannel: String {
+        UpdateFeed.channel(setting: settings.string("update.channel"), allowed: allowedChannels)
+    }
 
     /// Плитка канала: «Для всех» (release), «Бета», «Только мне» (dev). Выбранной считается понижённая до прав.
     private func channelTile(_ channel: String) -> some View {
-        let current = UpdateFeed.channel(setting: settings.string("update.channel"), allowed: allowedChannels)
+        let current = selectedChannel
         let look: (icon: String, title: String, subtitle: String) = switch channel {
         case "dev": ("hammer", t("Только мне"), t("Свежие сборки CI"))
         case "beta": ("flask", t("Бета"), t("Раньше всех, могут быть сырыми"))
@@ -73,6 +79,19 @@ struct UpdatesSettingsView: View {
                 } else {
                     StatusLine()
                 }
+                // бета без права: проверили релиз — говорим прямо, а не молча меняем канал
+                if let notice = checker.channelNotice, SelfUpdateText.row(updater) == nil {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t(notice))
+                            .sonarFont(.meta, weight: .medium)
+                            .foregroundStyle(Theme.textSecondary)
+                        Text(t("Проверен канал «Для всех»"))
+                            .sonarFont(.meta)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity)
+                }
             }
             .cascade(0)
 
@@ -95,6 +114,12 @@ struct UpdatesSettingsView: View {
                             channelTile(channel)
                         }
                     }
+                    // откуда придёт обновление выбранного канала
+                    Text(t(UpdateFeed.sourceLine(channel: selectedChannel)))
+                        .sonarFont(.meta)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 4)
                 }
                 .cascade(2)
             }
@@ -113,6 +138,7 @@ struct UpdatesSettingsView: View {
             .cascade(3)
         }
         .animation(Motion.spring, value: checker.status)
+        .animation(Motion.spring, value: checker.channelNotice)
         .animation(Motion.spring, value: updater.stage)
         .onAppear {
             signing.reload()

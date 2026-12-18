@@ -42,8 +42,9 @@ enum SignedFeedReply: Equatable, Sendable {
 }
 
 /// Проверка обновлений (SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено
-/// `update.auto_check`. Спрашивает только сервер Sonar (канал `update.channel`). Нашлась новая
-/// сборка — всплывашка снизу (один раз на сборку) и бейдж на «Обновлениях» в профиле.
+/// `update.auto_check`. Релиз и бета — с сервера Sonar (канал `update.channel`), «Только мне» (dev) — прямо с GitHub
+/// Releases, без сервера (`GitHubBuildSource`, docs/UPDATE_CHANNELS.md). Нашлась новая сборка — всплывашка снизу
+/// (один раз на сборку) и бейдж на «Обновлениях» в профиле.
 @MainActor
 @Observable
 final class UpdateChecker {
@@ -57,6 +58,10 @@ final class UpdateChecker {
     private(set) var archive: [ChangelogEntry]?
     /// Всплывашка «Доступно обновление».
     var popup: UpdateRelease?
+    /// Пояснение к последней проверке (ключ для `t()`): «Бета недоступна для этого аккаунта» — проверен релиз.
+    private(set) var channelNotice: String?
+    /// Канал, который проверила последняя проверка: dev / beta / release.
+    private(set) var checkedChannel: String?
 
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let defaults = UserDefaults.standard
@@ -108,13 +113,41 @@ final class UpdateChecker {
         defer { isChecking = false }
         let installed = Self.installedBuild
         var result: UpdateStatus
-        // Все каналы — только с нашего сервера (GitHub не опрашиваем), сессия уходит только ему. Какой канал доступен,
-        // решает сервер (`build_channels` из /me): выбранный в настройках понижается до разрешённого.
+        var notice: String?
+        // Какой канал доступен, решает сервер (`build_channels` из /me, кэш последнего ответа — `AccountStore`):
+        // выбранный в настройках понижается до разрешённого. dev — GitHub, сервер не спрашиваем вовсе.
         let account = AccountStore.shared
-        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
-                                         allowed: UpdateFeed.allowedChannels(account.user?.buildChannels))
-        let token = account.sessionToken
-        if Self.requiresSignedUpdates {
+        let setting = SettingsStore.shared.string("update.channel")
+        let route = UpdateFeed.route(setting: setting, allowed: UpdateFeed.allowedChannels(account.buildChannels))
+        if route == .beta {
+            // право на бету — по свежему /me при каждой проверке; без ответа сервера — честная ошибка, не релиз
+            switch await Self.betaAccess(account) {
+            case .allowed:
+                break
+            case .denied:
+                notice = UpdateBetaAccess.deniedMessage
+            case .serverDown:
+                if silent { return }
+                finish(.failed(t(UpdateBetaAccess.serverDownMessage)), channel: "beta", notice: nil, silent: silent)
+                return
+            }
+        }
+        // после свежего /me (или с кэшем): бета без права здесь уже "release"
+        let channel = route == .github ? "dev" : (notice == nil ? Self.currentChannel : "release")
+        if route == .github {
+            do {
+                if let build = try await GitHubBuildSource().latest(installedBuild: installed ?? 0) {
+                    result = .available(UpdateRelease(github: build))
+                } else {
+                    result = .upToDate(nil)
+                }
+            } catch {
+                let failure = GitHubBuilds.failure(transport: error)
+                // фоновая проверка про сеть, лимит и сбой GitHub молчит: повтор — при следующей проверке
+                if silent, failure.isTransient { return }
+                result = .failed(t(failure.messageKey, failure.messageParams))
+            }
+        } else if Self.requiresSignedUpdates {
             do {
                 if let release = try await Self.signedRelease() {
                     result = .available(release)
@@ -127,7 +160,7 @@ final class UpdateChecker {
                 if silent, failure.isTransient { return }
                 result = .failed(t(failure.localizedDescription))
             }
-        } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: token) {
+        } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: account.sessionToken) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
                 result = .from(manifest: manifest, installedBuild: installed)
             } else if code == 404 {
@@ -140,17 +173,39 @@ final class UpdateChecker {
         }
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
         if case var .available(release) = result {
-            if let entries = await loadChangelog() {
+            release.channel = channel
+            // dev — только GitHub (changelog.json в репозитории), сервер Sonar не трогаем
+            if let entries = await loadChangelog(fromServer: route != .github) {
                 release.changelog = ChangelogEntry.changes(installedBuild: installed, announcedBuild: release.build, entries: entries)
             }
             result = .available(release)
         }
+        finish(result, channel: channel, notice: notice, silent: silent)
+    }
+
+    private func finish(_ result: UpdateStatus, channel: String, notice: String?, silent: Bool) {
         status = result
+        checkedChannel = channel
+        channelNotice = notice
         lastChecked = Date()
         if case let .available(release) = result, silent,
            UpdatePopupRules.shouldShow(release, dismissedBuild: defaults.integer(forKey: Self.dismissedKey)) {
             popup = release
         }
+    }
+
+    /// Право на бету по свежему /me. Не вошли или сессии больше нет — права нет; сервер выключен, лёг или ответил
+    /// не то — `serverDown` (никакого тихого перехода на релиз).
+    private static func betaAccess(_ account: AccountStore) async -> UpdateBetaAccess {
+        guard account.signedIn else { return .denied }
+        do {
+            try await account.refreshMe()
+        } catch let error as APIError where error.endsSession {
+            return .denied
+        } catch {
+            return .serverDown
+        }
+        return UpdateFeed.betaAccess(channels: account.user?.buildChannels, serverReachable: true)
     }
 
     static var requiresSignedUpdates: Bool {
@@ -196,7 +251,7 @@ final class UpdateChecker {
 
     static var currentChannel: String {
         UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
-                           allowed: UpdateFeed.allowedChannels(AccountStore.shared.user?.buildChannels))
+                           allowed: UpdateFeed.allowedChannels(AccountStore.shared.buildChannels))
     }
 
     /// «Позже» — больше не показывать всплывашку для этой сборки (бейдж остаётся). Обязательную сборку не запоминаем.
@@ -206,14 +261,14 @@ final class UpdateChecker {
     }
 
     func loadArchive() async {
-        if let entries = await loadChangelog() { archive = entries }
+        if let entries = await loadChangelog(fromServer: true) { archive = entries }
         else if archive == nil { archive = [] }
     }
 
     /// История сборок: сначала наш сервер (репо закроют — GitHub пропадёт), не ответил или записей нет — прежний путь
-    /// через `changelog.json` на GitHub.
-    private func loadChangelog() async -> [ChangelogEntry]? {
-        if let entries = await loadServerHistory() {
+    /// через `changelog.json` на GitHub. `fromServer: false` — канал dev: только GitHub.
+    private func loadChangelog(fromServer: Bool) async -> [ChangelogEntry]? {
+        if fromServer, let entries = await loadServerHistory() {
             archive = entries
             return entries
         }
@@ -228,8 +283,7 @@ final class UpdateChecker {
     private func loadServerHistory() async -> [ChangelogEntry]? {
         guard !OfflineFlag.isOn, let base = URL(string: "\(UpdateFeed.server)/api") else { return nil }
         let account = AccountStore.shared
-        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
-                                         allowed: UpdateFeed.allowedChannels(account.user?.buildChannels))
+        let channel = Self.currentChannel
         let client = APIClient(base: base, token: account.sessionToken)
         let query = [("channel", channel), ("lang", currentLang().rawValue)]
         guard let data = try? await client.data("GET", "updates/ios/history", query: query) else { return nil }
