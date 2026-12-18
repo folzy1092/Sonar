@@ -1,6 +1,6 @@
 // Живая часть /t/#…: разбор хэша, шапка, кнопки сервисов, текст (lrclib → сервер Sonar), плеер по «Слушать».
 // Встройки YouTube и SoundCloud ведём их собственным протоколом postMessage — без их JS API на странице.
-import { SHARE_VERSION, decodeShare, normalize, shortCode, type ShareData, type SharePlayer } from '../lib/share-link'
+import { SHARE_VERSION, decodeShare, normalize, type ShareData, type SharePlayer } from '../lib/share-link'
 import {
   appLink,
   bestHit,
@@ -229,10 +229,14 @@ export function initTrackPage(): void {
   const bad = () => {
     $(root, '[data-bad]')!.hidden = false
   }
-  // длинная ссылка — данные в хэше; короткая `/t/<код>` — у сервера (docs/PACK_1.md §2)
-  const fromHash = decodeShare(location.hash)
-  if (fromHash) return show(root, s, fromHash)
-  const code = shortCode(location.pathname)
+  // Legacy fragments are postcards only on the bare track page. A short URL
+  // always identifies its server record, even when someone appends a fragment.
+  if (/^(?:\/(?:en|uk|es|de|pl))?\/t\/?$/.test(location.pathname)) {
+    const data = decodeShare(location.hash)
+    return data ? show(root, s, data) : bad()
+  }
+  const route = /^(?:\/(?:en|uk|es|de|pl))?\/t\/([0-9A-Za-z]{7})(?:\/((?:sc|ym|yt|sp):[A-Za-z0-9_-]{1,22}))?\/?$/.exec(location.pathname)
+  const code = route && (route[2] ? `p/${route[1]}/track/${route[2]}` : route[1])
   if (!code) return bad()
   // «ссылки нет» (404) и «сервер не ответил» — разные вещи: во втором случае ссылка целая, показываем «обнови»
   const failed = () => {
@@ -248,10 +252,12 @@ export function initTrackPage(): void {
 /** Данные короткой ссылки с сервера; нет такой (404) — null; сеть, 429 и 5xx — исключение после одного повтора. */
 async function loadShort(code: string, retry = true): Promise<ShareData | null> {
   try {
-    const r = await fetch(`/api/share/${code}`, { credentials: 'omit', referrerPolicy: 'no-referrer' })
-    if (r.status === 404 || r.status === 400) return null
-    if (!r.ok) throw new Error(String(r.status))
-    return normalize({ ...(await r.json()), v: SHARE_VERSION })
+    return await withTimeout(8000, async signal => {
+      const r = await fetch(`/api/share/${code}`, { credentials: 'omit', referrerPolicy: 'no-referrer', signal })
+      if (r.status === 404 || r.status === 400) return null
+      if (!r.ok) throw new Error(String(r.status))
+      return normalize({ ...(await r.json()), v: SHARE_VERSION })
+    })
   } catch (err) {
     if (!retry) throw err
     await new Promise((done) => window.setTimeout(done, 1500))
@@ -306,25 +312,13 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     list.append(li)
   }
 
-  // «Открыть в Sonar» — только где схема sonar:// есть (iPhone); на ПК она пока не зарегистрирована
+  // Только явный клик: не перехватываем просмотр страницы и не угадываем, установлен ли Sonar.
   const open = $<HTMLAnchorElement>(root, '[data-open]')!
   const app = appLink(data)
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  if (app && ios) {
+  if (app) {
     open.href = app
     open.hidden = false
-    // Sonar стоит — сразу откроется в нём. Один раз за вкладку: «назад» из приложения не зациклит.
-    // Не стоит — Safari покажет «адрес недействителен», страница остаётся как есть.
-    try {
-      if (!sessionStorage.getItem('sonar-open')) {
-        sessionStorage.setItem('sonar-open', '1')
-        window.setTimeout(() => {
-          if (document.visibilityState === 'visible') location.href = app
-        }, 400)
-      }
-    } catch {
-      /* хранилище закрыто — без автоперехода, кнопка есть */
-    }
+    open.addEventListener('click', () => { $(root, '[data-open-help]')!.hidden = false })
   }
 
   // текст
@@ -381,7 +375,8 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   const listen = $<HTMLButtonElement>(root, '[data-listen]')!
   const listenLabel = $(listen, '[data-listen-label]')!
   // встройки нет или сервис запретил — «Слушать» ведёт к кнопкам сервисов
-  let noEmbed = !data.play
+  let noEmbed = !embedUrl(data, location.origin)
+  listen.hidden = noEmbed
   const toServices = () => $(root, '[data-where]')!.scrollIntoView({ behavior: 'smooth', block: 'start' })
   const live = $(root, '[data-live]')!
   const toggle = $<HTMLButtonElement>(root, '[data-toggle]')!
@@ -391,7 +386,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   const frameBox = $(root, '[data-frame]')!
   let dragging = false
 
-  if (!data.play) {
+  if (noEmbed) {
     $(root, '[data-start]')!.hidden = true
     const note = $(root, '[data-noplayer]')!
     note.textContent = s.noPlayer
@@ -457,6 +452,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
       // сервис не дал играть на сайте — честно говорим и прячем плеер, кнопки сервисов остаются
       player = null
       noEmbed = true
+      listen.hidden = true
       listen.disabled = false
       listen.classList.remove('is-playing')
       listenLabel.textContent = s.play

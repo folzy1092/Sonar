@@ -16,7 +16,7 @@ const { t } = useT(lang)
 
 const strings = {
   lang,
-  play: t('Слушать'),
+  play: t('Слушать здесь'),
   pause: t('Пауза'),
   loading: t('Загружаем плеер…'),
   via: { yt: t('Играет через YouTube'), sc: t('Играет через SoundCloud') },
@@ -76,17 +76,18 @@ const strings = {
           <p class="artist" data-artist></p>
           <p class="dur muted" data-dur></p>
           <div class="actions" data-actions>
-            <button class="btn btn--primary btn--big" type="button" data-listen>
+            <a class="btn btn--primary btn--big" data-open hidden>{t('Слушать в Sonar')}</a>
+            <button class="btn btn--big" type="button" data-listen hidden>
               <span class="ic-play"><Icon name="mc:play-fill" size={22} /></span>
               <span class="ic-pause"><Icon name="mc:pause-fill" size={22} /></span>
-              <span data-listen-label>{t('Слушать')}</span>
+              <span data-listen-label>{t('Слушать здесь')}</span>
             </button>
-            <a class="btn btn--primary btn--big" data-open hidden>{t('Открыть в Sonar')}</a>
             <a class="btn btn--big" href={href(lang, '/download')}>
               <Icon name="mc:download-2-line" size={20} />
               <span>{t('Скачать')}</span>
             </a>
           </div>
+          <p class="fine muted" data-open-help role="status" hidden>{t('Если Sonar не открылся, разреши браузеру открыть приложение или выбери сервис ниже.')}</p>
         </div>
       </header>
 

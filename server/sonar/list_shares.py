@@ -171,6 +171,28 @@ def get(con: sqlite3.Connection, code: str) -> dict | None:
     return data
 
 
+def track_share(con: sqlite3.Connection, code: str, ref: str) -> dict | None:
+    service, _, ident = ref.partition(":")
+    if service not in shares.SERVICES or not shares.ID_RE[service].fullmatch(ident):
+        return None
+    snapshot = get(con, code)
+    if not snapshot:
+        return None
+    for item in snapshot["tracks"]:
+        if item["ref"] == ref:
+            data = {"src": service, "ids": {service: ident}, "t": item["title"], "a": item["artist"]}
+            if item.get("duration_ms"):
+                data["d"] = round(item["duration_ms"] / 1000)
+            if item.get("cover_url"):
+                data["c"] = item["cover_url"]
+            if service == "yt":  # snapshots do not establish that SoundCloud allows a full embed
+                data["play"] = service
+            if snapshot.get("by"):
+                data["by"] = snapshot["by"]
+            return data
+    return None
+
+
 def url(code: str, lang: str = "ru") -> str:
     return f"{shares.SITE}{'' if lang == 'ru' else '/' + lang}/p/{code}"
 

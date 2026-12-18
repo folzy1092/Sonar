@@ -53,6 +53,14 @@ async def share_create(request: Request, dev: Device = Depends(device)):
     return {"code": code, "url": shares.url(code)}
 
 
+@router.get("/share/p/{code}/track/{ref}")
+async def list_track_get(code: str, ref: str, request: Request):
+    data = list_shares.track_share(request.app.state.con, code, ref)
+    if data is None:
+        raise ApiError(404, "not_found", "Такой ссылки нет")
+    return data
+
+
 @router.get("/share/p/{code}")
 async def share_list_get(code: str, request: Request, response: Response):
     data = list_shares.get(request.app.state.con, code)
