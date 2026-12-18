@@ -10,7 +10,7 @@ import { toast } from '../lib/toast.svelte'
 import { isTauri } from '../lib/tauri'
 import { offline } from '../lib/offline.svelte'
 import { clampOffset, fromMs, toMs } from './core/offset'
-import type { Lyrics, LyricsSnapshot } from './core/types'
+import type { Lyrics, LyricsRefreshOutcome, LyricsSnapshot } from './core/types'
 import { LyricsLookup, sameTexts } from './core/lookup'
 import { compact, expand, hasTranslit, type ServerTranslation } from './core/translate'
 import { account } from '../lib/account.svelte'
@@ -96,6 +96,11 @@ class LyricsStore {
   private presented: Lyrics | null = null
   private viewEpoch = 0
   private loadEpoch = 0
+  private checkEpoch = 0
+  private clearCheck: ReturnType<typeof setTimeout> | undefined
+  checking = $state(false)
+  checkResult = $state<LyricsRefreshOutcome | null>(null)
+  readonly canCheck = $derived(!!player.current && !offline.on)
   private contentEpoch = 0
   private translationEpoch = 0
   private started = false
@@ -181,6 +186,7 @@ class LyricsStore {
     const token = ++this.loadEpoch
     if (this.ref !== ref) {
       this.viewEpoch += 1
+      if (!refresh) this.resetCheck()
       this.ref = ref
       this.presented = null
       this.data = null
@@ -200,8 +206,13 @@ class LyricsStore {
     if (retained) this.present(track, retained)
     else if (!this.data) this.status = 'loading'
 
+    let outcome: LyricsRefreshOutcome = 'error'
     try {
-      const updated = await this.fetch(track, refresh)
+      const updated = refresh ? await this.lookup.get(ref, true, async () => {
+        const snapshot = await api.lyrics(track, true)
+        outcome = snapshot.refresh_outcome ?? 'error'
+        return snapshot
+      }) : await this.fetch(track)
       if (this.loadEpoch !== token || player.current?.ref !== ref) return
       if (updated) this.present(track, updated)
       else if (!this.data) this.status = 'none'
@@ -209,6 +220,7 @@ class LyricsStore {
       // Ошибка поиска не убирает текст с экрана.
       if (this.loadEpoch === token && player.current?.ref === ref && !this.data) this.status = 'none'
     }
+    return this.loadEpoch === token && player.current?.ref === ref ? outcome : 'superseded'
   }
 
   /** Аннотации Genius к строкам — в фоне, после текста; нет на Genius — без кавычек. */
@@ -322,8 +334,30 @@ class LyricsStore {
   }
 
   /** Искать в источниках заново, не скрывая текущий текст. */
-  reload() {
-    void this.loadFor(player.current, true)
+  private resetCheck() {
+    this.checkEpoch++
+    clearTimeout(this.clearCheck)
+    this.checking = false
+    this.checkResult = null
+  }
+
+  async reload() {
+    const track = player.current
+    if (!track || !this.canCheck || this.checking || (this.checkResult && this.checkResult !== 'error')) return
+    this.resetCheck()
+    const token = this.checkEpoch
+    this.checking = true
+    const began = Date.now()
+    const result = await this.loadFor(track, true)
+    const remain = 300 - (Date.now() - began)
+    if (remain > 0) await new Promise(resolve => setTimeout(resolve, remain))
+    if (token !== this.checkEpoch || player.current?.ref !== track.ref) return
+    this.checking = false
+    if (!result || result === 'superseded') return
+    this.checkResult = result
+    this.clearCheck = setTimeout(() => {
+      if (this.checkEpoch === token) this.checkResult = null
+    }, 3000)
   }
 
   setOffset(sec: number) {

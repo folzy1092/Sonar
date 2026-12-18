@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Lyrics, LyricsSnapshot } from './core/types'
 import { LyricsLookup, sameTexts } from './core/lookup'
 
@@ -77,7 +77,9 @@ describe('снимки текста', () => {
 })
 
 describe('команда «Найти текст заново»', () => {
+  afterEach(() => vi.useRealTimers())
   beforeEach(() => {
+    vi.useFakeTimers()
     vi.resetModules()
     fake.current = null
     fake.event = null
@@ -104,14 +106,25 @@ describe('команда «Найти текст заново»', () => {
     lyrics.reload()
     expect(lyrics.data).toEqual(original.lyrics)
     expect(lyrics.status).toBe('ready')
-    pending.resolve({ lyrics: null, revision: 2 })
+    void lyrics.reload()
+    expect(lyrics.checking).toBe(true)
+    pending.resolve({ lyrics: null, revision: 2, refresh_outcome:'missing' })
     await settle()
+    await vi.advanceTimersByTimeAsync(299)
+    expect(lyrics.checking).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lyrics.checkResult).toBe('missing')
+    await vi.advanceTimersByTimeAsync(3000)
     fake.lyrics.mockRejectedValueOnce(new Error('offline'))
-    lyrics.reload()
+    void lyrics.reload()
     await settle()
-    fake.lyrics.mockResolvedValueOnce(original)
-    lyrics.reload()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.checkResult).toBe('error')
+    fake.lyrics.mockResolvedValueOnce({...original, refresh_outcome:'current'})
+    void lyrics.reload()
     await settle()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.checkResult).toBe('current')
 
     expect(lyrics.data).toEqual(original.lyrics)
     expect(lyrics.translation).toEqual(['перевод'])
@@ -131,20 +144,25 @@ describe('команда «Найти текст заново»', () => {
     await settle()
     const old = deferred<LyricsSnapshot>()
     const latest = deferred<LyricsSnapshot>()
-    fake.lyrics.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise)
-    lyrics.reload()
-    lyrics.reload()
+    fake.lyrics.mockReturnValueOnce(old.promise)
+    void lyrics.reload()
     fake.lyrics.mockResolvedValueOnce(snapshot('B', 1))
     track(lyrics, 'sc:b')
     await settle()
     track(lyrics, 'sc:a')
     expect(lyrics.data?.lines[0].text).toBe('A')
-    old.resolve(snapshot('stale', 2))
+    fake.lyrics.mockReturnValueOnce(latest.promise)
+    void lyrics.reload()
+    old.resolve({...snapshot('stale', 2), refresh_outcome:'text_updated'})
     await settle()
+    await vi.advanceTimersByTimeAsync(300)
     expect(lyrics.data?.lines[0].text).toBe('A')
+    expect(lyrics.checking).toBe(true)
     const synced = snapshot('A', 3, true)
-    latest.resolve(synced)
+    latest.resolve({...synced, refresh_outcome:'sync_updated'})
     await settle()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.checkResult).toBe('sync_updated')
     fake.event?.({ payload: { ref: 'sc:a', snapshot: snapshot('out-of-order event', 2) } })
     expect(lyrics.data?.isSynced).toBe(true)
     expect(lyrics.translation).toEqual(['перевод'])

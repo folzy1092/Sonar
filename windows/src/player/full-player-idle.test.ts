@@ -1,0 +1,42 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fullscreenIdle } from './full-player-idle'
+
+afterEach(() => vi.useRealTimers())
+
+describe('fullscreen inactivity', () => {
+  it('hides at 2.5 seconds and shows for another interval after input', () => {
+    vi.useFakeTimers()
+    const hide = vi.fn()
+    const idle = fullscreenIdle(hide)
+    idle.allow(true)
+    vi.advanceTimersByTime(2499)
+    expect(hide).toHaveBeenLastCalledWith(false)
+    vi.advanceTimersByTime(1)
+    expect(hide).toHaveBeenLastCalledWith(true)
+    idle.input()
+    expect(hide).toHaveBeenLastCalledWith(false)
+    vi.advanceTimersByTime(2500)
+    expect(hide).toHaveBeenLastCalledWith(true)
+    idle.stop()
+  })
+  it('ignores repeated unchanged state and restarts only after a hold releases', () => {
+    vi.useFakeTimers()
+    const hide = vi.fn()
+    const idle = fullscreenIdle(hide)
+    idle.allow(true)
+    vi.advanceTimersByTime(2000)
+    idle.allow(true)
+    vi.advanceTimersByTime(500)
+    expect(hide).toHaveBeenLastCalledWith(true)
+    idle.allow(false)
+    expect(hide).toHaveBeenLastCalledWith(false)
+    vi.advanceTimersByTime(5000)
+    expect(hide).toHaveBeenLastCalledWith(false)
+    idle.allow(true)
+    vi.advanceTimersByTime(2499)
+    expect(hide).toHaveBeenLastCalledWith(false)
+    idle.stop()
+    vi.advanceTimersByTime(1)
+    expect(hide).toHaveBeenLastCalledWith(false)
+  })
+})
