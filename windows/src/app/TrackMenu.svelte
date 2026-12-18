@@ -14,7 +14,9 @@
   import { search } from './search.svelte'
   import { byId, serviceOf } from '../lib/services'
   import { isMissingLocal, servicesQuery } from '../lib/local'
-  import { pop } from '../lib/motion'
+  import { tick, untrack } from 'svelte'
+  import { fly } from '../lib/motion'
+  import { bindMenuLayout } from './track-menu-layout'
   import { wave } from '../player/my-wave.svelte'
   import { waveWhyText } from '../lib/wave-why'
   import { t, lang } from '../lib/i18n.svelte'
@@ -34,9 +36,16 @@
   import { clientId, dmLive } from '../lib/dm/dm-live.svelte'
   import { MOOD_KEYS, moodLabel, normalizeMoods, toggleMood, type MoodKey } from '../lib/track-moods'
 
-  const W = 280
-  let el: HTMLElement | undefined = $state()
-  let view = $state<'main' | 'playlists' | 'share' | 'source' | 'suggest' | 'send' | 'mood'>('main')
+  type View = 'main' | 'downloads' | 'playlists' | 'share' | 'source' | 'suggest' | 'send' | 'mood'
+  let el = $state<HTMLElement>()
+  let scroller = $state<HTMLElement>()
+  let view = $state<View>('main')
+  let direction = $state(1)
+  let loadingFriends = $state(false)
+  let friendRequest = 0
+  let acted = false
+  let opener: HTMLElement | null = null
+  let stack: {view: View; scroll: number; row: View}[] = []
   /** Свои теги настроения (null — ещё читаем) и для какого трека. */
   let moods = $state<MoodKey[] | null>(null)
   let moodsFor = $state<string | null>(null)
@@ -44,7 +53,6 @@
   let sources = $state<TrackSources | null>(null)
   let sourcesFor = $state<string | null>(null)
   let newName = $state('')
-  let pos = $state({ left: 0, top: 0 })
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   const target = $derived(trackMenu.target)
@@ -67,37 +75,117 @@
   /** Скачивание (`docs/OFFLINE.md` §8): файлу с компьютера не нужно — он и так на диске. */
   const dl = $derived(target && !isLocalRef(target.track.ref) ? downloads.stateOf(target.track.ref) : undefined)
 
-  $effect(() => {
-    if (!target) return
-    view = trackMenu.startView
-    newName = ''
-    void library.load()
+  const canTrackFile = $derived(dl === 'done' || dl === 'active' || dl === 'queued' || (dl !== undefined && dl !== 'unsupported' && !offline.on))
+  const canCover = $derived(!offline.on && !!target?.track.cover_url?.startsWith('https://'))
+  const artists = $derived(!target || offline.on ? [] : target.track.artists.filter((a, i, all) => a.ref && all.findIndex(b => b.ref === a.ref) === i))
+  const canDownload = $derived(canTrackFile || canCover || artists.length > 0)
+
+  function focusFirst() {
+    el?.querySelector<HTMLElement>('.back, .scroll button:not(:disabled), .scroll input')?.focus({ preventScroll: true })
+  }
+
+  $effect.pre(() => {
+    const current = target
+    if (!current) return
+    untrack(() => {
+      opener = trackMenu.anchor ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+      stack = []
+      acted = false
+      friendRequest++
+      loadingFriends = false
+      direction = 1
+      view = trackMenu.startView
+      newName = ''
+      if (view === 'playlists') stack.push({view:'main',scroll:0,row:'playlists'})
+      void library.load()
+      void tick().then(() => { if (trackMenu.target === current) focusFirst() })
+    })
   })
 
-  // Не вылезать за окно: сначала ставим по клику, после отрисовки — сдвигаем внутрь.
   $effect(() => {
-    if (!target || !el) return
-    view
-    const h = el.offsetHeight
-    const left = Math.min(Math.max(8, trackMenu.x - (trackMenu.x + W > innerWidth - 8 ? W : 0)), innerWidth - W - 8)
-    const top = Math.min(trackMenu.y, innerHeight - h - 8)
-    pos = { left, top: Math.max(8, top) }
+    const current = target
+    if (!current || !el) return
+    return bindMenuLayout(el, trackMenu.anchor, trackMenu.x, trackMenu.y, trackMenu.useAnchorRect, () => { if (current === trackMenu.target) trackMenu.close() })
   })
+
+  function enter(next: View) {
+    if (next === view) return
+    stack.push({view, scroll:scroller?.scrollTop ?? 0, row:next})
+    view = next
+    direction = 1
+    void tick().then(() => {
+      if (view !== next || !target) return
+      if (scroller) scroller.scrollTop = 0
+      focusFirst()
+    })
+  }
+
+  $effect(() => {
+    if (target && view === 'downloads' && !canDownload) untrack(back)
+  })
+
+  function closeToOpener() {
+    trackMenu.close()
+    if (opener?.isConnected) opener.focus({preventScroll:true})
+  }
+
+  function back() {
+    const last = stack.pop()
+    if (!last) { closeToOpener(); return }
+    view = last.view
+    direction = -1
+    void tick().then(() => {
+      if (!target || view !== last.view) return
+      if (scroller) scroller.scrollTop = last.scroll
+      const row = el?.querySelector<HTMLElement>(`[data-open="${last.row}"]`)
+      if (row) row.focus({preventScroll:true}); else focusFirst()
+    })
+  }
+
+  async function loadFriends() {
+    const token = ++friendRequest
+    loadingFriends = true
+    // The retry button disappears during loading; keep keyboard navigation in the menu.
+    if (el?.querySelector('.scroll')?.contains(document.activeElement)) focusFirst()
+    try { await friends.refresh() } finally { if (token === friendRequest) loadingFriends = false }
+  }
+
+  function enterFriends(next: 'suggest' | 'send') {
+    enter(next)
+    if (friends.list === null || friends.trouble) void loadFriends()
+  }
 
   function onPointerDown(e: PointerEvent) {
     // нажатие по той же ⋮ не закрываем здесь — её клик сам закроет меню (иначе оно закрылось бы и открылось снова)
-    if (trackMenu.anchor?.contains(e.target as Node)) return
+    if (trackMenu.useAnchorRect && trackMenu.anchor?.contains(e.target as Node)) return
     if (target && el && !el.contains(e.target as Node)) trackMenu.close()
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape' && target) {
-      if (view !== 'main') view = 'main'
-      else trackMenu.close()
+    if (!target || !el) return
+    if (e.key === 'Escape' || (e.key === 'ArrowLeft' && view !== 'main' && !(e.target instanceof HTMLInputElement))) {
+      e.preventDefault(); e.stopImmediatePropagation()
+      if (view !== 'main') back(); else closeToOpener()
+      return
     }
+    if (!el.contains(document.activeElement)) return
+    if (e.key === 'ArrowRight' && document.activeElement instanceof HTMLElement && document.activeElement.dataset.open) {
+      e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key) || (e.target instanceof HTMLInputElement && e.key !== 'Tab')) return
+    const rows = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')]
+    if (!rows.length) return
+    const index = rows.indexOf(document.activeElement as HTMLElement)
+    const n = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 :
+      (index + (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1) + rows.length) % rows.length
+    e.preventDefault(); e.stopImmediatePropagation(); rows[n].focus()
   }
 
   function run(fn: () => unknown) {
+    if (acted || !target) return
+    acted = true
+    // Restore before the action: a confirmation dialog or route may take focus itself.
+    if (opener?.isConnected) opener.focus({preventScroll:true})
     fn()
     trackMenu.close()
   }
@@ -152,7 +240,7 @@
 
   /** «Играть из ›»: варианты ищутся при открытии подменю (двойники в других сервисах — как у резерва). */
   async function openSources(track: Track) {
-    view = 'source'
+    enter('source')
     if (sourcesFor === track.ref && sources) return
     sources = null
     sourcesFor = track.ref
@@ -162,7 +250,7 @@
 
   /** «Настроение ›»: теги читаются при открытии подменю, клик ставит или снимает тег, меню остаётся открытым. */
   async function openMoods(track: Track) {
-    view = 'mood'
+    enter('mood')
     if (moodsFor === track.ref && moods) return
     moods = null
     moodsFor = track.ref
@@ -204,12 +292,18 @@
   }
 </script>
 
-<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} onblur={() => trackMenu.close()} />
+<svelte:window onpointerdown={onPointerDown} onkeydowncapture={onKey} onblur={() => trackMenu.close()} />
 
 {#snippet item(icon: IconName, label: string, fn: () => unknown, filled = false)}
-  <button class="item" role="menuitem" onclick={() => run(fn)}>
+  <button class="item" class:selected={filled} role="menuitem" title={label} onclick={() => run(fn)}>
     <Icon name={icon} size={17} {filled} />
     <span>{label}</span>
+  </button>
+{/snippet}
+
+{#snippet sub(to: View, icon: IconName, label: string, open: () => void)}
+  <button class="item" role="menuitem" aria-haspopup="menu" data-open={to} title={label} onclick={open}>
+    <Icon name={icon} size={17} /><span>{label}</span><Icon name="chevronRight" size={15} />
   </button>
 {/snippet}
 
@@ -219,22 +313,29 @@
     role="menu"
     tabindex="-1"
     bind:this={el}
-    style:left="{pos.left}px"
-    style:top="{pos.top}px"
-    style:width="{W}px"
-    in:pop={{ y: -6 }}
-    out:pop={{ y: -6 }}
+    aria-label={t('Меню трека')}
     oncontextmenu={(e) => e.preventDefault()}
   >
     <div class="head">
-      <Cover url={target.track.cover_url} size={52} />
+      <Cover url={target.track.cover_url} size={40} />
       <div class="meta">
-        <b>{target.track.title}</b>
-        <span>{target.track.artist}</span>
+        <b title={target.track.title}>{target.track.title}</b>
+        <span title={target.track.artist}>{target.track.artist}</span>
         {#if added}<small>{t('Добавлен')} <b>{added}</b></small>{/if}
       </div>
       {#if svc && ICONS[svc]}<span class="svc"><SourceIcon service={svc} size={20} plain /></span>{/if}
     </div>
+    {#if view !== 'main'}
+      <button class="item back" role="menuitem" onclick={back} aria-label={t('Назад')}>
+        <Icon name="chevronLeft" size={17} />
+        <span>{view === 'downloads' ? t('Скачать') : view === 'share' ? t('Поделиться') :
+          view === 'source' ? t('Играть из') : view === 'mood' ? t('Настроение трека') :
+          view === 'suggest' ? t('Предложить другу') : view === 'send' ? t('Отправить другу') : t('Добавить в плейлист')}</span>
+      </button>
+    {/if}
+    <div class="scroll" bind:this={scroller}>
+      {#key view}
+      <div class="contents" in:fly={{ x: direction * 7, duration: 160 }}>
     {#if why && view === 'main'}
       <div class="why" role="note" aria-label={t('Почему этот трек')}>
         <Icon name="info" size={15} />
@@ -264,62 +365,22 @@
       {#if main.key}
         <!-- вкус по артисту (у совместного трека — по главному): Чаще · Реже · Никогда -->
         <div class="taste">
-          <small>{t('{name} в Sonar Mix', { name: main.name })}</small>
+          <small title={main.name}>{t('{name} в Sonar Mix', { name: main.name })}</small>
           <ArtistTasteSeg name={main.name} compact onpick={() => trackMenu.close()} />
         </div>
       {/if}
-      <button class="item" role="menuitem" onclick={() => (view = 'playlists')}>
-        <Icon name="playlistAdd" size={17} />
-        <span>{t('Добавить в плейлист')}</span>
-        <Icon name="chevronRight" size={15} />
-      </button>
+      {@render sub('playlists', 'playlistAdd', t('Добавить в плейлист'), () => enter('playlists'))}
       {#if target.playlistId && target.itemId}
         {@const pid = target.playlistId}
         {@const iid = target.itemId}
         {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
       {/if}
-      <button class="item" role="menuitem" onclick={() => target && openMoods(target.track)}>
-        <Icon name="hash" size={17} />
-        <span>{t('Настроение трека')}</span>
-        <Icon name="chevronRight" size={15} />
-      </button>
+      {@render sub('mood', 'hash', t('Настроение трека'), () => target && openMoods(target.track))}
       {#if canPickSource}
         {@const tr = target.track}
-        <button class="item" role="menuitem" onclick={() => openSources(tr)}>
-          <Icon name="headphones" size={17} />
-          <span>{t('Играть из')}</span>
-          <Icon name="chevronRight" size={15} />
-        </button>
+        {@render sub('source', 'headphones', t('Играть из'), () => openSources(tr))}
       {/if}
-      {#if dl === 'done'}
-        {@render item('trash', t('Удалить из скачанного'), () => downloads.remove([target.track.ref]))}
-      {:else if dl === 'queued' || dl === 'active'}
-        {@render item('x', t('Отменить скачивание'), () => downloads.cancel([target.track.ref]))}
-      {:else if dl === 'unsupported'}
-        <div class="item off" role="menuitem" aria-disabled="true">
-          <Icon name="cloudDown" size={17} />
-          <span>{t('Этот трек нельзя скачать')}</span>
-        </div>
-      {:else if dl !== undefined}
-        {@render item('cloudDown', t('Скачать'), () => downloads.download([target.track]))}
-      {/if}
-      <!-- картинки в файл (2026-11-29, docs/COVER_SAVE.md): обложка и аватар исполнителя; в офлайне — нечем качать -->
-      {#if !offline.on}
-        {#if target.track.cover_url?.startsWith('https://')}
-          {@const tr = target.track}
-          {@render item('photo', t('Скачать обложку'), () => saveCover(tr.cover_url, trackCoverName(tr)))}
-        {/if}
-        {@const withRef = target.track.artists.filter((a) => a.ref).slice(0, 3)}
-        {#each withRef as a (a.ref)}
-          {@render item(
-            'user2',
-            withRef.length > 1 ? t('Скачать аватар: {name}', { name: a.name }) : t('Скачать аватар исполнителя'),
-            () => saveArtistAvatar(a.ref, a.name, a.avatar_url),
-          )}
-        {/each}
-      {/if}
-      <hr />
-      {#each target.track.artists.slice(0, 3) as a (a.ref)}
+      {#each target.track.artists.filter((a, i, all) => a.ref && all.findIndex(b => b.ref === a.ref) === i).slice(0, 3) as a (a.ref)}
         {@render item('user', target.track.artists.length > 1 ? a.name : t('Перейти к исполнителю'), () => openRef(a.ref))}
       {/each}
       {#if target.track.album?.ref}
@@ -328,34 +389,45 @@
         {@render item('disc', t('Перейти к альбому'), () => openRef(album.ref))}
       {/if}
       <hr />
+      {#if canDownload}
+        {@render sub('downloads', 'cloudDown', t('Скачать'), () => enter('downloads'))}
+      {/if}
       {@render item('copy', t('Копировать название'), () => copy(`${target.track.artist} — ${target.track.title}`, t('Название скопировано')))}
       {#if canShare(target.track)}
-        {@const tr = target.track}
-        <button class="item" role="menuitem" onclick={() => (view = 'share')}>
-          <Icon name="share" size={17} />
-          <span>{t('Поделиться')}</span>
-          <Icon name="chevronRight" size={15} />
-        </button>
+        {@render sub('share', 'share', t('Поделиться'), () => enter('share'))}
       {/if}
       {#if inbox.usable && !isLocalRef(target.track.ref)}
         <!-- «Предложить в очередь» (docs/PACK_2.md §13): только друзьям и только с сервером -->
-        <button class="item" role="menuitem" onclick={() => ((view = 'suggest'), friends.list === null && void friends.refresh())}>
-          <Icon name="queue" size={17} />
-          <span>{t('Предложить другу')}</span>
-          <Icon name="chevronRight" size={15} />
-        </button>
+        {@render sub('suggest', 'queue', t('Предложить другу'), () => enterFriends('suggest'))}
       {/if}
       {#if target.track.url}
         {@const url = target.track.url}
         {@const name = byId(serviceOf(target.track.ref))?.name ?? ''}
         {@render item('link', t('Ссылка на {service}', { service: t(name) }), () => copy(url, t('Ссылка скопирована')))}
       {/if}
+    {:else if view === 'downloads'}
+      {#if dl === 'done'}
+        {@render item('trash', t('Удалить из скачанного'), () => downloads.remove([target.track.ref]))}
+      {:else if dl === 'queued' || dl === 'active'}
+        <p class="none" role="status">{dl === 'active' ? t('Скачивается') : t('В очереди')}</p>
+        {@render item('x', t('Отменить скачивание'), () => downloads.cancel([target.track.ref]))}
+      {:else if dl === 'unsupported'}
+        <div class="item off" role="menuitem" aria-disabled="true">
+          <Icon name="cloudDown" size={17} />
+          <span>{t('Этот трек нельзя скачать')}</span>
+        </div>
+      {:else if canTrackFile}
+        {@render item('cloudDown', t('Трек'), () => downloads.download([target.track]))}
+      {/if}
+      {#if canCover}
+        {@const tr = target.track}
+        {@render item('photo', t('Обложка'), () => saveCover(tr.cover_url, trackCoverName(tr)))}
+      {/if}
+      {#each artists as a (a.ref)}
+        {@render item('user2', artists.length > 1 ? t('Скачать аватар: {name}', {name:a.name}) : t('Аватар исполнителя'), () => saveArtistAvatar(a.ref, a.name, a.avatar_url))}
+      {/each}
     {:else if view === 'source'}
       {@const tr = target.track}
-      <button class="item back" onclick={() => (view = 'main')}>
-        <Icon name="chevronLeft" size={17} />
-        <span>{t('Играть из')}</span>
-      </button>
       {#if sourcesFor !== tr.ref || !sources}
         <p class="none">{t('Ищем трек в других сервисах…')}</p>
       {:else if choices.length === 0}
@@ -376,10 +448,6 @@
       {/if}
     {:else if view === 'mood'}
       {@const tr = target.track}
-      <button class="item back" onclick={() => (view = 'main')}>
-        <Icon name="chevronLeft" size={17} />
-        <span>{t('Настроение трека')}</span>
-      </button>
       {#if moodsFor !== tr.ref || !moods}
         <p class="none">{t('Загрузка…')}</p>
       {:else}
@@ -395,13 +463,12 @@
       {/if}
     {:else if view === 'suggest'}
       {@const tr = target.track}
-      <button class="item back" onclick={() => (view = 'main')}>
-        <Icon name="chevronLeft" size={17} />
-        <span>{t('Предложить другу')}</span>
-      </button>
       <div class="lists">
-        {#if friends.list === null}
-          <p class="none">{t('Загружаю…')}</p>
+        {#if loadingFriends}
+          <p class="none" role="status">{t('Загружаю…')}</p>
+        {:else if friends.trouble || friends.list === null}
+          <p class="none" role="status">{t('Не удалось загрузить друзей')}</p>
+          <button class="item" role="menuitem" onclick={loadFriends}>{t('Повторить')}</button>
         {:else}
           {#each friends.list as f (f.username)}
             {@render item('user', f.display_name || '@' + f.username, () => inbox.suggest(f.username, f.display_name || '@' + f.username, tr))}
@@ -412,28 +479,19 @@
       </div>
     {:else if view === 'share'}
       {@const tr = target.track}
-      <button class="item back" onclick={() => (view = 'main')}>
-        <Icon name="chevronLeft" size={17} />
-        <span>{t('Поделиться')}</span>
-      </button>
       {@render item('link', t('Ссылкой'), () => shareTrack(tr))}
       {#if dmLive.usable && !isLocalRef(tr.ref)}
         <!-- личные сообщения (docs/DM.md): только вошедшим и не в офлайне -->
-        <button class="item" role="menuitem" onclick={() => ((view = 'send'), friends.list === null && void friends.refresh())}>
-          <Icon name="user" size={17} />
-          <span>{t('Отправить другу')}</span>
-          <Icon name="chevronRight" size={15} />
-        </button>
+        {@render sub('send', 'user', t('Отправить другу'), () => enterFriends('send'))}
       {/if}
     {:else if view === 'send'}
       {@const tr = target.track}
-      <button class="item back" onclick={() => (view = 'share')}>
-        <Icon name="chevronLeft" size={17} />
-        <span>{t('Отправить другу')}</span>
-      </button>
       <div class="lists">
-        {#if friends.list === null}
-          <p class="none">{t('Загружаю…')}</p>
+        {#if loadingFriends}
+          <p class="none" role="status">{t('Загружаю…')}</p>
+        {:else if friends.trouble || friends.list === null}
+          <p class="none" role="status">{t('Не удалось загрузить друзей')}</p>
+          <button class="item" role="menuitem" onclick={loadFriends}>{t('Повторить')}</button>
         {:else}
           {#each friends.list as f (f.username)}
             {@const name = f.display_name || '@' + f.username}
@@ -444,10 +502,6 @@
         {/if}
       </div>
     {:else}
-      <button class="item back" onclick={() => (view = 'main')}>
-        <Icon name="chevronLeft" size={17} />
-        <span>{t('Добавить в плейлист')}</span>
-      </button>
       <form class="new" onsubmit={(e) => (e.preventDefault(), createWithTrack())}>
         <input placeholder={t('Новый плейлист…')} bind:value={newName} spellcheck="false" />
         <button type="submit" aria-label={t('Создать')} title={t('Создать')} disabled={!newName.trim()}><Icon name="plus" size={16} /></button>
@@ -460,6 +514,9 @@
         {/each}
       </div>
     {/if}
+      </div>
+      {/key}
+    </div>
   </div>
 {/if}
 
@@ -473,13 +530,21 @@
     border: 1px solid var(--border-strong);
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
     backdrop-filter: blur(var(--menu-blur, 16px));
-    transform-origin: top left;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    visibility: hidden;
+    overflow: hidden;
+    width: min(268px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px);
   }
+  .contents { display: flow-root; }
   .head {
     display: flex;
     gap: 10px;
     align-items: center;
-    padding: 8px 8px 12px;
+    flex: none;
+    padding: 4px 6px 6px;
   }
   .svc {
     display: grid;
@@ -559,7 +624,7 @@
     align-items: center;
     gap: 12px;
     width: 100%;
-    height: 36px;
+    min-height: 32px;
     padding: 0 10px;
     border-radius: var(--radius-s);
     color: var(--text-2);
@@ -594,8 +659,9 @@
     color: var(--text-3);
     font-size: var(--fs-meta);
   }
+  .item.selected,
   .item[aria-checked='true'] {
-    color: var(--text);
+    color: var(--accent);
   }
   .item.off {
     opacity: 0.5;
@@ -606,6 +672,7 @@
     color: var(--text-2);
   }
   .back {
+    flex: none;
     color: var(--text);
     font-weight: 600;
   }
@@ -640,9 +707,10 @@
   .new button:disabled {
     opacity: 0.35;
   }
-  .lists {
-    max-height: 260px;
-    overflow-y: auto;
+  .scroll {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
   }
   .none {
     margin: 6px 10px 8px;

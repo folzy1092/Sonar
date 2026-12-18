@@ -1,0 +1,144 @@
+"""Exercise the actual track menu in Chromium, using only fake recipients.
+
+From windows/, install the locked npm dependencies and Python Playwright, then
+run python scripts/test-track-menu.py. Set CHROME_PATH for a non-default browser.
+"""
+import os
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+HTML = """<!doctype html><meta charset="utf-8">
+<button id="trigger" style="position:fixed;bottom:10px;left:8px">⋮</button><main></main>
+<script type="module">
+import { mount } from 'svelte'
+import Menu from '/src/app/TrackMenu.svelte'
+import '/src/app.css'
+import { trackMenu } from '/src/lib/menu.svelte'
+import { friends } from '/src/lib/friends.svelte'
+import { inbox } from '/src/lib/inbox.svelte'
+import { dmLive } from '/src/lib/dm/dm-live.svelte'
+import { offline } from '/src/lib/offline.svelte'
+import { library } from '/src/lib/library.svelte'
+import { downloads } from '/src/lib/downloads.svelte'
+const t={ref:'sc:123',title:'Title'.repeat(45),artist:'Artist'.repeat(20),artists:[],duration_ms:90000,album:null,cover_url:null,url:null,explicit:false,available:true}
+const trigger=document.querySelector('#trigger')
+Object.defineProperty(inbox,'usable',{get:()=>true}); Object.defineProperty(dmLive,'usable',{get:()=>true})
+let count=0, finish
+friends.refresh=()=>new Promise(resolve=>{finish=resolve})
+inbox.suggest=async()=>{ count++ }; dmLive.open=async()=>{ count++;return 'mock' }; dmLive.send=async()=>true
+library.load=async()=>{}
+mount(Menu,{target:document.querySelector('main')})
+trigger.onclick=()=>trackMenu.openAt({track:t},trigger)
+window.demo={offline,downloads,t,trackMenu,friends,finish:n=>{
+ friends.trouble=n<0?'error':null;friends.list=n<0?null:Array.from({length:n},(_,i)=>({username:'mock'+i,display_name:'Friend #'+i})); finish?.()
+},count:()=>count}
+</script>"""
+BOUND = """() => {let r=document.querySelector('[role=menu]').getBoundingClientRect();
+ return r.left>=7.99 && r.top>=7.99 && r.right<=innerWidth-7.99 && r.bottom<=innerHeight-7.99 &&
+ Math.abs(r.bottom-(document.querySelector('#trigger').getBoundingClientRect().top-4))<1.1}"""
+
+def exercise(page, zoom):
+    page.set_viewport_size({'width':int(800/zoom), 'height':int(540/zoom)})
+    page.evaluate('demo.friends.list=null;demo.friends.trouble=null')
+    page.locator('#trigger').click()
+    row = page.locator('[data-open=suggest]')
+    row.focus()
+    scroll = page.locator('.scroll').evaluate('el=>el.scrollTop')
+    row.click()
+    expect(page.locator('.back')).to_be_focused()
+    expect(page.locator('[role=status]')).to_be_visible()
+    page.wait_for_function(BOUND)
+    page.evaluate('demo.finish(-1)')
+    page.locator('.scroll button').click()
+    expect(page.locator('.scroll button')).to_have_count(0)
+    page.evaluate('demo.finish(50)')
+    buttons = page.locator('.lists button')
+    expect(buttons).to_have_count(50)
+    page.wait_for_function(BOUND)
+    expect(page.locator('.back')).to_be_focused()
+    page.keyboard.press('End')
+    expect(buttons.last).to_be_focused()
+    assert buttons.last.evaluate("b=>b.getBoundingClientRect().bottom<=document.querySelector('[role=menu]').getBoundingClientRect().bottom")
+    page.keyboard.press('Escape')
+    expect(row).to_be_focused()
+    assert abs(page.locator('.scroll').evaluate('el=>el.scrollTop')-scroll)<=1
+    row.click()
+    before = page.evaluate('demo.count()')
+    buttons.first.evaluate('b=>{b.click();b.click()}')
+    assert page.evaluate('demo.count()')==before+1
+
+def main():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0))
+        port=sock.getsockname()[1]
+    origin=f'http://127.0.0.1:{port}'
+    with tempfile.TemporaryDirectory(prefix='menu-test-',dir=ROOT) as folder:
+        (Path(folder)/'index.html').write_text(HTML, encoding='utf8')
+        url=origin+'/'+Path(folder).name+'/index.html'
+        server=subprocess.Popen(['node','node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',str(port),'--strictPort'],cwd=ROOT)
+        try:
+            for _ in range(120):
+                if server.poll() is not None: raise RuntimeError('Vite exited')
+                try:
+                    with urlopen(url, timeout=1): break
+                except OSError: time.sleep(.2)
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(executable_path=os.getenv('CHROME_PATH'))
+                page=browser.new_page(locale='ru-RU')
+                page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
+                page.on('pageerror',lambda error: print(error,flush=True))
+                page.goto(url)
+                page.wait_for_function('!!window.demo')
+                for zoom in (1,1.25,1.5): exercise(page,zoom)
+                page.evaluate('demo.friends.list=[]')
+                page.locator('#trigger').click()
+                share,send=page.locator('[data-open=share]'),page.locator('[data-open=send]')
+                share.click(); send.click()
+                expect(page.locator('.lists .none')).to_be_visible()
+                page.keyboard.press('Escape');expect(send).to_be_focused()
+                page.keyboard.press('Escape');expect(share).to_be_focused()
+                page.locator('[data-open=downloads]').click()
+                expect(page.locator('.back')).to_be_focused()
+                expect(page.locator('.scroll button')).to_have_count(1)
+                page.keyboard.press('Escape');page.keyboard.press('Escape')
+                expect(page.locator('#trigger')).to_be_focused()
+                page.evaluate('demo.offline.on=true')
+                page.locator('#trigger').click()
+                expect(page.locator('[data-open=downloads]')).to_have_count(0)
+                page.evaluate("demo.downloads.queue={paused:false,done:0,left:1,jobs:{'sc:123':{state:'active'}}}")
+                downloads=page.locator('[data-open=downloads]')
+                expect(downloads).to_be_visible()
+                downloads.click()
+                expect(page.locator('.scroll [role=status]')).to_have_text('Скачивается')
+                expect(page.locator('.scroll button')).to_have_text('Отменить скачивание')
+                page.keyboard.press('Escape');page.keyboard.press('Escape')
+                page.evaluate("""Object.assign(demo.t,{artists:[1,2,3,4].map(n=>({ref:'artist:'+n,name:'Artist '+n})),cover_url:'https://invalid.example/cover.png'});demo.offline.on=false;
+                    demo.downloads.queue={paused:false,done:1,left:0,jobs:{}};demo.downloads.refs=new Set(['sc:123'])""")
+                page.locator('#trigger').click();downloads.click()
+                expect(page.locator('.scroll button')).to_have_count(6)
+                expect(page.locator('.scroll button').first).to_have_text('Удалить из скачанного')
+                page.keyboard.press('Escape');page.keyboard.press('Escape')
+                page.evaluate("""demo.friends.list=[{username:'only',display_name:'Only friend'}]""")
+                page.locator('#trigger').click();page.locator('[data-open=suggest]').click()
+                expect(page.locator('.lists button')).to_have_count(1)
+                page.keyboard.press('Escape');page.keyboard.press('Escape')
+                page.evaluate("""demo.trackMenu.open({track:demo.t},innerWidth-3,innerHeight-5,document.querySelector('#trigger'))""")
+                expect(page.get_by_role('menu')).to_be_visible()
+                assert page.get_by_role('menu').evaluate("el=>el.getBoundingClientRect().left>100")
+                page.keyboard.press('Escape');expect(page.locator('#trigger')).to_be_focused()
+                page.locator('#trigger').click()
+                page.locator('#trigger').evaluate('el=>el.remove()')
+                expect(page.get_by_role('menu')).to_have_count(0)
+                browser.close()
+                print('PASS: 3 viewport scales; 0/1/50 friends, retry, focus, scroll, double-send, offline/cached files, four artists, context point and lost anchor')
+        finally:
+            server.terminate()
+            try: server.wait(timeout=5)
+            except subprocess.TimeoutExpired: server.kill();server.wait()
+if __name__=='__main__': main()

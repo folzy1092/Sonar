@@ -114,7 +114,7 @@
   onkeydown={onKey}
   oncontextmenu={(e) => {
     e.preventDefault()
-    trackMenu.open(target, e.clientX, e.clientY)
+    trackMenu.open(target, e.clientX, e.clientY, e.currentTarget)
   }}
 >
   {#if selecting}

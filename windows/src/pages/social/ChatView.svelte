@@ -198,7 +198,7 @@
   function openTrackMenu(e: MouseEvent, ref: string) {
     e.preventDefault()
     const tr = trackOf(ref)
-    if (tr) trackMenu.open({ track: tr }, e.clientX, e.clientY)
+    if (tr) trackMenu.open({ track: tr }, e.clientX, e.clientY, e.currentTarget instanceof HTMLElement ? e.currentTarget : null)
   }
 
   function queueTrack(ref: string) {

@@ -18,10 +18,12 @@ class TrackMenu {
   y = $state(0)
   /** Кнопка ⋮, которой открыли меню: повторный клик по ней меню закрывает. */
   anchor: HTMLElement | null = null
+  useAnchorRect = false
   /** С какого экрана меню открывается: кнопка «В плейлист» сразу показывает список плейлистов. */
   startView: 'main' | 'playlists' = 'main'
 
   open(target: MenuTarget, x: number, y: number, anchor: HTMLElement | null = null, view: 'main' | 'playlists' = 'main') {
+    this.useAnchorRect = false
     this.anchor = anchor
     this.startView = view
     this.target = target
@@ -34,6 +36,7 @@ class TrackMenu {
     if (this.target && this.anchor === el) return this.close()
     const r = el.getBoundingClientRect()
     this.open(target, view === 'playlists' ? r.left : r.right, r.bottom + 4, el, view)
+    this.useAnchorRect = true
   }
 
   close() {
