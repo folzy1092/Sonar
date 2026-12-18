@@ -116,3 +116,27 @@ internal fun localFirst(
         SourcePick.Unavailable -> throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
     }
 }
+
+/** An in-memory result of the same download/cache/provider path as ordinary playback.
+ * Owned by one link, ref and account; it never enters a snapshot, Intent or IPC message.
+ */
+internal data class SharedAudio(
+    val ref: String,
+    val owner: String?,
+    val source: StreamSource,
+    val via: com.folzy.sonar.core.providers.FallbackVia?,
+) {
+    fun allowed(currentRef: String, currentOwner: String?, offline: Boolean): Boolean =
+        ref == currentRef && owner == currentOwner && (!offline || source.url.startsWith("file:"))
+}
+
+internal suspend fun prepareSharedAudio(track: Track, owner: String?): SharedAudio {
+    var via: com.folzy.sonar.core.providers.FallbackVia? = null
+    val resolver = localFirst({ wanted, fresh, safe, broken ->
+        val playable = SonarApp.music.playable(wanted, fresh = fresh, safe = safe, broken = broken,
+            pin = SonarApp.library.source(wanted.ref))
+        via = playable.via
+        playable.source
+    }, AppLocalSources)
+    return SharedAudio(track.ref, owner, resolver(track, false, false, false), via)
+}

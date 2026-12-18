@@ -49,6 +49,7 @@
   import { updater } from './lib/updater.svelte'
   import { listen } from '@tauri-apps/api/event'
   import { action } from './lib/actions'
+  import { watchSharedTracks } from './lib/track-link-live'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
@@ -133,7 +134,7 @@
   onMount(() => {
     void settings.load()
     offline.init()
-    void account.init()
+    const accountReady = account.init()
     sharedLive.init()
     void dmLive.listenGlobal()
     void groups.listenGlobal()
@@ -141,6 +142,7 @@
     void roomLive.listenGlobal()
     downloads.init()
     player.init()
+    if (isTauri) void accountReady.catch(() => {}).then(watchSharedTracks).catch(() => {})
     wave.init()
     autoplay.init()
     initTrackFx()

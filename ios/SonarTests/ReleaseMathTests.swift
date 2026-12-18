@@ -189,6 +189,9 @@ final class ReleaseMathTests: XCTestCase {
     func testGroupLinks() throws {
         let groups = ReleaseMath.group(try fixture().items.map(\.item))
         XCTAssertEqual(DeepLink(ReleaseNotifier.link(groups[0])!), .album("ym:album:100"))
-        XCTAssertEqual(DeepLink(ReleaseNotifier.link(groups[2])!), .track("sp:301"))
+        // В фикстуре сокращённый Spotify ID: внешней ссылкой его не принимаем.
+        XCTAssertNil(DeepLink(ReleaseNotifier.link(groups[2])!))
+        XCTAssertEqual(DeepLink(try XCTUnwrap(URL(string: "sonar://track/sp:0123456789ABCDEFGHIJKL"))),
+                       .track("sp:0123456789ABCDEFGHIJKL"))
     }
 }

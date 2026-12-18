@@ -62,6 +62,15 @@ class PlaybackSourceTest {
         assertEquals("FLAC", stream.quality)
     }
 
+    @Test fun preparedSharedSourceCannotCrossAccountsTracksOrOfflineBoundary() {
+        val online = SharedAudio("sc:123", "one", StreamSource.File("https://media.example.test/test", "test"), null)
+        assertTrue(online.allowed("sc:123", "one", false))
+        assertTrue(!online.allowed("sc:124", "one", false))
+        assertTrue(!online.allowed("sc:123", "two", false))
+        assertTrue(!online.allowed("sc:123", "one", true))
+        assertTrue(online.copy(source = StreamSource.File("file:/synthetic/demo", "test")).allowed("sc:123", "one", true))
+    }
+
     private class FakeSources(val downloaded: Map<String, LocalAudio> = emptyMap(), val cached: Map<String, LocalAudio> = emptyMap()) : LocalSources {
         override fun downloaded(ref: String) = downloaded[ref]
 

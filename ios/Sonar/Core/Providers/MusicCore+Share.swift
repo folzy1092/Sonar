@@ -77,7 +77,7 @@ extension MusicCore {
 }
 
 extension MusicCore {
-    /// Трек по ref — для `sonar://track/<ref>` со страницы сайта. SoundCloud и Яндекс; остальные — nil.
+    /// Трек по ref — для `sonar://track/<ref>` со страницы сайта. Только точное совпадение источника и ID.
     func track(ref: String) async -> Track? {
         guard !OfflineFlag.isOn, let i = ref.firstIndex(of: ":") else { return nil }
         let id = String(ref[ref.index(after: i)...])
@@ -88,6 +88,8 @@ extension MusicCore {
             guard let json = try? await withSoundCloud({ try await $0.trackJSON(id) }) else { return nil }
             soundCloudRaw[ref] = json
             return keep([json]).first
+        case .sp?: return try? await SpotifyCore.shared.track(id)
+        case .yt?: return try? await youTubeClient().sharedTrack(id)
         default:
             return nil
         }

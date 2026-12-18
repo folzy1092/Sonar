@@ -63,6 +63,7 @@
     "createUpdaterArtifacts": false
   },
   "plugins": {
+    "deep-link": { "desktop": { "schemes": ["sonar"] } },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4QzYxRTkxMDBFRjVCNUMKUldSY1crOEFrUjdHU0c1VEVGcGYxVE9qMUlzM1kzZDBDcnA4THJvc3grbWZ2SXlMSVlvK2N2cDcK",
       "endpoints": [

@@ -197,6 +197,9 @@ class PlaybackService : MediaLibraryService() {
     private var fromSnapshot = false
 
     private fun touched() {
+        shared?.result?.complete(false)
+        shared = null
+        PlaybackCommands.userActed()
         fromSnapshot = false
     }
 
@@ -307,6 +310,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        shared?.result?.complete(false)
+        shared = null
         snapshots.flush()
         snapshots.close()
         PlaybackCommands.detach(this)
@@ -325,7 +330,34 @@ class PlaybackService : MediaLibraryService() {
 
     // Команды (главный поток)
 
-    internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?) {
+    private class PendingShared(val audio: SharedAudio, val before: RecapSnapshot, val resume: Boolean,
+        val result: kotlinx.coroutines.CompletableDeferred<Boolean>)
+    private var shared: PendingShared? = null
+
+    /** Accept only after Exo has actually prepared the expected recording; do not throw away the old queue on failure. */
+    internal fun startShared(track: Track, audio: SharedAudio, result: kotlinx.coroutines.CompletableDeferred<Boolean>) {
+        val old = ServiceRecapHost(this).capture()
+        val resume = isWantingToPlay()
+        startQueue(listOf(track), 0, null, audio)
+        shared = PendingShared(audio, old, resume, result)
+    }
+
+    internal fun finishShared(result: kotlinx.coroutines.CompletableDeferred<Boolean>, success: Boolean) {
+        val request = shared?.takeIf { it.result === result } ?: return
+        shared = null
+        if (SonarApp.account.user?.id != request.audio.owner || currentTrack?.ref != request.audio.ref) {
+            result.complete(false)
+            return
+        }
+        val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn)
+        if (!playable) {
+            if (request.before.hasCurrent) ServiceRecapHost(this).load(request.before, request.resume)
+            else clearQueueForSignOut()
+        } else SonarApp.announceShared(request.audio.ref, request.audio.via)
+        result.complete(playable)
+    }
+
+    internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null) {
         touched()
         Actions.note(Action.PLAY)
         if (index !in newTracks.indices) return
@@ -339,7 +371,7 @@ class PlaybackService : MediaLibraryService() {
         room.release()
         beginUserLoad()
         rebuildQueueView()
-        loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+        loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
     }
 
     internal fun toggle() {
@@ -616,6 +648,7 @@ class PlaybackService : MediaLibraryService() {
         newAttempt: Attempt,
         startMs: Long,
         resetRate: Boolean = !newAttempt.fresh,
+        prepared: SharedAudio? = null,
     ) {
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
@@ -645,7 +678,13 @@ class PlaybackService : MediaLibraryService() {
         resolveJob = scope.launch {
             val operation = Actions.note(Action.LOAD)
             val resolved = try {
-                resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken).also {
+                val source = if (prepared == null) resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken)
+                    else if (prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) prepared.source
+                    else {
+                        if (gen == loadGen) shared?.let { finishShared(it.result, false) } ?: stopAtCurrent()
+                        return@launch
+                    }
+                source.also {
                     Actions.note(Action.READY, if (it is StreamSource.Hls) Action.HLS else Action.FILE, operation)
                 }
             } catch (cancelled: CancellationException) {
@@ -670,6 +709,10 @@ class PlaybackService : MediaLibraryService() {
             val source = deckHost.withStitch(track, resolved, newAttempt.fresh)
             if (gen != loadGen) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
+            if (prepared != null && !prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) {
+                shared?.let { finishShared(it.result, false) }
+                return@launch
+            }
             exo.setMediaItem(mediaItemOf(track, source, cover), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
@@ -685,6 +728,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Трек не открылся: пропустить на следующий; если все подряд не играют — остановиться. */
     private fun failCurrent(cause: Throwable) {
+        shared?.let { finishShared(it.result, false); return }
         failures += 1
         val track = currentTrack
         // текст бережём до следующего заигравшего трека: при пропуске его покажет приложение, как тост iPhone
@@ -715,6 +759,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Встать на текущем треке без загрузки: ExoPlayer в IDLE — «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний. */
     private fun stopAtCurrent() {
+        shared?.let { finishShared(it.result, false); return }
         loading = false
         wantPlay = false
         exo.stop()
@@ -827,6 +872,7 @@ class PlaybackService : MediaLibraryService() {
             if (loading) return
             when (playbackState) {
                 Player.STATE_READY -> {
+                    shared?.takeIf { it.audio.ref == exo.currentMediaItem?.mediaId }?.let { finishShared(it.result, true) }
                     failures = 0
                     failure = null
                     maybePreload()
@@ -1100,6 +1146,8 @@ class PlaybackService : MediaLibraryService() {
 
     /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
     private fun clearQueueForSignOut() {
+        shared?.result?.complete(false)
+        shared = null
         recap.takenOver()
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()

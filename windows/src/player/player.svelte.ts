@@ -486,7 +486,7 @@ class Player {
 
   /** Играть список с трека `index`. `context` — откуда (search, favorites, playlist:<id>…). */
   /** `startMs` — с какой секунды начать первый трек («Продолжить с …» — сразу с позиции, без начала трека). */
-  async playList(all: Track[], start: number, context: string | null, title: string | null = null, startMs = 0) {
+  async playList(all: Track[], start: number, context: string | null, title: string | null = null, startMs = 0, prepared?: { ref: string; stream: StreamUrl }) {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const { tracks, index } = playableQueue(all, start, offline.allows)
     if (!tracks.length) return
@@ -500,7 +500,23 @@ class Player {
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
-    await this.load(true, startMs)
+    await this.load(true, startMs, false, 0, prepared)
+  }
+
+  /** A shared link has already resolved its playable source. Keep a snapshot until playback accepts it. */
+  async playShared(track: Track, stream: StreamUrl, scope: () => string | null): Promise<boolean> {
+    if (!this.audio || !offline.allows(track) || !track.available) return false
+    const owner = scope(), before = this.snapshotQueue(), wasPlaying = this.playing
+    const work = this.playList([track], 0, null, null, 0, { ref: track.ref, stream })
+    const gen = this.intentGeneration
+    await work
+    if (owner !== scope() || this.intentGeneration !== gen || this.current?.ref !== track.ref) return false
+    if (!this.error && !this.fallbackNeeded && offline.allows(track)) return true
+    if (before) {
+      await this.restoreQueue(before)
+      if (wasPlaying && owner === scope() && this.intentGeneration === gen + 1) await this.play()
+    } else this.resetQueueAudio()
+    return false
   }
 
   /** «Перемешать»: включить перемешивание и начать со случайного трека. */
@@ -891,7 +907,7 @@ class Player {
 
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
-  private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0) {
+  private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }) {
     if (!crossfade) {
       this.blend.abort()
       this.endFade()
@@ -926,7 +942,7 @@ class Player {
 
     action(`load ${token}`)
     try {
-      const s = await api.streamUrl(track.ref, track)
+      const s = prepared?.ref === track.ref ? prepared.stream : await api.streamUrl(track.ref, track)
       if (token !== this.loadToken) return action(`cancel ${token}`)
       this.stage(0.35)
       this.announce(s, track.ref)
@@ -1325,7 +1341,9 @@ class Player {
 
   /** Первое действие пользователя после восстановления (play, смена трека, правка очереди, seek): дальше состояние
    *  уходит на сервер как обычно. */
+  intentGeneration = 0
   private touch() {
+    this.intentGeneration++
     this.restoredUntouched = false
   }
 
@@ -1456,6 +1474,11 @@ class Player {
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
     this.snapAccount = next
+    this.resetQueueAudio()
+    void this.resumeWriter(next)
+  }
+
+  private resetQueueAudio() {
     this.blend.abort()
     this.endFade()
     this.endGlide(false)
@@ -1486,8 +1509,6 @@ class Player {
     this.ended = false
     this.restoredUntouched = false
     this.setPlaying(false)
-    // писать можно, как только у нового аккаунта появится очередь; номер — с последнего у него
-    void this.resumeWriter(next)
   }
 
   /** Настройки и последнее состояние: тот же трек и позиция, на паузе (`general.restore`). Очередь — из локального

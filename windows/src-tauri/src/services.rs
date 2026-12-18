@@ -864,6 +864,12 @@ impl Core {
             let track = t.into_iter().next().ok_or_else(|| anyhow!("Яндекс Музыка: трек не найден"))?;
             Ok(LinkItem::Track { track })
           }
+          RefKind::Track if svc.id == ServiceId::Yt => {
+            let (_, id) = split_ref(&r).ok_or_else(|| anyhow!("плохая ссылка"))?;
+            let creds = self.yt.read().await.as_ref().map(|s| s.creds.clone());
+            let track = crate::providers::youtube::YouTube { http: self.http(), creds: creds.as_ref() }.shared_track(id).await?;
+            Ok(LinkItem::Track { track })
+          }
           RefKind::Track if svc.id == ServiceId::Sp => {
             let (_, id) = split_ref(&r).ok_or_else(|| anyhow!("плохая ссылка"))?;
             Ok(LinkItem::Track { track: self.sp_track(id).await? })

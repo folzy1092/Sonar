@@ -289,7 +289,8 @@ class ShareCodeCache {
  * ложится в кэш (если аккаунт тот же), и повторное «Скопировать» отдаст короткую сразу. [scope] живёт дольше экрана (запрос
  * не должен гибнуть вместе с меню).
  */
-class ShareLinks(private val scope: CoroutineScope, private val cache: ShareCodeCache = ShareCodeCache()) {
+class ShareLinks(private val scope: CoroutineScope, private val cache: ShareCodeCache = ShareCodeCache(),
+                 private val note: (String) -> Unit = {}) {
 
     /** Выход из аккаунта: коды прежнего пользователя забываем. */
     fun clearCodes() = cache.clear()
@@ -314,7 +315,10 @@ class ShareLinks(private val scope: CoroutineScope, private val cache: ShareCode
         cache.get(who.userId, track.ref)?.let { code -> ShareLinkCodec.shortUrl(code, lang) }
             ?.let { return QuickLink(it, ShareLinkKind.Short) }
         val long = ShareLinkCodec.url(data, lang) ?: return null
-        if (getCode == null) return QuickLink(long, ShareLinkKind.Long)
+        if (getCode == null) {
+            note(if (who.userId == null) "signed-out" else "offline-or-unavailable")
+            return QuickLink(long, ShareLinkKind.Long)
+        }
         val body = ShareLinkCodec.bodyJson(data) ?: return null
         val request = scope.async {
             try {
@@ -325,9 +329,11 @@ class ShareLinks(private val scope: CoroutineScope, private val cache: ShareCode
                 null
             }
         }
-        val code = withTimeoutOrNull(wait) { request.await() }
-        val short = code?.let { ShareLinkCodec.shortUrl(it, lang) }
-        return if (short != null) QuickLink(short, ShareLinkKind.Short) else QuickLink(long, ShareLinkKind.LongAfterFailure)
+        val answer = withTimeoutOrNull(wait) { Result.success(request.await()) }
+        val short = answer?.getOrNull()?.let { ShareLinkCodec.shortUrl(it, lang) }
+        if (short != null) return QuickLink(short, ShareLinkKind.Short)
+        note(if (answer == null) "timeout" else "error")
+        return QuickLink(long, ShareLinkKind.LongAfterFailure)
     }
 
     companion object {
@@ -335,6 +341,6 @@ class ShareLinks(private val scope: CoroutineScope, private val cache: ShareCode
         const val QUICK_WAIT_MS = 1500L
 
         /** Общий на приложение: кэш кодов один. */
-        val shared: ShareLinks by lazy { ShareLinks(CoroutineScope(SupervisorJob() + Dispatchers.IO)) }
+        val shared: ShareLinks by lazy { ShareLinks(CoroutineScope(SupervisorJob() + Dispatchers.IO), note = { android.util.Log.i("SonarShare", "long link / $it") }) }
     }
 }
