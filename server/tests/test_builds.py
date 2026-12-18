@@ -190,6 +190,9 @@ def test_failed_publish_of_new_tag_leaves_no_folder(con, tmp_path, gh):
 
 
 def test_beta_sees_newer_release_release_ignores_beta(con, tmp_path, gh):
+    # The release is later, not tied: the beta channel wins a real timestamp tie.
+    gh.by_tag["windows-v0.1.10"]["published_at"] = "2026-12-01T00:00:00Z"
+    gh.by_tag["windows-v0.1.11"]["published_at"] = "2026-12-02T00:00:00Z"
     pub(con, tmp_path, gh, "windows-v0.1.10", "beta")
     assert builds.current(con, "windows", "release") is None
     assert builds.current(con, "windows", "beta").tag == "windows-v0.1.10"
