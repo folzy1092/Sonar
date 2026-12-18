@@ -68,12 +68,13 @@ jobs:
 
       - name: Даты файлов по коммитам
         # checkout ставит всем файлам «сейчас» — Xcode счёл бы изменённым всё и кэш DerivedData не помог бы.
-        # Дата файла = время последнего коммита, где он менялся: неизменённые файлы не пересобираются.
+        # Дата файла = время последнего коммита основной линии, где он менялся (слияние — своим временем, иначе файлы
+        # из влитой ветки получают старые даты и Xcode не пересобирает зависящий от них код): неизменённые не пересобираются.
         run: |
           python3 - <<'PY'
           import os, subprocess
           seen, ts = set(), None
-          out = subprocess.run(["git", "log", "--format=@%ct", "--name-only", "--", "."],
+          out = subprocess.run(["git", "log", "--first-parent", "-m", "--format=@%ct", "--name-only", "--", "."],
                                check=True, capture_output=True, text=True).stdout
           root = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip()
           for line in out.splitlines():
@@ -193,12 +194,13 @@ jobs:
 
       - name: Даты файлов по коммитам
         # checkout ставит всем файлам «сейчас» — Xcode счёл бы изменённым всё и кэш DerivedData не помог бы.
-        # Дата файла = время последнего коммита, где он менялся: неизменённые файлы не пересобираются.
+        # Дата файла = время последнего коммита основной линии, где он менялся (слияние — своим временем, иначе файлы
+        # из влитой ветки получают старые даты и Xcode не пересобирает зависящий от них код): неизменённые не пересобираются.
         run: |
           python3 - <<'PY'
           import os, subprocess
           seen, ts = set(), None
-          out = subprocess.run(["git", "log", "--format=@%ct", "--name-only", "--", "."],
+          out = subprocess.run(["git", "log", "--first-parent", "-m", "--format=@%ct", "--name-only", "--", "."],
                                check=True, capture_output=True, text=True).stdout
           root = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip()
           for line in out.splitlines():
