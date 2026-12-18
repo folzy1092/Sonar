@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
 HTML = """<!doctype html><meta charset="utf-8">
-<button id="trigger" style="position:fixed;bottom:10px;left:8px">⋮</button><main></main>
+<button id="trigger" style="position:fixed;bottom:10px;left:8px">⋮</button><main></main><aside></aside>
 <script type="module">
 import { mount } from 'svelte'
 import Menu from '/src/app/TrackMenu.svelte'
@@ -27,8 +27,29 @@ import { offline } from '/src/lib/offline.svelte'
 import { library } from '/src/lib/library.svelte'
 import { downloads } from '/src/lib/downloads.svelte'
 import { themeFrom, contrast } from '/src/theme/palette'
+import FixedTempoBadge from '/src/player/FixedTempoBadge.svelte'
+import { player } from '/src/player/player.svelte'
+import { wave } from '/src/player/my-wave.svelte'
+import { blendAnalysis } from '/src/player/blend/analyze.svelte'
+import { api } from '/src/lib/api'
+import { toast } from '/src/lib/toast.svelte'
+import { fixedTempoWave } from '/src/player/blend/fixed-tempo-wave.svelte'
 const t={ref:'sc:123',title:'Title'.repeat(45),artist:'Artist'.repeat(20),artists:[],duration_ms:90000,album:null,cover_url:null,url:null,explicit:false,available:true}
 const trigger=document.querySelector('#trigger')
+const track=n=>({...t,ref:'sc:'+n})
+let launched=0, note='', waiting, mode='ok'
+api.cacheTracks=async()=>{}
+toast.show=(text)=>{note=text}
+player.tracks=[t,track(8),track(9)];player.order=[0,1,2];player.context='favorites'
+player.fixedTempoSeedRate=async()=>1
+player.launchFixedTempo=async(seed,next,scope)=>{
+ launched++;player.tracks=[seed,...next];player.order=[0,1,2];player.context=scope;return true
+}
+player.endFixedTempo=()=>{player.context='favorites'}
+Object.defineProperty(player,'fixedTempoPlaying',{get:()=>150})
+blendAnalysis.request=async ref=>({ref,bpm:150,bpmConf:.9,gridStable:true,bars:{energy:[.7],low:[.6],onsets:[.5],mid:[.5]}})
+wave.seedCandidates=async()=>mode==='none'?[]:mode==='slow'?new Promise(r=>waiting=r):[track(51),track(52)]
+mount(FixedTempoBadge,{target:document.querySelector('aside')})
 Object.defineProperty(inbox,'usable',{get:()=>true}); Object.defineProperty(dmLive,'usable',{get:()=>true})
 let count=0, finish
 friends.refresh=()=>new Promise(resolve=>{finish=resolve})
@@ -39,7 +60,7 @@ trigger.onclick=()=>trackMenu.openAt({track:t},trigger)
 window.demo={theme:(light)=>{
  const root=document.documentElement;root.classList.toggle('light',light)
  Object.entries(themeFrom([91,145,213],'classic',light).vars).forEach(([k,v])=>root.style.setProperty(k,v))
-},contrast,offline,downloads,t,trackMenu,friends,finish:n=>{
+},contrast,tempo:{wave:fixedTempoWave,mode:v=>mode=v,complete:()=>waiting?.([track(51),track(52)]),queue:()=>player.upNext.map(t=>t.ref),launched:()=>launched,note:()=>note},offline,downloads,t,trackMenu,friends,finish:n=>{
  friends.trouble=n<0?'error':null;friends.list=n<0?null:Array.from({length:n},(_,i)=>({username:'mock'+i,display_name:'Friend #'+i})); finish?.()
 },count:()=>count}
 </script>"""
@@ -93,7 +114,7 @@ def main():
                     with urlopen(url, timeout=1): break
                 except OSError: time.sleep(.2)
             with sync_playwright() as pw:
-                browser=pw.chromium.launch(executable_path=os.getenv('CHROME_PATH'))
+                browser=pw.chromium.launch(executable_path=os.getenv('CHROME_PATH'),args=['--disable-gpu','--renderer-process-limit=1'])
                 page=browser.new_page(locale='ru-RU')
                 page.route('**/*',lambda route: route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
                 errors=[]
@@ -166,9 +187,39 @@ def main():
                 page.locator('#trigger').click()
                 page.locator('#trigger').evaluate('el=>el.remove()')
                 expect(page.get_by_role('menu')).to_have_count(0)
+                # Real fixed-tempo adapter + menu, with synth analysis and the native player boundary mocked.
+                page.evaluate("document.querySelector('aside').style.position='fixed';demo.t.cover_url=null")
+                assert not page.locator('#trigger').count()
+                page.evaluate("""(() => {
+                  const trigger=document.createElement('button');trigger.id='tempo-open';
+                  trigger.style='position:fixed;bottom:10px;left:8px';trigger.onclick=()=>demo.trackMenu.openAt({track:demo.t},trigger);
+                  document.body.append(trigger)
+                })()""")
+                toggle=page.locator('#tempo-open')
+                launch=page.get_by_role('menuitem',name='В темпе трека',exact=True)
+                page.evaluate('demo.offline.on=false;demo.tempo.mode("none")')
+                before=page.evaluate('demo.tempo.queue()')
+                toggle.evaluate('el=>el.click()'); launch.click()
+                page.wait_for_function("demo.tempo.wave.status==='no-matches'")
+                assert page.evaluate('demo.tempo.queue()')==before
+                assert page.evaluate('demo.tempo.note()')=='Нет треков, которые подходят по темпу'
+                page.evaluate('demo.tempo.mode("slow")')
+                toggle.evaluate('el=>el.click()'); launch.click()
+                page.wait_for_function("demo.tempo.wave.status==='loading'")
+                toggle.evaluate('el=>el.click()')
+                page.get_by_role('menuitem',name='Отменить подбор по темпу',exact=True).click()
+                page.evaluate('demo.tempo.complete()')
+                assert page.evaluate('demo.tempo.launched()')==0
+                page.evaluate('demo.tempo.mode("ok")')
+                toggle.evaluate('el=>el.click()'); launch.click()
+                expect(page.locator('aside [role=status]')).to_have_text('В темпе трека · 150 BPM')
+                assert page.evaluate('demo.tempo.launched()')==1
+                page.locator('aside').get_by_role('button',name='Выйти из режима темпа').click()
+                expect(page.locator('aside [role=status]')).to_have_count(0)
+                assert page.evaluate('demo.tempo.queue()')==['sc:51','sc:52']
                 assert not errors, errors
                 browser.close()
-                print('PASS: 3 viewport scales; 0/1/50 friends, retry, focus, scroll, double-send, offline/cached files, four artists, context point and lost anchor')
+                print('PASS: 3 viewport scales; 0/1/50 friends, retry, focus, scroll, double-send, offline/cached files, four artists, context point, lost anchor, fixed tempo activation/cancel/no match/BPM/exit')
         finally:
             server.terminate()
             try: server.wait(timeout=5)

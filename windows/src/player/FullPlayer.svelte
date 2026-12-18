@@ -20,6 +20,7 @@
   import SeekBar from './SeekBar.svelte'
   import Wave from './Wave.svelte'
   import WhyLine from './WhyLine.svelte'
+  import FixedTempoBadge from './FixedTempoBadge.svelte'
   import BlendButton from './BlendButton.svelte'
   import SpeedButton from './SpeedButton.svelte'
   import OwnSoundChip from './OwnSoundChip.svelte'
@@ -171,6 +172,7 @@
           <span>
             <b class="selectable">{title}</b>
             <small class="selectable">{shown?.artist ?? track.artist}</small>
+            <FixedTempoBadge controlsVisible={!away} />
           </span>
         </div>
       {/if}
@@ -209,6 +211,7 @@
       </p>
       <OwnSoundChip onopen={() => speed?.show()} />
       <WhyLine {track} />
+      <FixedTempoBadge controlsVisible={!away} />
 
       <div class="seek"><SeekBar /></div>
 
