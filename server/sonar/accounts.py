@@ -201,6 +201,8 @@ class Accounts:
                 (uid, n, login, login, login, password_hash, tg_id, tg_username, self._new_ref_code(),
                  ref.id if ref else None, now_ms()),
             )
+            # Registration alone admits the account; upgrading an existing database never shows old users a new offer.
+            self.con.execute("INSERT INTO onboarding_artists (user_id) VALUES (?)", (uid,))
         return self.by_id(uid)
 
     async def verify(self, login: str, password: str, tg_id: int | None = None, ip: str | None = None) -> User:

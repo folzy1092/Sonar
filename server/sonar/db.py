@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS users (
   referred_by   TEXT REFERENCES users(id),
   created_at    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS onboarding_artists (
+  user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','selected','skipped')),
+  services_json  TEXT NOT NULL DEFAULT '[]',
+  generations_json TEXT NOT NULL DEFAULT '{}',
+  artists_json   TEXT NOT NULL DEFAULT '[]'
+);
 CREATE TABLE IF NOT EXISTS service_accounts (
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   service       TEXT NOT NULL,
@@ -726,6 +733,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.
 COLUMNS = [
+    ("onboarding_artists", "generations_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("telemetry_launch_events", "observation_started_at", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "ban_reason", "TEXT"),
     ("users", "banned_at", "INTEGER"),

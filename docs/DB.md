@@ -89,6 +89,15 @@ CREATE TABLE tg_requests (                      -- быстрый вход и п
   expires_at    INTEGER NOT NULL
 );
 
+-- Стартовые артисты (1.2.0). Без backfill: отсутствие строки = существующий аккаунт, не показывать.
+-- Регистрация создаёт строку в транзакции пользователя; первое решение и удаление сериализуются BEGIN IMMEDIATE.
+CREATE TABLE onboarding_artists (
+  user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','selected','skipped')),
+  services_json  TEXT NOT NULL DEFAULT '[]', -- порядок явно подтверждённых и ещё подключённых сервисов; очищаем при решении
+  generations_json TEXT NOT NULL DEFAULT '{}', -- ревизии подтверждения/отключения по источнику, без данных аккаунтов сервиса; очищаем при решении
+  artists_json   TEXT NOT NULL DEFAULT '[]'  -- только ref, имя и источник, до двух. Отдельно от лайков и явных предпочтений
+);
 CREATE TABLE service_accounts (
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   service       TEXT NOT NULL,                  -- soundcloud | yandex | youtube | spotify (старые vk не отдаются)
