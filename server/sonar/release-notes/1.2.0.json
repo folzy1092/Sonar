@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "version": "1.2.0",
+  "platforms": [
+    "ios",
+    "android",
+    "windows"
+  ],
+  "notes": {
+    "ru": {
+      "added": [
+        "На ПК в полноэкранном плеере появилась панель «Вид и текст»: настройки оформления и текста песни теперь рядом."
+      ],
+      "changed": [
+        "Главная приветствует тебя по местному времени устройства. На ПК в «Недавнем» помещается до 30 треков, а из списка можно перейти к исполнителю.",
+        "На ПК кнопки полноэкранного плеера скрываются, когда ты не двигаешь мышь, и остаются на экране, пока открыто меню."
+      ],
+      "fixed": [
+        "На ПК меню трека больше не прячется за нижним краем окна. Можно пролистать длинный список друзей и вернуться назад."
+      ],
+      "removed": []
+    },
+    "en": {
+      "added": [
+        "On Windows, the fullscreen player now has a single panel for appearance and lyrics."
+      ],
+      "changed": [
+        "Home greets you using your device’s local time. On Windows, Recent shows up to 30 tracks and lets you open an artist from the list.",
+        "On Windows, fullscreen controls disappear when the pointer is idle and stay visible while a menu is open."
+      ],
+      "fixed": [
+        "On Windows, track menus stay inside the window. You can scroll a long friends list and navigate back."
+      ],
+      "removed": []
+    }
+  }
+}
