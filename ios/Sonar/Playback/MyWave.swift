@@ -786,7 +786,7 @@ final class MyWave {
             WaveMath.sample(WaveMath.favoriteArtistRefs(liked: liked, recent: history.recent, limit: 15), mode == .own || mode == .popular ? 2 : 1, random: random)
         }
         let source = source
-        let limit = WaveMath.similarLimit(mode)
+        let limit = discovery == .high ? 40 : WaveMath.similarLimit(mode)
         async let similarLists = concurrentMap(seedRefs) { try await source.similar(to: $0, limit: limit) }
         async let topLists = concurrentMap(artists) { try await source.artistTop($0, limit: 10) }
         let (similar, tops) = await (similarLists, topLists)

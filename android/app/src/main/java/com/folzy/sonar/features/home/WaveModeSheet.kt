@@ -162,6 +162,7 @@ private fun MixOptionsRows() {
     val store = SonarApp.waveMixOptions
     val picked by store.choices.collectAsState()
     Column(Modifier.padding(top = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        Text(t("Подбор музыки"), color = Theme.text, style = TypeScale.body.style(FontWeight.Bold))
         MixChoices("Сколько нового?", picked.discovery,
             listOf("low" to "Свой круг", "medium" to "Вперемешку", "high" to "Открытия")) {
             store.set(WaveOptionsStore.DISCOVERY, it)
@@ -192,7 +193,8 @@ private fun MixChoices(title: String, current: String, choices: List<Pair<String
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for ((key, label) in choices) {
             val checked = current == key
-            Text(text = (if (checked) "✓  " else "    ") + t(label), color = Theme.text,
+            val flag = when (key) { "en" -> "🇺🇸 "; "ru" -> "🇷🇺 "; else -> "" }
+            Text(text = (if (checked) "✓  " else "    ") + flag + t(label), color = Theme.text,
                 style = TypeScale.body.style(),
                 modifier = Modifier.fillMaxWidth().pressable(role = Role.RadioButton, onClick = { select(key) })
                     .semantics { selected = checked }.background(Theme.raised, RoundedCornerShape(10.dp))

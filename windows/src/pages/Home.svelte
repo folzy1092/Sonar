@@ -88,6 +88,13 @@
     })
   })
 
+  const filterCaption = $derived.by(() => {
+    const lang = settings.get('wave.track_language'), rap = settings.get('wave.genre') === 'rap'
+    if (wave.mode !== 'own') return ''
+    if (lang === 'en') return t(rap ? 'Рэп на английском' : 'Английский')
+    if (lang === 'ru') return t(rap ? 'Рэп на русском' : 'Русский')
+    return rap ? t('Рэп и хип-хоп') : ''
+  })
   const playingWave = $derived(wave.active && player.playing)
 
   function playSimilar(i: number) {
@@ -120,7 +127,7 @@
     </div>
     <h1 class="font-wave" data-fx-title>{t(phrase[0])} <em>{t(phrase[1])}</em></h1>
     <span class="kind">
-      {t('Sonar Mix')} · {t(mode.title)}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
+      {t('Sonar Mix')} · {filterCaption || t(mode.title)}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
     </span>
     <div class="actions" data-onboard-tip="mix">
       <button

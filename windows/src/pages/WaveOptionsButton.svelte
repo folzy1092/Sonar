@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import Flag from '../components/Flag.svelte'
   import Icon from '../components/Icon.svelte'
   import { t } from '../lib/i18n.svelte'
   import { settings } from '../lib/settings.svelte'
@@ -46,12 +47,13 @@
   <Icon name="sparkles" size={18} />
 </button>
 {#if open}
-  <div bind:this={panel} class="panel" role="dialog" aria-label={t('Сколько нового?')}>
+  <div bind:this={panel} class="panel" role="dialog" aria-label={t('Подбор музыки')}>
+    <h3>{t('Подбор музыки')}</h3>
     <fieldset>
       <legend>{t('Сколько нового?')}</legend>
       {#each discoveryChoices as item (item.id)}
         <button data-discovery class="choice" type="button" aria-pressed={picked.discovery === item.id}
-          onclick={() => { settings.set('wave.discovery', item.id); close() }}>
+          onclick={() => settings.set('wave.discovery', item.id)}>
           <span>{t(item.title)}<small>{t(item.detail)}</small></span>
           {#if picked.discovery === item.id}<Icon name="check" size={16} />{/if}
         </button>
@@ -61,7 +63,7 @@
       <legend>{t('Язык треков')}</legend>
       <div class="chips">
         {#each languageChoices as item (item.id)}
-          <button type="button" aria-pressed={picked.track_language === item.id} onclick={() => settings.set('wave.track_language', item.id)}>{t(item.title)}</button>
+          <button type="button" aria-pressed={picked.track_language === item.id} onclick={() => settings.set('wave.track_language', item.id)}>{#if item.id !== 'any'}<Flag lang={item.id === 'en' ? 'us' : item.id} size={16} />{/if}{t(item.title)}</button>
         {/each}
       </div>
     </fieldset>
@@ -93,6 +95,8 @@
   .choice { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:42px }
   button:not(.trigger):hover, button[aria-pressed=true]:not(.trigger) { background:var(--hover) }
   small { display:block; font-size:12px; color:var(--text-2) }
+  h3 { margin:0 0 12px; font-size:1.05rem; color:var(--text) }
+  .chips button { display:inline-flex; align-items:center; gap:5px }
   .chips { display:flex; flex-wrap:wrap; gap:4px }
   .notice { position:absolute; top:calc(100% + 4px); left:0; z-index:2; color:var(--text-2); font-size:12px; background:var(--surface-1, var(--surface-0)); border-radius:8px; padding:0 6px }
   .notice button,.reset { color:var(--text); text-decoration:underline }

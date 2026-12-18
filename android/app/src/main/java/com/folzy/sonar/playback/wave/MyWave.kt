@@ -203,7 +203,8 @@ class MyWave(
                 WaveMath.favoriteArtistRefs(liked, recent, FAVORITE_ARTISTS), if (mode == WaveMode.Own || mode == WaveMode.Popular) 2 else 1, random,
             )
         }
-        val limit = WaveMath.similarLimit(mode)
+        val selectedDiscovery = inputs.discovery()
+        val limit = if (selectedDiscovery == "high") 40 else WaveMath.similarLimit(mode)
         val (similar, tops) = coroutineScope {
             val similarLists = async { mapLimited(seedRefs, PARALLEL) { source.similar(it, limit) } }
             val topLists = async { mapLimited(artists, PARALLEL) { source.artistTop(it, TOP_LIMIT) } }
@@ -236,7 +237,6 @@ class MyWave(
         val taste = inputs.taste(liked).copy(artistPref = prefs.pref, ownMoods = inputs.moods())
         val bySeed = session.seed != null
         val familiar = WaveMath.familiarity(mode, bySeed)
-        val selectedDiscovery = inputs.discovery()
         var filter = WaveFilter(
             recent = inputs.playedRefs(RECENT_DAYS),
             banned = inputs.disliked(),

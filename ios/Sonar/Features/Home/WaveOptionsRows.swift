@@ -27,6 +27,7 @@ struct WaveOptionsRows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Text(t("Подбор музыки")).font(.headline)
             row("Сколько нового?", MixOptions.discovery, [("low", "Свой круг"), ("medium", "Вперемешку"), ("high", "Открытия")])
             Text(t(discoveryHint))
                 .font(.footnote)
@@ -74,7 +75,7 @@ struct WaveOptionsRows: View {
             Button {
                 settings.set(key, .string(value))
             } label: {
-                Label(t(label), systemImage: active ? "checkmark" : "circle")
+                Label((key == MixOptions.language ? (value == "en" ? "🇺🇸 " : value == "ru" ? "🇷🇺 " : "") : "") + t(label), systemImage: active ? "checkmark" : "circle")
                     .font(.subheadline)
                     .padding(.horizontal, 9)
                     .frame(minHeight: 40)

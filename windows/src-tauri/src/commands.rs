@@ -1443,7 +1443,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
   if seeds.is_empty() && !fresh_only {
     return Err("Волне пока не от чего оттолкнуться — лайкни или послушай пару треков.".into());
   }
-  let limit = if mode == "own" { 25 } else { 35 };
+  let limit = if filter.discovery == Some(crate::wave_discovery::Discovery::High) { 40 } else if mode == "own" { 25 } else { 35 };
   let fav_artists: Vec<String> =
     fav_artists.into_iter().filter(|r| !fresh_only && (has_ym || !is_kind(r, ServiceId::Ym, RefKind::Artist))).collect();
   let (results, tops) = futures_util::join!(

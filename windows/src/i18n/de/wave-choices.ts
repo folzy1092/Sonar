@@ -1,4 +1,7 @@
 export default {
+  "Подбор музыки": "Musikauswahl",
+  "Рэп на английском": "Rap auf Englisch",
+  "Рэп на русском": "Rap auf Russisch",
   "Новые артисты": "Neue Künstler",
   "Сколько нового?": "Wie viel Neues?",
   "Свой круг": "Bekannter Kreis",

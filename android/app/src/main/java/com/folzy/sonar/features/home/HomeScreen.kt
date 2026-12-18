@@ -66,6 +66,7 @@ import com.folzy.sonar.features.friends.FriendsNowStrip
 import com.folzy.sonar.features.onboarding.onboardingTip
 import com.folzy.sonar.features.stats.RecapInvite
 import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveOptionsStore
 import com.folzy.sonar.ui.components.CircleButton
@@ -311,6 +312,14 @@ private fun WaveTitle(
     modifier: Modifier = Modifier,
 ) {
     val hour = remember { LocalTime.now().hour }
+    val options by SonarApp.waveMixOptions.choices.collectAsState()
+    val mixLabel = when {
+        wave.mode != WaveMode.Own -> ""
+        options.language == "en" -> if (options.genre == "rap") "Рэп на английском" else "Английский"
+        options.language == "ru" -> if (options.genre == "rap") "Рэп на русском" else "Русский"
+        options.genre == "rap" -> "Рэп и хип-хоп"
+        else -> ""
+    }
     Row(
         modifier.fillMaxWidth().padding(horizontal = Sp.gutter).onboardingTip("mix", active = tipActive),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -318,10 +327,10 @@ private fun WaveTitle(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Sonar Mix",
+                text = if (mixLabel.isEmpty()) "Sonar Mix" else "Sonar Mix · " + t(mixLabel),
                 style = TypeScale.display.style(FontWeight.Black),
                 color = Theme.text,
-                maxLines = 1,
+                maxLines = 2,
             )
             Text(
                 text = t(HomeLogic.question(hour)),
