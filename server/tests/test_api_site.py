@@ -276,8 +276,12 @@ def test_public_avatar_of_banned_user_is_hidden(client, con):
     assert client.get("/api/public/users/pic/avatar").status_code == 404
 
 
-def test_status_history_per_day(client, con):
-    today = now_ms() // DAY * DAY
+def test_status_history_per_day(client, con, monkeypatch):
+    from sonar.api import status
+
+    today = 20_000 * DAY
+    # Fix both the UTC day and the age of the latest check, even if CI runs at midnight.
+    monkeypatch.setattr(status, "now_ms", lambda: today + DAY // 2)
     rows = [(today + 1000, "main", "ok"), (today + 2000, "main", "down"), (today + 3000, "main", "down"),
             (today + 4000, "main", "down"), (today - DAY + 1, "main", "ok"),
             (today + 1000, "soundcloud", "ok"), (today + 1000, "site", "down"),  # сайт ни разу не работал — скрыт
