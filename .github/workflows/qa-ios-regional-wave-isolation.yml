@@ -1,0 +1,61 @@
+name: QA iOS regional playback boundary
+
+on:
+  push:
+    branches: ["qa/ios-regional-wave-isolation-checks"]
+    paths:
+      - ".github/workflows/qa-ios-regional-wave-isolation.yml"
+      - "ios/Sonar/Playback/RegionalPlaybackIsolation.swift"
+      - "ios/SonarTests/RegionalPlaybackIsolationTests.swift"
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Typecheck the exact boundary using the iOS Simulator SDK
+        run: |
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun --sdk iphonesimulator swiftc -swift-version 6 -typecheck -warnings-as-errors -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-simulator" 'ios/Sonar/Playback/RegionalPlaybackIsolation.swift'
+      - name: Run typed queue and official response fixtures in SwiftPM (no app backend)
+        run: |
+          qa="$RUNNER_TEMP/sonar-regional-playback-isolation"
+          mkdir -p "$qa/Sources/RegionalPlaybackIsolation" "$qa/Tests/RegionalPlaybackIsolationTests"
+          cp 'ios/Sonar/Playback/RegionalPlaybackIsolation.swift' "$qa/Sources/RegionalPlaybackIsolation/"
+          cp 'ios/SonarTests/RegionalPlaybackIsolationTests.swift' "$qa/Tests/RegionalPlaybackIsolationTests/"
+          cat >"$qa/Package.swift" <<'SWIFT'
+          // swift-tools-version: 6.0
+          import PackageDescription
+          let package = Package(name: "RegionalPlaybackIsolation", platforms: [.macOS(.v14)], targets: [
+              .target(name: "RegionalPlaybackIsolation"),
+              .testTarget(name: "RegionalPlaybackIsolationTests", dependencies: ["RegionalPlaybackIsolation"])
+          ])
+          SWIFT
+          swift test --package-path "$qa"
+      - name: Confirm live entrypoints still fail closed and the ordinary playback files are unchanged
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          base = "08d756f3f539ae9338573840779bab25c9d883bf"
+          ordinary = [
+              "ios/Sonar/Playback/PlaybackEngine.swift",
+              "ios/Sonar/Playback/PlaybackSnapshot.swift",
+              "ios/Sonar/Playback/QuickPlay.swift",
+              "ios/Sonar/Core/Providers/MusicCore.swift",
+              "ios/Sonar/Core/Providers/MusicCore+Fallback.swift",
+              "ios/Sonar/Playback/RegionalWave.swift",
+          ]
+          for path in ordinary:
+              assert Path(path).read_bytes() == subprocess.check_output(["git", "show", f"{base}:{path}"]), path
+          policy = Path(ordinary[-1]).read_text()
+          assert "canStartPlayback: Bool { self == .taste }" in policy
+          print("Six ordinary playback/entrypoint files unchanged; experimental launch remains closed")
+          PY
