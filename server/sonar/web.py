@@ -44,6 +44,7 @@ log = logging.getLogger("sonar.web")
 # Что клиенты дёргают постоянно: в консоли хостинга они заглушили бы остальное.
 # /api/diag/payload — страница /diag за прогон дёргает его 30 раз; итог виден на самой странице.
 QUIET = {"/health", "/api/health", "/api/player/state", "/api/status/report", "/api/oauth/now", "/oauth/now",
+         "/api/player/stream", "/api/player/stream/state",
          "/api/diag/payload",
          "/api/telemetry/daily", "/api/telemetry/launches"}   # сводки для обучения: IP и User-Agent рядом с временем приёма в журнал не пишем
 UA_MAX = 40

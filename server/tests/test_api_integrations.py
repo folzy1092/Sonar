@@ -1,8 +1,14 @@
 """Ключ API и «сейчас играет» (SERVER_PROMPT этап 5, API.md §7): ключ из приложения = ключ бота, `/oauth/now` — формат для внешних виджетов."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier
+
 import pytest
 from fastapi.testclient import TestClient
 
+from sonar import db, player_order, sessions, sync
 from sonar.api import auth as api_auth
+from sonar.api import integrations
 from sonar.api.integrations import STALE_MS, now_json
 from sonar.config import Settings
 from sonar.web import create_app
@@ -74,6 +80,190 @@ def test_now_from_player_state(client, sess):
     assert (t["duration"], t["duration_ms"], t["context"]) == (123, 123000, "favorites")
     assert t["cover_art"].endswith("t500x500.png")
     assert 1000 <= now["position_ms"] <= 123000
+
+
+def _ordered_fixture(client, sess, monkeypatch):
+    # Настоящий API, две auth-сессии и SQLite; подменены только часы и доставка событий.
+    phone = {"id": "phone-qa-2", "name": "Synthetic iPhone", "platform": "ios"}
+    second = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass", "device": phone}).json()["session"]
+    key = client.post("/api/integrations/api-key", headers=h(sess)).json()["key"]
+    events = []
+    monkeypatch.setattr(client.app.state.webhooks, "emit", lambda uid, ev, card: events.append((ev, card["ref"])))
+    server_ms = [1_800_000_000_000]
+    for module in (db, sync, integrations):
+        monkeypatch.setattr(module, "now_ms", lambda: server_ms[0])
+    return second, key, events, server_ms
+
+
+@pytest.mark.parametrize("same_device", [True, False])
+def test_legacy_first_seen_late_pause_characterizes_current_routing(client, sess, monkeypatch, same_device):
+    """Диагностический baseline, не требование к будущему упорядоченному протоколу."""
+    second, key, events, t = _ordered_fixture(client, sess, monkeypatch)
+    b = {**STATE, "ref": "sc:B", "position_ms": 45000, "client_ts": 10400}
+    a = {**STATE, "ref": "sc:A", "is_playing": False, "position_ms": 9000, "client_ts": 10000}
+    # A ещё не был принят. Ни одно поле тела не подтверждает, кто отправитель и какой запрос старее.
+    assert client.put("/api/player/state", headers=h(sess), json=b).status_code == 204
+    b_at = t[0]
+    before = client.get("/api/oauth/now", headers=h(key)).json()
+    assert (before["track"]["id"], before["state"], before["position_ms"], before["updated_at"]) == (
+        "B", "playing", 45000, b_at)
+
+    t[0] += 5000
+    sender = sess if same_device else second
+    assert client.put("/api/player/state", headers=h(sender), json=a).status_code == 204
+    after = client.get("/api/oauth/now", headers=h(key)).json()
+    assert (after["track"]["id"], after["state"], after["position_ms"], after["updated_at"]) == (
+        "A", "paused", 9000, t[0])
+    assert events == [("track.started", "sc:B")]
+
+    # «Продолжить» смотрит play_json, а не state_json. Пауза того же отправителя
+    # пишет A; пауза чужого устройства сохраняет B, хотя виджет уже показывал A.
+    elsewhere = client.get("/api/player/elsewhere", headers=h(second)).json()
+    assert (elsewhere["state"]["ref"], elsewhere["updated_at"]) == (
+        ("sc:A", t[0]) if same_device else ("sc:B", b_at))
+
+
+def test_legacy_clock_reset_and_real_backward_seek_are_valid(client, sess, monkeypatch):
+    _, key, events, t = _ordered_fixture(client, sess, monkeypatch)
+    a = {**STATE, "ref": "sc:A", "position_ms": 0, "client_ts": 10000}
+    b = {**STATE, "ref": "sc:B", "position_ms": 45000, "client_ts": 10400}
+    seek = {**b, "position_ms": 9000, "client_ts": 9900}
+
+    for body, expected in ((a, ("A", 0)), (b, ("B", 45000)), (seek, ("B", 9000)), (a, ("A", 0))):
+        t[0] += 1000
+        assert client.put("/api/player/state", headers=h(sess), json=body).status_code == 204
+        now = client.get("/api/oauth/now", headers=h(key)).json()
+        assert (now["track"]["id"], now["position_ms"]) == expected
+        assert now["updated_at"] == t[0]
+
+    # Последнее A может быть как повтором сети, так и намеренным выбором с тем же client_ts;
+    # по legacy JSON и auth-сессии эти варианты не различить.
+    assert events == [("track.started", "sc:A"), ("track.started", "sc:B"), ("track.started", "sc:A")]
+
+
+def _open_stream(client, token, expected=0, nonce="a" * 32):
+    return client.post("/api/player/stream", headers=h(token), json={"expected_generation": expected, "nonce": nonce})
+
+
+def _put_ordered(client, token, body, seq, generation=1):
+    headers = {**h(token), player_order.GENERATION_HEADER: str(generation), player_order.SEQUENCE_HEADER: str(seq)}
+    return client.put("/api/player/stream/state", headers=headers, json=body)
+
+
+def test_ordered_first_seen_late_snapshot_has_no_side_effects(client, sess, con, monkeypatch):
+    second, key, events, t = _ordered_fixture(client, sess, monkeypatch)
+    assert _open_stream(client, sess).json() == {"generation": 1}
+    a = {**STATE, "ref": "sc:A", "position_ms": 45000, "client_ts": 10400}
+    b = {**STATE, "ref": "sc:B", "position_ms": 30000, "client_ts": 10000}
+    assert _put_ordered(client, sess, b, 2).status_code == 204
+    saved = tuple(con.execute("SELECT * FROM player_state").fetchone())
+    shown = client.get("/api/oauth/now", headers=h(key)).json()
+    t[0] += 5000
+    for body, seq in ((a, 1), ({**a, "is_playing": False}, 2)):
+        assert _put_ordered(client, sess, body, seq).status_code == 204
+    assert tuple(con.execute("SELECT * FROM player_state").fetchone()) == saved
+    assert [r["ref"] for r in con.execute("SELECT ref FROM tracks")] == ["sc:B"]
+    assert client.get("/api/oauth/now", headers=h(key)).json() == shown
+    assert events == [("track.started", "sc:B")]
+
+    seek = {**b, "position_ms": 5000, "client_ts": 7000}
+    assert _put_ordered(client, sess, seek, 3).status_code == 204
+    assert client.get("/api/oauth/now", headers=h(key)).json()["position_ms"] == 5000
+    t[0] += 1000
+    assert _put_ordered(client, sess, {**seek, "is_playing": False}, 4).status_code == 204
+    elsewhere = client.get("/api/player/elsewhere", headers=h(second)).json()
+    assert (elsewhere["state"]["ref"], elsewhere["state"]["position_ms"], elsewhere["updated_at"]) == ("sc:B", 5000, t[0])
+    assert _put_ordered(client, sess, a, 5).status_code == 204  # намеренно включили A, хоть тело идентично старому
+    assert events == [("track.started", "sc:B"), ("track.started", "sc:A")]
+
+
+def test_stream_open_retry_rotation_and_auth_session_are_isolated(client, sess, con, monkeypatch):
+    second, key, _, t = _ordered_fixture(client, sess, monkeypatch)
+    probe = client.get("/api/player/stream", headers=h(sess))
+    assert probe.json() == {"generation": 0} and probe.headers["cache-control"] == "no-store"
+    assert client.get("/api/player/stream").status_code == 401
+    assert _open_stream(client, sess).json() == {"generation": 1}
+    assert _open_stream(client, sess, nonce="b" * 32).status_code == 409  # второй compare-and-set с expected=0
+    assert _put_ordered(client, sess, STATE, 9).status_code == 204
+    assert _open_stream(client, sess).json() == {"generation": 1}  # повтор ответа не сбрасывает seq
+    assert con.execute("SELECT seq FROM player_streams").fetchone()[0] == 9
+    assert _open_stream(client, sess, expected=1, nonce="b" * 32).json() == {"generation": 2}
+    assert _open_stream(client, sess).status_code == 409
+    assert _put_ordered(client, sess, STATE, 100000).status_code == 409  # поколение 1 отозвано
+    assert _put_ordered(client, sess, STATE, 1, generation=2).status_code == 204
+
+    # Идентификатор из тела не позволяет чужому login-устройству писать по счётчику первого.
+    foreign_body = {**STATE, "device_id": PC["id"], "ref": "sc:second"}
+    assert _put_ordered(client, second, foreign_body, 999, generation=2).status_code == 409
+    assert _open_stream(client, second).json() == {"generation": 1}
+    assert _put_ordered(client, second, foreign_body, 1).status_code == 204
+    assert con.execute("SELECT device_id FROM player_state").fetchone()[0] == "phone-qa-2"
+    assert client.get("/api/oauth/now", headers=h(key)).json()["track"]["id"] == "second"
+
+    # Legacy без пары не меняется даже при существующем потоке на устройстве: rollout не отрезает старые запросы.
+    t[0] += 50
+    assert client.put("/api/player/state", headers=h(sess), json=STATE).status_code == 204
+    assert client.get("/api/oauth/now", headers=h(key)).json()["updated_at"] == t[0]
+    new = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
+    assert client.get("/api/player/stream", headers=h(sess)).status_code == 401
+    assert client.get("/api/player/stream", headers=h(new)).json() == {"generation": 0}
+    assert con.execute("SELECT COUNT(*) FROM player_streams").fetchone()[0] == 1  # старый поток удалён с login-сессией
+
+
+def test_invalid_order_no_legacy_fallback_and_atomic_rollback(client, sess, con, monkeypatch):
+    _ordered_fixture(client, sess, monkeypatch)
+    assert _open_stream(client, sess, expected=True).status_code == 400
+    assert _open_stream(client, sess, nonce="x" * 2000).status_code == 413
+    assert _open_stream(client, sess).status_code == 200
+    g, q = player_order.GENERATION_HEADER, player_order.SEQUENCE_HEADER
+    for headers in ([], [(g, "1")], [(q, "1")], [(g, "1"), (q, "0")], [(g, "1"), (q, "9223372036854775808")],
+                    [(g, "1"), (g, "2"), (q, "1")]):
+        r = client.put("/api/player/stream/state", headers=[*h(sess).items(), *headers], json=STATE)
+        assert r.status_code == 400
+    assert con.execute("SELECT COUNT(*) FROM player_state").fetchone()[0] == 0
+
+    def failed(*args):
+        raise RuntimeError("synthetic write failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(sync, "_remember_track", failed)  # после CAS и записи снимка, перед webhook
+        with pytest.raises(RuntimeError, match="synthetic write failure"):
+            _put_ordered(client, sess, STATE, 42)
+    assert con.execute("SELECT seq FROM player_streams").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM player_state").fetchone()[0] == 0
+    assert _put_ordered(client, sess, STATE, 42).status_code == 204
+    assert con.execute("SELECT seq FROM player_streams").fetchone()[0] == 42
+
+
+def test_stream_open_competes_across_connections_and_order_survives_reopen(tmp_path):
+    db_path = tmp_path / "ordered.db"
+    with closing(db.connect(db_path)) as con:
+        con.execute("INSERT INTO users (id, number, login, username, display_name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    ("qa", 1, "qa", "qa", "Synthetic", 1))
+        token = sessions.create(con, "qa", sessions.DeviceInfo.parse(PC))
+
+    start = Barrier(2)
+
+    def try_open(nonce):
+        with closing(db.connect(db_path)) as con:
+            s = sessions.by_token(con, token)
+            start.wait(timeout=5)
+            try:
+                return player_order.open_stream(con, s, 0, nonce)
+            except player_order.StreamConflict:
+                return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(try_open, ["a" * 32, "b" * 32]))
+    assert results.count(1) == 1 and results.count(None) == 1
+    with closing(db.connect(db_path)) as con:
+        s = sessions.by_token(con, token)
+        assert sync.put_player_state(con, s.user_id, s.device_id, STATE, ordering=(s, 1, 2))
+    with closing(db.connect(db_path)) as con:
+        s = sessions.by_token(con, token)
+        newer = tuple(con.execute("SELECT * FROM player_state").fetchone())
+        assert sync.put_player_state(con, s.user_id, s.device_id, {**STATE, "ref": "sc:old"}, ordering=(s, 1, 1)) is None
+        assert tuple(con.execute("SELECT * FROM player_state").fetchone()) == newer
 
 
 def test_now_json_rules():
