@@ -126,7 +126,7 @@ private const val CHIP_SCALE = 0.8f
 
 /**
  * Корень вкладки Главная. Только колбэки навигации: сами экраны открывает корень приложения.
- * @param onOpenMix открыть страницу подборки; `null` — её ещё нет, карточка играет подборку с первого трека.
+ * @param onOpenCapsule открыть капсулу дня; без навигации карточка сразу включает все треки.
  * @param onOpenRecent открыть весь «Недавнее»; `null` — страницы ещё нет, у заголовка нет ›.
  */
 @Composable
@@ -139,7 +139,7 @@ fun HomeScreen(
     onOpenFriends: () -> Unit,
     onOpenCommunity: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenMix: ((HomeMix) -> Unit)? = null,
+    onOpenCapsule: (() -> Unit)? = null,
     onOpenRecent: (() -> Unit)? = null,
 ) {
     val feed = SonarApp.homeFeed
@@ -169,7 +169,7 @@ fun HomeScreen(
     }
 
     val list: @Composable () -> Unit = {
-        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenMix, onOpenRecent, { showModes = true }, modifier)
+        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenCapsule, onOpenRecent, { showModes = true }, modifier)
     }
     if (offline) {
         list()
@@ -225,7 +225,7 @@ private fun HomeList(
     onOpenRecap: (RecapRef) -> Unit,
     onOpenFriends: () -> Unit,
     onOpenCommunity: () -> Unit,
-    onOpenMix: ((HomeMix) -> Unit)?,
+    onOpenCapsule: (() -> Unit)?,
     onOpenRecent: (() -> Unit)?,
     onOpenModes: () -> Unit,
     modifier: Modifier,
@@ -268,7 +268,7 @@ private fun HomeList(
         item(key = "server") {
             HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
         }
-        item(key = "mixes") { Mixes(player, onOpenMix, Modifier.padding(top = MixesTop)) }
+        item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = MixesTop)) }
         item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = RecentTop)) }
         item(key = "releases") { Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop)) }
     }
@@ -447,7 +447,7 @@ private fun PlayWaveButton(loading: Boolean, playing: Boolean, onClick: () -> Un
 // MARK: - Подборки, недавнее, релизы
 
 @Composable
-private fun Mixes(player: PlayerController, onOpenMix: ((HomeMix) -> Unit)?, modifier: Modifier = Modifier) {
+private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifier: Modifier = Modifier) {
     val feed = SonarApp.homeFeed
     val capsule by SonarApp.capsule.tracks.collectAsState()
     val forYou by feed.forYou.collectAsState()
@@ -481,7 +481,10 @@ private fun Mixes(player: PlayerController, onOpenMix: ((HomeMix) -> Unit)?, mod
                         title = title,
                         subtitle = feed.subtitle(card.tracks),
                         tracks = card.tracks,
-                        onClick = { onOpenMix?.invoke(card.mix) ?: player.play(card.tracks, 0, title) },
+                        onClick = {
+                            if (card.mix == HomeMix.Capsule && onOpenCapsule != null) onOpenCapsule()
+                            else player.play(card.tracks, 0, title)
+                        },
                     )
                 }
             }

@@ -100,6 +100,9 @@ sealed interface Route {
     @Serializable
     data object Liked : Route
 
+    @Serializable
+    data object DailyCapsule : Route
+
     /** «Скачанное» из Медиатеки или офлайн-Главной. */
     @Serializable
     data object Downloaded : Route

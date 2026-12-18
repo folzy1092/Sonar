@@ -1,14 +1,13 @@
 import Foundation
 
 // Android — core/home/DailyCapsule.kt, менять в обоих местах.
-/// «Капсула дня»: пять треков на сегодня — два любимых, которые давно не играли, два новых рядом со вкусом
-/// (на ПК — соседи по карте исполнителей, на телефоне карты нет — «Открытия» Главной), один случайный из
-/// медиатеки. Меняется в полночь по местному времени (сид — дата). От одного исполнителя — один трек, пока
-/// хватает выбора; «Никогда» (`wave.artist_prefs`) — мимо; не хватило доли — добиваем остальными.
+/// До 15 треков. В каждой пятерке сначала два давних любимых, два открытия и один случайный.
+/// Новые исполнители идут раньше повторных; если одна доля пуста, добираем из остальных.
 /// **Правила менять в обоих местах** — ПК `windows/src/lib/daily-capsule.ts`, общий пример
 /// `windows/src/lib/daily-capsule.fixture.json`.
 enum DailyCapsule {
-    static let size = 5
+    static let size = 15
+    private static let groupSize = 5
     static let staleCount = 2
     static let nearCount = 2
     static let randomCount = 1
@@ -42,10 +41,10 @@ enum DailyCapsule {
         var out: [Item] = []
         var refs = Set<String>()
         var artists = Set<String>()
-        func take(_ list: [DuoTrack], _ slot: Slot, _ limit: Int, _ oneEach: Bool) {
+        func take(_ end: Int, _ list: [DuoTrack], _ slot: Slot, _ limit: Int, _ oneEach: Bool) {
             var taken = 0
             for t in list {
-                if out.count >= size || taken >= limit { return }
+                if out.count >= end || taken >= limit { return }
                 let k = DuoMix.key(t.artist)
                 if refs.contains(t.ref) || (oneEach && artists.contains(k)) { continue }
                 refs.insert(t.ref)
@@ -54,13 +53,16 @@ enum DailyCapsule {
                 taken += 1
             }
         }
-        take(staleList, .stale, staleCount, true)
-        take(nearList, .near, nearCount, true)
-        take(poolList, .random, randomCount, true)
-        for oneEach in [true, false] {
-            take(staleList, .stale, size, oneEach)
-            take(nearList, .near, size, oneEach)
-            take(poolList, .random, size, oneEach)
+        for end in stride(from: groupSize, through: size, by: groupSize) {
+            for oneEach in [true, false] {
+                take(end, staleList, .stale, staleCount, oneEach)
+                take(end, nearList, .near, nearCount, oneEach)
+                take(end, poolList, .random, randomCount, oneEach)
+                take(end, staleList, .stale, groupSize, oneEach)
+                take(end, nearList, .near, groupSize, oneEach)
+                take(end, poolList, .random, groupSize, oneEach)
+            }
+            if out.count < end { break }
         }
         return out
     }
@@ -129,17 +131,23 @@ final class CapsuleStore {
     func refresh(library: LibraryStore = .shared, feed: HomeFeed = .shared, history recent: PlayHistory = .shared,
                  log: PlayLog = .shared, settings: SettingsStore = .shared) {
         let today = DailyCapsule.day(now())
-        let near = feed.discoveries.filter { !library.isLiked($0) }
+        let never = settings.artistPrefs.values.filter { $0.level == .never }.map(\.name)
+        let blocked = Set(never.map(DuoMix.key).filter { !$0.isEmpty })
+        func eligible(_ t: Track) -> Bool {
+            t.available && !library.isDisliked(t.ref) && !blocked.contains(DuoMix.key(t.artist))
+                && !t.artists.contains { blocked.contains(DuoMix.key($0.name)) }
+        }
+        let near = feed.discoveries.filter { eligible($0) && !library.isLiked($0) }
         let hadNear = saved.slots.contains(.near)
         let due = saved.day != today || saved.tracks.count < DailyCapsule.size || (!hadNear && !near.isEmpty)
+            || saved.tracks.contains { !eligible($0) }
         guard due else { return }
 
-        let liked = library.liked.filter { !library.isDisliked($0.ref) }
+        let liked = library.liked.filter { eligible($0) }
         let history = SmartRunner.history(log)
         let stale = DailyCapsule.staleOrder(liked: liked, last: history.last,
                                             now: Int(now().timeIntervalSince1970 * 1000))
-        let pool = liked + recent.recent.filter { !library.isDisliked($0.ref) }
-        let never = settings.artistPrefs.values.filter { $0.level == .never }.map(\.name)
+        let pool = liked + recent.recent.filter { eligible($0) }
         var byRef: [String: Track] = [:]
         for t in stale + near + pool where byRef[t.ref] == nil { byRef[t.ref] = t }
 

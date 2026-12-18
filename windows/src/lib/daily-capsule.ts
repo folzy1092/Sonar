@@ -1,13 +1,13 @@
-// «Капсула дня»: пять треков на сегодня — два любимых, которые давно не играли, два новых от соседей по карте
-// исполнителей, один случайный из медиатеки. Меняется в полночь по местному времени (сид — дата).
+// До 15 треков в капсуле. Каждую пятерку начинаем с двух давних любимых, двух открытий и одного случайного.
 // От одного исполнителя — один трек, пока хватает выбора; «Никогда» (`wave.artist_prefs`) — мимо.
-// Не хватило одной доли — добиваем остальными, чтобы треков было пять.
+// Не хватило одной доли — добиваем остальными, пока есть подходящие треки.
 // **Правила менять во всех местах** — iPhone `ios/Sonar/Core/Home/DailyCapsule.swift`, Android
 // `core/home/DailyCapsule.kt`, общий пример `daily-capsule.fixture.json`.
 
 import { duoKey, fnv1a, rng, shuffled, type DuoTrack } from './duo-mix'
 
-export const CAPSULE_SIZE = 5
+export const CAPSULE_SIZE = 15
+const GROUP_SIZE = 5
 export const CAPSULE_STALE = 2
 export const CAPSULE_NEAR = 2
 export const CAPSULE_RANDOM = 1
@@ -49,10 +49,11 @@ export function dailyCapsule(input: CapsuleInput): CapsuleItem[] {
   const out: CapsuleItem[] = []
   const refs = new Set<string>()
   const artists = new Set<string>()
+  let end = GROUP_SIZE
   const take = (list: readonly DuoTrack[], slot: CapsuleSlot, limit: number, oneEach: boolean) => {
     let taken = 0
     for (const t of list) {
-      if (out.length >= CAPSULE_SIZE || taken >= limit) return
+      if (out.length >= end || taken >= limit) return
       const k = duoKey(t.artist)
       if (refs.has(t.ref) || (oneEach && artists.has(k))) continue
       refs.add(t.ref)
@@ -61,13 +62,16 @@ export function dailyCapsule(input: CapsuleInput): CapsuleItem[] {
       taken++
     }
   }
-  take(stale, 'stale', CAPSULE_STALE, true)
-  take(near, 'near', CAPSULE_NEAR, true)
-  take(pool, 'random', CAPSULE_RANDOM, true)
-  for (const oneEach of [true, false]) {
-    take(stale, 'stale', CAPSULE_SIZE, oneEach)
-    take(near, 'near', CAPSULE_SIZE, oneEach)
-    take(pool, 'random', CAPSULE_SIZE, oneEach)
+  for (end = GROUP_SIZE; end <= CAPSULE_SIZE; end += GROUP_SIZE) {
+    for (const oneEach of [true, false]) {
+      take(stale, 'stale', CAPSULE_STALE, oneEach)
+      take(near, 'near', CAPSULE_NEAR, oneEach)
+      take(pool, 'random', CAPSULE_RANDOM, oneEach)
+      take(stale, 'stale', GROUP_SIZE, oneEach)
+      take(near, 'near', GROUP_SIZE, oneEach)
+      take(pool, 'random', GROUP_SIZE, oneEach)
+    }
+    if (out.length < end) break
   }
   return out
 }

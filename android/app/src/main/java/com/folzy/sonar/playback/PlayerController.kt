@@ -166,6 +166,10 @@ class PlayerController internal constructor(
     /** «В очередь». В пустую очередь — начать играть. */
     fun addToQueue(track: Track) = enqueue { it.addToQueue(track) }
 
+    fun appendTracks(tracks: List<Track>) {
+        if (tracks.isNotEmpty()) enqueue { it.appendTracks(tracks) }
+    }
+
     /** Убрать трек «Далее» (`offset` 0 — ближайший). */
     fun removeUpcoming(offset: Int) = PlaybackService.commands.removeUpcoming(offset)
 
