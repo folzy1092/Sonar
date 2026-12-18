@@ -167,6 +167,12 @@ export interface NextPlan<T> {
   from: T
   to: T
   plan: TransitionPlan
+  /** File clock of A when deck B begins transport, including rhythmic pre-roll. */
+  bStartAMs: number
+  /** Estimated wall-clock duration of the automation, including any echo tail. */
+  durationMs: number
+  /** Estimated wall-clock overlap of musical entry and the dry outgoing deck. */
+  overlapMs: number
   /** 1…total. */
   rank: number
   total: number
@@ -444,6 +450,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       from: pair.a,
       to: pair.b,
       plan: pair.plan,
+      bStartAMs: pair.plan.outMs + pair.bStartBar * barMs(pair.anA),
+      durationMs: plannedWallMs(pair.plan, Math.min(0, pair.bStartBar), pair.curves.endBar, pair.fixedTempo),
+      overlapMs: plannedWallMs(pair.plan, Math.max(0, pair.plan.inAtBar), pair.curves.promoteBar, pair.fixedTempo),
       rank: this.options.indexOf(pair.plan) + 1,
       total: this.options.length,
     }
@@ -886,6 +895,20 @@ function setRate(el: MediaLike, rate: number) {
 function ahead(plan: TransitionPlan, anA: BlendAnalysis, anB: BlendAnalysis, posMs: number, rateA: number): boolean {
   const startMs = plan.outMs + startBar(plan, anB) * barMs(anA)
   return startMs - posMs >= MIN_LEAD_SEC * 1000 * rateA
+}
+
+/** Integrate the same tempo curve as the engine for display; I/O, stalls and phase correction are intentionally excluded. */
+export function plannedWallMs(plan: TransitionPlan, fromBar: number, toBar: number, fixed: boolean): number {
+  const width = Math.max(0, toBar - fromBar)
+  if (width === 0) return 0
+  if (fixed || !plan.sync) return (240_000 * width) / plan.tempoA
+  const samples = Math.ceil(width * 32)
+  const step = width / samples
+  let ms = 0
+  for (let i = 0; i < samples; i++) {
+    ms += (240_000 * step) / (tempoAt(plan, fromBar + (i + 0.5) * step) ?? plan.tempoA)
+  }
+  return ms
 }
 
 /** Где должен быть B (мс файла) на такте перехода. */

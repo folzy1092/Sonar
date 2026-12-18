@@ -14,6 +14,7 @@ import {
   type BlendVocalSnapshot,
   type MediaLike,
   startBar,
+  plannedWallMs,
 } from './controller.svelte'
 import { curvesFor } from './curves'
 import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
@@ -605,6 +606,20 @@ describe('BlendController', () => {
     await s.advance(STEP)
     expect(s.ctl.next!.plan.outMs).toBe(second.plan.outMs)
     expect(s.ctl.next!.plan.inMs).toBe(second.plan.inMs)
+  })
+
+  it('publishes the transport start, audible overlap and wall-clock duration from the engine plan', async () => {
+    const s = setup({ bpmA: 128, bpmB: 128, rateA: 0.9 })
+    s.deckA.el.currentTime = 30
+    await s.advance(STEP)
+    const next = s.ctl.next!
+    const curves = curvesFor(next.plan, NYQUIST)
+    const start = startBar(next.plan, track('b', 128))
+    expect(next.bStartAMs).toBeCloseTo(next.plan.outMs + start * 4 * 60_000 / 128, 6)
+    expect(next.durationMs).toBeCloseTo(plannedWallMs(next.plan, Math.min(0, start), curves.endBar, false), 6)
+    expect(next.overlapMs).toBeCloseTo(plannedWallMs(next.plan, next.plan.inAtBar, curves.promoteBar, false), 6)
+    expect(next.durationMs).toBeGreaterThanOrEqual(next.overlapMs)
+    expect(plannedWallMs(next.plan, 0, 4, true)).toBeCloseTo(960_000 / next.plan.tempoA, 6)
   })
 
   it('«Другой момент» в прероллe забывает загруженный B и собирает пару заново', async () => {
