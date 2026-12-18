@@ -4,6 +4,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.DeepAccess
+import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendCoroutineTimer
 import com.folzy.sonar.core.blend.BlendSettings
@@ -64,7 +66,9 @@ internal class ServiceDeckHost(
     override val tempoTarget get() = service.fixedTempoTarget
 
     override val blendOn: Boolean
-        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive || tempoTarget != null) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
+        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive || tempoTarget != null) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND) &&
+            // Sonar Deep: без подписки при включённых пределах (и в тесте Free) не сводит; волна в фикс. темпе — да
+            (tempoTarget != null || !DeepAccess.locked(SonarDeep.mine(SonarApp.account.user)))
 
     override val blendDisabledRemotely: Boolean get() = SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 

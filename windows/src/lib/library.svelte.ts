@@ -5,6 +5,8 @@ import { toast } from './toast.svelte'
 import { downloads } from './downloads.svelte'
 import { t } from './i18n.svelte'
 import { tracksText } from './format'
+import { canCreatePlaylist, FREE_LIMITS } from './subscription'
+import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
 
 type Likeable = Track | Album | Artist
 
@@ -111,7 +113,20 @@ class Library {
     }
   }
 
+  /** Ещё один свой плейлист можно (предел бесплатного `FREE_LIMITS.playlists`, когда пределы включены — в том числе
+   *  в режиме тестирования Free). Нельзя — тост с причиной; уже созданные сверх предела не трогаются. */
+  roomForPlaylist(): boolean {
+    if (canCreatePlaylist(this.playlists.length, mySubscription(), myQuotasOn())) return true
+    toast.show(
+      testFreeOn()
+        ? `${t('Режим тестирования Free: без Sonar Deep до {n} своих плейлистов', { n: FREE_LIMITS.playlists })} ${quotaTestNote()}`
+        : t('Без Sonar Deep до {n} своих плейлистов', { n: FREE_LIMITS.playlists }),
+    )
+    return false
+  }
+
   async createPlaylist(name: string, tracks: Track[] = []) {
+    if (!this.roomForPlaylist()) return null
     try {
       const p = await api.createPlaylist(name, tracks)
       await this.refreshPlaylists()

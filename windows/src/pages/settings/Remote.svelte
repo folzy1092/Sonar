@@ -57,6 +57,8 @@
   }
 
   async function startPair() {
+    // предел бесплатного проверяется и здесь, не только на кнопке (в том числе в режиме тестирования Free)
+    if (!canPair) return toast.show(t('Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES }))
     busy = true
     try {
       const p = await api.remotePairStart()

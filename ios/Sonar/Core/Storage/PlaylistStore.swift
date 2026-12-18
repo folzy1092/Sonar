@@ -196,6 +196,8 @@ final class PlaylistStore {
     @discardableResult
     func create(name: String, tracks: [Track] = [], sourceRef: String? = nil) -> String? {
         guard let clean = PlaylistMath.cleanName(name) else { return nil }
+        // Sonar Deep: без подписки при включённых пределах (и в тесте Free) — до 5 своих; имеющиеся не трогаем
+        guard SonarDeep.roomForPlaylist(count: playlists.count) else { return nil }
         let stamp = now()
         let id = "pl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
         let list = PlaylistMath.add(tracks, to: [], atStart: false).list

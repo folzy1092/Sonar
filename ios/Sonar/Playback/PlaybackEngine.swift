@@ -2341,7 +2341,8 @@ final class PlaybackEngine {
 // `AudioTap.params` на время перехода звучат на обоих деках (на ПК — свои у каждого); свой звук B — со смены.
 extension PlaybackEngine: BlendHost {
     /// Сведение включено (или идёт сет) — переходам нужен второй дек даже без кроссфейда — и не отключено дистанционно.
-    var blendOn: Bool { blendRequested && !blendRemotelyOff }
+    /// Sonar Deep: без подписки при включённых пределах и в режиме тестирования Free тумблер и сет не сводят (`SonarDeep.mine`).
+    var blendOn: Bool { blendRequested && !blendRemotelyOff && (fixedTempoBpm != nil || !SonarDeep.locked(SonarDeep.mine())) }
 
     /// Что выбрал пользователь: настройка `audio.blend` или сет. Флаг её не меняет — только перекрывает (`blendOn`).
     var blendRequested: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive || fixedTempoBpm != nil }

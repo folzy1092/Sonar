@@ -230,6 +230,7 @@ final class AccountStore {
         vault.save(result)
         banned = nil
         user = result.user
+        DeepAccess.shared.sync(user) // другой аккаунт — тест Free выключается
         rememberBuildChannels(result.user.buildChannels)
         onAccountKey?(PlaybackSnapshotStore.accountKey(result.user.id))
         onSessionChange?(true)
@@ -246,6 +247,7 @@ final class AccountStore {
         discardDiagnostics()
         vault.clear()
         user = nil
+        DeepAccess.shared.sync(nil) // тест Free — только для вошедшего Dev
         rememberBuildChannels(nil)
         firstSync = nil
         OnboardingStore.shared.reset()
@@ -321,6 +323,7 @@ final class AccountStore {
         let me = try await guarded { try await api().me() }
         let idChanged = user?.id != me.id
         user = me
+        DeepAccess.shared.sync(me) // `/me` без `dev` или с неверной подписью — тест Free выключается
         vault.saveUser(me)
         rememberBuildChannels(me.buildChannels)
         // токен был, а профиль в связке пуст: ключ очереди оставался `local` до выхода — сообщаем, когда id определился или сменился

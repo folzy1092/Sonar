@@ -20,6 +20,9 @@
   import { buttonLabel, cardFor, KIND_TEXT, LENGTH_TEXT, type TimingReason } from './blend/view'
   import { formatTime, player } from './player.svelte'
   import { tempo } from './tempo.svelte'
+  import { deepReason, mySubscription, testFreeOn } from '../lib/my-subscription.svelte'
+  import { deepLocked } from '../lib/subscription'
+  import { toast } from '../lib/toast.svelte'
 
   const uid = $props.id()
   let open = $state(false)
@@ -29,6 +32,8 @@
 
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): кнопка неактивна, настройка `audio.blend` не трогается. */
   const blendOff = $derived(remoteFlags.off('blend'))
+  /** Сведение — Sonar Deep (docs/DEEP.md): без подписки при включённых пределах и в тесте Free тумблер не включить. */
+  const blendLocked = $derived(deepLocked(mySubscription()))
   const offNote = $derived(t('Сведение временно отключено. Ваша настройка сохранится.'))
   $effect(() => {
     if (blendOff) open = false
@@ -130,6 +135,7 @@
   /** Выключили в сете — сет кончается, очередь остаётся. */
   function setOn(v: boolean) {
     if (blendOff) return
+    if (v && blendLocked) return toast.show(deepReason())
     if (!v && party.active) party.end()
     settings.set('audio.blend', v)
   }
@@ -173,7 +179,9 @@
     <div class="pop" class:down style:max-height="{room}px" role="dialog" aria-label={t('Сведение')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
       <Switch
         title={t('Сведение')}
-        hint={t('Переход по долям, как у диджея, вместо кроссфейда')}
+        hint={blendLocked
+          ? testFreeOn() ? t('Режим тестирования Free: сведение не звучит, настройка сохранится') : t('Сведение — только с Sonar Deep. Настройка сохранится')
+          : t('Переход по долям, как у диджея, вместо кроссфейда')}
         {on}
         onchange={setOn}
       />

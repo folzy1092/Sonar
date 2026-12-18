@@ -123,6 +123,8 @@ import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.PrivacyScreen
 import com.folzy.sonar.features.account.SonarDeepScreen
+import com.folzy.sonar.features.account.FreeTestChip
+import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.features.settings.StorageScreen
 import com.folzy.sonar.core.update.UpdateRelease
 import com.folzy.sonar.features.update.UpdatePopup
@@ -711,6 +713,15 @@ private fun RootContent(
                     nested = nested,
                 )
             }
+
+            // Dev тестирует как бесплатный пользователь — капсула «Тест Free ×» над панелью справа, тап — выход
+            val freeTestOwner by FreeTestMode.owner.collectAsState()
+            AnimatedVisibility(
+                visible = freeTestOwner != null && freeTestOwner == SonarApp.account.user?.id && !fullScreen,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp),
+                enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+            ) { FreeTestChip() }
 
             // офлайн-режим включён — капсула «Офлайн» над нижней панелью, тап выключает (там же, где на iPhone)
             AnimatedVisibility(

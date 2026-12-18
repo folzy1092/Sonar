@@ -391,12 +391,13 @@ class PlaylistImporter(
         flow.update { if (it.state.head == null && it.error == null) ImportProgress() else it.copy(running = false) }
     }
 
-    /** Сохранить найденное; нечего сохранять — null. */
-    fun save(store: PlaylistStore, name: String = ""): ImportSaved? {
+    /** Сохранить найденное; нечего сохранять — null. [cap] — сколько треков взять из найденных (Sonar Deep, `DeepAccess.importCap`). */
+    fun save(store: PlaylistStore, name: String = "", cap: (Int) -> Int = { it }): ImportSaved? {
         flow.value.saved?.let { return it }
         val state = flow.value.state
         val head = state.head ?: return null
-        val saved = PlaylistImport.save(store, head.source, head.title, PlaylistImport.importTracks(state), name) ?: return null
+        val all = PlaylistImport.importTracks(state)
+        val saved = PlaylistImport.save(store, head.source, head.title, all.take(cap(all.size)), name) ?: return null
         flow.update { it.copy(saved = saved) }
         return saved
     }

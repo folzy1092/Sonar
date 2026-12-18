@@ -233,9 +233,13 @@ class PlaylistStore(
 
     fun contains(ref: String, id: String): Boolean = playlist(id)?.tracks?.any { it.ref == ref } ?: false
 
-    /** Новый плейлист; пустое название — null. Возвращает id. */
+    /** Есть ли место ещё под один свой плейлист (Sonar Deep, `FreeTestMode.roomForPlaylist`); тесты — всегда. */
+    @Volatile var roomFor: (count: Int) -> Boolean = { true }
+
+    /** Новый плейлист; пустое название или нет места (предел без Sonar Deep) — null. Возвращает id. */
     fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? {
         val clean = PlaylistMath.cleanName(name) ?: return null
+        if (!roomFor(playlistsFlow.value.size)) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
         synchronized(lock) {
             val stamp = now()

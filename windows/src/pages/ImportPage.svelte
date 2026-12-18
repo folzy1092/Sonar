@@ -48,8 +48,9 @@
     saving = true
     try {
       const p = await job.create(name.trim() || head.title)
+      if (!p) return // предел бесплатного: причину показал тост
       await library.refreshPlaylists()
-      toast.show(t('Плейлист «{name}» теперь в медиатеке', { name: p.name }))
+      toast.show(job.capped ?? t('Плейлист «{name}» теперь в медиатеке', { name: p.name }), job.capped ? 6000 : undefined)
     } catch (e) {
       toast.show(errorText(e))
     } finally {

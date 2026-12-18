@@ -32,8 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
+import com.folzy.sonar.core.account.DeepAccess
+import com.folzy.sonar.core.account.FreeTestMode
+import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.PlaylistImport
 import com.folzy.sonar.core.providers.ServiceLink
@@ -74,13 +78,25 @@ fun ImportScreen(
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     fun save() {
-        val saved = session.importer.save(store, name)
+        // Sonar Deep: без подписки при включённых пределах (и в «Тест Free») — до 2000 треков за раз и до 5 своих плейлистов
+        val user = SonarApp.account.user
+        val sub = SonarDeep.mine(user)
+        var total = 0
+        var kept = 0
+        val quotas = FreeTestMode.quotasOn(user)
+        val saved = session.importer.save(store, name) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
         if (saved == null) {
-            say(t("Переносить нечего: ни один трек не нашёлся"))
+            // предел плейлистов — причину уже показал `FreeTestMode.notice`
+            if (DeepAccess.canCreatePlaylist(store.playlists.value.size, sub, quotas)) say(t("Переносить нечего: ни один трек не нашёлся"))
             return
         }
         val title = store.playlist(saved.id)?.name.orEmpty().take(SAVED_LABEL_MAX)
-        say(t("Плейлист «{name}» теперь в медиатеке", mapOf("name" to title)))
+        if (kept < total) {
+            val text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз", mapOf("n" to "$kept", "total" to "$total"))
+            say(if (FreeTestMode.activeFor(user?.id)) t("Режим тестирования Free") + ". " + text + " " + FreeTestMode.quotaTestNote() else text)
+        } else {
+            say(t("Плейлист «{name}» теперь в медиатеке", mapOf("name" to title)))
+        }
     }
 
     LazyColumn(

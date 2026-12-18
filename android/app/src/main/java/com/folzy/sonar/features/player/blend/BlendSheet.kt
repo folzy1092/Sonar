@@ -87,7 +87,7 @@ private fun BlendSheetContent(player: PlayerController) {
     val on = BlendScreensLogic.isOn(prefs.enabled, party, playback.context)
     val rating by player.blendRating.collectAsState()
     val account by SonarApp.account.state.collectAsState()
-    val isDev = remember(account) { SonarDeep.mine(SonarApp.account.user).tier == SonarDeep.Tier.Dev }
+    val isDev = remember(account) { SonarDeep.mineReal(SonarApp.account.user).tier == SonarDeep.Tier.Dev }
     // пульт ПК включён: звук и переходы на ПК, команды сведения телефон не выполняет (`PlaybackCommands.postBlend`)
     val remote by remember { RemoteGraph.controller.ui.map { it.isActive } }.collectAsState(false)
 

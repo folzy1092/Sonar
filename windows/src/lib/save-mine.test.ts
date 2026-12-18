@@ -5,6 +5,8 @@ const h = vi.hoisted(() => ({
   playlists: [] as { id: string; name: string; source_ref: string | null }[],
   created: [] as { name: string; source: string | null }[],
   toasts: [] as { text: string; action: string | null; second: string | null }[],
+  /** Предел своих плейлистов (Sonar Deep / тест Free) — `library.roomForPlaylist`. */
+  room: true,
 }))
 vi.mock('./api', () => ({
   errorText: (e: unknown) => String(e),
@@ -29,6 +31,7 @@ vi.mock('./library.svelte', () => ({
       return h.playlists
     },
     refreshPlaylists: async () => {},
+    roomForPlaylist: () => h.room,
   },
 }))
 vi.mock('./toast.svelte', () => ({
@@ -49,6 +52,7 @@ beforeEach(() => {
   h.playlists.length = 0
   h.created.length = 0
   h.toasts.length = 0
+  h.room = true
 })
 
 describe('saveToMine', () => {
@@ -64,5 +68,12 @@ describe('saveToMine', () => {
     await saveToMine({ name: 'Ночь', tracks })
     expect(h.created.map((c) => c.name)).toEqual(['Ночь (копия)', 'Ночь (копия 2)'])
     expect(h.toasts.at(-1)).toEqual({ text: 'Сохранено в мои плейлисты', action: 'Открыть', second: null })
+  })
+
+  it('нет места под плейлист (предел Free или тест Free) — копия не создаётся ни с источником, ни без', async () => {
+    h.room = false
+    expect(await saveToMine({ name: 'Ночь', tracks })).toBeNull()
+    expect(await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1' })).toBeNull()
+    expect(h.created).toEqual([])
   })
 })

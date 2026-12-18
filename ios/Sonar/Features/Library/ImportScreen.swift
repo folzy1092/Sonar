@@ -14,6 +14,8 @@ final class ImportModel {
     private(set) var savedID: String?
     /// Ссылка текущего импорта (пусто — ещё не спросили).
     private(set) var link = ""
+    /// Sonar Deep: перенесли не всё (без подписки — до 2000 треков за раз) — текст вместо обычного «готово».
+    private(set) var capped: String?
 
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let backend: any ImportBackend
@@ -29,6 +31,7 @@ final class ImportModel {
         state = .empty
         error = nil
         savedID = nil
+        capped = nil
         running = true
         let events = PlaylistImport.events(link, backend: backend)
         task = Task { [weak self] in
@@ -66,11 +69,18 @@ final class ImportModel {
     func create(name: String, in store: PlaylistStore = .shared) -> String? {
         if let savedID { return savedID }
         guard let head = state.head else { return nil }
-        let tracks = PlaylistImport.importTracks(state)
-        guard !tracks.isEmpty else { return nil }
+        let all = PlaylistImport.importTracks(state)
+        guard !all.isEmpty else { return nil }
+        let sub = SonarDeep.mine()
+        let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = typed.isEmpty ? head.title : typed
         savedID = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source)
+        if savedID != nil, tracks.count < all.count {
+            let text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз",
+                         ["n": String(tracks.count), "total": String(all.count)])
+            capped = SonarDeep.testFreeOn ? t("Режим тестирования Free") + ". " + text + " " + SonarDeep.quotaTestNote : text
+        }
         return savedID
     }
 }
@@ -306,11 +316,12 @@ struct ImportScreen: View {
 
     private func save() {
         guard model.create(name: name) != nil else {
-            router.say(t("Переносить нечего: ни один трек не нашёлся"))
+            // отказ Sonar Deep (предел плейлистов) уже показан тостом `DeepAccess.notice`
+            if DeepAccess.shared.notice == nil { router.say(t("Переносить нечего: ни один трек не нашёлся")) }
             return
         }
         let title = name.trimmingCharacters(in: .whitespaces).isEmpty ? (model.state.head?.title ?? "") : name
-        router.say(t("Плейлист «{name}» теперь в медиатеке", ["name": title]))
+        router.say(model.capped ?? t("Плейлист «{name}» теперь в медиатеке", ["name": title]))
     }
 
     private func openSaved() {

@@ -7,6 +7,9 @@ import type { Track } from '../../lib/api'
 import { t } from '../../lib/i18n.svelte'
 import { saveToMine } from '../../lib/save-mine.svelte'
 import { remoteFlags } from '../../lib/remote-flags.svelte'
+import { deepReason, mySubscription } from '../../lib/my-subscription.svelte'
+import { deepLocked } from '../../lib/subscription'
+import { toast } from '../../lib/toast.svelte'
 import { settings } from '../../lib/settings.svelte'
 import { player } from '../player.svelte'
 import type { BlendAnalysis } from './analysis'
@@ -105,6 +108,7 @@ class SetBuilderStore {
     if (!open || !list.length) return
     // отключено дистанционно (lib/remote-flags.svelte.ts): настройку не пишем и сет не запускаем
     if (remoteFlags.off('blend')) return
+    if (deepLocked(mySubscription())) return toast.show(deepReason()) // сет — сведение, Sonar Deep: настройку не пишем
     // Сведение — то же, что кнопка у плеера (Sonar Deep): включаем, выключить можно там же
     settings.set('audio.blend', true)
     this.close()

@@ -96,6 +96,8 @@ final class BlendSetStore {
     func play(_ engine: PlaybackEngine) {
         // отключено дистанционно (`RemoteFlags`): настройку не пишем и сет не запускаем
         guard !RemoteFlags.shared.isOff(RemoteFlags.blend), let result else { return }
+        // сет — сведение, Sonar Deep: без подписки (и в тесте Free) настройку не пишем, причина — тостом
+        guard !SonarDeep.locked(SonarDeep.mine()) else { return DeepAccess.shared.refuse(SonarDeep.deepReason) }
         let list = rows(result).map(\.track)
         guard !list.isEmpty else { return }
         let context = title

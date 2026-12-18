@@ -10,7 +10,8 @@
   import { settings } from '../../lib/settings.svelte'
   import { cleanUsername } from '../../lib/avatar'
   import { PERIODS, PERKS, PLANS, SUB_NAME, payUrl, price, rub, savedPercent, type PeriodId, type PlanId } from '../../lib/subscription'
-  import { mySubscription } from '../../lib/my-subscription.svelte'
+  import { myPaymentsOpen, myRealSubscription } from '../../lib/my-subscription.svelte'
+  import AccessCard from './AccessCard.svelte'
   import DeepStatus from './DeepStatus.svelte'
   import DevBadge from '../../components/profile/DevBadge.svelte'
   import { toast } from '../../lib/toast.svelte'
@@ -20,8 +21,10 @@
   const plan = $derived(PLANS.find((p) => p.id === planId) ?? PLANS[0])
   const period = $derived(PERIODS.find((p) => p.id === periodId) ?? PERIODS[0])
   const total = $derived(price(plan, period))
-  // статус аккаунта — одна функция `subscriptionOf` (`GET /me` → `subscription`; ник разработчика — «Dev»)
-  const sub = $derived(mySubscription())
+  // статус аккаунта — настоящий (`subscriptionOf`, `GET /me` → `subscription`): режим тестирования Free карточку «Dev» не прячет
+  const sub = $derived(myRealSubscription())
+  // оплата на сервере выключена — покупку не предлагаем: кнопка неактивна, причина рядом
+  const payOpen = $derived(myPaymentsOpen())
 
   const periodLabel = (months: number) =>
     months === 12 ? t('1 год') : tn(months, ['{n} месяц', '{n} месяца', '{n} месяцев']).replace('{n}', String(months))
@@ -40,12 +43,15 @@
   }
 
   function pay() {
+    if (!payOpen) return
     const url = payUrl(plan.id, period.id, cleanUsername(settings.get('profile.username')) || null)
     api.openUrl(url).catch(() => toast.show(url))
   }
 </script>
 
 <DeepStatus plan={plan.id} period={period.id} {total} />
+
+<AccessCard />
 
 {#if sub.tier === 'dev'}
   <section class="dev-card" aria-label={t('Твоя подписка')}>
@@ -106,8 +112,12 @@
     </ul>
     <p class="free">{t('Музыка, лайки, плейлисты, синхронизация и скачивание треков: бесплатно.')}</p>
     <b class="total">{rub(total)}</b>
-    <button class="pay press" onclick={pay}>{t('Перейти к оплате')}<Icon name="link" size={15} /></button>
-    <small class="muted">{t('Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил.')}</small>
+    <button class="pay press" disabled={!payOpen} onclick={pay}>{t('Перейти к оплате')}<Icon name="link" size={15} /></button>
+    <small class="muted">
+      {payOpen
+        ? t('Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил.')
+        : t('Оплата сейчас выключена: покупать нечего, ограничений бесплатного нет.')}
+    </small>
   </aside>
 </div>
 
@@ -347,7 +357,13 @@
       filter var(--fast) var(--ease),
       transform var(--fast) var(--ease);
   }
-  .pay:hover {
+  .pay:disabled {
+    opacity: 0.45;
+    cursor: default;
+    filter: none;
+    transform: none;
+  }
+  .pay:hover:not(:disabled) {
     filter: brightness(1.08);
   }
   .pay:active {

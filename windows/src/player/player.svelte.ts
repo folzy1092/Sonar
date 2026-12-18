@@ -24,7 +24,7 @@ import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { mySubscription } from '../lib/my-subscription.svelte'
-import { gatedReverb, gatedSpace } from '../lib/subscription'
+import { deepLocked, gatedReverb, gatedSpace } from '../lib/subscription'
 import { settings } from '../lib/settings.svelte'
 import { isFallbackError, type ServiceId } from '../lib/services'
 import { canReturn, FALLBACK_TOAST_MS, fallbackNotice, type Via } from '../lib/fallback'
@@ -168,7 +168,9 @@ class Player {
    *  (`remote-flags.svelte.ts`). Флаг только гасит функцию: настройка не меняется, идущий переход контроллер доводит сам
    *  (`consider` для начатого перехода не смотрит на `enabled`), музыка не останавливается. */
   get blendOn(): boolean {
-    return (settings.get('audio.blend') || isPartyContext(this.context) || this.fixedTempoPlaying !== null) && !remoteFlags.off('blend')
+    // Sonar Deep (docs/DEEP.md): без подписки при включённых пределах и в режиме тестирования Free тумблер и сет не сводят
+    const asked = (settings.get('audio.blend') || isPartyContext(this.context)) && !deepLocked(mySubscription())
+    return (asked || this.fixedTempoPlaying !== null) && !remoteFlags.off('blend')
   }
 
   /** Активный «дек» — тот, что сейчас звучит и управляется. Реактивный: тексту песни нужно знать,

@@ -30,6 +30,7 @@ import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.account.CredentialSwitch
 import com.folzy.sonar.core.account.CredentialSyncer
 import com.folzy.sonar.core.account.DeviceInfo
+import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.account.NowPush
 import com.folzy.sonar.core.account.NowPushGate
 import com.folzy.sonar.core.account.NowPushTrigger
@@ -191,7 +192,9 @@ class SonarApp : Application() {
      * Свои плейлисты, сохранённые альбомы и подписки (`collections.json`). Файл читает первое обращение: `connectPlayer`
      * греет его на IO, чтобы экран не ждал диск.
      */
-    val playlists: PlaylistStore by lazy { PlaylistStore(File(filesDir, COLLECTIONS_FILE)) }
+    val playlists: PlaylistStore by lazy {
+        PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also { it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) } }
+    }
 
     /** Умные плейлисты (`smart.json`): правила, не треки; в синк не ходят — как на iPhone. */
     val smartPlaylists: SmartPlaylistStore by lazy { SmartPlaylistStore(File(filesDir, SmartPlaylistStore.FILE_NAME)) }
@@ -778,6 +781,7 @@ class SonarApp : Application() {
         startLaunchTelemetry()
         startRemoteFlags()
         RemoteGraph.init(this, notice = ::showToast)
+        FreeTestMode.notice = ::showToast
         connectLifecycle()
         // новинки исполнителей: проверка при открытии (раз в 3 ч) и фоновая задача WorkManager
         ReleaseNotifier.start(this)

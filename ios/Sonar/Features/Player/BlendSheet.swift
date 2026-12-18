@@ -25,6 +25,11 @@ struct BlendSheet: View {
                     // отключено дистанционно (`RemoteFlags`): настройки не меняются и ниже не показываются
                     HintCard(icon: .info, text: t("Сведение временно отключено. Ваша настройка сохранится."))
                         .transition(.opacity)
+                } else if blendLocked {
+                    // Sonar Deep: без подписки при включённых пределах (и в тесте Free) — не звучит, настройка цела
+                    HintCard(icon: .lock, text: SonarDeep.testFreeOn ? t("Режим тестирования Free: сведение не звучит, настройка сохранится")
+                                                                     : t("Сведение — только с Sonar Deep. Настройка сохранится"))
+                        .transition(.opacity)
                 } else {
                     details
                 }
@@ -41,6 +46,9 @@ struct BlendSheet: View {
 
     /// Сведение отключено дистанционно: переключатель неактивен, сохранённая настройка не меняется.
     private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
+
+    /// Сведение — функция Sonar Deep (`SonarDeep.mine`, с режимом тестирования Free); волна в фиксированном темпе — нет.
+    private var blendLocked: Bool { SonarDeep.locked(SonarDeep.mine()) && engine.fixedTempoBpm == nil }
 
     @ViewBuilder
     private var details: some View {
@@ -69,7 +77,7 @@ struct BlendSheet: View {
 
     @MainActor private var showDebug: Bool {
         engine.blendOn && settings.bool("audio.blend_debug")
-            && SonarDeep.mine().tier == .dev
+            && SonarDeep.amDev
     }
 
     // MARK: - Включить
@@ -80,10 +88,11 @@ struct BlendSheet: View {
             subtitle: t("Переход по долям, как у диджея, вместо кроссфейда"),
             isOn: Binding(get: { engine.blendRequested }, set: { on in
                 guard !blendOff else { return }
+                guard !blendLocked else { return DeepAccess.shared.refuse(SonarDeep.deepReason) }
                 settings.set("audio.blend", on)
                 if !on, party.isActive { party.end() }
             }),
-            disabled: blendOff
+            disabled: blendOff || blendLocked
         )
         .padding(.horizontal, 14)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))

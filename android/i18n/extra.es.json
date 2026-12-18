@@ -410,5 +410,6 @@
  "Подборка похожего": "Música parecida",
  "Пропустить всё": "Omitir todo",
  "Найти в списке": "Buscar en la lista",
- "Поиск в списке": "Buscar en la lista"
+ "Поиск в списке": "Buscar en la lista",
+ "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение, реверб и пространство 3D+ не звучат.": "Ahora rigen los límites gratuitos: hasta {playlists} listas propias, traspaso de hasta {tracks} pistas; la mezcla, la reverberación y el espacio 3D+ no suenan."
 }

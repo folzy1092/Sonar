@@ -58,7 +58,7 @@ internal fun BlendSettingsCard() {
     val (prefs, editor) = rememberBlendPrefs()
     val current = prefs.settings
     var pick by remember { mutableStateOf<Pick?>(null) }
-    val isDev = SonarDeep.mine(SonarApp.account.user).tier == SonarDeep.Tier.Dev
+    val isDev = SonarDeep.mineReal(SonarApp.account.user).tier == SonarDeep.Tier.Dev
 
     SettingsSection(title = t("Сведение")) {
         LinkRow(

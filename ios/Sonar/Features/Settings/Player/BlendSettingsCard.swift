@@ -13,7 +13,7 @@ struct BlendSettingsCard: View {
     @State private var picker: Pick?
 
     private var isDev: Bool {
-        SonarDeep.mine().tier == .dev
+        SonarDeep.amDev
     }
 
     var body: some View {

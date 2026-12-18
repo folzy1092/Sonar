@@ -428,6 +428,8 @@ class AccountStore(
         val current = core
         val on = enabled()
         val user = current.user
+        // режим «Тест Free» — только для того же подтверждённого Dev: выход, другой аккаунт или `/me` без dev — сброс
+        FreeTestMode.sync(user)
         _state.value = when {
             user != null -> AccountState.SignedIn(user)
             !on -> AccountState.ServerOff

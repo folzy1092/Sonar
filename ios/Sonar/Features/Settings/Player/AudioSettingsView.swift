@@ -31,6 +31,8 @@ struct AudioSettingsView: View {
 
     /// Сведение отключено дистанционно (`RemoteFlags`): плитка неактивна, сохранённая настройка не меняется.
     private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
+    /// Сведение — Sonar Deep (`SonarDeep.mine`, с режимом тестирования Free): выбрать нельзя, сохранённое не трогаем.
+    private var blendLocked: Bool { SonarDeep.locked(SonarDeep.mine()) }
 
     private var equalizerSummary: String {
         guard settings.bool(Equalizer.enabledKey) else { return "Выключен" }
@@ -156,15 +158,19 @@ struct AudioSettingsView: View {
             ChoiceTiles(items: [
                 ChoiceItem(id: TransitionMode.normal.rawValue, icon: .music, title: t("Обычный")),
                 ChoiceItem(id: TransitionMode.crossfade.rawValue, icon: .crossfade, title: t("Кроссфейд")),
-                ChoiceItem(id: TransitionMode.blend.rawValue, icon: .disc, title: t("Сведение"), disabled: blendOff),
+                ChoiceItem(id: TransitionMode.blend.rawValue, icon: .disc, title: t("Сведение"), disabled: blendOff || blendLocked),
             ], selected: mode.rawValue, height: 84) { raw in
                 guard let picked = TransitionMode(rawValue: raw), !(picked == .blend && blendOff) else { return }
+                if picked == .blend, blendLocked { return DeepAccess.shared.refuse(SonarDeep.deepReason) }
                 let next = BlendPrefs.applyMode(picked, crossfadeSec: Double(crossfade))
                 settings.set("audio.blend", next.blend)
                 settings.set("audio.crossfade", .int(Int(next.crossfade)))
             }
             Text(blendOff
                 ? t("Сведение временно отключено. Ваша настройка сохранится.")
+                : blendLocked
+                ? (SonarDeep.testFreeOn ? t("Режим тестирования Free: сведение не звучит, настройка сохранится")
+                                        : t("Сведение — только с Sonar Deep. Настройка сохранится"))
                 : t("Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея"))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)

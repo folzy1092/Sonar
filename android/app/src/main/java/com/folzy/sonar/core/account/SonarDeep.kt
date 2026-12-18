@@ -187,9 +187,16 @@ object SonarDeep {
         )
     }
 
-    /** Подписка вошедшего аккаунта (iPhone `SonarDeep.mine()`) с проверкой подписи сервера; без аккаунта — бесплатная. */
-    fun mine(user: AccountUser?, now: Long = System.currentTimeMillis()): Subscription =
+    /** Настоящая подписка вошедшего аккаунта (iPhone `mineReal()`) с проверкой подписи сервера; без аккаунта — бесплатная. */
+    fun mineReal(user: AccountUser?, now: Long = System.currentTimeMillis()): Subscription =
         subscriptionOf(null, SubscriptionSignature.verified(user), now)
+
+    /**
+     * Права, по которым работает приложение (iPhone `SonarDeep.mine()`): настоящие или, в режиме «Тестировать как
+     * бесплатный пользователь» (`FreeTestMode`), бесплатный Sonar с пределами. Значок «Dev» и инструменты — [mineReal].
+     */
+    fun mine(user: AccountUser?, now: Long = System.currentTimeMillis()): Subscription =
+        DeepAccess.effective(mineReal(user, now), signedIn = user != null, testFree = FreeTestMode.activeFor(user?.id))
 
     /** «5 декабря 2026» на языке интерфейса (iPhone `date.formatted(date: .long, time: .omitted)`). */
     fun dateText(millis: Long, locale: Locale): String =

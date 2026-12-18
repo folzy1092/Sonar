@@ -4,6 +4,10 @@
 import { api, errorText, onImportProgress, type Playlist } from './api'
 import { router } from '../app/router.svelte'
 import { EMPTY_IMPORT, applyProgress, fromResult, importTracks, newJobId, type ImportState } from './import'
+import { library } from './library.svelte'
+import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
+import { importCap } from './subscription'
+import { t } from './i18n.svelte'
 
 class ImportJob {
   /** Ссылка (или ref) текущего импорта. */
@@ -13,6 +17,8 @@ class ImportJob {
   running = $state(false)
   /** Сохранённый плейлист — кнопка становится «Открыть плейлист». */
   saved = $state<Playlist | null>(null)
+  /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
+  capped = $state<string | null>(null)
   private job: string | null = null
   private off: (() => void) | null = null
 
@@ -26,6 +32,7 @@ class ImportJob {
     this.state = EMPTY_IMPORT
     this.error = null
     this.saved = null
+    this.capped = null
     this.running = true
     const sub = onImportProgress((ev) => {
       if (ev.job === this.job) this.state = applyProgress(this.state, ev)
@@ -51,6 +58,7 @@ class ImportJob {
     this.state = EMPTY_IMPORT
     this.error = null
     this.saved = null
+    this.capped = null
   }
 
   /** Остановить подбор пар (новый импорт или «Остановить»). */
@@ -59,11 +67,16 @@ class ImportJob {
     this.finish()
   }
 
-  /** Сохранить найденное смешанным плейлистом. */
-  async create(name: string): Promise<Playlist> {
+  /** Сохранить найденное смешанным плейлистом. Без Sonar Deep (пределы включены или тест Free) — не больше
+   *  `FREE_LIMITS.import_tracks` треков за раз и не сверх предела своих плейлистов; нельзя — `null` и тост. */
+  async create(name: string): Promise<Playlist | null> {
     const head = this.state.head
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
-    const p = await api.importCreate(name, head.source, importTracks(this.state))
+    if (!library.roomForPlaylist()) return null
+    const all = importTracks(this.state)
+    const cap = importCap(all.length, mySubscription(), myQuotasOn())
+    const p = await api.importCreate(name, head.source, all.slice(0, cap))
+    this.capped = cap < all.length ? cappedText(cap, all.length) : null
     this.saved = p
     return p
   }
@@ -73,6 +86,12 @@ class ImportJob {
     this.off?.()
     this.off = null
   }
+}
+
+/** «Перенесено 2000 из 2500…» — причина среза, в режиме тестирования Free — с его пометкой. */
+function cappedText(n: number, total: number): string {
+  const text = t('Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз', { n, total })
+  return testFreeOn() ? `${t('Режим тестирования Free')}. ${text} ${quotaTestNote()}` : text
 }
 
 export const importJob = new ImportJob()

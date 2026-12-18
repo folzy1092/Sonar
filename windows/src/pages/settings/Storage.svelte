@@ -20,6 +20,8 @@
   import { t, tn } from '../../lib/i18n.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { setHours, travelSet, TRAVEL_HOURS } from '../../lib/travel-set'
+  import { cacheChoiceAllowed } from '../../lib/access'
+  import { deepReason, mySubscription, quotaTestNote, testFreeOn } from '../../lib/my-subscription.svelte'
 
   type Kind = 'tracks' | 'covers' | 'lyrics'
   const KINDS: Kind[] = ['tracks', 'covers', 'lyrics']
@@ -232,8 +234,8 @@
         title={t('Размер кэша треков')}
         hint={t('Сверх лимита удаляются давно не игравшие')}
         value={settings.get('storage.cache_limit_mb')}
-        options={[512, 1024, 2048, 5120, 10240].map((n) => ({ id: n, label: n < 1024 ? t('{n} МБ', { n }) : t('{n} ГБ', { n: n / 1024 }) }))}
-        onchange={(v) => settings.set('storage.cache_limit_mb', v)}
+        options={[512, 1024, 2048, 5120, 10240].map((n) => ({ id: n, label: n < 1024 ? t('{n} МБ', { n }) : t('{n} ГБ', { n: n / 1024 }), disabled: !cacheChoiceAllowed(n, mySubscription(), testFreeOn()), sub: cacheChoiceAllowed(n, mySubscription(), testFreeOn()) ? undefined : 'Deep' }))}
+        onchange={(v) => (cacheChoiceAllowed(v, mySubscription(), testFreeOn()) ? settings.set('storage.cache_limit_mb', v) : toast.show(testFreeOn() ? `${deepReason()} ${quotaTestNote()}` : deepReason()))}
       />
       <Switch
         title={t('Sonar Mix офлайн')}

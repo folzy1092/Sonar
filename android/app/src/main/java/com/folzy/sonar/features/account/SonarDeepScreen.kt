@@ -50,7 +50,9 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.ApiDeepSeats
+import com.folzy.sonar.core.account.DeepAccess
 import com.folzy.sonar.core.account.DeepSeatsStore
+import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
@@ -83,6 +85,7 @@ private const val BADGE_RADIUS_RATIO = 0.3f
 private const val PERIOD_PRESS_SCALE = 0.97f
 private const val NOTE_SHOWN = 1f
 private const val NOTE_HIDDEN = 0f
+private const val DISABLED_PAY_ALPHA = 0.45f
 
 @Composable
 fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
@@ -92,7 +95,11 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
     val info by store.info.collectAsState()
     val accountState by SonarApp.account.state.collectAsState()
     val user = (accountState as? AccountState.SignedIn)?.user
-    val subscription = SonarDeep.mine(user)
+    // настоящая подписка: карточка Dev остаётся и в режиме «Тест Free»
+    val subscription = SonarDeep.mineReal(user)
+    val testOwner by FreeTestMode.owner.collectAsState()
+    val testing = DeepAccess.testFreeActive(subscription, user != null, testOwner != null && testOwner == user?.id)
+    val payOpen = DeepAccess.paymentsOpen(subscription, user != null)
     var planId by rememberSaveable { mutableStateOf(SonarDeep.plans.first().id) }
     var periodId by rememberSaveable { mutableStateOf(SonarDeep.periods.first().id) }
     val plan = SonarDeep.plan(planId) ?: SonarDeep.plans.first()
@@ -115,6 +122,7 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
     ) {
         if (subscription.tier == SonarDeep.Tier.Dev) item { DevCard(subscription) }
+        item { DeepAccessCard(user, testing) }
         info?.takeIf { it.deep }?.let { state -> item { DeepSeatsSection(state, store, runSeatAction) } }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
@@ -134,7 +142,7 @@ fun SonarDeepScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier
             }
         }
         item {
-            Summary(plan, period, onPay = { openInBrowser(context, SonarDeep.payUrl(plan.id, period.id, user?.username)) })
+            Summary(plan, period, payOpen, onPay = { openInBrowser(context, SonarDeep.payUrl(plan.id, period.id, user?.username)) })
         }
     }
 }
@@ -282,7 +290,7 @@ private fun PeriodCard(plan: SonarDeep.Plan, option: SonarDeep.Period, on: Boole
 }
 
 @Composable
-private fun Summary(plan: SonarDeep.Plan, period: SonarDeep.Period, onPay: () -> Unit) {
+private fun Summary(plan: SonarDeep.Plan, period: SonarDeep.Period, payOpen: Boolean, onPay: () -> Unit) {
     val shape = RoundedCornerShape(Theme.cardRadius)
     Column(
         Modifier
@@ -325,9 +333,11 @@ private fun Summary(plan: SonarDeep.Plan, period: SonarDeep.Period, onPay: () ->
             Text(t("Итого"), style = TypeScale.body.style(FontWeight.Medium), color = Theme.textSecondary)
             Text(SonarDeep.rub(SonarDeep.price(plan, period)), style = TypeScale.h2.style(FontWeight.Bold, mono = true), color = Theme.text)
         }
-        PayButton(onPay)
+        // оплата на сервере выключена — покупать нечего: кнопка неактивна, ниже — почему
+        PayButton(enabled = payOpen, onClick = onPay)
         Text(
-            t("Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил."),
+            if (payOpen) t("Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил.")
+            else t("Оплата сейчас выключена: покупать нечего, ограничений бесплатного нет."),
             style = TypeScale.meta.style(),
             color = Theme.textTertiary,
         )
@@ -335,12 +345,13 @@ private fun Summary(plan: SonarDeep.Plan, period: SonarDeep.Period, onPay: () ->
 }
 
 @Composable
-private fun PayButton(onClick: () -> Unit) {
+private fun PayButton(enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
             .height(Ctl.l)
-            .pressable(scale = PERIOD_PRESS_SCALE, onClick = onClick)
+            .alpha(if (enabled) 1f else DISABLED_PAY_ALPHA)
+            .pressable(scale = PERIOD_PRESS_SCALE, onClick = { if (enabled) onClick() })
             .background(Theme.accent, CircleShape),
         contentAlignment = Alignment.Center,
     ) {

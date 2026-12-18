@@ -21,6 +21,9 @@
   import { remoteFlags } from '../../lib/remote-flags.svelte'
   import { player } from '../../player/player.svelte'
   import { t } from '../../lib/i18n.svelte'
+  import { deepReason, mySubscription, testFreeOn } from '../../lib/my-subscription.svelte'
+  import { deepLocked } from '../../lib/subscription'
+  import { toast } from '../../lib/toast.svelte'
 
   type Quality = 'low' | 'medium' | 'high' | 'max'
   let quality = $state<Quality>('max')
@@ -92,8 +95,12 @@
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): режим не выбрать, сохранённая настройка не меняется. */
   const blendOff = $derived(remoteFlags.off('blend'))
 
+  /** Сведение — Sonar Deep: без подписки при включённых пределах и в режиме тестирования Free не выбрать. */
+  const blendLocked = $derived(deepLocked(mySubscription()))
+
   function setMode(m: TransitionMode) {
     if (m === 'blend' && blendOff) return
+    if (m === 'blend' && blendLocked) return toast.show(deepReason())
     const next = applyMode(m, settings.get('audio.crossfade'))
     settings.set('audio.blend', next.blend)
     settings.set('audio.crossfade', next.crossfade)
@@ -156,12 +163,14 @@
     title={t('Переход между треками')}
     hint={blendOff
       ? t('Сведение временно отключено. Ваша настройка сохранится.')
+      : blendLocked
+      ? testFreeOn() ? t('Режим тестирования Free: сведение не звучит, настройка сохранится') : t('Сведение — только с Sonar Deep. Настройка сохранится')
       : t('Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея')}
     value={mode}
     options={[
       { id: 'normal', label: t('Обычный') },
       { id: 'crossfade', label: t('Кроссфейд') },
-      { id: 'blend', label: t('Сведение'), icon: 'vinyl', disabled: blendOff },
+      { id: 'blend', label: t('Сведение'), icon: 'vinyl', disabled: blendOff || blendLocked },
     ]}
     onchange={setMode}
   />

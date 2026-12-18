@@ -173,7 +173,7 @@ struct ProfileView: View {
 
     /// Разработчик Sonar — значок «Dev» справа от строки @ника (флаг аккаунта с сервера).
     @MainActor private var isDev: Bool {
-        SonarDeep.mine().tier == .dev
+        SonarDeep.amDev
     }
 
     /// Значок подписки Sonar Deep справа от большого имени (решение владельца 2026-12-06): тариф или «Deep»;

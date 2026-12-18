@@ -19,6 +19,7 @@ function saved(p: Playlist, text = t('Сохранено в мои плейли�
 
 /** Простая копия треков своим плейлистом: «<название> (копия)», занято — с номером. */
 async function plainCopy(name: string, tracks: Track[]): Promise<Playlist | null> {
+  if (!library.roomForPlaylist()) return null
   try {
     const p = await api.createPlaylist(copyName(name, names(), t('копия')), tracks)
     await library.refreshPlaylists()
@@ -47,6 +48,7 @@ export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
     toast.show(t('Уже в твоих плейлистах'), TOAST_MS, open(have), { label: t('Ещё копия'), run: () => plainCopy(o.name, o.tracks) })
     return null
   }
+  if (!library.roomForPlaylist()) return null
   try {
     const name = copyName(o.name, names(), t('копия'))
     // `import_create` помнит источник (`source_ref`): по нему второе нажатие и узнаёт, что уже сохраняли
@@ -63,7 +65,7 @@ export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
 /** «Сохранить очередь»: вся сессия в порядке игры, имя «<откуда> · 1 дек». */
 export async function saveQueue(): Promise<Playlist | null> {
   const tracks = queueTracks(player.tracks, player.order)
-  if (!tracks.length) return null
+  if (!tracks.length || !library.roomForPlaylist()) return null
   const origin = queueOrigin(player.context, player.contextTitle)
   const from = origin.kind === 'wave' ? 'Sonar Mix' : origin.kind === 'mix' ? origin.title : t('Очередь')
   try {

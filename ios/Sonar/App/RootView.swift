@@ -143,6 +143,11 @@ struct RootView: View {
         return appStack
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
+                // Dev тестирует как бесплатный пользователь — видно всегда, выход одним нажатием
+                if SonarDeep.testFreeOn {
+                    FreeTestChip()
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 // SoundCloud не принял ключи и починить их не вышло (POLISH_PROMPT п. 8)
                 if relogin.needed, !offline.isOn {
                     SoundCloudReloginBanner(relogin: relogin)
@@ -194,6 +199,7 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.22), value: chrome.tab)
         .animation(Motion.spring, value: checker.popup)
         .animation(Motion.spring, value: InboxStore.shared.waiting.first?.id)
+        .animation(Motion.spring, value: DeepAccess.shared.testOwnerID)
     }
 
     /// Обложка → тема, сообщения плеера, реакций и загрузок → тост.
@@ -220,6 +226,13 @@ struct RootView: View {
             if let item = InboxStore.shared.toast {
                 router.say(InboxCore.reactionText(item))
                 InboxStore.shared.toast = nil
+            }
+        }
+        .onChange(of: DeepAccess.shared.notice) { _, notice in
+            // отказ в функции Sonar Deep (предел плейлистов, сет без подписки, тест Free) — тостом
+            if let notice {
+                router.say(notice)
+                DeepAccess.shared.notice = nil
             }
         }
         .onChange(of: DownloadStore.shared.message) { _, message in

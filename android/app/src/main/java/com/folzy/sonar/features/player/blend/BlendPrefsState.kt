@@ -11,6 +11,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.DeepAccess
+import com.folzy.sonar.core.account.FreeTestMode
+import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendKeyNames
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.TransitionMode
@@ -46,15 +49,27 @@ internal class BlendPrefsEditor(private val prefs: SharedPreferences) {
         )
     }
 
-    fun setEnabled(on: Boolean) = prefs.edit().putBoolean(BlendKeyNames.ENABLED, on).apply()
+    fun setEnabled(on: Boolean) {
+        if (on && refusedByDeep()) return
+        prefs.edit().putBoolean(BlendKeyNames.ENABLED, on).apply()
+    }
 
     /** Выбор режима: `audio.blend` и `audio.crossfade` вместе, как `applyMode` на iPhone. */
     fun setMode(mode: TransitionMode) {
+        if (mode == TransitionMode.BLEND && refusedByDeep()) return
         val values = BlendScreensLogic.pick(mode, snapshot().crossfadeSec)
         prefs.edit()
             .putBoolean(BlendKeyNames.ENABLED, values.blend)
             .putInt(BlendKeyNames.CROSSFADE, values.crossfade.toInt())
             .apply()
+    }
+
+    /** Сведение — Sonar Deep: без подписки при включённых пределах (и в «Тест Free») не включаем, причина — тостом. */
+    private fun refusedByDeep(): Boolean {
+        val user = SonarApp.account.user
+        if (!DeepAccess.locked(SonarDeep.mine(user))) return false
+        FreeTestMode.notice(FreeTestMode.deepReason(FreeTestMode.activeFor(user?.id)))
+        return true
     }
 
     fun setCrossfade(sec: Int) = prefs.edit().putInt(BlendKeyNames.CROSSFADE, sec).apply()

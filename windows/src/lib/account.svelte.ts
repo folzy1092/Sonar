@@ -11,6 +11,7 @@ import { t } from './i18n.svelte'
 import { expiryDelay, type ServerSubscription } from './subscription'
 import { clearShareCodes } from './share'
 import { channelsToRemember } from './beta'
+import { freeTest } from './free-test.svelte'
 
 export interface AccountUser {
   id: string
@@ -153,6 +154,7 @@ class Account {
   private dropLocal() {
     this.signedIn = false
     this.user = null
+    freeTest.sync(null) // режим «Тестировать как бесплатный» — только для вошедшего Dev
     this.firstSync = null
     this.watchExpiry(null)
     clearShareCodes() // коды коротких ссылок — по аккаунту: выход, отзыв сессии и бан их стирают
@@ -189,6 +191,7 @@ class Account {
     const fresh = !this.signedIn
     this.banned = null
     this.user = user
+    freeTest.sync(user) // другой аккаунт или `/me` без `dev` — тест Free выключается
     // только что вошли — сразу синк с сервером (лайки, плейлисты, настройки с других устройств); промис — до `signedIn`,
     // чтобы тот, кто среагирует на вход, уже мог его ждать
     if (fresh) this.firstSync = call('account_sync').then(() => {}, () => {})

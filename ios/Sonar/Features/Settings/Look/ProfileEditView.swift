@@ -171,12 +171,12 @@ struct ProfileEditView: View {
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.opacity)
-                if SonarDeep.mine().tier == .dev {
+                if SonarDeep.amDev {
                     DevBadge(size: 9)
                         .transition(.opacity)
                 }
             }
-            .animation(Motion.spring, value: SonarDeep.mine().tier)
+            .animation(Motion.spring, value: SonarDeep.mineReal().tier)
             if hasAvatar {
                 Button("Убрать аватар") {
                     settings.set(LookKey.profileAvatar, .string(""))

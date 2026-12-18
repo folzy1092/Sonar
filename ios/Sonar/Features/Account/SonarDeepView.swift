@@ -13,10 +13,12 @@ struct SonarDeepView: View {
 
     private var plan: SonarDeep.Plan { SonarDeep.plans.first { $0.id == planID } ?? SonarDeep.plans[0] }
     private var period: SonarDeep.Period { SonarDeep.periods.first { $0.id == periodID } ?? SonarDeep.periods[0] }
-    /// Статус аккаунта — только через `subscriptionOf` (пока — по нику, с платёжкой — `GET /me`).
+    /// Настоящий статус аккаунта (`GET /me`): карточка Dev остаётся и в режиме тестирования Free.
     private var subscription: SonarDeep.Subscription {
-        SonarDeep.mine()
+        SonarDeep.mineReal()
     }
+    /// Оплата на сервере включена — кнопку оплаты не прячем, но при выключенной покупать нечего.
+    private var payOpen: Bool { SonarDeep.myPaymentsOpen }
 
     var body: some View {
         SystemScreen(title: t("Подписка")) {
@@ -24,6 +26,9 @@ struct SonarDeepView: View {
                 devCard
                     .cascade(0)
             }
+            // почему функции открыты или закрыты, отдельно от оплаты; у Dev — тест бесплатного
+            DeepAccessCard()
+                .cascade(0)
             // своя подписка и места в ней (только с сервером и при действующем Deep)
             if let state = seats.info, state.deep {
                 DeepSeatsSection(state: state)
@@ -183,8 +188,9 @@ struct SonarDeepView: View {
                     .foregroundStyle(Theme.text)
                     .contentTransition(.numericText())
             }
-            PrimaryButton(title: t("Перейти к оплате")) { pay() }
-            Text(t("Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил."))
+            PrimaryButton(title: t("Перейти к оплате"), enabled: payOpen) { pay() }
+            Text(payOpen ? t("Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил.")
+                         : t("Оплата сейчас выключена: покупать нечего, ограничений бесплатного нет."))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -217,6 +223,7 @@ struct SonarDeepView: View {
     }
 
     private func pay() {
+        guard payOpen else { return }
         let username = settings.string(LookKey.profileUsername)
         guard let url = SonarDeep.payURL(plan: plan.id, period: period.id, username: username) else { return }
         openURL(url)
