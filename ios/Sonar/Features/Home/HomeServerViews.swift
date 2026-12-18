@@ -96,8 +96,8 @@ struct HomeServerSection: View {
         defer { resuming = false }
         let playing = engine.current?.ref
         let q = await store.handoffQueue(e)
-        // пока ждали сервисы, включили своё или скрыли плашку — чужая очередь его не перебивает
-        guard engine.current?.ref == playing, store.dismissedAt < e.updatedAt else { return }
+        // пока ждали сервисы, включили своё (в том числе запустили Sonar Mix) или скрыли плашку — чужая очередь не перебивает
+        guard engine.current?.ref == playing, !engine.waveLoading, store.dismissedAt < e.updatedAt else { return }
         engine.play(q.tracks, at: q.index, context: t("Продолжено с {device}", ["device": name]))
         store.dismissedAt = e.updatedAt
         if q.plan.more > 0 {

@@ -330,6 +330,16 @@ final class RemoteTests: XCTestCase {
         }
     }
 
+    func testRetryFiresOnlyForSameAttemptWhileWaitingWithoutConnection() {
+        XCTAssertTrue(RemoteControl.retryDue(phase: .connecting, hasConnection: false, scheduledAttempt: 2, currentAttempt: 2))
+        // за время ожидания началась другая попытка
+        XCTAssertFalse(RemoteControl.retryDue(phase: .connecting, hasConnection: false, scheduledAttempt: 2, currentAttempt: 3))
+        XCTAssertFalse(RemoteControl.retryDue(phase: .connecting, hasConnection: true, scheduledAttempt: 2, currentAttempt: 2))
+        for phase in [RemoteControl.Phase.idle, .needsCode, .connected, .failed("x")] {
+            XCTAssertFalse(RemoteControl.retryDue(phase: phase, hasConnection: false, scheduledAttempt: 2, currentAttempt: 2), "\(phase)")
+        }
+    }
+
     func testHandshakeTimeoutMatchesAndroidConnectTimeout() {
         XCTAssertEqual(RemoteControl.handshakeTimeout, .seconds(5))
     }

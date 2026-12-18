@@ -1,11 +1,13 @@
 import Foundation
 
 /// Что должно остаться неизменным, пока идёт подбор «В темпе трека» (`PlaybackEngine.prepareFixedTempo`).
-/// Только трек, аккаунт и режимы. Очередь, позиция, перемотка, пауза и shuffle / repeat сюда не входят: «Авто похожие» дописывает хвост очереди, пауза — воля человека,
-/// а запуск режима очередь всё равно заменяет. Сверено с ПК (`fixed-tempo-wave.svelte.ts`) и Android (`FixedTempoGuard.kt`).
+/// Только трек, откуда он играет (контекст: плейлист, «Любимые»…), аккаунт и режимы. Очередь, позиция, перемотка, пауза и shuffle / repeat сюда не входят: «Авто похожие» дописывает хвост очереди, пауза — воля человека,
+/// а запуск режима очередь всё равно заменяет. Контекст нужен, чтобы увидеть другой плейлист с тем же первым треком. Сверено с ПК (`fixed-tempo-wave.svelte.ts`) и Android (`FixedTempoGuard.kt`).
 struct FixedTempoSnapshot: Equatable, Sendable {
     let account: String
     let ref: String?
+    /// `contextTitle` движка: «Слушать» на другом плейлисте с тем же треком — это уже другая очередь.
+    let context: String
     let inRoom: Bool
     let isRecap: Bool
     let remote: Bool
@@ -31,7 +33,7 @@ enum FixedTempoGuard {
     static func check(start: FixedTempoSnapshot, now: FixedTempoSnapshot, cancelled: Bool, offline: Bool) -> FixedTempoVerdict {
         if cancelled { return .cancelled }
         if offline { return .offline }
-        if start.account != now.account || start.ref != now.ref
+        if start.account != now.account || start.ref != now.ref || start.context != now.context
             || now.inRoom || now.isRecap || now.remote { return .changed }
         if abs(start.rate - now.rate) >= rateEpsilon { return .unsafe }
         return .ok

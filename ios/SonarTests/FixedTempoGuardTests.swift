@@ -5,15 +5,15 @@ import XCTest
 // Баг: подбор находил темп и треки, но итог не говорился. Автоплей дописывал хвост, человек ставил паузу — и подбор
 // молча бросался; отмена шита тоже убивала его без слова.
 final class FixedTempoGuardTests: XCTestCase {
-    private let start = FixedTempoSnapshot(account: "u1", ref: "sc:1", inRoom: false, isRecap: false, remote: false, rate: 1)
+    private let start = FixedTempoSnapshot(account: "u1", ref: "sc:1", context: "Любимые", inRoom: false, isRecap: false, remote: false, rate: 1)
 
     private func verdict(_ now: FixedTempoSnapshot, cancelled: Bool = false, offline: Bool = false) -> FixedTempoVerdict {
         FixedTempoGuard.check(start: start, now: now, cancelled: cancelled, offline: offline)
     }
 
-    private func changed(account: String? = nil, ref: String?? = nil, inRoom: Bool = false,
+    private func changed(account: String? = nil, ref: String?? = nil, context: String? = nil, inRoom: Bool = false,
                          isRecap: Bool = false, remote: Bool = false, rate: Double? = nil) -> FixedTempoSnapshot {
-        FixedTempoSnapshot(account: account ?? start.account, ref: ref ?? start.ref, inRoom: inRoom, isRecap: isRecap, remote: remote, rate: rate ?? start.rate)
+        FixedTempoSnapshot(account: account ?? start.account, ref: ref ?? start.ref, context: context ?? start.context, inRoom: inRoom, isRecap: isRecap, remote: remote, rate: rate ?? start.rate)
     }
 
     func testSameStateContinues() {
@@ -31,7 +31,7 @@ final class FixedTempoGuardTests: XCTestCase {
     /// Поля снимка — ровно те, что нужны; счётчик действий с плеером обратно не пролезет.
     func testSnapshotHoldsOnlyTrackContextAccount() {
         let labels = Mirror(reflecting: start).children.compactMap(\.label)
-        XCTAssertEqual(labels, ["account", "ref", "inRoom", "isRecap", "remote", "rate"])
+        XCTAssertEqual(labels, ["account", "ref", "context", "inRoom", "isRecap", "remote", "rate"])
     }
 
     func testCancelledTaskIsSilentEvenIfEverythingChanged() {
@@ -49,6 +49,17 @@ final class FixedTempoGuardTests: XCTestCase {
         XCTAssertEqual(verdict(changed(ref: "sc:2")), .changed)
         XCTAssertEqual(verdict(changed(ref: .some(nil))), .changed)
         XCTAssertEqual(FixedTempoGuard.message(for: .changed), "Подбор по темпу отменён: сменился трек")
+    }
+
+    /// Тот же первый трек, но «Слушать» нажали на другом плейлисте — очередь другая, подбор отменяется.
+    func testSameTrackInOtherContextSaysCancelled() {
+        XCTAssertEqual(verdict(changed(context: "Плейлист «Дорога»")), .changed)
+        XCTAssertEqual(verdict(changed(context: "")), .changed)
+        XCTAssertEqual(FixedTempoGuard.message(for: .changed), "Подбор по темпу отменён: сменился трек")
+    }
+
+    func testSameTrackSameContextContinues() {
+        XCTAssertEqual(verdict(changed(context: "Любимые")), .ok)
     }
 
     func testAccountRoomRecapRemoteSayCancelled() {

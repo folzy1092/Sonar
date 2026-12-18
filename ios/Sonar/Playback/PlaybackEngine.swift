@@ -445,6 +445,8 @@ final class PlaybackEngine {
     func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false, prepared: SharedItem? = nil) {
         Journal.shared.action(.play)
         guard list.indices.contains(index) else { return }
+        // человек выбрал другой список: идущий старт волны / Sonar Mix не должен его перебить через секунду
+        cancelWaveStart()
         if prepared == nil { touch() } else { restoredUntouched = false }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
             play([list[index]], at: 0, context: context, mix: mix)
@@ -519,7 +521,7 @@ final class PlaybackEngine {
     private func prepareFixedTempo(from seed: Track) async -> FixedTempoResult {
         let hub = BlendAnalysisHub.shared
         func snapshot() -> FixedTempoSnapshot {
-            FixedTempoSnapshot(account: snapAccount, ref: current?.ref, inRoom: inRoom,
+            FixedTempoSnapshot(account: snapAccount, ref: current?.ref, context: contextTitle, inRoom: inRoom,
                                isRecap: isRecapQueue, remote: RemoteControl.shared.isActive, rate: tempoSeedRate(seed.ref))
         }
         let start = snapshot()
@@ -1762,14 +1764,20 @@ final class PlaybackEngine {
     /// Сид идущего старта (`nil` — Sonar Mix): смена режима во время загрузки перезапускает старт по тому же треку.
     @ObservationIgnored private var waveStartSeed: Track?
 
-    private func startWave(seed: Track?) {
-        // последнее нажатие побеждает: идущий старт (Mix или «Волна по треку») отменяется молча
+    /// Отменить идущий старт волны / Sonar Mix молча и погасить индикатор (токен — чтобы `defer` отменённой задачи не мешал).
+    private func cancelWaveStart() {
         waveStartTask?.cancel()
         waveStartTask = nil
         waveStartToken &+= 1
+        waveStartSeed = nil
+        waveLoading = false
+    }
+
+    private func startWave(seed: Track?) {
+        // последнее нажатие побеждает: идущий старт (Mix или «Волна по треку») отменяется молча
+        cancelWaveStart()
         // офлайн: волне нужна сеть (виджет, Siri) — честно сказать, а не ждать отказа сторожа
         guard !OfflineFlag.isOn else {
-            waveLoading = false
             message = t("Нет доступа к сети: включён офлайн-режим")
             return
         }
@@ -1791,6 +1799,13 @@ final class PlaybackEngine {
                 do {
                     let list = try await self.wave.start(seed: seed, mode: self.waveMode)
                     guard !Task.isCancelled else { return }
+                    // старт дошёл до конца: отпускаем задачу и индикатор до play / forward — они зовут `cancelWaveStart`,
+                    // и он не должен отменить сам себя (токен совпадает, пока нас не заменили)
+                    if self.waveStartToken == token {
+                        self.waveStartTask = nil
+                        self.waveStartSeed = nil
+                        self.waveLoading = false
+                    }
                     // волна по треку при пульте: список собран здесь, играет ПК
                     if RemoteControl.shared.forward(list, from: 0) { return }
                     if self.shuffle { self.shuffle = false }
@@ -2346,11 +2361,7 @@ final class PlaybackEngine {
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
         // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
-        waveStartTask?.cancel()
-        waveStartTask = nil
-        waveStartToken &+= 1
-        waveStartSeed = nil
-        waveLoading = false
+        cancelWaveStart()
         fixedTempo = nil
         restoredUntouched = false
         loadToken += 1

@@ -53,6 +53,8 @@ final class RemoteControl {
     @ObservationIgnored private var pingTask: Task<Void, Never>?
     /// Ждёт `welcome` / `paired` / `error` после `hello` / `pair`; снимается ответом, отключением и новой попыткой.
     @ObservationIgnored private var handshakeTask: Task<Void, Never>?
+    /// Отложенный повтор `hello` после обрыва (`lost()`); снимается отключением и новой попыткой.
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
     /// Номер попытки подключения: таймер старой попытки не должен валить новую.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var retries = 0
@@ -66,6 +68,12 @@ final class RemoteControl {
     /// Истёк ли таймер рукопожатия: фаза всё ещё «подключаюсь» и попытка та же (чистая функция — для теста).
     nonisolated static func handshakeExpired(phase: Phase, startedAttempt: Int, currentAttempt: Int) -> Bool {
         phase == .connecting && startedAttempt == currentAttempt
+    }
+
+    /// Пора ли повторять `hello` после обрыва: всё ещё ждём повтор (`.connecting`, связи нет) и с тех пор
+    /// не начиналась другая попытка (чистая функция — для теста).
+    nonisolated static func retryDue(phase: Phase, hasConnection: Bool, scheduledAttempt: Int, currentAttempt: Int) -> Bool {
+        phase == .connecting && !hasConnection && scheduledAttempt == currentAttempt
     }
 
     private init() {}
@@ -215,10 +223,14 @@ final class RemoteControl {
         let connection = RemoteConnection(to: pc) { [weak self] event in self?.handle(event) }
         self.connection = connection
         connection.start()
+        // застрявший в .preparing NWConnection (нет ни .ready, ни .waiting, ни .failed) не оставит «Подключаюсь…» навсегда
+        startHandshakeTimer()
     }
 
     private func disconnect() {
         pcSupportsQueueControls = false
+        retryTask?.cancel()
+        retryTask = nil
         pingTask?.cancel()
         pingTask = nil
         handshakeTask?.cancel()
@@ -273,7 +285,9 @@ final class RemoteControl {
         }
     }
 
-    /// После `hello` / `pair` ответа нет (ПК завис, порт занят чужим процессом) — через `handshakeTimeout` ошибка.
+    /// Каждая стадия подключения — не дольше `handshakeTimeout`: связь не открылась (служба пропала, адрес из QR не отвечает)
+    /// или после `hello` / `pair` ответа нет (ПК завис, порт занят чужим процессом) — ошибка. Взводится в `connect()`
+    /// и заново на `.ready`; снимается ответом, отключением и новой попыткой.
     private func startHandshakeTimer() {
         handshakeTask?.cancel()
         let started = attempt
@@ -352,9 +366,12 @@ final class RemoteControl {
         retries += 1
         phase = .connecting
         let delay = Double(retries)
-        Task { [weak self] in
+        let scheduled = attempt
+        retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self, self.target == pc, self.connection == nil, self.phase == .connecting else { return }
+            guard !Task.isCancelled, let self, self.target == pc,
+                  Self.retryDue(phase: self.phase, hasConnection: self.connection != nil,
+                                scheduledAttempt: scheduled, currentAttempt: self.attempt) else { return }
             self.connect(.hello(Self.device, key: key))
         }
     }

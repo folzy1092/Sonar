@@ -137,6 +137,7 @@ struct BlendSheet: View {
                     if let ms = engine.blend.previewAtMs() { engine.seek(to: ms / 1000) }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -250,6 +251,7 @@ struct BlendSheet: View {
                     }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             label(t("Момент перехода"))
             HStack(spacing: 8) {
                 ForEach(Self.timingModes, id: \.self) { mode in
@@ -259,6 +261,7 @@ struct BlendSheet: View {
                     }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             switch current.timing {
             case .auto: EmptyView()
             case .cutLimit: cutRuler(current.cutSec)
@@ -392,11 +395,19 @@ struct BlendSheet: View {
         } label: {
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(selected ? Theme.accentInk : Theme.text)
-                .frame(maxWidth: .infinity, minHeight: 38)
-                .background(selected ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                // одна строка — 38 pt, как была капсула; две — выше, и плашки ряда выравниваются по самой высокой
+                .frame(maxWidth: .infinity, minHeight: 38, maxHeight: .infinity)
+                .background(
+                    selected ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)),
+                    in: RoundedRectangle(cornerRadius: 19, style: .continuous)
+                )
         }
         .buttonStyle(PressableStyle(scale: 0.92))
         .accessibilityAddTraits(selected ? .isSelected : [])

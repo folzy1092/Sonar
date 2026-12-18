@@ -20,6 +20,8 @@ final class LANSyncTransport: SyncTransport {
     private var connection: RemoteConnection?
     private var browser: RemoteBrowser?
     private var finding: CheckedContinuation<RemotePC, Error>?
+    /// Таймер поиска; снимается, когда поиск закончился, — чтобы не завалить следующий.
+    private var findTimeoutTask: Task<Void, Never>?
     private var pending: [String: CheckedContinuation<RemoteSync.Reply, Error>] = [:]
     private var helloID = ""
     private var loggedIn = false
@@ -111,8 +113,10 @@ final class LANSyncTransport: SyncTransport {
             })
             self.browser = browser
             browser.start()
-            Task { [weak self] in
+            findTimeoutTask?.cancel()
+            findTimeoutTask = Task { [weak self] in
                 try? await Task.sleep(for: Self.findTimeout)
+                guard !Task.isCancelled else { return }
                 self?.found(.failure(RemoteSyncError.notFound))
             }
         }
@@ -121,6 +125,8 @@ final class LANSyncTransport: SyncTransport {
     private func found(_ result: Result<RemotePC, Error>) {
         browser?.stop()
         browser = nil
+        findTimeoutTask?.cancel()
+        findTimeoutTask = nil
         guard let continuation = finding else { return }
         finding = nil
         continuation.resume(with: result)

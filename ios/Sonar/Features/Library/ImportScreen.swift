@@ -4,6 +4,8 @@ import SwiftUI
 /// ядро — `Core/Import/PlaylistImport.swift`). Вход: Медиатека → «+» → «Перенести по ссылке» (спрашивает ссылку) и
 /// карточка плейлиста / альбома в поиске по вставленной ссылке (ссылка уже есть). Строки оживают по мере поиска,
 /// сверху — «Нашлось N из M»; ненайденные — отдельным списком с «Искать вручную»; внизу шапки — «Создать плейлист».
+/// Импорт живёт вне экрана (`ImportModel.shared`, как `ImportJob` на ПК): закрытие листа и «Искать вручную» его не
+/// бросают, повторный вход показывает тот же импорт — с найденным, без нового чтения источника.
 @MainActor
 @Observable
 final class ImportModel {
@@ -20,14 +22,25 @@ final class ImportModel {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let backend: any ImportBackend
 
+    /// Один импорт на приложение: экран берёт его, а не заводит свой.
+    static let shared = ImportModel()
+
+    /// Есть что показать при входе без ссылки: идёт импорт или готов несохранённый.
+    var hasLiveImport: Bool {
+        running || (state.head != nil && savedID == nil && error == nil)
+    }
+
     init(backend: any ImportBackend = CoreImportBackend()) {
         self.backend = backend
     }
 
-    /// Начать импорт `raw`; прежний останавливается (оставшиеся его треки не ищутся).
+    /// Начать импорт `raw`; прежний останавливается (оставшиеся его треки не ищутся). Та же ссылка, что уже открыта,
+    /// без ошибки и с идущим или готовым несохранённым импортом — ничего не меняется (на ПК `start(link, force=false)`).
     func start(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == link, hasLiveImport { return }
         stop()
-        link = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        link = trimmed
         state = .empty
         error = nil
         savedID = nil
@@ -44,11 +57,21 @@ final class ImportModel {
         }
     }
 
-    /// «Остановить» или закрытие экрана: поток закрывается, остальные треки не ищутся.
+    /// «Остановить»: поток закрывается, остальные треки не ищутся (закрытие экрана импорт не останавливает).
     func stop() {
         task?.cancel()
         task = nil
         running = false
+    }
+
+    /// Назад к вводу ссылки: импорт останавливается, найденное забывается.
+    func reset() {
+        stop()
+        link = ""
+        state = .empty
+        error = nil
+        savedID = nil
+        capped = nil
     }
 
     private func apply(_ event: ImportEvent) {
@@ -109,7 +132,7 @@ struct ImportScreen: View {
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
-    @State private var model = ImportModel()
+    private let model = ImportModel.shared
     @State private var input = ""
     @State private var name = ""
     @FocusState private var inputFocused: Bool
@@ -145,9 +168,13 @@ struct ImportScreen: View {
         .animation(Motion.spring, value: model.state.head == nil)
         .animation(Motion.spring, value: model.running)
         .task {
-            if let link { model.start(link) } else { inputFocused = true }
+            if let link {
+                model.start(link)
+            } else if !model.hasLiveImport {
+                model.reset()
+                inputFocused = true
+            }
         }
-        .onDisappear { model.stop() }
     }
 
     // MARK: - Верх и ввод
@@ -158,9 +185,25 @@ struct ImportScreen: View {
                 .sonarFont(.display, weight: .semibold)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
-            Spacer()
+                .minimumScaleFactor(0.75)
+                .layoutPriority(1)
+            Spacer(minLength: Sp.s3)
+            if !model.link.isEmpty {
+                Button(t("Другая ссылка")) { anotherLink() }
+                    .sonarFont(.small, weight: .semibold)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .buttonStyle(PressableStyle())
+            }
             CircleButton(icon: .close, size: Ctl.l, iconSize: 20, label: t("Закрыть")) { dismiss() }
         }
+    }
+
+    /// «Другая ссылка»: прежний импорт останавливается, снова поле ввода.
+    private func anotherLink() {
+        model.reset()
+        input = ""
+        name = ""
     }
 
     private var inputOK: Bool { ServiceLink.looksLikeLink(input) }
@@ -172,6 +215,8 @@ struct ImportScreen: View {
                 .foregroundStyle(Theme.textSecondary)
             TextField("https://…", text: $input)
                 .focused($inputFocused)
+                // поле есть только без ссылки: «Другая ссылка» возвращает его — фокус сразу в него
+                .onAppear { inputFocused = true }
                 .keyboardType(.URL)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)

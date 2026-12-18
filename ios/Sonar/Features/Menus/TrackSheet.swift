@@ -91,8 +91,8 @@ struct TrackSheet: View {
                             SheetMenuRow(icon: .wave, title: t(tempoSearching ? "Отменить подбор по темпу" : "В темпе трека"),
                                          subtitle: tempoSearching ? t("Ищу треки в этом темпе…") : t("Подборка похожего")) {
                                 if tempoSearching {
-                                    // лист закрываем после итога только для «своего» подбора; отмена чужого лист не трогает
-                                    tempoCancelledHere = engine.tempoSearchRef == track.ref
+                                    // отмена кнопкой этого листа: итога не будет, закрывать по нему лист не нужно
+                                    tempoCancelledHere = true
                                     engine.cancelFixedTempo()
                                 } else {
                                     engine.startFixedTempo(from: track)
@@ -179,8 +179,9 @@ struct TrackSheet: View {
             .padding(.bottom, 30)
         }
         .onChange(of: engine.tempoSearchRef) { old, new in
-            // подбор кончился: тост приложения лежит под листом, поэтому лист закрываем (отмена кнопкой листа — оставляем)
-            guard old == track.ref, new == nil else { return }
+            // идущий подбор кончился (любой трек: лист B показывал подбор, запущенный из листа A): тост приложения лежит
+            // под листом, поэтому лист закрываем; отмена кнопкой этого же листа — оставляем
+            guard old != nil, new == nil else { return }
             if tempoCancelledHere { tempoCancelledHere = false } else { dismiss() }
         }
         .onDisappear {

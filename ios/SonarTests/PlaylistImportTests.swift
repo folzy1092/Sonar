@@ -360,4 +360,74 @@ final class PlaylistImportTests: XCTestCase {
         model.stop()
         XCTAssertFalse(model.running)
     }
+
+    // MARK: - Импорт живёт вне экрана
+
+    func testSameLinkKeepsRunningOrReadyImport() async {
+        let stub = Stub()
+        let tracks = [makeTrack("sc:1", "A", title: "One"), makeTrack("sc:2", "B", title: "Two")]
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 2), tracks)
+        let model = ImportModel(backend: stub)
+        model.start("  scpl:1 ")
+        XCTAssertEqual(model.link, "scpl:1", "ссылка без пробелов по краям")
+        model.start("scpl:1")
+        XCTAssertTrue(model.running, "идущий импорт той же ссылки не перезапускается")
+        while model.running { try? await Task.sleep(for: .milliseconds(10)) }
+        let found = model.state
+        XCTAssertNotNil(found.head)
+        XCTAssertTrue(model.hasLiveImport, "готовый несохранённый показывается снова")
+        model.start("scpl:1")
+        XCTAssertFalse(model.running, "готовый импорт не читает источник заново")
+        XCTAssertEqual(model.state.tracks.map(\.ref), found.tracks.map(\.ref))
+        XCTAssertEqual(PlaylistImport.summary(model.state).total, 2)
+    }
+
+    func testStartAfterErrorOrSaveRestarts() async {
+        let stub = Stub()
+        let model = ImportModel(backend: stub)
+        model.start("scpl:1")
+        while model.running { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(model.error, "источник не найден")
+        XCTAssertFalse(model.hasLiveImport)
+
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [makeTrack("sc:1", "A", title: "One")])
+        model.start("scpl:1")
+        XCTAssertNil(model.error, "«Повторить» после ошибки запускает заново")
+        XCTAssertTrue(model.running)
+        while model.running { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(model.error)
+        XCTAssertNotNil(model.state.head)
+
+        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        XCTAssertNotNil(model.create(name: "", in: store))
+        XCTAssertFalse(model.hasLiveImport, "сохранённый больше не «живой»")
+        model.start("scpl:1")
+        XCTAssertNil(model.savedID, "после сохранения та же ссылка — новый импорт")
+        XCTAssertTrue(model.running)
+        model.stop()
+    }
+
+    func testResetReturnsToLinkInput() async {
+        let stub = Stub()
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [makeTrack("sc:1", "A", title: "One")])
+        let model = ImportModel(backend: stub)
+        model.start("scpl:1")
+        while model.running { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(model.state.head)
+        model.reset()
+        XCTAssertEqual(model.link, "")
+        XCTAssertNil(model.state.head)
+        XCTAssertNil(model.error)
+        XCTAssertNil(model.savedID)
+        XCTAssertNil(model.capped)
+        XCTAssertFalse(model.running)
+        XCTAssertFalse(model.hasLiveImport)
+    }
+
+    func testAnotherLinkStringIsTranslatedEverywhere() {
+        for lang in [Lang.en, .uk, .es, .de, .pl] {
+            // свой словарь, а не откат на английский
+            XCTAssertEqual(I18n.lookup("Другая ссылка", lang: lang)?.lang, lang, "\(lang)")
+        }
+    }
 }

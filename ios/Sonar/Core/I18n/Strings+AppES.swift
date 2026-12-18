@@ -421,5 +421,6 @@ extension I18n {
         "Открой профиль друга и нажми «Написать» — там же можно кинуть трек.": "Abre el perfil de un amigo y pulsa «Escribir». Ahí también puedes mandar una pista.",
         "Хранится на этом iPhone": "Guardada en este iPhone",
         "Для этого аккаунта, только на этом iPhone": "Para esta cuenta, solo en este iPhone",
+        "Другая ссылка": "Otro enlace",
     ]
 }
