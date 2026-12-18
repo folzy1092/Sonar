@@ -152,6 +152,15 @@ object BlendScreensLogic {
     /** Сведение включено: настройка `audio.blend` или идёт сет (сет сводит и при выключенной настройке). */
     fun isOn(enabled: Boolean, partyTitle: String?, context: String?): Boolean = enabled || (partyTitle != null && partyTitle == context)
 
+    /**
+     * Замок Sonar Deep закрыт: без подписки при включённых пределах (и в «Тест Free») сведение не звучит. Волна в
+     * фиксированном темпе (`fixedTempo`) — не сведение Deep, замок её не касается (`blendLocked` в `BlendSheet.swift`).
+     */
+    fun blendLocked(deepLocked: Boolean, fixedTempo: Boolean): Boolean = deepLocked && !fixedTempo
+
+    /** Что показывает тумблер: включённая настройка при закрытом замке выглядит выключенной (она цела, но не звучит). */
+    fun shownOn(on: Boolean, locked: Boolean): Boolean = on && !locked
+
     /** Включатель «Сведение» выключили — идущий сет кончается (на iPhone `if !on, party.isActive { party.end() }`). */
     fun endsPartyWhenOff(on: Boolean, partyActive: Boolean): Boolean = !on && partyActive
 

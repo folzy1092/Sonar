@@ -24,6 +24,8 @@ keys	ym:18	A	A	Song (при участии Б)	a|б
 keys	sc:19	Smth	-	REMIX - A & B - TRACK	smth|a & b|~a|~b
 keys	ym:21	Oxxxymiron, Markul	Oxxxymiron|Markul	Song	oxxxymiron|markul
 keys	sc:22	Big   Baby  Tape	-	Gimme the Loot	big baby tape
+keys	sc:23	X	-	Трек feat. OBLADAET	x|obladaet
+keys	sc:24	Другой feat. OBLADAET	-	Трек	другой|obladaet
 order	окно-и-интервал	-	-	x;x|a;x;b;c;d;e;f;g;h;i;j	10	0,3,4,5,1,6,7,8,9,10	0	0
 order	узкий-пул	-	-	x;x;x;a	4	0,3,1,2	1	1
 order	стык-пачек	x;a;b	-	x;c;d;e	4	1,0,2,3	0	0

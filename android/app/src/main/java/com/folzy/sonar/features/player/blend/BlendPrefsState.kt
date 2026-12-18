@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.AccountUser
 import com.folzy.sonar.core.account.DeepAccess
 import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.account.SonarDeep
@@ -18,6 +19,7 @@ import com.folzy.sonar.core.blend.BlendKeyNames
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.TransitionMode
 import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.blend.DecksPrefs
 
 // Настройки сведения для экранов: читаются из `SharedPreferences` "settings" теми же ключами и тем же разбором, что у плеера
@@ -37,8 +39,40 @@ internal class BlendPrefsSnapshot(
     val mode: TransitionMode get() = BlendScreensLogic.modeOf(enabled, crossfadeSec)
 }
 
-/** Запись настроек сведения. */
-internal class BlendPrefsEditor(private val prefs: SharedPreferences) {
+/**
+ * Сведение — Sonar Deep: без подписки при включённых пределах (и в «Тест Free») оно не звучит (`ServiceDeckHost.blendOn`),
+ * настройка `audio.blend` при этом цела. Один замок на тумблер, выбор режима и «Играть со сведением» из сета — как
+ * `SonarDeep.locked(SonarDeep.mine())` на iPhone и `deepLocked(mySubscription())` на ПК.
+ */
+internal object BlendDeepLock {
+    fun locked(user: AccountUser?): Boolean = DeepAccess.locked(SonarDeep.mine(user))
+
+    /** Замок закрыт — причина тостом ([FreeTestMode.notice]), true: действие не выполнять и настройку не писать. */
+    fun refused(user: AccountUser?): Boolean {
+        if (!locked(user)) return false
+        FreeTestMode.notice(FreeTestMode.deepReason(FreeTestMode.activeFor(user?.id)))
+        return true
+    }
+
+    /** Подсказка под переключателем «Сведение», когда замок закрыт (`BlendButton.svelte`, `BlendSheet.swift`). */
+    fun hint(user: AccountUser?): String =
+        if (FreeTestMode.activeFor(user?.id)) t("Режим тестирования Free: сведение не звучит, настройка сохранится")
+        else t("Сведение — только с Sonar Deep. Настройка сохранится")
+}
+
+/** Вошедший аккаунт; экран перерисуется на смене аккаунта, подписки и режима «Тест Free» (от них зависит замок сведения). */
+@Composable
+internal fun rememberBlendDeepUser(): AccountUser? {
+    val state by SonarApp.account.state.collectAsState()
+    val testOwner by FreeTestMode.owner.collectAsState()
+    return remember(state, testOwner) { SonarApp.account.user }
+}
+
+/** Запись настроек сведения. [user] — чьи права проверять (в приложении — вошедший аккаунт; тесты подставляют своего). */
+internal class BlendPrefsEditor(
+    private val prefs: SharedPreferences,
+    private val user: () -> AccountUser? = { SonarApp.account.user },
+) {
     fun snapshot(): BlendPrefsSnapshot {
         val read = DecksPrefs.of(prefs)
         return BlendPrefsSnapshot(
@@ -65,12 +99,7 @@ internal class BlendPrefsEditor(private val prefs: SharedPreferences) {
     }
 
     /** Сведение — Sonar Deep: без подписки при включённых пределах (и в «Тест Free») не включаем, причина — тостом. */
-    private fun refusedByDeep(): Boolean {
-        val user = SonarApp.account.user
-        if (!DeepAccess.locked(SonarDeep.mine(user))) return false
-        FreeTestMode.notice(FreeTestMode.deepReason(FreeTestMode.activeFor(user?.id)))
-        return true
-    }
+    private fun refusedByDeep(): Boolean = BlendDeepLock.refused(user())
 
     fun setCrossfade(sec: Int) = prefs.edit().putInt(BlendKeyNames.CROSSFADE, sec).apply()
 

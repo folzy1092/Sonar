@@ -21,17 +21,24 @@ fun TransitionSection() {
     val (prefs, editor) = rememberBlendPrefs()
     val mode = prefs.mode
     val blendOff = rememberBlendRemoteOff()
+    // Sonar Deep: без подписки (и в «Тест Free») «Сведение» не выбрать, сохранённая настройка цела
+    val deepUser = rememberBlendDeepUser()
+    val locked = BlendDeepLock.locked(deepUser)
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
         SettingsSection(
             title = t("Переход между треками"),
-            footer = if (blendOff) BlendScreensLogic.remoteOffNote() else transitionFooter(mode),
+            footer = when {
+                blendOff -> BlendScreensLogic.remoteOffNote()
+                locked -> BlendDeepLock.hint(deepUser)
+                else -> transitionFooter(mode)
+            },
         ) {
             Segments(
                 options = TransitionMode.entries.map { it to BlendScreensLogic.modeTitle(it) },
                 selected = mode,
                 // отключено дистанционно: «Сведение» не выбрать, сохранённая настройка не меняется
                 onSelect = { if (!(blendOff && it == TransitionMode.BLEND)) editor.setMode(it) },
-                disabled = if (blendOff) setOf(TransitionMode.BLEND) else emptySet(),
+                disabled = if (blendOff || locked) setOf(TransitionMode.BLEND) else emptySet(),
             )
             AnimatedVisibility(visible = mode == TransitionMode.CROSSFADE) {
                 Column {

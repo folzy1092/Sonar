@@ -56,12 +56,13 @@ internal class BlendHoldSound {
     }
 
     /**
-     * Удержание снято (`hold(false)`). [own] — звук пользователя сейчас (цель), [deckSpeed] и [deckPitch] — что стоит в
-     * `PlaybackParameters` дека. Возврат — только если дек пришёл с перехода (промоут), не в комнате и человек не менял
-     * скорость и тон во время перехода (тогда его выбор пишет `applySound`). [own] при этом не меняется: временный
-     * коэффициент в `SoundPrefs` не попадает.
+     * Удержание снято (`hold(false)`). [own] — звук пользователя в `SoundPrefs` (сверяется с точкой отсчёта), [effective] —
+     * тот, что должен звучать (`PlaybackService.effectiveSound`: «В темпе трека», комната) — цель возврата и то, с чем
+     * `applySound` сравнивает дальше; [deckSpeed] и [deckPitch] — что стоит в `PlaybackParameters` дека. Возврат — только
+     * если дек пришёл с перехода (промоут), не в комнате и человек не менял скорость и тон во время перехода (тогда его
+     * выбор пишет `applySound`). Временный коэффициент в `SoundPrefs` не попадает.
      */
-    fun release(own: SoundState, inRoom: Boolean, deckSpeed: Float, deckPitch: Float): HoldResult {
+    fun release(own: SoundState, inRoom: Boolean, deckSpeed: Float, deckPitch: Float, effective: SoundState = own): HoldResult {
         val wasPromoted = promoted
         promoted = false
         if (!wasPromoted || inRoom || baseline?.sameDeckSound(own) != true) {
@@ -69,8 +70,9 @@ internal class BlendHoldSound {
             return HoldResult(HoldOutcome.WRITE)
         }
         val speed = deckSpeed.toDouble().coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX)
-        val wantPitch = SoundMath.playbackParams(speed, own.pitch, own.pitchLinked).second
-        held = own
+        val wantPitch = SoundMath.playbackParams(speed, effective.pitch, effective.pitchLinked).second
+        // `applySound` сравнивает уже `effectiveSound` — храним его же, иначе в «В темпе трека» возврат снялся бы сразу
+        held = effective
         return HoldResult(HoldOutcome.GLIDE, speed, pitchMismatch = abs(deckPitch - wantPitch) > PITCH_EPS)
     }
 

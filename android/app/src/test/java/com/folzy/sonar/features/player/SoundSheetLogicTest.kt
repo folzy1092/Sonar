@@ -45,6 +45,9 @@ class SoundSheetLogicTest {
         val sound = SoundState(rate = 1.0)
         assertEquals(1.0, SoundSheetLogic.shownRate(sound, null))
         assertEquals(1.4, SoundSheetLogic.shownRate(sound, 1.4))
+        // после сведения дек ещё на коэффициенте перехода: подпись — то, что звучит; под пальцем всё равно палец
+        assertEquals(1.05, SoundSheetLogic.shownRate(sound, null, 1.05))
+        assertEquals(1.4, SoundSheetLogic.shownRate(sound, 1.4, 1.05))
     }
 
     @Test

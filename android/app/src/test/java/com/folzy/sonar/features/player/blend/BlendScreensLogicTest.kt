@@ -143,4 +143,14 @@ class BlendScreensLogicTest {
         assertEquals("3:05", BlendScreensLogic.time(185_000.0))
         assertEquals("0:00", BlendScreensLogic.time(Double.NaN))
     }
+
+    @Test
+    fun lockedBlendLooksOffExceptFixedTempo() {
+        // замок: включённая настройка при закрытом замке выглядит выключенной
+        assertFalse(BlendScreensLogic.shownOn(on = true, locked = BlendScreensLogic.blendLocked(deepLocked = true, fixedTempo = false)))
+        assertTrue(BlendScreensLogic.shownOn(on = true, locked = BlendScreensLogic.blendLocked(deepLocked = false, fixedTempo = false)))
+        // волна «В темпе трека» — не сведение Deep: замок её не трогает
+        assertFalse(BlendScreensLogic.blendLocked(deepLocked = true, fixedTempo = true))
+        assertFalse(BlendScreensLogic.shownOn(on = false, locked = false))
+    }
 }

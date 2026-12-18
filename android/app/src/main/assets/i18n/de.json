@@ -2328,7 +2328,7 @@
  "Сейчас": "Jetzt",
  "Сейчас без коррекции": "Gerade ohne Korrektur",
  "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков, кэш до {cache} ГБ, до {remote} телефонов-пультов; сведение, реверб и пространство 3D+ не звучат.": "Jetzt gelten die Free-Limits: bis zu {playlists} eigene Playlists, Übertragung bis {tracks} Titel, Cache bis {cache} GB, bis zu {remote} Handys als Fernbedienung; Blending, Hall und 3D+-Raum sind stumm.",
- "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение, реверб и пространство 3D+ не звучат.": "Jetzt gelten die Free-Limits: bis zu {playlists} eigene Playlists, Übertragung bis {tracks} Titel; Blending, Hall und 3D+-Raum sind stumm.",
+ "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение не звучит.": "Jetzt gelten die Free-Limits: bis zu {playlists} eigene Playlists, Übertragung bis {tracks} Titel; Blending ist stumm.",
  "Сейчас здесь": "Gerade hier",
  "Сейчас играет": "Läuft gerade",
  "Сейчас играет сведение. Клип YouTube звучит сам — сведение для этого трека остановится.": "Gerade läuft ein Blend. Der YouTube-Clip hat eigenen Ton — der Blend für diesen Track wird beendet.",

@@ -49,6 +49,11 @@ class BlendSetStore(
     private val hub: BlendAnalysisAccess,
     /** Сведение отключено дистанционно (`core/flags/RemoteFlags.kt`): сет не запускается, настройка не пишется. */
     private val blendOff: () -> Boolean = { false },
+    /**
+     * Сведение — Sonar Deep: без подписки при включённых пределах (и в «Тест Free») сет не запускается, `audio.blend`
+     * не пишется; причину показывает сам хук (тост). true — отказ (как `guard !SonarDeep.locked` на iPhone).
+     */
+    private val deepRefused: () -> Boolean = { false },
     /** Включить Сведение (`audio.blend = true`): сет играет со сведением, выключить можно у плеера. */
     private val enableBlend: () -> Unit,
 ) {
@@ -133,6 +138,8 @@ class BlendSetStore(
     fun play(player: BlendSetPlayer) {
         if (blendOff()) return
         val result = result() ?: return
+        // сет — сведение, Sonar Deep: без подписки настройку не пишем, сет не запускаем, причина — тостом
+        if (deepRefused()) return
         val list = rows(result).map { it.track }
         if (list.isEmpty()) return
         val context = title

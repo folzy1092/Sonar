@@ -84,9 +84,12 @@ private fun BlendSheetContent(player: PlayerController) {
     val party by SonarApp.blendParty.title.collectAsState()
     // сет идёт, пока контекст плеера — его название (`BlendPartyStore.isActive`)
     val partyActive = BlendScreensLogic.isOn(false, party, playback.context)
-    val on = BlendScreensLogic.isOn(prefs.enabled, party, playback.context)
-    val rating by player.blendRating.collectAsState()
     val account by SonarApp.account.state.collectAsState()
+    // замок Sonar Deep: настройка цела, но не звучит — тумблер выглядит выключенным, под ним причина
+    val deepUser = rememberBlendDeepUser()
+    val locked = BlendScreensLogic.blendLocked(BlendDeepLock.locked(deepUser), playback.fixedTempoBpm != null)
+    val on = BlendScreensLogic.shownOn(BlendScreensLogic.isOn(prefs.enabled, party, playback.context), locked)
+    val rating by player.blendRating.collectAsState()
     val isDev = remember(account) { SonarDeep.mineReal(SonarApp.account.user).tier == SonarDeep.Tier.Dev }
     // пульт ПК включён: звук и переходы на ПК, команды сведения телефон не выполняет (`PlaybackCommands.postBlend`)
     val remote by remember { RemoteGraph.controller.ui.map { it.isActive } }.collectAsState(false)
@@ -98,9 +101,10 @@ private fun BlendSheetContent(player: PlayerController) {
         BlendCard {
             BlendToggle(
                 title = t("Сведение"),
-                subtitle = t("Переход по долям, как у диджея, вместо кроссфейда"),
+                subtitle = if (locked) BlendDeepLock.hint(deepUser) else t("Переход по долям, как у диджея, вместо кроссфейда"),
                 checked = on,
                 onChange = { value ->
+                    // замок закрыт — `setEnabled` включить не даст и покажет причину; выключить настройку можно всегда
                     editor.setEnabled(value)
                     if (BlendScreensLogic.endsPartyWhenOff(value, partyActive)) player.endBlendParty()
                 },

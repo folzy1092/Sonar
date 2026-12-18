@@ -314,12 +314,14 @@ class PlaybackService : MediaLibraryService() {
     /** Возврат скорости после сведения: шаги по таймеру, пока не доедет до цели (`BlendRateReturn`). */
     private fun startRateReturn(deckSpeed: Double) {
         rateReturn.begin(deckSpeed, nowSec())
+        publishHeardRate()
         rateReturnJob?.cancel()
         rateReturnJob = scope.launch {
             while (isActive && rateReturn.active) {
                 delay(BlendRateReturn.STEP_MS)
                 val quiet = !decks.holdingRate && !decks.blend.isActive
                 rateReturn.step(nowSec(), heardSound().exactRate, quiet, exo.isPlaying)?.let(::writeDeckSpeed)
+                publishHeardRate()
             }
         }
     }
@@ -328,6 +330,12 @@ class PlaybackService : MediaLibraryService() {
         rateReturn.cancel()
         rateReturnJob?.cancel()
         rateReturnJob = null
+        publishHeardRate()
+    }
+
+    /** Слышимая скорость для экрана звука и часов текста: пока идёт возврат после сведения — та, что дек играет сейчас. */
+    private fun publishHeardRate() {
+        mutableHeardRate.value = rateReturn.heardSpeed
     }
 
     /** Дописать возврат сразу (следующий переход, перемотка): дек — на цели. */
@@ -336,6 +344,7 @@ class PlaybackService : MediaLibraryService() {
         rateReturnJob?.cancel()
         rateReturnJob = null
         writeDeckSpeed(target)
+        publishHeardRate()
     }
 
     /** Скорость [speed] главному деку с тоном по звуку пользователя (связанный идёт за скоростью, свой — держится). */
@@ -353,8 +362,9 @@ class PlaybackService : MediaLibraryService() {
      */
     internal fun holdRate(on: Boolean) {
         if (on) {
-            // следующий переход: незаконченный возврат — сразу к цели, дальше скоростью правит сведение
-            finishRateReturn()
+            // следующий переход: незаконченный возврат снимаем без записи (план уже посчитан от цели — `rateA`; запись
+            // сбросила бы цепочку играющего дека в начале перехода), дальше скоростью правит сведение
+            stopRateReturn()
             holdSound.onHold()
             return
         }
@@ -366,7 +376,8 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val params = exo.playbackParameters
-        val result = holdSound.release(SoundPrefs.of(this).state.value, inRoom, params.speed, params.pitch)
+        val own = SoundPrefs.of(this).state.value
+        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own))
         if (result.pitchMismatch) {
             decks.note("PITCH_MISMATCH", "reason=pitch_mismatch speed=${BlendTrace.fmt("%.3f", result.speed)} deck_pitch=${BlendTrace.fmt("%.3f", params.pitch.toDouble())}")
         }
@@ -388,6 +399,7 @@ class PlaybackService : MediaLibraryService() {
         snapshots.flush()
         snapshots.close()
         PlaybackCommands.detach(this)
+        mutableHeardRate.value = null
         waveDriver.reset()
         sleep.reset()
         decks.release()
@@ -1389,6 +1401,14 @@ class PlaybackService : MediaLibraryService() {
 
         private val mutableState = MutableStateFlow(PlaybackState())
         private val mutableBlend = MutableStateFlow(BlendUiState())
+        private val mutableHeardRate = MutableStateFlow<Double?>(null)
+
+        /**
+         * Скорость, которую дек играет на самом деле, пока идёт возврат после сведения (1.05 / 0.93 → цель, ~15–20 с с
+         * тихим ожиданием); иначе null — тогда слышимая скорость равна выбранной (`SoundPrefs`). Подпись экрана звука и
+         * часы текста берут её отсюда; в `SoundPrefs` она не пишется. Как `heardRate` в `PlaybackEngine.swift`.
+         */
+        val heardRate: StateFlow<Double?> = mutableHeardRate.asStateFlow()
 
         /** Сведение для экрана (карточка «Следующий переход», фаза): обновляется на каждом тике перехода. */
         val blendState: StateFlow<BlendUiState> = mutableBlend.asStateFlow()

@@ -194,8 +194,9 @@ private fun LyricsList(lyrics: Lyrics, track: Track, player: PlayerController, o
 
     // часы текста догоняют позицию плеера (тик раз в 0,5 с); между тиками время идёт само
     LaunchedEffect(player, track.ref) {
-        combine(player.state, player.sound) { state, sound ->
-            LyricsPlayerSnapshot(state.positionMs, state.durationMs, state.isPlaying, sound.exactRate)
+        // скорость — слышимая: после сведения дек ещё несколько секунд на коэффициенте перехода, а не на выбранной
+        combine(player.state, player.sound, player.heardRate) { state, sound, heard ->
+            LyricsPlayerSnapshot(state.positionMs, state.durationMs, state.isPlaying, heard ?: sound.exactRate)
         }.distinctUntilChanged().collect { snapshot ->
             timeline.update(snapshot.positionMs, snapshot.durationMs, snapshot.playing, snapshot.rate)
             playing = snapshot.playing

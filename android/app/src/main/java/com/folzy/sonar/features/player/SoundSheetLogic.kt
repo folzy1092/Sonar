@@ -42,8 +42,11 @@ object SoundSheetLogic {
     /** Какой пресет подсвечен: тот, что равен текущей скорости; между пресетами — никакой. */
     fun selectedPreset(rate: Double): Double? = PRESETS.firstOrNull { abs(it - rate) < PRESET_EPS }
 
-    /** Скорость на экране: тянут линейку — то, что под пальцем, иначе настоящая. */
-    fun shownRate(sound: SoundState, rateDrag: Double?): Double = rateDrag ?: sound.rate
+    /**
+     * Скорость на экране: тянут линейку — то, что под пальцем; иначе то, что дек играет прямо сейчас (после сведения он
+     * ещё несколько секунд на коэффициенте перехода, [heard]); иначе выбранная.
+     */
+    fun shownRate(sound: SoundState, rateDrag: Double?, heard: Double? = null): Double = rateDrag ?: heard ?: sound.rate
 
     /** Тон на экране: при связи со скоростью и тянут скорость — тон из неё вживую, иначе тон плеера. */
     fun shownSemitones(sound: SoundState, rateDrag: Double?): Double =

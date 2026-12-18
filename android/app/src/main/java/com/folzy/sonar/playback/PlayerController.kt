@@ -280,6 +280,12 @@ class PlayerController internal constructor(
     /** Скорость, тон и эквалайзер сейчас. */
     val sound: StateFlow<SoundState> get() = soundPrefs.state
 
+    /**
+     * Скорость, которую дек играет сейчас, пока он возвращается к выбранной после сведения (1.05 / 0.93 → цель, около
+     * 15–20 с); иначе null — слышимая скорость равна выбранной ([sound]). В [sound] она не попадает.
+     */
+    val heardRate: StateFlow<Double?> get() = PlaybackService.heardRate
+
     /** Скорость 0.5…2. */
     fun setRate(value: Double) = soundPrefs.setRate(value)
 

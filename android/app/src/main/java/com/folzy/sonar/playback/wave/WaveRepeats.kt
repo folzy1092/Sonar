@@ -21,17 +21,23 @@ object WaveRepeats {
     const val CAP = 2
     const val GAP = 3
 
+    /**
+     * Пробел как `\s` в Rust и ICU (White_Space: в том числе U+00A0 и U+0085). У JVM `\s` — только ASCII, и «feat.» с
+     * неразрывным пробелом не находился бы; на Android (ICU) то же выражение даёт тот же ответ.
+     */
+    private const val WS = """[\s\p{Z}\u0085]"""
+
     /** Явный фит в имени исполнителя: «Другой feat. OBLADAET», «A при участии B». */
-    private val featName = Regex("""(?iu)\s+(?:feat\.?|ft\.?|featuring|при\s+участии)\s+""")
+    private val featName = Regex("""(?iu)$WS+(?:feat\.?|ft\.?|featuring|при$WS+участии)$WS+""")
 
     /** Фит в скобках названия: «Трек (feat. OBLADAET)». */
-    private val featBracket = Regex("""(?iu)[(\[]\s*(?:feat\.?|ft\.?|featuring|при\s+участии)\s+([^()\[\]]+?)\s*[)\]]""")
+    private val featBracket = Regex("""(?iu)[(\[]$WS*(?:feat\.?|ft\.?|featuring|при$WS+участии)$WS+([^()\[\]]+?)$WS*[)\]]""")
 
     /** Фит в названии без скобок — только с точкой или полным словом: «Трек feat. OBLADAET». */
-    private val featTail = Regex("""(?iu)\s(?:feat\.|ft\.|featuring|при\s+участии)\s+(.+?)\s*(?:$|[(\[]|\s[-\x{2013}\x{2014}]\s)""")
+    private val featTail = Regex("""(?iu)$WS(?:feat\.|ft\.|featuring|при$WS+участии)$WS+(.+?)$WS*(?:$|[(\[]|$WS[-\x{2013}\x{2014}]$WS)""")
 
     /** Части составного имени — те же разделители, что `TrackText.firstArtist` и Rust `title_split::MULTI_ARTIST`. */
-    private val multiArtist = Regex("""(?iu)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x\+?|\+|×|и|and|with|w/)\s+""")
+    private val multiArtist = Regex("""(?iu)$WS*,$WS*|$WS+(?:&|feat\.?|ft\.?|x\+?|\+|×|и|and|with|w/)$WS+""")
 
     /**
      * Ключи трека. [strong] — исполнитель точно есть в треке; [weak] — часть составного имени («kill me, obladaet» →
@@ -58,9 +64,13 @@ object WaveRepeats {
         val relaxed: Boolean get() = relaxedGap + relaxedCap > 0
     }
 
+    /** Как `char::is_alphanumeric` в Rust: Alphabetic или Numeric (Nd, Nl, No); `isLetterOrDigit` не знает «Ⅳ», «½», «²». */
+    private fun isAlphanumeric(cp: Int): Boolean = Character.isAlphabetic(cp) ||
+        Character.getType(cp).let { it == Character.DECIMAL_DIGIT_NUMBER.toInt() || it == Character.LETTER_NUMBER.toInt() || it == Character.OTHER_NUMBER.toInt() }
+
     private fun push(list: MutableList<String>, name: String) {
         val key = TitleSplit.fold(name.trim { it.isWhitespace() || it == ',' || it == '&' })
-        if (key.any { it.isLetterOrDigit() } && key !in list) list += key
+        if (key.codePoints().anyMatch(::isAlphanumeric) && key !in list) list += key
     }
 
     fun keys(reference: String, artist: String, artists: List<String>, title: String): Keys {

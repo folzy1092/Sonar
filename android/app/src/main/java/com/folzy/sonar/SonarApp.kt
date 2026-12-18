@@ -129,6 +129,7 @@ import com.folzy.sonar.core.telemetry.LaunchTelemetry
 import com.folzy.sonar.core.telemetry.LaunchTelemetryLive
 import com.folzy.sonar.core.telemetry.ReliabilityConsent
 import com.folzy.sonar.core.telemetry.TelemetryLive
+import com.folzy.sonar.features.player.blend.BlendDeepLock
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackSnapshotStore
@@ -458,6 +459,7 @@ class SonarApp : Application() {
                 getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().putBoolean(BlendKeyNames.ENABLED, true).apply()
             },
             blendOff = { remoteFlags.isOff(FeatureFlags.BLEND) },
+            deepRefused = { BlendDeepLock.refused(accountStore.user) },
         )
     }
 

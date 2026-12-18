@@ -195,6 +195,33 @@ class BlendSetStoreTest {
     }
 
     @Test
+    fun playIsRefusedWhenDeepLockIsClosed() {
+        val access = FakeAccess()
+        var blend = 0
+        var refused = 0
+        val store = BlendSetStore(access, deepRefused = { refused += 1; true }) { blend += 1 }
+        val player = Player()
+        store.start(tracks(3), "Лето")
+        for (ref in access.answers.keys.toList()) access.answer(ref)
+
+        store.play(player)
+
+        // без подписки: `audio.blend` не пишем, очередь не запускаем, сет остаётся открытым
+        assertEquals(1, refused)
+        assertEquals(0, blend)
+        assertNull(player.played)
+        assertEquals(3, store.state.value.total)
+
+        // замок открыт (подписка появилась) — тот же сет играет
+        val open = BlendSetStore(access, deepRefused = { false }) { blend += 1 }
+        open.start(tracks(3), "Лето")
+        for (ref in access.answers.keys.toList()) access.answer(ref)
+        open.play(player)
+        assertEquals(1, blend)
+        assertEquals(3, player.played!!.first.size)
+    }
+
+    @Test
     fun takeGivesNamedSetAndCloses() {
         val access = FakeAccess()
         val store = BlendSetStore(access) {}

@@ -329,4 +329,53 @@ class BlendRateReturnTest {
         assertEquals(1.0, back.step(BlendRateReturn.QUIET_SEC + 0.1, 1.0, quiet = true, playing = true))
         assertFalse(back.active)
     }
+
+    /** Пауза и буферизация (`exo.isPlaying == false`) посреди сведения: запись сбросила бы работающую цепочку — ждём. */
+    @Test
+    fun pauseOrBufferingDuringActiveBlendWaitsForQuietChain() {
+        val sim = ServiceSim()
+        sim.blend(1.05f)
+        sim.playing = false
+        // цепочка B ещё работает (сдвиг тона, рампы): ни паузой, ни буферизацией писать нельзя, сколько бы они ни шли
+        sim.tick(6.0)
+        assertTrue(sim.writes.isEmpty())
+        assertEquals(1.05f, sim.deckSpeed)
+        assertTrue(sim.back.active)
+        // сведение кончилось, дек всё ещё стоит (пауза / буферизация) — сразу цель, не дожидаясь QUIET_SEC и глайда
+        sim.blendActive = false
+        sim.tick(0.1)
+        assertEquals(1f, sim.deckSpeed)
+        assertEquals(1, sim.writes.size)
+        assertFalse(sim.back.active)
+    }
+
+    @Test
+    fun pauseAfterQuietFinishesWithoutWaitingQuietSec() {
+        val back = BlendRateReturn()
+        back.begin(1.05, 0.0)
+        // сразу после конца сведения (до QUIET_SEC): на паузе запись не слышна — цель сейчас
+        assertEquals(1.0, back.step(0.1, 1.0, quiet = true, playing = false))
+        assertFalse(back.active)
+        val busy = BlendRateReturn()
+        busy.begin(1.05, 0.0)
+        assertNull(busy.step(5.0, 1.0, quiet = false, playing = false))
+        assertTrue(busy.active)
+    }
+
+    @Test
+    fun heardSpeedFollowsWrittenValueWhileActive() {
+        val back = BlendRateReturn()
+        assertNull(back.heardSpeed)
+        back.begin(1.05, 0.0)
+        assertEquals(1.05, back.heardSpeed)
+        var t = BlendRateReturn.QUIET_SEC
+        back.step(t, 1.0, quiet = true, playing = true)
+        var last = 1.05
+        while (back.active) {
+            t += 0.1
+            back.step(t, 1.0, quiet = true, playing = true)?.let { last = it }
+            if (back.active) assertEquals(last, back.heardSpeed)
+        }
+        assertNull(back.heardSpeed)
+    }
 }

@@ -69,7 +69,7 @@ internal fun DeepAccessCard(user: AccountUser?, testing: Boolean) {
         if (testing) {
             Text(
                 t(
-                    "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение, реверб и пространство 3D+ не звучат.",
+                    "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение не звучит.",
                     mapOf("playlists" to DeepAccess.FREE_PLAYLISTS.toString(), "tracks" to DeepAccess.FREE_IMPORT_TRACKS.toString()),
                 ),
                 style = TypeScale.meta.style(),

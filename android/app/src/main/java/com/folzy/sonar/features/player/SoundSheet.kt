@@ -66,9 +66,10 @@ private const val CARD_ALPHA = 0.06f
 @Composable
 fun SoundSheet(player: PlayerController, onOpenEqualizer: () -> Unit, onDismiss: () -> Unit) {
     val sound by player.sound.collectAsState()
+    val heard by player.heardRate.collectAsState()
     // значение под пальцем на линейке, пока тянут (звук при этом не трогаем — применится при отпускании)
     var rateDrag by remember { mutableStateOf<Double?>(null) }
-    val shownRate = SoundSheetLogic.shownRate(sound, rateDrag)
+    val shownRate = SoundSheetLogic.shownRate(sound, rateDrag, heard)
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
         Column(

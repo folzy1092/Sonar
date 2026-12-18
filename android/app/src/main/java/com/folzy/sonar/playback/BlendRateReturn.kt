@@ -25,6 +25,9 @@ internal class BlendRateReturn {
     private var lastTarget = Double.NaN
     private var written = Double.NaN
 
+    /** Скорость, на которой дек играет сейчас (записанная возвратом), пока возврат идёт; иначе null. Для экрана и часов текста. */
+    val heardSpeed: Double? get() = if (active && !written.isNaN()) written else null
+
     /** Удержание снято после передачи дека: дек играет на [deckSpeed], возврат начнётся, когда цепочка успокоится. */
     fun begin(deckSpeed: Double, now: Double) {
         active = true
@@ -53,12 +56,14 @@ internal class BlendRateReturn {
 
     /**
      * Шаг таймера. [target] — цель сейчас (`SoundPrefs` с учётом комнаты), [quiet] — сведение закончилось и дек обычный,
-     * [playing] — дек играет. Возвращает скорость, которую надо записать в дек, или null — писать нечего.
+     * [playing] — дек играет (`exo.isPlaying`: false и на паузе, и пока плеер буферизует). Возвращает скорость, которую
+     * надо записать в дек, или null — писать нечего.
      */
     fun step(now: Double, target: Double, quiet: Boolean, playing: Boolean): Double? {
         if (!active) return null
-        // на паузе запись ничего не рвёт: сразу цель, без play()
-        if (!playing) return finish(target)
+        // на паузе и при буферизации запись не слышна — сразу цель, не ждём [QUIET_SEC]. Но если цепочка сведения ещё
+        // работает (рампы, уход сдвига тона B), её сброс — щелчок или дыра: ждём, пока она станет тихой
+        if (!playing) return if (quiet) finish(target) else null
         val started = startAt
         if (started == null) {
             if (!quiet || now - releasedAt < QUIET_SEC) return null

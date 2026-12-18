@@ -411,5 +411,5 @@
  "Пропустить всё": "Skip all",
  "Найти в списке": "Find in list",
  "Поиск в списке": "Search in list",
- "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение, реверб и пространство 3D+ не звучат.": "Free limits apply now: up to {playlists} of your own playlists, moving up to {tracks} tracks; blending, reverb and 3D+ space are muted."
+ "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение не звучит.": "Free limits apply now: up to {playlists} of your own playlists, moving up to {tracks} tracks; blending is muted."
 }

@@ -115,4 +115,26 @@ class BlendHoldSoundTest {
         assertEquals(HoldOutcome.GLIDE, result.outcome)
         assertTrue(result.pitchMismatch)
     }
+
+    /** «В темпе трека»: `applySound` сравнивает `effectiveSound` (deckRate цели, тон свой), а не сырой звук пользователя. */
+    @Test
+    fun fixedTempoReturnIsNotDroppedByEffectiveSound() {
+        val effective = plain.copy(deckRate = 1.2, pitchLinked = false)
+        val hold = promoted(plain)
+        val result = hold.release(plain, false, 1.05f, 1f, effective)
+        assertEquals(HoldOutcome.GLIDE, result.outcome)
+        // `applySound` под возвратом приходит с effectiveSound — возврат держится, а не снимается на первой же записи
+        assertFalse(hold.shouldWrite(effective))
+        assertFalse(hold.shouldWrite(effective))
+        // сырой звук без deckRate — уже другой звук: человек сменил режим, возврат снимается
+        assertTrue(hold.shouldWrite(plain))
+    }
+
+    @Test
+    fun humanChangeDuringFixedTempoReturnStillWrites() {
+        val effective = plain.copy(deckRate = 1.2)
+        val hold = promoted(plain)
+        hold.release(plain, false, 1.05f, 1f, effective)
+        assertTrue(hold.shouldWrite(effective.copy(pitch = 3.0)))
+    }
 }
