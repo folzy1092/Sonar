@@ -59,9 +59,16 @@
 | 6a. Главная | `3323bb69`, капсула до 15 `5152e470` | ПК, Android, iOS CI | не проверено |
 | 6b. Первый выбор артистов | сервер `41bd0004`, клиенты `4d06b254` | сервер 10 профильных, клиенты | не проверено |
 | 6c. Рекомендации, Sonar Mix | `4d06b254`, `71d0dec9`, общий токенизатор стиля `5a42dcbf` | `docs/fixtures/wave-style.tsv` на трёх платформах | не проверено |
-| P0. Админка | `2ae85920`, `ed20de15`, `d31c65f1` | сервер 2496 | замеры на синтетической БД, не на проде ([ADMIN_1_2_DIAGNOSTICS.md](ADMIN_1_2_DIAGNOSTICS.md)) |
-| Каналы обновлений | ПК `4e70f012`, iPhone `8281da9d`, Android `c8af4d9d`, сервер `d20cf8eb`, `d31c65f1` | ПК `updater.route.test.ts` (в т. ч. «сервер Sonar лежит — „Только мне“ работает»), Android `UpdateChannelRoutingTest`, iOS `GitHubBuildsTests` | установка с GitHub и переподпись на iPhone не проверены |
-| 7. Версия 1.2.0 | `3ded06c2` | `test_product_version_alignment.py` | — |
+| P0. Админка | `2ae85920`, `ed20de15`, `274ef0c9` | сервер 2496 | замеры на синтетической БД, не на проде ([ADMIN_1_2_DIAGNOSTICS.md](ADMIN_1_2_DIAGNOSTICS.md)) |
+| Каналы обновлений | ПК `4e70f012`, iPhone `8281da9d`, Android `c8af4d9d`, сервер `d20cf8eb`, `274ef0c9`, `d8a34e02` | ПК `updater.route.test.ts` (в т. ч. «сервер Sonar лежит — „Только мне“ работает»), Android `UpdateChannelRoutingTest`, iOS `GitHubBuildsTests` | установка с GitHub и переподпись на iPhone не проверены |
+| 7. Версия 1.2.0 | `8e793f24` | `test_product_version_alignment.py` | — |
+
+CI на итоговом `main` `d8a34e02` — все зелёные: ПК [50297154513](https://github.com/folzy1092/Sonar/actions/runs/50297154513),
+iOS [50297154509](https://github.com/folzy1092/Sonar/actions/runs/50297154509), Android
+[50297154418](https://github.com/folzy1092/Sonar/actions/runs/50297154418), сервер
+[50297154494](https://github.com/folzy1092/Sonar/actions/runs/50297154494). Сайт без изменений: локально `check`, 634 теста,
+`build`; последний прогон CI сайта — [50216913189](https://github.com/folzy1092/Sonar/actions/runs/50216913189). Сборки:
+`windows-v1.2.0+431`, `ios-build-1594`, `android-build-1594`.
 
 Автоматически проверено: расчёты сведения и темпа по общим векторам, подбор и отказы клипов, маршруты каналов, сервер.
 Требует устройства или слуха: звук переходов, встройка YouTube в установленном ПК, установка обновлений на трёх платформах.

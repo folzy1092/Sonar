@@ -13,13 +13,21 @@
   на iPhone (`6a84a5d0`).
 - Каналы обновлений: ПК `4e70f012`, iPhone `8281da9d`, Android `c8af4d9d`, сервер `d20cf8eb`.
 - Итоговое ревью сервера: карточка админки при истёкшем блоке обращений, бюджет и пауза поиска клипов, кэш закрытых лент
-  (`d31c65f1`).
+  (`274ef0c9`).
 - CI iOS: отчёт о сбое процесса тестов (`84beb715`) и даты файлов по основной линии (`bdebea48`) — из-за старых дат
-  влитых файлов Xcode не пересобирал тесты, и `ArtistPrefsTests` падал на устаревшей раскладке `Taste`.
+  влитых файлов Xcode не пересобирал тесты, и `ArtistPrefsTests` падал на устаревшей раскладке `Taste`. Сессия GitHub
+  в «Только мне» явно помечена как построенная из `Net.configuration` — под проверку `OfflineTests` (`d8a34e02`).
 
 ## Проверки
 - Локально на итоговом дереве: сервер 2496 прошли / 1 пропущен; ПК `npm run check` 0 ошибок, `npm test` 2494, `cargo test` 847;
   Android `testDebugUnitTest assembleDebug` и `node --test` 19/19. iOS — только CI.
+- CI на `main` `d8a34e02`: ПК [50297154513](https://github.com/folzy1092/Sonar/actions/runs/50297154513), iOS
+  [50297154509](https://github.com/folzy1092/Sonar/actions/runs/50297154509), Android
+  [50297154418](https://github.com/folzy1092/Sonar/actions/runs/50297154418), сервер
+  [50297154494](https://github.com/folzy1092/Sonar/actions/runs/50297154494) — все зелёные. Сайт не менялся: локально
+  `check`, 634 теста, `build` — 0; ручной запуск `site.yml` не делался (он выкладывает `site-latest`).
+- Сборки: `windows-v1.2.0+431`, `ios-build-1594`, `android-build-1594`. iOS CI объявил в `dev`, сервер ответил ошибкой
+  (предупреждение в логе release) — в `dev` её можно поднять в админке «Сборки».
 - Не проверено нигде: устройства. Встройка YouTube в установленном ПК, звук сведения на слух, переподпись и установка
   с GitHub на iPhone, проверка подписи APK на Android.
 
@@ -29,4 +37,5 @@
   проверка подписи CI в «Только мне» включится сама, когда он появится.
 - Идентичность пакета Windows для встройки YouTube (NSIS без package identity, `APPMODEL_ERROR_NO_PACKAGE`).
 - Протокол «что сейчас играет» из `qa/now-playing-order-111` не влит: в ветке только сервер, нужно решение.
-- Временные ветки `qa/sonar12-ios-crash-probe` и `qa/sonar12-ios-final` — для прогонов iOS, можно удалить.
+- Временные ветки `qa/sonar12-ios-crash-probe`, `qa/sonar12-ios-final`, `qa/sonar12-ios-final2` — для прогонов iOS, можно
+  удалить.
