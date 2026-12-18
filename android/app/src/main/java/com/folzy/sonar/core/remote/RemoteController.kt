@@ -178,6 +178,11 @@ class RemoteController(
         forwarding { sendLocked(RemoteCommand.QueueAdd(track.ref, track, next)) }
     }
 
+    fun forwardAppend(tracks: List<Track>): Boolean = locked {
+        if (!uiFlow.value.isActive) return@locked false
+        forwarding { tracks.forEach { sendLocked(RemoteCommand.QueueAdd(it.ref, it, false)) } }
+    }
+
     fun forwardWave(): Boolean = locked {
         if (!uiFlow.value.isActive) return@locked false
         forwarding { sendLocked(RemoteCommand.PlayWave) }

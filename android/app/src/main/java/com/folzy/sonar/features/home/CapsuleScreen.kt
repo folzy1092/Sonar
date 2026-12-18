@@ -1,15 +1,11 @@
 package com.folzy.sonar.features.home
 
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.i18n.t
@@ -46,10 +42,6 @@ fun CapsuleScreen(player: PlayerController, currentRef: Flow<String?>, env: Page
         removable = false,
         onRemove = { _, _ -> null },
         onUndo = {},
-        actions = {
-            IconButton(onClick = { tracks.forEach(player::addToQueue) }, enabled = tracks.isNotEmpty()) {
-                Icon(painterResource(R.drawable.ic_queue), contentDescription = t("В очередь"))
-            }
-        },
+        onQueueShown = player::appendTracks,
     )
 }

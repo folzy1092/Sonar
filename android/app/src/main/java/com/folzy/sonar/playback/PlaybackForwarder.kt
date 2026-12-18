@@ -15,6 +15,12 @@ interface PlaybackForwarder {
     /** «Следующим» ([next]) / «В очередь» — на ПК. */
     fun forwardEnqueue(track: Track, next: Boolean): Boolean
 
+    fun forwardAppend(tracks: List<Track>): Boolean {
+        if (!isActive) return false
+        tracks.forEach { forwardEnqueue(it, next = false) }
+        return true
+    }
+
     /** «Моя волна» — ПК собирает её сама. */
     fun forwardWave(): Boolean
 }

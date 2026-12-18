@@ -506,9 +506,17 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Следующим» / «В очередь». В пустую очередь трек становится текущим и играет. */
     internal fun enqueue(track: Track, next: Boolean) {
+        appendQueueEdit { it.enqueue(track, next) }
+    }
+
+    internal fun appendTracks(tracks: List<Track>) {
+        if (tracks.isNotEmpty()) appendQueueEdit { it.append(tracks) }
+    }
+
+    private fun appendQueueEdit(edit: (QueueModel<Track>) -> QueueModel<Track>) {
         touched()
         val wasEmpty = order.isEmpty()
-        editQueue { it.enqueue(track, next) }
+        editQueue(edit)
         if (!wasEmpty) return
         waveDriver.queueReplaced()
         context = null
