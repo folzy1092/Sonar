@@ -70,6 +70,20 @@ describe('видео — источник: команды Sonar уходят в 
     expect(s.pauses.at(-1)).toEqual([K, false])
   })
 
+  it('пауза кнопкой Sonar → play в YouTube → pause в YouTube: снова ручная пауза, музыка не стартует', () => {
+    const s = setup()
+    s.playing()
+    s.tv.toggle()
+    s.tv.onState(K, YT_PAUSED)
+    expect(s.tv.want).toBe(false)
+    s.tv.onState(K, YT_PLAYING)
+    expect(s.tv.want).toBe(true)
+    expect(s.pauses.at(-1)).toEqual([K, false])
+    s.tv.onState(K, YT_PAUSED)
+    expect(s.tv.want).toBe(false)
+    expect(s.pauses.at(-1)).toEqual([K, true])
+  })
+
   it('меню закрыло кадр: видео на паузе, но желание пользователя не меняется; открыли — играет дальше', () => {
     const s = setup()
     s.playing()

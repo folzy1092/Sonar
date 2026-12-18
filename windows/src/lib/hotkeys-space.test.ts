@@ -1,0 +1,67 @@
+// Голый пробел (hotkeys.svelte.ts `handleSpace`) — «Играть / пауза», но не там, где он «нажимает выбранное»:
+// выпадающий список SonarSelect (кнопка и сам список) и меню/подтверждения.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hotkeys } from './hotkeys.svelte'
+import { player } from '../player/player.svelte'
+
+/** Узел с атрибутами и родителем; `closest` понимает только `[a="v"]` и `tag[a="v"]` через запятую — этого хватает для MODAL. */
+class FakeElement {
+  constructor(public tagName: string, public attrs: Record<string, string> = {}, public parent: FakeElement | null = null) {}
+  isContentEditable = false
+  private is(sel: string): boolean {
+    const m = /^([a-z]*)\[([a-z-]+)="([^"]*)"\]$/i.exec(sel.trim())
+    if (!m) return false
+    return (!m[1] || this.tagName.toLowerCase() === m[1]) && this.attrs[m[2]] === m[3]
+  }
+  closest(selector: string): FakeElement | null {
+    const parts = selector.split(',')
+    for (let n: FakeElement | null = this; n; n = n.parent) if (parts.some(p => n.is(p))) return n
+    return null
+  }
+}
+
+function space(target: FakeElement) {
+  const e = { code: 'Space', key: ' ', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, repeat: false,
+    isComposing: false, target, preventDefault: vi.fn(), stopPropagation: vi.fn() }
+  return { e, handled: hotkeys.handleSpace(e as unknown as KeyboardEvent) }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('Element', FakeElement)
+  vi.stubGlobal('HTMLElement', FakeElement)
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('пробел и выпадающие списки', () => {
+  it('на кнопке SonarSelect и внутри списка пробел не ставит трек на паузу', () => {
+    const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
+    const trigger = new FakeElement('BUTTON', { 'aria-haspopup': 'listbox' })
+    const list = new FakeElement('DIV', { role: 'listbox' })
+    const option = new FakeElement('BUTTON', { role: 'option' }, list)
+    for (const target of [trigger, list, option]) {
+      const { e, handled } = space(target)
+      expect(handled).toBe(false)
+      expect(e.preventDefault).not.toHaveBeenCalled()
+    }
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
+  it('меню и подтверждение — тоже не трогаем', () => {
+    const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
+    const menu = new FakeElement('DIV', { role: 'menu' })
+    const item = new FakeElement('BUTTON', { role: 'menuitem' }, menu)
+    expect(space(item).handled).toBe(false)
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
+  it('обычная кнопка в окне — «Играть / пауза» (и клик пробелом гасится)', () => {
+    const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
+    const { e, handled } = space(new FakeElement('BUTTON'))
+    expect(handled).toBe(true)
+    expect(e.preventDefault).toHaveBeenCalled()
+    expect(toggle).toHaveBeenCalledTimes(1)
+  })
+})

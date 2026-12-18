@@ -127,11 +127,11 @@ class Remote {
   async run(cmd: RemoteCommand) {
     switch (cmd.type) {
       case 'toggle':
-        return player.toggle()
+        return void (await player.command('toggle'))
       case 'next':
-        return void (await player.next())
+        return void (await player.command('next'))
       case 'prev':
-        return void (await player.prev())
+        return void (await player.command('prev'))
       case 'seek':
         return player.seek(cmd.ms)
       case 'volume':

@@ -34,7 +34,7 @@ function typing(target: EventTarget | null): boolean {
 }
 
 /** Окна, где пробел — «нажать выбранное» (подтверждение, меню): пауза там была бы сюрпризом. */
-const MODAL = '[role="alertdialog"], [aria-modal="true"], [role="menu"]'
+const MODAL = '[role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], button[aria-haspopup="listbox"]'
 
 class Hotkeys {
   /** Действия, чьё сочетание не встало (занято другой программой). */

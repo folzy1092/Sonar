@@ -104,10 +104,10 @@ function runAction(id: QuickActionId, title: string) {
   } else if (page) {
     go(page)
   } else if (id === 'toggle') {
-    if (player.current) player.toggle()
+    if (player.current) void player.command('toggle')
     else wave.toggle()
-  } else if (id === 'next') return player.next()
-  else if (id === 'prev') return player.prev()
+  } else if (id === 'next') return player.command('next')
+  else if (id === 'prev') return player.command('prev')
   else if (id === 'like') {
     if (!player.current) toast.show(t('Ничего не играет'))
     else return library.toggleLike(player.current)

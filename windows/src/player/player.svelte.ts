@@ -47,6 +47,8 @@ import { isCutShort, isShortStream } from './truncated'
 
 
 type RestoreMode = 'none' | 'track' | 'queue'
+/** Команды пользователя «извне» (медиаклавиши, пульт, мини-плеер): их может забрать режим клипа. */
+export type PlayerCommand = 'play' | 'pause' | 'toggle' | 'next' | 'prev'
 
 /** Флаг: одноразовая миграция со старого `player_state` уже была (см. `useLegacyRestore`). */
 const LEGACY_DONE_KEY = 'sonar.snapshot.legacyDone'
@@ -413,11 +415,11 @@ class Player {
 
   private initRest() {
     this.offMedia = onMediaControl((action) => {
-      if (action === 'play') void this.play()
-      else if (action === 'pause' || action === 'stop') this.pause()
-      else if (action === 'toggle') this.toggle()
-      else if (action === 'next') void this.next()
-      else if (action === 'previous') void this.prev()
+      if (action === 'play') void this.command('play')
+      else if (action === 'pause' || action === 'stop') void this.command('pause')
+      else if (action === 'toggle') void this.command('toggle')
+      else if (action === 'next') void this.command('next')
+      else if (action === 'previous') void this.command('prev')
       else if (action.startsWith('seek:')) this.seek(Number(action.slice(5)))
     })
 
@@ -575,7 +577,11 @@ class Player {
   /** Current media rate avoids a jump when the seed is already playing. Во время выезда после сведения — его цель:
    *  временный коэффициент перехода не становится темпом сессии. */
   async fixedTempoSeedRate(ref: string): Promise<number> {
-    if (this.current?.ref === ref && this.audio) return this.glide?.el === this.audio ? this.glide.to : this.audio.playbackRate
+    if (this.current?.ref === ref && this.audio) {
+      // сведение передало дек, но удержание ещё не снято: на деке временный коэффициент, цель — как в applySpeed
+      if (this.blendHeld) return this.tempoRateFor(ref) ?? tempo.rate
+      return this.glide?.el === this.audio ? this.glide.to : this.audio.playbackRate
+    }
     return (await this.blendHost.sound(ref)).rate
   }
 
@@ -813,6 +819,22 @@ class Player {
   toggle() {
     if (this.playing) this.pause()
     else void this.play()
+  }
+
+  /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
+   *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
+  commandHook: ((cmd: PlayerCommand) => boolean) | null = null
+
+  /** Команда пользователя «извне» панели плеера: сначала режим клипа, потом сам плеер. */
+  command(cmd: PlayerCommand): void | Promise<void> {
+    if (this.commandHook?.(cmd)) return
+    switch (cmd) {
+      case 'play': return this.play()
+      case 'pause': return this.pause()
+      case 'toggle': return this.toggle()
+      case 'next': return this.next()
+      case 'prev': return this.prev()
+    }
   }
 
   seek(ms: number) {

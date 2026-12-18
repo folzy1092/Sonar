@@ -69,6 +69,8 @@ class ClipSession {
   })
 
   constructor() {
+    // медиаклавиши, пульт, мини-плеер и быстрое окно спрашивают режим клипа первым (`player.command`)
+    player.commandHook = (cmd) => this.handles(cmd)
     this.ctl.subscribe(v => {
       this.view = v
       const key = v.kind === 'video' ? `${v.ref}|${v.video.id}` : null
@@ -107,11 +109,14 @@ class ClipSession {
     void player.prev()
   }
 
-  /** Клавиша-команда (hotkeys.svelte.ts `run`): пока источник — видео, играть/пауза и перемотка идут ему. */
+  /** Команда (hotkeys.svelte.ts `run`, `player.command`): пока источник — видео, играть/пауза и перемотка идут ему. */
   handles(action: string): boolean {
     if (!this.driving) return false
     switch (action) {
       case 'toggle': this.toggle(); return true
+      // медиаклавиши «играть» / «пауза» — состояние видео, а не музыки: лишний «играть» ничего не запускает
+      case 'play': if (!this.video.want) this.toggle(); return true
+      case 'pause': if (this.video.want) this.toggle(); return true
       case 'seek_back': this.video.seek(this.video.positionSec() - SEEK_STEP_SEC); return true
       case 'seek_fwd': this.video.seek(this.video.positionSec() + SEEK_STEP_SEC); return true
       case 'prev': this.prev(); return true
@@ -140,7 +145,7 @@ class ClipSession {
   get local() { return this.view.kind === 'local' }
 }
 
-function splitKey(key: string): [string, string] {
+export function splitKey(key: string): [string, string] {
   const cut = key.lastIndexOf('|')
   return [key.slice(0, cut), key.slice(cut + 1)]
 }

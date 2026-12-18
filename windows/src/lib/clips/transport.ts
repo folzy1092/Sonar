@@ -83,7 +83,12 @@ export class VideoTransport {
       this.stopWaiting()
       this.playing = true
       this.clock.play(this.clock.now(ts), ts)
-      if (!this.covered && !this.want) { this.want = true; this.host.paused(key, false) }
+      if (!this.covered && !this.want) {
+        // запуск кнопкой внутри YouTube: следующая пауза там — снова ручная (иначе её не отличить от нашей)
+        this.want = true
+        this.sent = 'playVideo'
+        this.host.paused(key, false)
+      }
       // запустили внутри YouTube, а кадр закрыт меню — снова стоп
       if (!this.desired && this.active) this.post('pauseVideo')
     } else if (state === YT_BUFFERING) {

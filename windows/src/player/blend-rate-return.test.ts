@@ -290,4 +290,34 @@ describe('ПК: «В темпе трека» во время возврата с
     runGlide(b)
     expect(await player.fixedTempoSeedRate('sc:b')).toBe(1)
   })
+
+  it('между передачей дека и концом удержания (выезд ещё не начат) — цель, а не коэффициент дека', async () => {
+    player.tracks = [track('sc:b')]
+    player.order = [0]
+    player.pos = 0
+    tempo.rate = 1.2
+    const b = deck()
+    p.blendHost.hold(true)
+    b.playbackRate = 1.05 * 1.2
+    p.audio = b
+    expect(p.glide).toBeNull()
+    expect(await player.fixedTempoSeedRate('sc:b')).toBe(1.2)
+    p.blendHost.hold(false)
+  })
+
+  it('то же при «В темпе трека»: цель — скорость трека под общий BPM', async () => {
+    p.ctx = {} as AudioContext
+    player.tracks = [track('sc:b')]
+    player.order = [0]
+    player.pos = 0
+    player.context = 'tempo:t'
+    player.blendAnalysisOf = () => analysis('sc:b', 125)
+    p.fixedTempo = { scope: 'tempo:t', target: makeFixedTempoTarget(analysis('sc:a', 120), 1)! }
+    const b = deck()
+    p.blendHost.hold(true)
+    b.playbackRate = 1.05
+    p.audio = b
+    expect(await player.fixedTempoSeedRate('sc:b')).toBeCloseTo(0.96, 9)
+    p.blendHost.hold(false)
+  })
 })

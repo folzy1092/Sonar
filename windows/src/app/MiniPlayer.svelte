@@ -208,18 +208,18 @@
       disabled={!track}
       onclick={() => player.cycleRepeat()}
     />
-    <IconButton icon="prev" label={t('Назад')} size={20} filled disabled={!track} onclick={() => player.prev()} />
+    <IconButton icon="prev" label={t('Назад')} size={20} filled disabled={!track} onclick={() => player.command('prev')} />
     <button
       class="play"
       class:loading={player.loading}
       aria-label={player.playing ? t('Пауза') : t('Играть')}
       title={player.playing ? t('Пауза') : t('Играть')}
       disabled={!track}
-      onclick={() => player.toggle()}
+      onclick={() => player.command('toggle')}
     >
       <PlayPause playing={player.playing} size={24} />
     </button>
-    <IconButton icon="next" label={t('Вперёд')} size={20} filled disabled={!track} onclick={() => player.next()} />
+    <IconButton icon="next" label={t('Вперёд')} size={20} filled disabled={!track} onclick={() => player.command('next')} />
     <IconButton icon="shuffle" label={shuffleLabel(player.shuffle)} toggle size={20} active={player.shuffle} disabled={!track} onclick={() => player.toggleShuffle()} />
   </div>
 

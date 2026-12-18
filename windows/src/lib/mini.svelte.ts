@@ -164,9 +164,9 @@ class Mini {
     })
     void listen<MiniCmd>('mini:cmd', (e) => {
       const t = player.current
-      if (e.payload === 'toggle') player.toggle()
-      else if (e.payload === 'next') void player.next()
-      else if (e.payload === 'prev') void player.prev()
+      if (e.payload === 'toggle') void player.command('toggle')
+      else if (e.payload === 'next') void player.command('next')
+      else if (e.payload === 'prev') void player.command('prev')
       else if (e.payload === 'like' && t) void library.toggleLike(t)
     })
   }
