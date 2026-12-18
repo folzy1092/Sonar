@@ -66,6 +66,8 @@ pub(super) fn row_artists(artist: &str, json: Option<String>) -> Vec<String> {
 /// (docs/WAVE.md 2.1–2.3): событие весит `0.5 ^ (возраст / 30 дней)`, окно 180 дней.
 #[derive(Debug, Default, Clone)]
 pub struct Taste {
+  /// Account selection for the current request; never persisted as likes.
+  pub starter_refs: HashSet<String>,
   pub liked_artists: HashSet<String>,
   /// Σ вес · p по прослушиваниям: дослушал (≥ 80 %) — p = 1, иначе 0.4.
   pub plays: HashMap<String, f64>,
@@ -130,7 +132,12 @@ impl Store {
     )
   }
 
-  /// Все треки, которые хоть раз играли, — «Свежее» (docs/PACK_2.md §4) берёт только то, чего здесь нет.
+  /// Ограниченный подсчёт для стартовой доли без чтения всей истории.
+  pub fn starter_play_count(&self) -> Result<usize> {
+    Ok(self.db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT ref FROM plays WHERE user_id = ?1 LIMIT 20)", params![LOCAL_USER], |r| r.get(0))?)
+  }
+
+  /// Все треки, которые хоть раз играли: в «Свежее» они не попадают.
   pub fn played_refs_all(&self) -> Result<HashSet<String>> {
     Ok(self.refs("SELECT DISTINCT ref FROM plays WHERE user_id = ?1", params![LOCAL_USER])?.into_iter().collect())
   }
@@ -500,6 +507,17 @@ mod tests {
 
   fn close(x: Option<&f64>, v: f64) -> bool {
     x.is_some_and(|x| (x - v).abs() < 1e-3)
+  }
+
+  #[test]
+  fn starter_count_is_distinct_real_history_and_stops_at_twenty() {
+    let s = Store::memory().unwrap();
+    assert_eq!(s.starter_play_count().unwrap(), 0);
+    for i in 0..24 {
+      let r = if i < 2 { 0 } else { i };
+      s.add_play(&Play { ref_: format!("sc:{r}"), artist: "A".into(), context: None, played_at: 100 + i, listened_ms: 60_000 }).unwrap();
+      assert_eq!(s.starter_play_count().unwrap(), (i as usize).clamp(1, 20));
+    }
   }
 
   #[test]

@@ -1699,6 +1699,8 @@ final class PlaybackEngine {
                 self.waveReasons = self.wave.reasons
                 self.refreshWaveCache()
                 if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
+            } catch is CancellationError {
+                // Режим, настройки или аккаунт сменились, пока шёл подбор.
             } catch {
                 self.message = t(error.localizedDescription)
             }

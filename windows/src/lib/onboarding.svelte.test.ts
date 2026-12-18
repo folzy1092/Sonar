@@ -22,6 +22,7 @@ vi.mock('./settings.svelte', () => ({
 vi.mock('./api', () => ({ api: { servicesStatus: () => servicesStatus() }, onServicesChanged: () => () => {} }))
 
 const { onboarding, SYNC_WAIT_MS } = await import('./onboarding.svelte')
+const { firstArtists } = await import('./first-artists.svelte')
 const { ACCOUNT_SERVICES } = await import('./services')
 
 const off = { connected: false, name: null, avatar_url: null }
@@ -44,6 +45,16 @@ beforeEach(() => {
   fakeAccount.register.mockResolvedValue(undefined)
   fakeOffline.on = false
   servicesStatus.mockReset()
+})
+
+it('only an explicit skip dismisses the pending artist step; automatic tip completion does not', () => {
+  const skip = vi.spyOn(firstArtists, 'skipForAccount').mockImplementation(() => {})
+  try {
+    onboarding.finish()
+    expect(skip).not.toHaveBeenCalled()
+    onboarding.finish(true)
+    expect(skip).toHaveBeenCalledOnce()
+  } finally { skip.mockRestore() }
 })
 
 describe('поток первого запуска: старт', () => {

@@ -61,6 +61,14 @@ struct HomeView: View {
             if !offline.isOn { await feed.refresh() }
             capsule.refresh()
         }
+        .task(id: FirstArtistsStore.shared.selectedKey) {
+            guard active, !offline.isOn else { return }
+            // Старый запрос мог начаться до первого выбора; не менять очередь, дождаться только конца его работы.
+            while feed.loading {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            if !Task.isCancelled { await feed.refresh() }
+        }
         .onChange(of: library.liked.count) {
             capsule.refresh()
             if !offline.isOn { Task { await feed.refresh(); capsule.refresh() } }
@@ -133,13 +141,26 @@ struct HomeView: View {
         .padding(.top, 8)
     }
 
+    private var mixTitle: String {
+        guard engine.waveMode == .own else { return "Sonar Mix" }
+        let store = SettingsStore.shared
+        let rap = store.string(MixOptions.genre) == "rap"
+        let label: String
+        switch store.string(MixOptions.language) {
+        case "ru": label = rap ? "Рэп на русском" : "Русский"
+        case "en": label = rap ? "Рэп на английском" : "Английский"
+        default: label = rap ? "Рэп и хип-хоп" : ""
+        }
+        return label.isEmpty ? "Sonar Mix" : "Sonar Mix · " + t(label)
+    }
+
     private var waveTitle: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Sonar Mix")
+                Text(mixTitle)
                     .sonarFont(.display, weight: .black)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.7)
                 greeting
                     .sonarFont(.body)

@@ -513,6 +513,30 @@ class OnboardingStoreTest {
     // --- повтор из «О приложении»
 
     @Test
+    fun skipFirstTipsOnceButNeverCancelPendingArtistChoiceFromReplay() = runTest {
+        source.signedIn = true
+        source.services = listOf(ServiceID.Sc)
+        val store = makeStore()
+        store.markCreatedHere()
+        store.refresh()
+        store.finishService()
+        assertTrue(store.tipsOn)
+
+        var skipped = 0
+        store.skipTips { skipped++ }
+        store.skipTips { skipped++ } // queued duplicate taps do not repeat the decision
+        assertEquals(1, skipped)
+        assertEquals(Step.Hidden, store.step)
+
+        store.showTipsAgain()
+        assertTrue(store.replay)
+        store.skipTips { skipped++ }
+        assertEquals(1, skipped)
+        assertFalse(store.replay)
+        assertEquals(Step.Hidden, store.step)
+    }
+
+    @Test
     fun showTipsAgainReplaysInMemoryAndKeepsDoneOnDisk() {
         settings.setBool(OnboardingCore.DONE_KEY, true)
         source.signedIn = true

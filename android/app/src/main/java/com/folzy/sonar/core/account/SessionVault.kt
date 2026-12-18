@@ -22,6 +22,10 @@ class SessionVault(private val secrets: SecretStore) {
     /** Токен сессии; пусто или нет — не вошли. */
     val token: String? get() = secrets.get(TOKEN_KEY)?.ifEmpty { null }
 
+    /** Capture only the token belonging to the account that started an onboarding request. */
+    @Synchronized internal fun tokenFor(userId: String): String? =
+        token?.takeIf { user(AccountUser.serializer())?.id == userId }
+
     /** Профиль, сохранённый при входе, как JSON-строка (`null` — нет или стёрт). */
     val userJson: String? get() = secrets.get(USER_KEY)
 
@@ -33,7 +37,7 @@ class SessionVault(private val secrets: SecretStore) {
      * Войти: токен, профиль, пустая база обмена входами (новая сессия — первый обмен сливает без «удалений»).
      * Не удалось записать (Keystore отказал, `SecretStoreException`) — ничего не остаётся: вход без токена был бы обманом.
      */
-    fun save(token: String, userJson: String) {
+    @Synchronized fun save(token: String, userJson: String) {
         try {
             secrets.put(USER_KEY, userJson)
             secrets.put(TOKEN_KEY, token)
@@ -48,7 +52,7 @@ class SessionVault(private val secrets: SecretStore) {
         save(token, SonarJson.encodeToString(serializer, user))
     }
 
-    fun <U> saveUser(user: U, serializer: KSerializer<U>) {
+    @Synchronized fun <U> saveUser(user: U, serializer: KSerializer<U>) {
         secrets.put(USER_KEY, SonarJson.encodeToString(serializer, user))
     }
 
@@ -60,7 +64,7 @@ class SessionVault(private val secrets: SecretStore) {
         }
 
     /** Выход: токен, профиль и база стираются, id устройства остаётся. */
-    fun clear() {
+    @Synchronized fun clear() {
         secrets.remove(TOKEN_KEY)
         secrets.remove(USER_KEY)
         secrets.remove(CRED_BASE_KEY)

@@ -318,6 +318,13 @@ class OnboardingStore(
         }
     }
 
+    /** Closing a replay from About must not skip the account's still-pending artist choice. */
+    fun skipTips(onSkipFirstSetup: () -> Unit) {
+        if (!tipsOn) return
+        if (!replay) onSkipFirstSetup()
+        finish()
+    }
+
     /** Поток пройден или пропущен: больше не показывать. */
     fun finish() {
         settings.setBool(OnboardingCore.DONE_KEY, OnboardingCore.skipAll())

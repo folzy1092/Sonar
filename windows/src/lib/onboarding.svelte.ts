@@ -20,6 +20,7 @@ import {
   type TipId,
 } from './onboarding-core'
 import { settings } from './settings.svelte'
+import { firstArtists } from './first-artists.svelte'
 import { ACCOUNT_SERVICES, statusOf, type ServiceInfo } from './services'
 
 /** Где поток сейчас. `loading` — вошли, но ещё не знаем, сколько сервисов подключено: ничего не рисуем. */
@@ -181,6 +182,7 @@ class Onboarding {
   /** «Дальше» на шаге 2: новый аккаунт — подсказки сразу, старый — сначала предложение. */
   next(): void {
     if (this.held !== 'service' || !this.canContinue) return
+    firstArtists.request()
     this.held = this.createdHere ? 'tips' : 'tipsOffer'
   }
 
@@ -191,7 +193,8 @@ class Onboarding {
   }
 
   /** Поток пройден или пропущен: больше не показывать. */
-  finish(): void {
+  finish(explicitSkip = false): void {
+    if (explicitSkip && !this.replay) firstArtists.skipForAccount()
     settings.set(ONBOARDING_DONE_KEY, skipAll())
     this.replay = false
     this.held = null

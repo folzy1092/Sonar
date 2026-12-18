@@ -142,6 +142,11 @@ class SoundCloud(
         return PlaylistPage(head, fillStubs(head["tracks"].items))
     }
 
+    /** Exactly the first page: onboarding never downloads a whole library to pick eight artists. */
+    internal suspend fun firstLikedTracks(id: String, limit: Int): List<JsonElement> =
+        get("$apiBase/users/$id/track_likes", listOf("limit" to limit.toString(), "linked_partitioning" to "1"))["collection"]
+            .items.map { it["track"] }.filter { it.isObject }.take(limit)
+
     /** Лайки пользователя (до max, новые первыми), постранично по `next_href`. */
     suspend fun userLikes(id: String, max: Int): List<JsonElement> {
         val out = mutableListOf<JsonElement>()

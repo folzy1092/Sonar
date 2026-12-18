@@ -239,6 +239,11 @@ struct Spotify: Sendable {
         try await paged(.libraryTracks, max: max, vars: { ["offset": $0, "limit": SpotifyGQL.page] }, parse: SpotifyGQL.libraryTracks)
     }
 
+    func likesFirst(limit: Int) async throws -> [Track] {
+        let data = try await query(.libraryTracks, ["offset": 0, "limit": min(limit, SpotifyGQL.page)])
+        return Array(SpotifyGQL.libraryTracks(data).rows.prefix(limit))
+    }
+
     /// Плейлисты библиотеки (папки раскрыты).
     func playlists() async throws -> [ServicePlaylist] {
         try await paged(.libraryV3, max: Self.maxPlaylists, vars: { offset in

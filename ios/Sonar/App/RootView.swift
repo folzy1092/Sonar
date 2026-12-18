@@ -205,7 +205,12 @@ struct RootView: View {
         .onChange(of: engine.message) { _, message in
             // в полном плеере сообщение показывает он сам
             if let message, !router.playerOpen {
-                let back = engine.offersReturn(message) ? [Router.ToastAction(label: t("Вернуть")) { engine.returnOwn() }] : []
+                let back: [Router.ToastAction]
+                if message == t(MixOptions.noMatch) {
+                    back = [Router.ToastAction(label: t("Сбросить фильтры")) { MixOptions.resetFilters() }]
+                } else {
+                    back = engine.offersReturn(message) ? [Router.ToastAction(label: t("Вернуть")) { engine.returnOwn() }] : []
+                }
                 router.say(message, seconds: FallbackNotice.seconds(for: message, note: engine.fallbackNote), actions: back)
                 engine.message = nil
             }

@@ -16,6 +16,9 @@
   import AccountStep from './AccountStep.svelte'
   import ServiceStep from './ServiceStep.svelte'
   import Tips from './Tips.svelte'
+  import FirstArtistsStep from './FirstArtistsStep.svelte'
+  import { firstArtists } from '../../lib/first-artists.svelte'
+  import { canStartArtists } from '../../lib/first-artists'
 
   // Выключили офлайн-режим — заново спросить сервер: может, пора показать вход.
   $effect(() => {
@@ -32,7 +35,26 @@
     if (account.signedIn && !offline.on && !onboarding.closed) untrack(() => void onboarding.refresh())
   })
 
-  onMount(() => onboarding.start())
+  $effect(() => {
+    const id = account.user?.id ?? null
+    const online = !offline.on
+    untrack(() => {
+      firstArtists.selectAccount(id)
+      if (id && online) void firstArtists.refresh()
+    })
+  })
+
+  onMount(() => {
+    const stop = onboarding.start()
+    const refresh = () => { if (!document.hidden) void firstArtists.refresh() }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      stop()
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  })
 
   /** Экран уже был на виду (шаг 1): пока читается статус сервисов, пустое окно не мигает исчезновением. */
   let shown = $state(false)
@@ -42,20 +64,28 @@
     else if (phase !== 'loading') shown = false
   })
 
-  const open = $derived(onboarding.screen !== null || (onboarding.phase === 'loading' && shown))
-  const current = $derived(onboarding.screen ? STEP_INDEX[onboarding.screen] : STEP_INDEX.service)
+  const source = $derived(firstArtists.source)
+  const generation = $derived(firstArtists.generation)
+  const starter = $derived(!offline.on && !!account.user && !firstArtists.pendingSkip && !!source
+    && canStartArtists(firstArtists.decision, firstArtists.connected)
+    && (firstArtists.requested || (onboarding.screen === null && onboarding.phase !== 'loading')))
+  const total = $derived(starter || firstArtists.decision?.status === 'pending' ? PROGRESS_STEPS + 1 : PROGRESS_STEPS)
+  const open = $derived(starter || onboarding.screen !== null || (onboarding.phase === 'loading' && shown))
+  const current = $derived(starter ? 2 : onboarding.screen ? STEP_INDEX[onboarding.screen] : STEP_INDEX.service)
 </script>
 
 {#if open}
   <div class="flow" transition:fade={{ duration: 240 }} data-tauri-drag-region>
     <div class="controls"><WindowControls /></div>
-    <div class="dots" role="img" aria-label={t('Шаг {n} из {total}', { n: current + 1, total: PROGRESS_STEPS })}>
-      {#each { length: PROGRESS_STEPS } as _, i (i)}
+    <div class="dots" role="img" aria-label={t('Шаг {n} из {total}', { n: current + 1, total })}>
+      {#each { length: total } as _, i (i)}
         <i class:now={i === current} class:past={i < current}></i>
       {/each}
     </div>
     <div class="stage">
-      {#if onboarding.screen === 'account'}
+      {#if starter && source && generation !== null}
+        {#key `${firstArtists.accountId}:${source}:${generation}`}<FirstArtistsStep {source} {generation} />{/key}
+      {:else if onboarding.screen === 'account'}
         <div class="slot" in:xfade={{ duration: 220, delay: 140 }} out:xfade={{ duration: 140 }}><AccountStep /></div>
       {:else if onboarding.screen === 'service'}
         <div class="slot" in:xfade={{ duration: 220, delay: 140 }} out:xfade={{ duration: 140 }}><ServiceStep /></div>
@@ -70,7 +100,7 @@
 {/if}
 
 <!-- шаг 3: подсказки поверх настоящего интерфейса; сами ждут, пока поток шагов 1–2 и модальные окна закрыты -->
-<Tips />
+{#if !starter}<Tips />{/if}
 
 <style>
   .flow {

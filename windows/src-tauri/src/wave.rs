@@ -83,6 +83,10 @@ pub struct Filter {
   /// Сколько треков **незнакомых** артистов (ни лайка, ни прослушиваний) пускать в порцию: «Обычное»
   /// волна — в основном знакомое, как у Яндекса. `None` — без лимита. См. [`familiarity`].
   pub max_unknown: Option<usize>,
+  pub discovery: Option<crate::wave_discovery::Discovery>,
+  pub fresh: HashSet<String>,
+  pub forgotten: HashSet<String>,
+  pub evidence: Option<HashMap<String, u8>>,
   /// Трек SoundCloud незнакомого артиста с меньшим числом прослушиваний не берём: в «похожих»
   /// SoundCloud много случайных заливов. 0 — без порога.
   pub min_plays_unknown: u64,
@@ -136,7 +140,7 @@ fn is_track_of(r: &str, p: &str) -> bool {
 
 /// Знакомый артист трека: лайкнут или его слушали (по любому из артистов трека).
 pub fn is_known(t: &Track, taste: &Taste) -> bool {
-  artist_keys(t).iter().any(|k| taste.liked_artists.contains(k) || taste.plays.get(k).is_some_and(|&p| p > 0.0))
+  t.artists.iter().any(|a| taste.starter_refs.contains(&a.ref_)) || artist_keys(t).iter().any(|k| taste.liked_artists.contains(k) || taste.plays.get(k).is_some_and(|&p| p > 0.0))
 }
 
 /// Главный артист трека (первый из `artist_keys`) — по нему лимиты разнообразия, пауза, сессия.
@@ -825,7 +829,7 @@ fn features(t: &Track, taste: &Taste, origin: &Origin, session: &Session, prefer
     .unwrap_or((0.0, 0.0));
   let affinity = 2.0 * beta(1 + plays.round() as u32, 1 + skips.round() as u32, rng) - 1.0;
   let liked = keys.iter().any(|k| taste.liked_artists.contains(k));
-  let known = liked || plays > 0.0;
+  let known = is_known(t, taste);
   let platform = matches!(prefer, Some(p) if is_track_of(&t.ref_, p));
   let tags = tag_set(t);
   let session_tags = if session.tags.is_empty() {
@@ -934,11 +938,13 @@ pub fn pick_with(
   relaxed: bool,
   rng: &mut Rng,
 ) -> Vec<Picked> {
+  if n == 0 { return Vec::new(); }
   let mut seen = HashSet::new();
   let mut pool: Vec<Track> = cands
     .into_iter()
     .filter(|t| t.available && seen.insert(t.ref_.clone()))
     .filter(|t| !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_))
+    .filter(|t| filter.evidence.as_ref().is_none_or(|eligible| eligible.contains_key(&t.ref_)))
     .filter(|t| relaxed || !filter.recent.contains(&t.ref_))
     .filter(|t| !filter.paused_artists.contains(&artist_key(t)))
     .filter(|t| !filter.is_never(t))
@@ -961,7 +967,9 @@ pub fn pick_with(
     .into_iter()
     .map(|track| {
       let features = features(&track, taste, origin, session, prefer, mode, rng);
-      let source = if origin.hop2.contains(&track.ref_) {
+      let source = if filter.forgotten.contains(&track.ref_) {
+        "liked"
+      } else if origin.hop2.contains(&track.ref_) {
         "hop2"
       } else if origin.artist_top.contains(&track.ref_) {
         "artist"
@@ -972,6 +980,24 @@ pub fn pick_with(
     })
     .collect();
   scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+  if let Some(discovery) = filter.discovery {
+    use crate::wave_discovery::{order, Choice};
+    let names: Vec<_> = scored.iter().map(|(_, p)| artist_key(&p.track)).collect();
+    let ranked: Vec<_> = scored.iter().zip(&names).map(|((_, p), artist)| Choice {
+      reference: &p.track.ref_,
+      artist,
+      seed: origin.seed_of.get(&p.track.ref_).map(String::as_str),
+      known: p.features.known > 0.0,
+      fresh: filter.fresh.contains(&p.track.ref_),
+      forgotten: p.source == "liked",
+      evidence: filter.evidence.as_ref().and_then(|ranks| ranks.get(&p.track.ref_)).copied().unwrap_or(0),
+    }).collect();
+    let tail = session.recent_artists.iter().rev().take(3).map(String::as_str).collect();
+    let selected = order(&ranked, discovery, n, &session.served, &tail, 2, SESSION_ARTIST_CAP, SEED_CAP);
+    let mut tracks: Vec<_> = scored.into_iter().map(|(_, p)| Some(p)).collect();
+    return selected.into_iter().filter_map(|index| tracks[index].take()).collect();
+  }
 
   let mut out: Vec<Picked> = Vec::with_capacity(n);
   let mut per_artist: HashMap<String, usize> = HashMap::new();
@@ -1047,6 +1073,7 @@ pub fn pick_liked(cands: Vec<Track>, taste: &Taste, session: &Session, filter: &
   let mut scored: Vec<(f64, Picked)> = cands
     .into_iter()
     .filter(|t| t.available && !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_))
+    .filter(|t| filter.evidence.as_ref().is_none_or(|eligible| eligible.contains_key(&t.ref_)))
     .filter(|t| !filter.paused_artists.contains(&artist_key(t)))
     .filter(|t| !filter.is_never(t))
     .filter(|t| session.served.get(&artist_key(t)).copied().unwrap_or(0) < SESSION_ARTIST_CAP)
@@ -1118,6 +1145,40 @@ mod tests {
       plays: None,
       tags: None,
     }
+  }
+
+  #[test]
+  fn wave_style_filters_forgotten_and_retains_discovery_target() {
+    use crate::wave_discovery::Discovery;
+    use crate::wave_style::{Language, Policy};
+    let english = Policy::new(Some("en"), Some("rap"));
+    let mut candidates: Vec<Track> = (0..20).map(|i| {
+      let mut track = t(&format!("sc:{i}"), &format!("Artist {i}"));
+      track.tags = Some("rap vocals:en".into());
+      track
+    }).collect();
+    let mut rejected = t("sc:rejected", "Other");
+    rejected.tags = Some("rap vocals:ru".into());
+    candidates.push(rejected.clone());
+    let mut banned = t("sc:banned", "Blocked");
+    banned.tags = Some("rap vocals:en".into());
+    candidates.push(banned.clone());
+    let evidence = candidates.iter().filter_map(|t| {
+      english.rank(&t.ref_, t.tags.as_deref().unwrap_or_default(), Language::Unknown).map(|rank| (t.ref_.clone(), rank))
+    }).collect();
+    let filter = Filter {
+      discovery: Some(Discovery::High), evidence: Some(evidence),
+      banned: HashSet::from([banned.ref_.clone()]),
+      forgotten: HashSet::from([rejected.ref_.clone(), banned.ref_.clone()]),
+      ..Default::default()
+    };
+    let mut taste = Taste::default();
+    taste.liked_artists.extend((0..10).map(|i| format!("artist {i}")));
+    let out = pick(candidates, &taste, &Origin::default(), &Session::default(), &filter, None, "own", 10, true, &mut Rng::new(1));
+    assert_eq!(out.len(), 10);
+    assert_eq!(out.iter().filter(|t| !is_known(t, &taste)).count(), 7);
+    assert!(!out.iter().any(|t| t.ref_ == rejected.ref_ || t.ref_ == banned.ref_));
+    assert!(pick_liked(vec![rejected, banned], &taste, &Session::default(), &filter, "own", 3, &mut Rng::new(1)).is_empty());
   }
 
   #[test]
@@ -1755,6 +1816,18 @@ mod tests {
 
   fn picked(r: &str, artist: &str, source: &'static str) -> Picked {
     Picked { track: t(r, artist), features: Features::default(), source }
+  }
+
+  #[test]
+  fn selected_credit_is_known_but_not_liked() {
+    let mut track = t("sc:101", "Same Name");
+    track.artists = vec![ArtistRef { ref_: "sca:8".into(), name: "Same Name".into(), avatar_url: None }];
+    let mut taste = Taste::default();
+    taste.starter_refs.insert("sca:8".into());
+    let f = features(&track, &taste, &Origin::default(), &Session::default(), None, "own", &mut Rng::new(0));
+    assert_eq!((f.known, f.liked_artist), (1.0, 0.0));
+    track.artists[0].ref_ = "yma:8".into();
+    assert!(!is_known(&track, &taste));
   }
 
   #[test]

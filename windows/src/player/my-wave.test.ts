@@ -7,6 +7,7 @@ const player = vi.hoisted(() => ({
   tracks: [] as { ref: string; artist: string }[],
   order: [] as number[],
   pos: 0,
+  intentGeneration: 0,
   shuffle: false,
   repeat: 'off',
   onQueueEnd: null as unknown,
@@ -16,6 +17,7 @@ const player = vi.hoisted(() => ({
     return () => {}
   },
   async playList(tracks: { ref: string; artist: string }[], index: number, context: string) {
+    this.intentGeneration++
     this.tracks = tracks.slice()
     this.order = tracks.map((_, i) => i)
     this.pos = index
@@ -40,8 +42,12 @@ const player = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({
   wavePortion: vi.fn(async (..._args: any[]): Promise<unknown> => []),
   dislikedRefs: vi.fn(async () => []),
+  setSetting: vi.fn(async (..._args: unknown[]) => {}),
   waveFeedback: vi.fn(async (..._args: unknown[]) => {}),
 }))
+
+const selectedArtists = vi.hoisted(() => ({ selected: [] as {ref: string, name: string, source: string}[] }))
+vi.mock('../lib/first-artists.svelte', () => ({firstArtists: selectedArtists}))
 
 const telemetry = vi.hoisted(() => ({ mixServed: vi.fn(), mixEnded: vi.fn() }))
 
@@ -49,10 +55,11 @@ vi.mock('../lib/telemetry.svelte', () => ({ telemetry }))
 vi.mock('./player.svelte', () => ({ player }))
 vi.mock('../lib/api', () => ({ api, errorText: (e: unknown) => String(e) }))
 vi.mock('../lib/toast.svelte', () => ({ toast: { show: () => {} } }))
-vi.mock('../lib/settings.svelte', () => ({ settings: { get: () => 'own', set: () => {} } }))
 vi.mock('../lib/library.svelte', () => ({ library: { isLiked: () => false } }))
 
 const { wave } = await import('./my-wave.svelte')
+const { settings } = await import('../lib/settings.svelte')
+const { offline } = await import('../lib/offline.svelte')
 
 const tr = (ref: string) =>
   ({ ref, title: ref, artist: `art-${ref}`, artists: [], album: null, duration_ms: 200_000, cover_url: null, url: null, explicit: false, available: true, plays: null, tags: null }) as never
@@ -69,16 +76,27 @@ function skip(ms = 5_000) {
 }
 
 beforeEach(async () => {
+  selectedArtists.selected = []
   api.wavePortion.mockReset()
   api.waveFeedback.mockClear()
   telemetry.mixServed.mockClear()
   telemetry.mixEnded.mockClear()
   player.context = null
+  settings.set('wave.mode', 'own')
+  settings.set('wave.track_language', 'any')
   wave.init()
   vi.useRealTimers()
 })
 
 describe('Sonar Mix: серия ранних пропусков', () => {
+  it('передаёт в обычный Mix оба выбранных профиля без вымышленных лайков', async () => {
+    selectedArtists.selected = [{ref: 'sca:1', name: 'One', source: 'sc'}, {ref: 'yma:2', name: 'Two', source: 'ym'}]
+    api.wavePortion.mockResolvedValueOnce(batch('start', 4))
+    await wave.start()
+    expect(api.wavePortion.mock.calls[0][0].starter_artists).toEqual(selectedArtists.selected)
+    expect(api.waveFeedback).not.toHaveBeenCalled()
+  })
+
   it('два ранних пропуска пересобирают «Далее»: ближайший остаётся, остальное — новая порция', async () => {
     api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 6))
     await wave.start()
@@ -104,6 +122,23 @@ describe('Sonar Mix: серия ранних пропусков', () => {
     await flush()
     expect(refs()).toHaveLength(10)
     expect(api.wavePortion).toHaveBeenCalledTimes(1)
+  })
+
+  it('не дописывает старую порцию, когда язык сменили и вернули в том же такте', async () => {
+    let late!: (v: unknown) => void
+    api.wavePortion
+      .mockResolvedValueOnce(batch('a'))
+      .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
+      .mockResolvedValueOnce(batch('new', 2))
+    await wave.start()
+    const stale = wave.more()
+    settings.set('wave.track_language', 'en')
+    settings.set('wave.track_language', 'any')
+    late(batch('stale', 2))
+    await stale
+    expect(refs()).toEqual(batch('a').map((track) => (track as { ref: string }).ref))
+    await wave.more()
+    expect(refs().slice(-2)).toEqual(['new0', 'new1'])
   })
 
   it('порция, запрошенная до пересборки, выбрасывается — не дописывается в очередь', async () => {
@@ -275,4 +310,62 @@ describe('Sonar Mix: суточная сводка (privacy.improve_mix)', () =>
     skip()
     expect(telemetry.mixEnded).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'seed' }))
   })
+})
+
+describe('Sonar Mix: только последний выбор заменяет очередь', () => {
+  it('поздний холодный старт не перебивает волну по выбранному треку', async () => {
+    let finish!: (v: never[]) => void
+    selectedArtists.selected = [{ ref: 'sca:1', name: 'Artist', source: 'sc' }]
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const cold = wave.start()
+    api.wavePortion.mockResolvedValueOnce(batch('neighbor', 5))
+    await wave.start(tr('chosen'))
+    finish(batch('old', 4))
+    await cold
+    expect(refs()).toEqual(['chosen', 'neighbor0', 'neighbor1', 'neighbor2', 'neighbor3', 'neighbor4'])
+    expect(telemetry.mixServed.mock.calls.every(c => c[0] === 'seed')).toBe(true)
+  })
+
+  it('опоздавшая ошибка не гасит загрузку и не показывает ошибку вместо новой волны', async () => {
+    let fail!: (e: Error) => void, finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const old = wave.start(tr('old'))
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const latest = wave.start(tr('latest'))
+    fail(new Error('old response'))
+    await old
+    expect(wave.loading).toBe(true)
+    expect(wave.error).toBeNull()
+    finish([])
+    await latest
+    expect(wave.loading).toBe(false)
+    expect(refs()[0]).toBe('latest')
+  })
+
+  it('выбор из плейлиста отменяет ещё не готовую волну', async () => {
+    let finish!: (v: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const stale = wave.start(tr('wave-seed'))
+    await player.playList([tr('mine')], 0, 'playlist:mine')
+    finish(batch('stale'))
+    await stale
+    expect(refs()).toEqual(['mine'])
+    expect(player.context).toBe('playlist:mine')
+  })
+})
+
+it('переход в офлайн при подборе не заменяет локальную очередь сетевыми треками', async () => {
+  let finish!: (v: never[]) => void
+  selectedArtists.selected = [{ ref: 'sca:1', name: 'Artist', source: 'sc' }]
+  await player.playList([tr('local')], 0, 'local')
+  api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+  const stale = wave.start()
+  try {
+    offline.on = true
+    finish(batch('network-only', 4))
+    await stale
+    expect(refs()).toEqual(['local'])
+    await wave.more()
+    expect(api.wavePortion).toHaveBeenCalledTimes(1)
+  } finally { offline.on = false }
 })

@@ -10,6 +10,20 @@ final class WaveTests: XCTestCase {
         artists.enumerated().map { makeTrack("\(prefix)\($0.offset)", $0.element, plays: plays) }
     }
 
+    func testStarterPoolAlternatesRealArtistsWithoutFabricatingLikes() {
+        let a = makeTrack("sc:1", "One", artistRef: "sca:1"), b = makeTrack("ym:2", "Two", artistRef: "yma:2")
+        let similar = makeTrack("sc:3", "Other")
+        XCTAssertEqual([0, 10, 19, 20, 200].map(WaveMath.starterSlots), [4, 2, 1, 0, 0])
+        let rows = [[a, similar], [b, similar]]
+        XCTAssertEqual(WaveMath.starterPool(rows, limit: 2, excluded: [], never: []).map(\.ref), [a.ref, b.ref])
+        XCTAssertEqual(WaveMath.starterPool(rows, limit: 4, excluded: [a.ref], never: ["two"]).map(\.ref), [similar.ref])
+        var taste = Taste()
+        taste.starterRefs = ["sca:1"]
+        XCTAssertTrue(taste.isKnown(a))
+        XCTAssertFalse(taste.isKnown(makeTrack("ym:copy", "One", artistRef: "yma:1")))
+        XCTAssertTrue(taste.likedArtists.isEmpty && taste.plays.isEmpty)
+    }
+
     // MARK: - Сиды
 
     func testSeedsByTrackKeepStyleAndLearn() {
@@ -51,6 +65,29 @@ final class WaveTests: XCTestCase {
         XCTAssertFalse(out.contains { ["sc:banned", "sc:gone", "sc:paused"].contains($0.ref) })
         XCTAssertLessThanOrEqual(out.filter { $0.artistKey == "a" }.count, 2, "≤ 2 трека артиста в порции")
         for (x, y) in zip(out, out.dropFirst()) { XCTAssertNotEqual(x.artistKey, y.artistKey, "не два подряд") }
+    }
+
+    func testStyleFiltersForgottenAndKeepsNovelty() {
+        let style = WaveStyle.Policy("en", "rap")
+        var candidates = (0..<20).map { makeTrack("sc:\($0)", "Artist \($0)") }
+        for i in candidates.indices { candidates[i].tags = "rap vocals:en" }
+        var wrong = makeTrack("sc:wrong", "Other")
+        wrong.tags = "rap vocals:ru"
+        var banned = makeTrack("sc:banned", "Blocked")
+        banned.tags = "rap vocals:en"
+        candidates += [wrong, banned]
+        let evidence = Dictionary(uniqueKeysWithValues: candidates.compactMap { track in
+            style.rank(track.ref, track.tags ?? "", .unknown).map { (track.ref, $0) }
+        })
+        let filter = WaveFilter(banned: [banned.ref], discovery: .high, forgotten: [wrong.ref, banned.ref], evidence: evidence)
+        var taste = Taste()
+        taste.likedArtists = Set((0..<10).map { "artist \($0)" })
+        let out = WaveMath.pick(candidates, taste: taste, origin: WaveOrigin(), session: WaveSession(), filter: filter, noise: zero)
+        XCTAssertEqual(out.count, 10)
+        XCTAssertEqual(out.filter { !taste.isKnown($0) }.count, 7)
+        XCTAssertFalse(out.contains { $0.ref == wrong.ref || $0.ref == banned.ref })
+        XCTAssertTrue(WaveMath.pickLiked([wrong, banned], taste: taste, session: WaveSession(), filter: filter,
+                                        playedMonth: [], k: 3, noise: zero).isEmpty)
     }
 
     func testPickSkipsRecentUnlessRelaxed() {

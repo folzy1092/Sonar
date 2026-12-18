@@ -72,6 +72,7 @@ fun rememberServicesController(): ServicesController {
             backend = MusicServices(SonarApp.music),
             isOffline = { OfflineFlag.isOn },
             deviceId = { deviceId(context) },
+            starterEvent = { source -> SonarApp.starterArtists.begin(source) },
         )
     }
 }

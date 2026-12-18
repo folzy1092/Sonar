@@ -40,6 +40,8 @@ class MyWaveTest {
         var liked = emptyList<Track>()
         var disliked = emptySet<String>()
         var recent = emptyList<Track>()
+        var selected = emptyList<Pair<String,String>>()
+        override fun starterArtists() = selected
 
         override fun liked() = liked
 
@@ -64,6 +66,28 @@ class MyWaveTest {
 
     private fun wave(source: WaveSource, inputs: WaveInputs, now: () -> Long = { 0L }) =
         MyWave(source, inputs, random = zero, now = now)
+
+    @Test
+    fun twoStarterArtistsSupplyTheOrdinaryWaveWithoutCreatingHistory() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.selected = listOf("sca:1" to "One", "yma:2" to "Two")
+        val one = makeTrack("sc:101", "One", artistRef = "sca:1")
+        val two = makeTrack("ym:202", "Two", artistRef = "yma:2")
+        source.topByRef["sca:1"] = listOf(makeTrack("sc:wrong", "One", artistRef = "sca:other"), one)
+        source.topByRef["yma:2"] = listOf(two)
+        source.similarByRef[one.ref] = (1..5).map { makeTrack("sc:s$it", "Next$it", plays = 100000) }
+        source.similarByRef[two.ref] = (1..5).map { makeTrack("ym:s$it", "Else$it", plays = 100000) }
+        inputs.disliked = setOf("sc:s1")
+        val wave = wave(source, inputs)
+        val first = wave.start(null).map { it.ref }.toSet()
+        assertTrue(first.containsAll(listOf(one.ref, two.ref)))
+        assertFalse("sc:wrong" in first || "sc:s1" in first)
+        assertTrue(first.size <= 4 && first.isNotEmpty())
+        val next = wave.more().map { it.ref }.toSet()
+        assertTrue(next.isNotEmpty() && first.intersect(next).isEmpty())
+        assertTrue(inputs.liked.isEmpty() && inputs.allPlayedRefs().isEmpty())
+    }
 
     @Test
     fun startsFromLikesWithoutDislikes() = runBlocking {
