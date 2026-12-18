@@ -10,7 +10,7 @@
   import { isPartyContext, partyBase } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
   import { replay } from '../lib/replay'
-  import { WAVE_CONTEXT, wave } from '../player/my-wave.svelte'
+  import { WAVE_CONTEXT } from '../player/my-wave.svelte'
   import { settings } from '../lib/settings.svelte'
   import IconButton from '../components/IconButton.svelte'
   import Cover from '../components/Cover.svelte'
@@ -127,15 +127,6 @@
       >
         <span class="ic" use:pulse={liked}><Icon name="heart" size={18} filled={liked} /></span>
       </button>
-      <button
-        class="on-cover right"
-        class:on={wave.isDisliked(track.ref)}
-        aria-label={t('Не нравится')}
-        title={wave.isDisliked(track.ref) ? t('Снова можно ставить в Sonar Mix') : t('Не нравится, больше не ставить')}
-        onclick={() => track && wave.dislike(track)}
-      >
-        <span class="ic" use:pulse={wave.isDisliked(track.ref)}><Icon name="dislike" size={18} filled={wave.isDisliked(track.ref)} /></span>
-      </button>
     {/if}
   </div>
 
@@ -211,7 +202,6 @@
         <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => player.next()} />
         <IconButton icon="shuffle" label={shuffleLabel(player.shuffle)} toggle active={player.shuffle} disabled={!track} onclick={() => player.toggleShuffle()} />
       </div>
-      <!-- лайк под рукой, рядом с управлением (дизлайк — на обложке) -->
       <IconButton
         icon="heart"
         label={liked ? t('Удалить из Любимых') : t('В Любимые')}
@@ -466,9 +456,6 @@
   }
   .on-cover.left {
     left: 12px;
-  }
-  .on-cover.right {
-    right: 12px;
   }
   button.on-cover {
     color: rgba(255, 255, 255, 0.75);

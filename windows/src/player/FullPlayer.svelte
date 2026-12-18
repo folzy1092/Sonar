@@ -13,7 +13,6 @@
   import { pulse } from '../lib/pulse'
   import { replay } from '../lib/replay'
   import { fitTitle, FULL_LINES, COMPACT_LINES } from '../lib/fit-title'
-  import { wave } from './my-wave.svelte'
   import { settings } from '../lib/settings.svelte'
   import IconButton from '../components/IconButton.svelte'
   import Cover from '../components/Cover.svelte'
@@ -184,17 +183,6 @@
     <section class="col" transition:fade={{ duration: 220 }}>
       <div class="art">
         <Cover url={track?.cover_url} size={640} radius="14px" />
-        {#if track}
-          <button
-            class="on-cover right"
-            class:on={wave.isDisliked(track.ref)}
-            aria-label={t('Не нравится')}
-            title={wave.isDisliked(track.ref) ? t('Снова можно ставить в Sonar Mix') : t('Не нравится, больше не ставить')}
-            onclick={() => track && wave.dislike(track)}
-          >
-            <span class="ic" use:pulse={wave.isDisliked(track.ref)}><Icon name="dislike" size={18} filled={wave.isDisliked(track.ref)} /></span>
-          </button>
-        {/if}
       </div>
 
       <h1
@@ -622,37 +610,6 @@
     width: 100% !important;
     height: 100% !important;
   }
-  .on-cover {
-    position: absolute;
-    bottom: 12px;
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: var(--ctl-m);
-    border-radius: 50%;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.8);
-    transition:
-      transform var(--fast) var(--ease),
-      color var(--fast) var(--ease),
-      opacity 0.35s var(--ease);
-  }
-  .on-cover.right {
-    right: 12px;
-  }
-  .on-cover:hover:not(:disabled),
-  .on-cover.on {
-    color: #fff;
-  }
-  .on-cover:active:not(:disabled) {
-    transform: scale(0.9);
-  }
-  .on-cover:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
   h1 {
     max-width: 100%;
     margin: 22px 0 0;
@@ -832,7 +789,6 @@
     gap: var(--sp-4);
     padding: 6px var(--sp-4) 14px;
   }
-  /* только футер: голый `.right` делал flex и кнопку 👎 на обложке (`.on-cover.right`) — значок уезжал влево */
   footer > .right {
     justify-self: end;
     display: flex;
@@ -902,7 +858,6 @@
   }
   .away .win,
   .away .notch.left,
-  .away .on-cover,
   .away .transport,
   .away .group.left,
   .away .volume,
