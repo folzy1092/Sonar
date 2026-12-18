@@ -93,6 +93,9 @@ final class PlaybackEngine {
     var fixedTempoActive: Bool { scopedTempoTarget != nil }
     var fixedTempoBpm: Double? { currentTempoRate == nil ? nil : scopedTempoTarget?.bpm }
     fileprivate var effectiveRate: Float { currentTempoRate.map(Float.init) ?? rate }
+    /// Скорость, которая реально звучит: после сведения, пока идёт возврат, — коэффициент перехода, иначе цель.
+    /// Её показывают экран блокировки и часы текста.
+    var heardRate: Float { blendRate ?? effectiveRate }
     /// Свой тон в полутонах −12…+12, когда не связан со скоростью (`AudioTap` — только файлы, не HLS).
     private(set) var pitch: Double = 0
     /// Тон едет вместе со скоростью — slowed / sped up (сам AVPlayer, работает и на HLS).
@@ -281,9 +284,23 @@ final class PlaybackEngine {
     @ObservationIgnored private var blendPromoted = false
     /// Человек сам менял скорость, пока шёл переход: на `hold(false)` его выбор применяется (как раньше).
     @ObservationIgnored private var userRateInHold = false
-    /// `rate` — скорость, на которой дек остался после сведения (`hold(false)`), а не сохранённая скорость трека:
-    /// `soundRate` (запись в звук трека при правке EQ / тона) берёт тогда скорость трека, а не сведения.
-    @ObservationIgnored private var rateFromBlend = false
+    /// Коэффициент сведения, на котором слышимый дек идёт после передачи дека и до возврата (`BlendRateReturn`);
+    /// nil — дек на цели. `rate` — всегда цель (скорость трека / сессии), коэффициент в него не попадает.
+    private(set) var blendRate: Float?
+    /// Возврат скорости после сведения: один мягкий шаг к цели, отмена на любой новой команде.
+    @ObservationIgnored private lazy var rateReturn: BlendRateReturn = {
+        let r = BlendRateReturn(
+            now: { BlendClock.now() },
+            after: { sec, run in BlendTaskTimer(sec, run) },
+            target: { [weak self] in self?.effectiveRate ?? 1 })
+        r.onChange = { [weak self] in
+            guard let self else { return }
+            self.blendRate = self.rateReturn.temporary
+            self.nowPlaying.update()
+        }
+        r.onNote = { CrashLog.note($0) }
+        return r
+    }()
     @ObservationIgnored private var blendDecks: [ObjectIdentifier: BlendPlayerDeck] = [:]
     /// Журнал переходов (docs/BLEND_DIAG.md): какой физический дек в этом переходе «A» и что в деках по ref.
     @ObservationIgnored fileprivate var traceDeckA = 0
@@ -469,8 +486,9 @@ final class PlaybackEngine {
     }
 
     func tempoSeedRate(_ ref: String) -> Double {
+        // цель, а не скорость дека: после сведения дек до возврата идёт на коэффициенте перехода
         current?.ref == ref && currentItem != nil && !queueEnded
-            ? Double(player.defaultRate)
+            ? Double(effectiveRate)
             : LibraryStore.shared.sound(for: ref)?.rate ?? 1
     }
 
@@ -581,6 +599,8 @@ final class PlaybackEngine {
         }
         if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         activateSession()
+        // возврат после сведения на паузе уже сделан (`pause` → `settle`); если дек остановил не человек — «по умолчанию» на цель
+        if !blendHold, player.rate == 0 { rateReturn.settle() }
         player.playImmediately(atRate: blendHold ? player.defaultRate : effectiveRate)
         blend.resume()
     }
@@ -594,6 +614,8 @@ final class PlaybackEngine {
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
         if blend.phase == .promoting { blend.abort() } else { blend.pause() }
         player.pause()
+        // возврат скорости после сведения — сейчас и тихо: дек уже стоит, «Играть» поедет на цели; паузу не снимает
+        rateReturn.settle()
     }
 
     func next() {
@@ -662,6 +684,8 @@ final class PlaybackEngine {
         if currentItem == nil, let track = current { pendingStart = (track.ref, position) }
         stopOutgoing()
         blend.cancel()
+        // перемотка и так перестраивает рендер: запись скорости к цели тонет в ней, отдельного шага не будет
+        rateReturn.settle()
         fadeIn = nil
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         nowPlaying.update()
@@ -739,8 +763,6 @@ final class PlaybackEngine {
     /// `user: false` — скорость ставит сам плеер при смене трека (`applyTrackSound`), а не человек.
     private func applyRate(_ value: Float, user: Bool = true) {
         rate = (min(2, max(0.5, value)) * 100).rounded() / 100
-        // любая запись скорости — уже не «скорость от сведения»
-        rateFromBlend = false
         // скоростью дек сейчас правит сведение — вернётся в `hold(false)`
         guard !blendHold else {
             // выбор человека во время перехода применим при `hold(false)`; скорость нового трека — нет (дек идёт на темпе сведения)
@@ -748,6 +770,8 @@ final class PlaybackEngine {
             nowPlaying.update()
             return
         }
+        // скорость пишет сам плеер (человек, новый трек, комната, «В темпе трека») — недоигранный возврат после сведения не нужен
+        rateReturn.cancel()
         let heard = effectiveRate
         if abs(player.defaultRate - heard) > 1e-5 { player.defaultRate = heard }
         // монитор рендера ждёт блоки тапа реже на замедленном деке
@@ -762,12 +786,12 @@ final class PlaybackEngine {
     /// Тон, который звучит: связан — от скорости, иначе свой.
     var semitones: Double { pitchLinked ? TrackSound.linkedSemitones(Double(rate)) : pitch }
 
-    /// Скорость для экрана: после сведения `rate` неокруглённый (от него считается план следующего перехода), а на кнопке
-    /// скорости, подсветке «менялась» и пресетах листа — значение до 0,01, как у скорости, выбранной человеком.
-    var displayRate: Float { Self.displayRate(rate) }
+    /// Скорость для экрана — та, что звучит: после сведения, пока не прошёл возврат, — коэффициент перехода (1.05×),
+    /// потом цель. На кнопке скорости, подсветке «менялась» и пресетах листа — значение до 0,01.
+    var displayRate: Float { Self.displayRate(blendRate ?? rate) }
 
     /// Тон для экрана — от `displayRate` (иначе 1.0003× зажигал бы кнопку скорости ложным сдвигом тона).
-    var displaySemitones: Double { Self.displaySemitones(rate: rate, pitch: pitch, linked: pitchLinked) }
+    var displaySemitones: Double { Self.displaySemitones(rate: blendRate ?? rate, pitch: pitch, linked: pitchLinked) }
 
     nonisolated static func displayRate(_ rate: Float) -> Float {
         (rate * 100).rounded() / 100
@@ -799,7 +823,8 @@ final class PlaybackEngine {
     func setPitchLinked(_ on: Bool) {
         guard on != pitchLinked else { return }
         // тон «как звучал» — от скорости, на которой дек реально идёт (после сведения она не равна скорости трека)
-        if !on { pitch = TrackSound.linkedSemitones(rateFromBlend ? Double(rate) : soundRate) }
+        // (от скорости трека, а не от коэффициента сведения, который ещё звучит до возврата: он в звук не пишется)
+        if !on { pitch = TrackSound.linkedSemitones(soundRate) }
         pitchLinked = on
         applyTempo()
         persistTempo()
@@ -875,7 +900,7 @@ final class PlaybackEngine {
     private func applyTrackSound(for ref: String?) {
         // новый трек: прежний выбор скорости человека и «скорость от сведения» к нему не относятся
         userRateInHold = false
-        rateFromBlend = false
+        rateReturn.cancel()
         if let ref, let sound = LibraryStore.shared.sound(for: ref) {
             hasTrackSound = true
             pitch = sound.pitch
@@ -918,8 +943,7 @@ final class PlaybackEngine {
     /// Скорость звука трека для записи: в комнате `rate` — комнатная, пишем сохранённую скорость трека (или 1×).
     private var soundRate: Double {
         let saved = current.flatMap { LibraryStore.shared.sound(for: $0.ref)?.rate }
-        // дек доигрывает на скорости сведения (`hold(false)`), это не выбор человека — в трек её не пишем
-        if rateFromBlend { return saved ?? 1 }
+        // `rate` — цель: коэффициент сведения в него не попадает (`blendRate`) и в трек не пишется
         return RoomRules.soundRate(current: rate, inRoom: inRoom, saved: saved)
     }
 
@@ -1115,6 +1139,7 @@ final class PlaybackEngine {
         let start = fresh ? position : (pendingStart?.ref == track.ref ? pendingStart?.seconds ?? 0 : 0)
         pendingStart = nil
         blend.abort()
+        rateReturn.cancel()
         dropPreload()
         stopOutgoing()
         fadeIn = nil
@@ -1847,6 +1872,8 @@ final class PlaybackEngine {
             // трек сменили во время звонка и он ещё грузится — в деке прежний элемент; запустит сама загрузка
             guard currentItem != nil else { return }
             pausedOutsideRoom = false
+            // звонок остановил дек посреди возврата после сведения: поедет на цели — возврат закрыть тихо, пока стоит
+            if player.rate == 0 { rateReturn.settle() } else { rateReturn.cancel() }
             player.playImmediately(atRate: effectiveRate)
             updateFades()
         default:
@@ -2606,6 +2633,12 @@ extension PlaybackEngine: BlendHost {
         active = 1 - active
         advance(to: next)
         blendPromoted = true
+        // B играет на коэффициенте сведения: запомнить его как временный (кнопка и экран блокировки — по нему);
+        // цель B (`rate`) уже поставил `applyTrackSound` в `advance`
+        if let bd = deck as? BlendPlayerDeck {
+            rateReturn.promoted(PlayerRateDeck(player: bd.player, item: bd.item, dsp: bd.hls ? nil : bd.dsp),
+                                heard: Float(bd.rate))
+        }
         self.listenedMs = listenedMs
         isPlaying = true
         updateFades()
@@ -2673,28 +2706,23 @@ extension PlaybackEngine: BlendHost {
         guard !on else {
             blendPromoted = false
             userRateInHold = false
+            // новый переход: план посчитан от цели (`rateA`), недоигранный возврат прошлого — сейчас, пока B тихо грузится
+            rateReturn.transitionStarting()
             return
         }
         // Переход кончился. Скорость дека тут НЕ пишем: каждая запись `AVPlayer.rate` на играющем деке заново оценивает
         // буфер и роняет звук на сотни мс (журнал сборки 1352) — после промоута это был обрыв ~100 мс.
         let chosen = userRateInHold
         userRateInHold = false
-        if let locked = currentTempoRate {
-            // Do not write an AVPlayer rate on the audible promoted deck when it already matches the fixed target.
-            rateFromBlend = false
-            if abs(Double(player.defaultRate) - locked) > locked * BlendController.rateEpsRel { applyRate(rate, user: false) }
-            else { nowPlaying.update() }
-        } else if chosen {
-            // человек сам менял скорость во время перехода — его действие, применяем как раньше
-            applyRate(rate)
-        } else if blendPromoted {
-            // B доигрывает на скорости, на которой его свели: принимаем её как есть, без округления
-            // (от `rate` считается `rateA` следующего плана) и без записи в плеер
-            rate = player.defaultRate
-            rateFromBlend = abs(Double(rate) - (current.flatMap { LibraryStore.shared.sound(for: $0.ref)?.rate } ?? 1)) > 1e-3
+        if blendPromoted && !chosen {
+            // B ещё немного идёт на коэффициенте сведения, потом один мягкий шаг к цели (`BlendRateReturn`): скорость
+            // трека / сессии, свой звук, «В темпе трека»; без настроек — 1×. Коэффициент не становится `rate` — иначе
+            // кнопка показывала бы 1.05×, а следующий план брал бы его как `rateA` (цепочка A→B→C, P0 2026-12-18).
+            rateReturn.transitionEnded()
             nowPlaying.update()
-        } else if abs(Double(player.defaultRate) - Double(rate)) > Double(rate) * BlendController.rateEpsRel {
-            // переход сорван, A играл дальше: скорость вернулась из-за правки больше 0,3 % — возвращаем
+        } else if chosen || !BlendRateReturn.same(player.defaultRate, effectiveRate) {
+            // человек сам менял скорость во время перехода — его действие, одна запись, как раньше; или переход сорван,
+            // A играл дальше, а скорость его дека ушла больше чем на 0,3 % — вернуть A его скорость (цель B к A не относится)
             applyRate(rate)
         } else {
             nowPlaying.update()
@@ -2787,7 +2815,8 @@ final class NowPlaying {
         let clock = LockScreenClock.state(
             status: deck.timeControlStatus,
             failed: deck.currentItem.map { $0.status == .failed } ?? true,
-            rate: engine.fixedTempoBpm == nil || deck.rate <= 0 ? engine.effectiveRate : deck.rate
+            // скорость, которая звучит: после сведения до возврата — коэффициент перехода, потом цель
+            rate: engine.heardRate
         )
         let deckTime = deck.currentTime().seconds
         let elapsed = engine.audibleIsCurrent || !deckTime.isFinite ? engine.position : deckTime
@@ -2798,7 +2827,7 @@ final class NowPlaying {
             MPMediaItemPropertyPlaybackDuration: engine.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.effectiveRate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.heardRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
         // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)

@@ -116,12 +116,12 @@ struct LyricsView: View {
             }
             }
         }
-        .onAppear { clock.sync(position: engine.position, playing: engine.isPlaying, rate: engine.rate) }
+        .onAppear { clock.sync(position: engine.position, playing: engine.isPlaying, rate: engine.heardRate) }
         .onChange(of: engine.position) { _, position in
-            clock.sync(position: position, playing: engine.isPlaying, rate: engine.rate)
+            clock.sync(position: position, playing: engine.isPlaying, rate: engine.heardRate)
         }
         .onChange(of: engine.isPlaying) { _, playing in
-            clock.sync(position: engine.position, playing: playing, rate: engine.rate)
+            clock.sync(position: engine.position, playing: playing, rate: engine.heardRate)
         }
     }
 
