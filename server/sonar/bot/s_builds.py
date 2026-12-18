@@ -150,7 +150,7 @@ def builds_home(latest: dict) -> Screen:
           [Btn("Сборки с GitHub", "download", "bld:gh")],
           [Btn("Назад", "back", "adm:menu")]]
     return Screen(html=f"{e('versions')} <b>Сборки</b>\n" + quote("\n".join(lines), "Последние в каналах")
-                  + quote("CI кладёт сборки только в «Только мне». Проверил — «Выдать в бету», потом «Выпустить всем»."), kb=kb)
+                  + quote("CI кладёт сборки только в «Только мне» (приложения 1.2.0+ берут их прямо с GitHub). Проверил — «Выдать в бету», потом «Выпустить всем»."), kb=kb)
 
 
 def builds_channels(platform: str, counts: dict[str, int], latest: dict) -> Screen:

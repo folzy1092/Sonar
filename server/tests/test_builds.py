@@ -582,6 +582,41 @@ def test_closed_build_files_need_signed_link_or_session(client, con, tmp_path, g
     assert beta.channel == "beta"
 
 
+def test_beta_link_is_short_lived_and_rechecks_rights(client, con, tmp_path, gh):
+    """Ссылка беты живёт полчаса, не кэшируется и не переживает отзыв доступа, бан или отзыв сборки."""
+    import urllib.parse
+    from sonar.api import updates as upd
+    from sonar.db import now_ms
+    from test_build_channels import login
+    pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    path = "/downloads/beta/windows-v0.1.13/Sonar-setup.exe"
+    tester = login(con, "lev", "t" * 40, channel="beta", beta=1)
+    url = client.get("/api/updates/windows/beta.json", headers=tester).json()["platforms"]["windows-x86_64"]["url"]
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    assert q["u"] == "u_lev" and 0 < int(q["e"]) - now_ms() <= upd.LINK_TTL_MS == 30 * 60 * 1000
+    r = client.get(f"{path}?{urllib.parse.urlencode(q)}", follow_redirects=False)
+    assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
+    assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 200       # повтор в пределах срока — тот же человек
+    assert client.get(f"{path}?{urllib.parse.urlencode({**q, 's': '0' * 32})}").status_code == 404
+    con.execute("UPDATE users SET beta = 0 WHERE id = 'u_lev'")                         # доступ отозван
+    assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 404
+    con.execute("UPDATE users SET beta = 1, banned = 1 WHERE id = 'u_lev'")             # бан
+    assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 404
+    con.execute("UPDATE users SET banned = 0 WHERE id = 'u_lev'")
+    assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 200
+    con.execute("UPDATE builds SET revoked = 1 WHERE tag = 'windows-v0.1.13'")          # сборку отозвали
+    assert client.get(f"{path}?{urllib.parse.urlencode(q)}").status_code == 404
+
+
+def test_beta_feed_never_reaches_plain_account(client, con, tmp_path, gh):
+    from test_build_channels import login
+    pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    plain = login(con, "mira", "m" * 40, channel="beta")
+    r = client.get("/api/updates/windows/beta.json", headers=plain)
+    assert r.status_code != 200 or r.json().get("version") != "0.1.13"
+    assert client.get("/downloads/beta/windows-v0.1.13/Sonar-setup.exe", headers={"Authorization": plain["Authorization"]}).status_code == 404
+
+
 def test_ci_rerun_keeps_owner_edits(client, con, tmp_path, gh, monkeypatch):
     monkeypatch.setenv("SONAR_CI_TOKEN", "c" * 40)
     b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "dev", {"ru": "моё", "en": "mine"}, "folzy"))

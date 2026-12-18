@@ -160,7 +160,9 @@ def _current(request: Request, platform: str, chan: str) -> Build:
     return b
 
 
-LINK_TTL_MS = 24 * 3600 * 1000   # подписанная ссылка на закрытую сборку живёт сутки
+# Подписанная ссылка на закрытую сборку (бета, dev, аудитория) живёт полчаса: клиент берёт её из свежей проверки прямо
+# перед скачиванием. Права и отзыв сборки сервер всё равно проверяет заново при каждом запросе файла (`_may_download`).
+LINK_TTL_MS = 30 * 60 * 1000
 
 
 def _closed(b: Build) -> bool:
@@ -184,7 +186,7 @@ def _sign(request: Request, b: Build, user_id: str, exp: int) -> str:
 
 
 def file_url(request: Request, b: Build) -> str:
-    """Адрес файла для манифеста обновления. Закрытая сборка — с подписью на сутки (`?u=&e=&s=`): iPhone качает ipa без
+    """Адрес файла для манифеста обновления. Закрытая сборка — с подписью на полчаса (`?u=&e=&s=`): iPhone качает ipa без
     сессии, а ссылка из ответа уходит только тому, кому сборка видна."""
     url = f"{request.app.state.settings.site_url}/downloads/{b.channel}/{b.tag}/{FILES[b.platform]}"
     uid = _viewer_id(request)
@@ -548,7 +550,7 @@ def _send(request: Request, b: Build) -> Response:
     if not path.is_file():
         return Response(status_code=404)
     return FileResponse(path, media_type=MEDIA_TYPES.get(b.platform, "application/octet-stream"), filename=FILES[b.platform],
-                        headers={"Cache-Control": "no-cache"})
+                        headers={"Cache-Control": "private, no-store" if _closed(b) else "no-cache"})
 
 
 def _platform(name: str) -> str:
