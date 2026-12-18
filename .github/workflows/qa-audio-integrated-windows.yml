@@ -1,0 +1,32 @@
+name: Sonar Audio gate windows check (QA only)
+on:
+  push:
+    branches: [qa/ci-sonar12-audio-guarded]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: eff92a4bdd9764e156ae126ae58b8ffdfff13a78
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "eff92a4bdd9764e156ae126ae58b8ffdfff13a78" && test "$(git rev-parse HEAD^{tree})" = "80cf2836e31d408ef1f636e2c5e205fadacfdde7"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri -> target
+      - run: npm ci && npm run build
+        working-directory: windows
+      - run: cargo test --locked --lib
+        working-directory: windows/src-tauri
