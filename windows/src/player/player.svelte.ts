@@ -247,6 +247,8 @@ class Player {
     return this.fixedTempo?.scope === this.context ? this.fixedTempo?.target : undefined
   }
 
+  get fixedTempoActive(): boolean { return !!this.scopedTempoTarget }
+
   get fixedTempoPlaying(): number | null {
     return this.current && this.tempoRateFor(this.current.ref) !== undefined ? this.scopedTempoTarget?.bpm ?? null : null
   }
@@ -646,18 +648,19 @@ class Player {
 
   /** «Следующим» (`next`) или «В очередь» (в конец, но перед похожими автоплея). Пустая очередь —
    *  сразу играет. `auto` — дописывает автоплей: в самый конец, с отметкой. */
-  async addToQueue(all: Track[], next: boolean, auto = false) {
+  async addToQueue(all: Track[], next: boolean, auto = false, atTail = false) {
     const { tracks } = playableQueue(all, 0, offline.allows)
     if (!tracks.length) return
     if (!this.current) return this.playList(tracks, 0, 'queue')
-    this.touch()
+    this.touch(!auto && !atTail)
     void api.cacheTracks(tracks).catch(() => {})
     let order = this.order
     const pos = this.pos
     const list = this.tracks.slice()
     const ids = this.syncedIds()
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
-    const firstAuto = next || auto ? -1 : order.findIndex((i, k) => k > pos && this.autoRefs.has(list[i]?.ref))
+    // Sonar Mix считает стык по хвосту уже имеющейся очереди, включая восстановленные отметки автоплея.
+    const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoRefs.has(list[i]?.ref))
     let at = firstAuto
     for (const t of next ? [...tracks].reverse() : tracks) {
       list.push(t)
@@ -759,7 +762,7 @@ class Player {
 
   async next(manual = true) {
     action('next')
-    this.touch()
+    this.touch(manual)
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
     if (this.blend.started()) this.finishPlay(manual)
     if (this.blend.finishNow()) return
@@ -769,7 +772,7 @@ class Player {
     if (p === null && last && !this.scopedTempoTarget && this.onQueueEnd?.(last)) return
     if (p === null) {
       this.pause()
-      this.seek(0)
+      this.seek(0, manual)
       this.ended = true
       return
     }
@@ -878,9 +881,9 @@ class Player {
     }
   }
 
-  seek(ms: number) {
+  seek(ms: number, user = true) {
     if (!this.audio) return
-    this.touch()
+    this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
     this.blend.cancel()
@@ -1517,8 +1520,11 @@ class Player {
   /** Первое действие пользователя после восстановления (play, смена трека, правка очереди, seek): дальше состояние
    *  уходит на сервер как обычно. */
   intentGeneration = 0
-  private touch() {
+  /** Сам переход трека и фоновая догрузка не отменяют явный запрос на новую рекомендацию. */
+  recommendationIntentGeneration = 0
+  private touch(user = true) {
     this.intentGeneration++
+    if (user) this.recommendationIntentGeneration++
     this.restoredUntouched = false
   }
 

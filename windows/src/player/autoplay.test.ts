@@ -1,13 +1,19 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Track } from '../lib/api'
 
-vi.mock('./player.svelte', () => ({ player: {} }))
-vi.mock('./my-wave.svelte', () => ({ wave: {}, WAVE_CONTEXT: 'wave' }))
-vi.mock('../lib/api', () => ({ api: {} }))
+const dependencies = vi.hoisted(() => ({
+  player: { context: 'favorites', fixedTempoActive: false, tracks: [] as Track[], order: [0], autoRefs: new Set<string>(), addToQueue: vi.fn() },
+  offline: { on: false, pool: vi.fn() },
+  api: { similarTracks: vi.fn() },
+}))
+vi.mock('./player.svelte', () => ({ player: dependencies.player }))
+vi.mock('./my-wave.svelte', () => ({ wave: { isDisliked: () => false }, WAVE_CONTEXT: 'wave' }))
+vi.mock('../lib/api', () => ({ api: dependencies.api }))
+vi.mock('../lib/offline.svelte', () => ({ offline: dependencies.offline }))
 vi.mock('../lib/settings.svelte', () => ({ settings: { get: () => true, set: () => {} } }))
 vi.mock('../lib/artist-prefs.svelte', () => ({ artistTaste: { isNever: () => false } }))
 
-const { autoplaySeeds, freshSimilar } = await import('./autoplay.svelte')
+const { autoplay, autoplaySeeds, freshSimilar } = await import('./autoplay.svelte')
 
 const tr = (ref: string, available = true) =>
   ({ ref, title: ref, artist: 'a', artists: [], album: null, duration_ms: 1, cover_url: null, url: null, explicit: false, available, plays: null, tags: null }) as never
@@ -92,5 +98,55 @@ describe('autoplaySeeds', () => {
     const q = [tr('a'), local('b'), tr('c'), local('d')]
     expect(refs(autoplaySeeds(q, new Set(), () => 0))).toEqual(['c', 'a'])
     expect(autoplaySeeds([local('b'), local('d')], new Set())).toEqual([])
+  })
+})
+
+
+describe('граница обычного автоплея и режима темпа', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    dependencies.player.context = 'favorites'
+    dependencies.player.fixedTempoActive = false
+    dependencies.player.tracks = [tr('sc:seed')]
+    dependencies.offline.on = false
+  })
+
+  it('обычная очередь получает похожее; после запуска Tempo запрос не начинается', async () => {
+    dependencies.api.similarTracks.mockResolvedValue([tr('sc:related')])
+    await autoplay['fill']()
+    expect(dependencies.player.addToQueue).toHaveBeenCalledWith([tr('sc:related')], false, true)
+    vi.clearAllMocks()
+    dependencies.player.context = 'tempo:running'
+    dependencies.player.fixedTempoActive = true
+    await autoplay['fill']()
+    expect(dependencies.api.similarTracks).not.toHaveBeenCalled()
+    expect(dependencies.player.addToQueue).not.toHaveBeenCalled()
+    // An exited or restored (inactive) tempo scope must not suppress normal autoplay.
+    dependencies.player.fixedTempoActive = false
+    await autoplay['fill']()
+    expect(dependencies.player.addToQueue).toHaveBeenCalledTimes(1)
+  })
+
+  it('ответ старого сетевого подбора не дописывается в темп даже при том же последнем треке', async () => {
+    let finish!: (tracks: Track[]) => void
+    dependencies.api.similarTracks.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const run = autoplay['fill']()
+    dependencies.player.context = 'tempo:network'
+    dependencies.player.fixedTempoActive = true
+    finish([tr('sc:unverified')])
+    await run
+    expect(dependencies.player.addToQueue).not.toHaveBeenCalled()
+  })
+
+  it('ответ старого офлайн-подбора не дописывается в очередь темпа', async () => {
+    let finish!: (tracks: Track[]) => void
+    dependencies.offline.on = true
+    dependencies.offline.pool.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const run = autoplay['fill']()
+    dependencies.player.context = 'tempo:local'
+    dependencies.player.fixedTempoActive = true
+    finish([tr('sc:unverified')])
+    await run
+    expect(dependencies.player.addToQueue).not.toHaveBeenCalled()
   })
 })

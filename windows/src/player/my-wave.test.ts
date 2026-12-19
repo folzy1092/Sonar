@@ -8,6 +8,7 @@ const player = vi.hoisted(() => ({
   order: [] as number[],
   pos: 0,
   intentGeneration: 0,
+  recommendationIntentGeneration: 0,
   shuffle: false,
   repeat: 'off',
   onQueueEnd: null as unknown,
@@ -20,11 +21,20 @@ const player = vi.hoisted(() => ({
   },
   async playList(tracks: { ref: string; artist: string }[], index: number, context: string) {
     this.intentGeneration++
+    this.recommendationIntentGeneration++
     this.tracks = tracks.slice()
     this.order = tracks.map((_, i) => i)
     this.pos = index
     this.context = context
   },
+  fixedTempoPlaying: 150,
+  fixedTempoSeedRate: vi.fn(async (_ref: string) => 1),
+  launchFixedTempo: vi.fn(async (seed: { ref: string; artist: string }, items: { ref: string; artist: string }[], scope: string) => {
+    await player.playList([seed, ...items], 0, scope)
+    return true
+  }),
+  endFixedTempo: vi.fn(),
+  get upNext() { return this.order.slice(this.pos + 1).map(i => this.tracks[i]) },
   async addToQueue(tracks: { ref: string; artist: string }[]) {
     for (const t of tracks) {
       this.tracks.push(t)
@@ -43,6 +53,7 @@ const player = vi.hoisted(() => ({
 }))
 const api = vi.hoisted(() => ({
   wavePortion: vi.fn(async (..._args: any[]): Promise<unknown> => []),
+  cacheTracks: vi.fn(async (_tracks: unknown) => {}),
   dislikedRefs: vi.fn(async () => []),
   setSetting: vi.fn(async (..._args: unknown[]) => {}),
   waveFeedback: vi.fn(async (..._args: unknown[]) => {}),
@@ -60,7 +71,16 @@ const toast = vi.hoisted(() => ({ show: vi.fn() }))
 vi.mock('../lib/toast.svelte', () => ({ toast }))
 vi.mock('../lib/library.svelte', () => ({ library: { isLiked: () => false } }))
 
+vi.mock('./blend/analyze.svelte', () => ({
+  blendAnalysis: {
+    peek: () => undefined,
+    request: async (ref: string) => ({ ref, bpm: 150, bpmConf: 0.9, gridStable: true,
+      bars: { energy: [0.7], low: [0.6], onsets: [0.5], mid: [0.5] } }),
+  },
+}))
+
 const { wave } = await import('./my-wave.svelte')
+const { fixedTempoWave } = await import('./blend/fixed-tempo-wave.svelte')
 const { settings } = await import('../lib/settings.svelte')
 const { offline } = await import('../lib/offline.svelte')
 
@@ -80,6 +100,9 @@ function skip(ms = 5_000) {
 
 beforeEach(async () => {
   selectedArtists.selected = []
+  fixedTempoWave.stop()
+  player.launchFixedTempo.mockClear()
+  api.cacheTracks.mockClear()
   api.wavePortion.mockReset()
   api.waveFeedback.mockClear()
   toast.show.mockClear()
@@ -90,6 +113,92 @@ beforeEach(async () => {
   settings.set('wave.track_language', 'any')
   wave.init()
   vi.useRealTimers()
+})
+
+it('пополнение восстановленной очереди использует фактический порядок, не добавляет имеющийся ref и дубли порции', async () => {
+  // A restored queue has real tracks/order but no in-memory Wave session.
+  player.context = 'wave'
+  player.tracks = [tr('upcoming'), tr('current'), tr('manual'), tr('manual')]
+  player.order = [1, 0, 3, 2]
+  player.pos = 0
+  api.wavePortion.mockResolvedValueOnce([tr('upcoming'), tr('new'), tr('new')])
+  await wave.more()
+  expect(api.wavePortion.mock.calls[0][0]).toMatchObject({
+    exclude: ['current', 'upcoming', 'manual'],
+    repeat_history: ['current', 'upcoming', 'manual', 'manual'],
+    served_artists: ['art-current', 'art-upcoming', 'art-manual', 'art-manual'],
+  })
+  expect(refs()).toEqual(['current', 'upcoming', 'manual', 'manual', 'new'])
+})
+
+it('ручная вставка во время запроса пересчитывает стык, старая порция не играет', async () => {
+  let complete!: (result: unknown) => void
+  api.wavePortion.mockResolvedValueOnce(batch('start', 3))
+    .mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    .mockResolvedValueOnce([tr('latest-manual'), tr('fresh')])
+  await wave.start()
+  const run = wave.more()
+  await player.addToQueue([tr('latest-manual')])
+  complete([tr('rejected'), tr('latest-manual')])
+  await run
+  expect(api.wavePortion.mock.calls[2][0]).toMatchObject({
+    repeat_history: ['start0', 'start1', 'start2', 'latest-manual'],
+  })
+  expect(refs()).toEqual(['start0', 'start1', 'start2', 'latest-manual', 'fresh'])
+})
+
+it('последний явный выбор: подбираемый темп выигрывает у уже идущего Mix', async () => {
+  await player.playList([tr('seed')], 0, 'playlist')
+  let resolveMix!: (v: unknown) => void
+  let resolveTempo!: () => void
+  api.wavePortion.mockImplementationOnce(() => new Promise(r => { resolveMix = r }))
+    .mockResolvedValueOnce([tr('tempo1')])
+  api.cacheTracks.mockImplementationOnce(() => new Promise(r => { resolveTempo = r }))
+  const old = wave.start()
+  const current = fixedTempoWave.start(tr('seed'), 'Tempo')
+  await old
+  expect(wave.loading).toBe(false)
+  resolveMix([tr('late-mix')])
+  await flush()
+  expect(refs()).toEqual(['seed'])
+  resolveTempo()
+  expect(await current).toBe('active')
+  expect(refs()).toEqual(['seed', 'tempo1'])
+})
+
+it('последний явный выбор: Mix выигрывает у уже идущего подбора по темпу', async () => {
+  await player.playList([tr('seed')], 0, 'playlist')
+  let resolveMix!: (v: unknown) => void
+  let resolveTempo!: () => void
+  api.cacheTracks.mockImplementationOnce(() => new Promise(r => { resolveTempo = r }))
+  api.wavePortion.mockImplementationOnce(() => new Promise(r => { resolveMix = r }))
+  const old = fixedTempoWave.start(tr('seed'), 'Tempo')
+  const current = wave.start()
+  expect(await old).toBe('idle')
+  expect(fixedTempoWave.status).toBe('idle')
+  resolveTempo()
+  await flush()
+  expect(player.launchFixedTempo).not.toHaveBeenCalled()
+  expect(refs()).toEqual(['seed'])
+  resolveMix([tr('mix1')])
+  await current
+  expect(refs()).toEqual(['mix1'])
+})
+
+it('естественный конец трека не отменяет запрошенный Mix и не запускает вместо него обычный автоплей', async () => {
+  await player.playList([tr('seed')], 0, 'playlist')
+  settings.set('general.similar_autoplay', true)
+  let release!: (result: unknown) => void
+  api.wavePortion.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const requested = wave.start()
+  // next(false) and its internal reset may change the playback generation, but not the user's recommendation intent.
+  player.intentGeneration += 2
+  const onEnd = player.onQueueEnd as (track: never) => boolean
+  expect(onEnd(tr('seed'))).toBe(false)
+  expect(api.wavePortion).toHaveBeenCalledTimes(1)
+  release([tr('picked')])
+  await requested
+  expect(refs()).toEqual(['picked'])
 })
 
 describe('Sonar Mix: серия ранних пропусков', () => {

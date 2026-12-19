@@ -142,7 +142,8 @@ class Autoplay {
         // повтор очереди не мешает: при включённом тумблере после очереди идут похожие, а не круг
         // заново (жалоба владельца 2026-11-16); не трогаем только повтор одного трека
         // в сете следующий подбирает сам сет (blend/party.svelte.ts), в комнате очередь общая и её ведёт сервер
-        if (!this.on || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT || isPartyContext(player.context) || isRoomContext(player.context)) return
+        if (!this.on || player.fixedTempoActive || player.context === WAVE_CONTEXT ||
+            player.context === RECAP_CONTEXT || isPartyContext(player.context) || isRoomContext(player.context)) return
         if (player.repeat === 'one' || !player.current) return
         const left = player.order.length - 1 - player.pos
         if (left < LEFT) untrack(() => void this.fill())
@@ -155,7 +156,7 @@ class Autoplay {
   }
 
   private async fill() {
-    if (this.loading) return
+    if (this.loading || player.fixedTempoActive) return
     const queue = player.order.map((i) => player.tracks[i]).filter(Boolean)
     const key = `${offline.on}|${player.context}|${queue.length}|${queue.at(-1)?.ref}`
     if (key === this.dead) return
@@ -167,7 +168,8 @@ class Autoplay {
       const lists = await Promise.all(seeds.map((s) => api.similarTracks(s.ref, PER_SEED).catch(() => [] as Track[])))
       // пока грузилось, включили другую очередь или выключили тумблер
       const now = player.order.map((i) => player.tracks[i])
-      if (!this.on || now.at(-1)?.ref !== queue.at(-1)?.ref || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT) return
+      if (!this.on || now.at(-1)?.ref !== queue.at(-1)?.ref || player.fixedTempoActive ||
+          player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT) return
       const next = freshSimilar(lists, player.tracks, (r) => wave.isDisliked(r), BATCH, (t) => artistTaste.isNever(t))
       if (next.length) await player.addToQueue(next, false, true)
       else this.dead = key
@@ -181,7 +183,7 @@ class Autoplay {
     this.loading = true
     try {
       const pool = await offline.pool()
-      if (!this.on || !offline.on) return
+      if (!this.on || !offline.on || player.fixedTempoActive) return
       const next = autoplayFromPool(
         pool.filter((t) => !artistTaste.isNever(t)),
         new Set(player.tracks.map((t) => t.ref)),

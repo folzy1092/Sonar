@@ -1087,6 +1087,8 @@ pub struct WaveRequest {
   /// Уже выданные в этой сессии волны.
   #[serde(default)]
   exclude: Vec<String>,
+  /// Фактический хвост очереди в порядке воспроизведения; старые клиенты берут хвост exclude.
+  repeat_history: Option<Vec<String>>,
   /// Артисты на паузе до конца сессии (два пропуска подряд).
   #[serde(default)]
   paused_artists: Vec<String>,
@@ -1364,9 +1366,10 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     }
   }
   let mode = req.mode.as_deref().filter(|m| crate::wave::MODES.contains(m)).unwrap_or("own").to_owned();
-  // История повторов исполнителей (docs/WAVE_ARTIST_REPEATS.md): `exclude` — выданные в сессии в порядке выдачи
-  // (`my-wave.svelte.ts` `served`, уже стоящие в очереди — тоже), хватает хвоста окна. Каждый трек — одна группа ключей.
-  let history_refs: Vec<String> = req.exclude.iter().rev().take(crate::wave::repeats::WINDOW - 1).rev().cloned().collect();
+  // История повторов исполнителей: у исключений и фактического стыка с живой очередью разный смысл.
+  // Сохраняем порядок, включая повторные позиции, добавленные пользователем вручную.
+  let history = req.repeat_history.as_deref().unwrap_or(&req.exclude);
+  let history_refs: Vec<String> = history.iter().rev().take(crate::wave::repeats::WINDOW - 1).rev().cloned().collect();
   let (seeds, taste, filter, platform, fav_artists, style) = {
     let mut store = db.0.lock().unwrap();
     let known: std::collections::HashMap<String, Track> =

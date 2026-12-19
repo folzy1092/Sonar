@@ -668,6 +668,7 @@ export const api = {
 
   wavePortion: (req: {
     exclude?: string[]
+    repeat_history?: string[]
     paused_artists?: string[]
     seed?: Track | null
     /** Дослушанные / лайкнутые в этой сессии волны — сиды следующих порций. */

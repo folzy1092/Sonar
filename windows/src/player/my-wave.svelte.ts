@@ -26,6 +26,7 @@ import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext } from '../lib/rooms/room-context'
 import { telemetry } from '../lib/telemetry.svelte'
 import { WAVE_FILTER_EMPTY, waveChoices } from '../lib/wave-controls'
+import { recommendationStartPending, startRecommendation } from './recommendation-start'
 
 export const WAVE_CONTEXT = 'wave'
 
@@ -68,6 +69,8 @@ const OFFLINE_AHEAD = 15
 const SESSION_SEEDS = 4
 /** Сколько последних пропущенных треков сессии отправлять — их теги идут в минус. */
 const SESSION_BAD = 6
+/** Передаем столько же позиций, сколько Rust берет для окна повторов из 10 треков. */
+const REPEAT_HISTORY = 9
 /** Сколько раз подряд старт Sonar Mix перезапускается из-за смены настроек во время загрузки (как MAX_RESTARTS на Android). */
 const MAX_START_RESTARTS = 3
 
@@ -86,9 +89,8 @@ class Wave {
 
   active = $derived(player.context === WAVE_CONTEXT)
 
-  /** Выданные в сессии треки **в порядке очереди** (Set хранит порядок вставки). Rust берёт из хвоста `exclude`
-   *  окно повторов исполнителей (docs/WAVE_ARTIST_REPEATS.md, `commands.rs` `wave_portion`): каждый трек — одна группа
-   *  ключей (все исполнители, фиты, настоящий артист перезалива), уже стоящие в очереди — тоже. Порядок не ломать. */
+  /** Выданные рекомендации этой сессии: защита от повторной выдачи и учет пересборки. Стык порций
+   *  для артистов берется из реальной очереди, куда также могли добавиться треки вручную. */
   private served = new Set<string>()
   private paused = new Set<string>()
   private skipRun = new Map<string, number>()
@@ -98,9 +100,8 @@ class Wave {
   private skipped = new Set<string>()
   /** Треки с оценкой исхода < 0 (новые в конце): теги пропущенного — в минус следующим порциям. */
   private bad: Track[] = []
-  /** Главные артисты выданных треков — для прежних лимитов (4 за сессию, хвост порции). Повторы по всем
-   *  исполнителям трека считает Rust по `served` (см. выше). */
-  private servedArtists: string[] = []
+  /** Ключи основных артистов выданных треков для прежних ограничений (сохраняем даже вне живой очереди). */
+  private servedArtists = new Map<string, string>()
   private previewAt = 0
   /** Сессия, под которой подобрана `preview` (её исходы лягут в тот же журнал). */
   private previewSid = ''
@@ -169,7 +170,8 @@ class Wave {
     player.onQueueEnd = (last) => {
       // в офлайне волны нет — продолжение из скачанного дописывает автоплей (autoplay.svelte.ts)
       if (offline.on || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT || isRoomContext(player.context) || player.repeat !== 'off' || !settings.get('general.similar_autoplay')) return false
-      void this.start(last, false)
+      if (recommendationStartPending()) return false
+      void this.startMode(last, false, undefined, true)
       return true
     }
     $effect.root(() => {
@@ -254,28 +256,38 @@ class Wave {
 
   /** Включить волну. `seed` — «Волна по треку»: только похожие на него; `withSeed` — он играет первым. */
   start(seed?: Track, withSeed = true, firstRef?: string): Promise<void> {
-    return this.startWithRestarts(seed, withSeed, firstRef, MAX_START_RESTARTS)
+    return this.startMode(seed, withSeed, firstRef)
+  }
+
+  private startMode(seed: Track | undefined, withSeed: boolean, firstRef?: string, automatic = false): Promise<void> {
+    return startRecommendation('mix', undefined,
+      signal => this.startWithRestarts(seed, withSeed, firstRef, MAX_START_RESTARTS, signal),
+      () => { if (this.loadKind === 'start') this.finishLoad(this.loadId) },
+      automatic)
   }
 
   /** Тело `start`. `restartsLeft` — сколько раз ещё можно перезапуститься из-за смены настроек во время загрузки. */
-  private async startWithRestarts(seed: Track | undefined, withSeed: boolean, firstRef: string | undefined, restartsLeft: number): Promise<void> {
+  private async startWithRestarts(seed: Track | undefined, withSeed: boolean, firstRef: string | undefined,
+                                  restartsLeft: number, signal: AbortSignal): Promise<void> {
     if (offline.on) {
       toast.show(t('Нет доступа к сети: включён офлайн-режим'))
       return
     }
-    const epoch = ++this.epoch, intent = player.intentGeneration
+    const epoch = ++this.epoch, intent = player.recommendationIntentGeneration
     const id = this.beginLoad('start')
     let tracks: Track[] = []
     let sid = ''
     const key = this.preferencesKey()
     const owner = this.ownerKey()
-    const current = () => !offline.on && epoch === this.epoch && intent === player.intentGeneration && key === this.preferencesKey()
+    const current = () => !signal.aborted && !offline.on && epoch === this.epoch &&
+      intent === player.recommendationIntentGeneration && key === this.preferencesKey()
     /** Старт устарел. Ушли в офлайн — говорим; сменились настройки волны (аккаунт, новый start/stop и выбор
      *  трека не в счёт) — запускаем заново с новыми настройками, `loading` при этом не гаснет; иначе молчим. */
     let retry = false, stale = false
     const dropStale = () => {
+      if (signal.aborted) return
       if (offline.on) toast.show(t('Нет доступа к сети: включён офлайн-режим'))
-      else retry = epoch === this.epoch && intent === player.intentGeneration && owner === this.ownerKey()
+      else retry = epoch === this.epoch && intent === player.recommendationIntentGeneration && owner === this.ownerKey()
       if (retry && restartsLeft <= 0) {
         retry = false
         toast.show(t('Сейчас режим не включился. Попробуй ещё раз.'))
@@ -303,7 +315,7 @@ class Wave {
       if (stale) dropStale()
       if (!retry) this.finishLoad(id)
     }
-    if (stale) return retry ? this.startWithRestarts(seed, withSeed, firstRef, restartsLeft - 1) : undefined
+    if (stale) return retry ? this.startWithRestarts(seed, withSeed, firstRef, restartsLeft - 1, signal) : undefined
     const rest = seed ? tracks.filter((t) => t.ref !== seed.ref) : tracks
     let list = seed && withSeed ? [seed, ...rest] : rest
     // «С этого трека» — клик по обложке на главной: он играет первым, остальные — следом
@@ -321,7 +333,7 @@ class Wave {
     this.good = []
     this.bad = []
     this.skipped = new Set()
-    this.servedArtists = []
+    this.servedArtists.clear()
     this.series.reset()
     this.seed = seed ?? null
     this.freshNoted = false
@@ -377,29 +389,51 @@ class Wave {
     return run
   }
 
+  private orderedTracks(): Track[] {
+    return player.order.map(i => player.tracks[i]).filter(Boolean)
+  }
+
   private async loadMore() {
     const epoch = this.epoch
     const key = this.preferencesKey()
     const id = this.beginLoad('more')
     const current = () => !offline.on && player.context === WAVE_CONTEXT && epoch === this.epoch && key === this.preferencesKey()
     try {
-      const tracks = await api.wavePortion({
-        exclude: [...this.served],
-        paused_artists: [...this.paused],
-        seed: this.seed,
-        session: this.good.slice(-SESSION_SEEDS),
-        skipped_artists: [...this.skipped],
-        skipped_tracks: this.bad.slice(-SESSION_BAD),
-        served_artists: [...this.servedArtists],
-        ...ctx(this.sid),
-      })
-      // очередь пересобрана или волна началась заново, пока шёл запрос, — порция подобрана под старое
-      if (!current()) return
-      const fresh = tracks.filter((t) => !this.served.has(t.ref))
-      for (const t of fresh) this.serve(t)
-      this.noteFresh(fresh)
-      if (fresh.length) await player.addToQueue(fresh, false)
-      if (current()) this.error = null
+      // If the user edits or reorders the queue during the request, use only a
+      // batch picked for the new join. At most one retry per refill.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const queue = this.orderedTracks()
+        const refs = queue.map(t => t.ref)
+        const live = new Set(refs)
+        const fingerprint = JSON.stringify(refs)
+        const excluded = new Set([...this.served, ...refs])
+        const tracks = await api.wavePortion({
+          exclude: [...excluded],
+          repeat_history: refs.slice(-REPEAT_HISTORY),
+          paused_artists: [...this.paused],
+          seed: this.seed,
+          session: this.good.slice(-SESSION_SEEDS),
+          skipped_artists: [...this.skipped],
+          skipped_tracks: this.bad.slice(-SESSION_BAD),
+          served_artists: [
+            ...Array.from(this.servedArtists).filter(([ref]) => !live.has(ref)).map(([, artist]) => artist),
+            ...queue.map(artistKey),
+          ],
+          ...ctx(this.sid),
+        })
+        if (!current()) return
+        if (JSON.stringify(this.orderedTracks().map(t => t.ref)) !== fingerprint) continue
+        const fresh = tracks.filter(t => {
+          if (excluded.has(t.ref)) return false
+          excluded.add(t.ref)
+          return true
+        })
+        for (const t of fresh) this.serve(t)
+        this.noteFresh(fresh)
+        if (fresh.length) await player.addToQueue(fresh, false, false, true)
+        if (current()) this.error = null
+        return
+      }
     } catch (e) {
       if (current()) this.error = waveErrorText(e)
     } finally {
@@ -459,7 +493,7 @@ class Wave {
 
   private serve(t: Track) {
     this.served.add(t.ref)
-    this.servedArtists.push(artistKey(t))
+    this.servedArtists.set(t.ref, artistKey(t))
     telemetry.mixServed(this.statMode())
   }
 
@@ -471,8 +505,7 @@ class Wave {
   /** Обратное `serve`: трек так и не прозвучал. */
   private unserve(t: Track) {
     this.served.delete(t.ref)
-    const i = this.servedArtists.lastIndexOf(artistKey(t))
-    if (i >= 0) this.servedArtists.splice(i, 1)
+    this.servedArtists.delete(t.ref)
     telemetry.mixServed(this.statMode(), -1)
   }
 
