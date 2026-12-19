@@ -111,8 +111,9 @@ def _windows(workflow: dict) -> None:
     require(not SECRET.search(yaml.dump(jobs["build"].get("env", {}))), "Windows signing secrets must be step-scoped")
     signed = [s for s in main_steps if "npx tauri build" in s.get("run", "")]
     require(len(signed) == 1 and '"createUpdaterArtifacts":true' in signed[0]["run"]
-            and "secrets.TAURI_SIGNING_PRIVATE_KEY" in signed[0].get("env", {}).get("TAURI_SIGNING_PRIVATE_KEY", ""),
-            "Windows main signed build must remain available")
+            and "secrets.TAURI_SIGNING_PRIVATE_KEY" in signed[0].get("env", {}).get("TAURI_SIGNING_PRIVATE_KEY", "")
+            and 'test -n "$SONAR_UPDATE_CI_PUBLIC_KEYS" && test -n "$SONAR_UPDATE_DECISION_PUBLIC_KEYS"' in signed[0]["run"],
+            "Windows main build needs signing and both trust-key sets")
     publish = [s for s in main_steps if PUBLISH.search(s.get("run", ""))]
     require(len(publish) == 3 and all("steps.ver.outputs.release == 'true'" in s.get("if", "") for s in publish),
             "Windows GitHub release, optional latest and server announcement must retain the release output gate")
