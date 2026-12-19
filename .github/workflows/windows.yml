@@ -1,14 +1,8 @@
 name: Windows
 
-# Ветка dev — только проверка, тесты и сборка (артефакт), без релиза.
-# Сборка ПК-клиента (Tauri 2) → установщик NSIS. В tauri.conf.json (вместе с Cargo.toml и package.json) лежит база
-# `X.Y.Z`. Номер запуска N — отдельная сборка. Временная версия для Tauri, подписи и ленты
-# одинакова (`X.Y.Z+N`). В интерфейсе версия X.Y.Z и сборка N показаны отдельно (SONAR_BUILD →
-# build_info.rs). Каждый пуш в main с изменениями windows/ публикует релиз-кандидат с таким тегом (НЕ Latest) и
-# объявляет его серверу — он попадает только в dev-канал. В бету и всем сборку выпускает владелец в админке «Сборки»;
-# клиенты и сайт берут обновления с сервера (`/api/updates/windows/<канал>.json`), GitHub — запасной источник файла.
-# Заметки — отдельный JSON версии в server/sonar/release-notes/. С ключом подписи в секретах обновляем
-# ещё latest.json в релизе `windows-latest`.
+# Push и обычный ручной запуск: тесты и проверочный NSIS-установщик только в Actions.
+# Релизный установщик, подпись и windows-latest — только при ручном запуске из main с publish.
+# Номер запуска N используется в версии сборки X.Y.Z+N. Каналы выпуска выбирает владелец.
 on:
   push:
     branches: [main, dev]
@@ -17,6 +11,15 @@ on:
       - 'shared/settings-profile*.ts'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        type: boolean
+        default: false
+      announce:
+        description: 'Передать опубликованную сборку серверу (только вместе с publish)'
+        type: boolean
+        default: false
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -27,7 +30,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
     permissions:
       contents: write
     runs-on: windows-latest
@@ -170,7 +173,7 @@ jobs:
         # WEB_ACCOUNT Э9: сервер сам скачает сборку в канал dev (видят только аккаунты разработчиков); в бету и всем её
         # выпускает владелец в админке «Сборки» или в боте /builds. Без секрета SONAR_CI_TOKEN шаг молча пропускается;
         # сервер недоступен — предупреждение, не ошибка. Только из main: ручной запуск с ветки dev на сервер не объявляем.
-        if: steps.ver.outputs.release == 'true' && github.ref == 'refs/heads/main'
+        if: steps.ver.outputs.release == 'true' && inputs.announce == true
         env:
           HAS_TAURI_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
@@ -185,7 +188,7 @@ jobs:
 
   preview:
     # Не используем environment: default: там находятся секреты выпуска main.
-    if: github.ref != 'refs/heads/main'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true) }}
     permissions:
       contents: read
     runs-on: windows-latest

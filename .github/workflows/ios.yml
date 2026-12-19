@@ -6,16 +6,9 @@ name: iOS
 # Подписывает IPA пользователь своей парой (P12 + mobileprovision): ESign / Feather, а потом само
 # приложение при автообновлении (порт ShadowSelfUpdate, SPEC §4.6).
 #
-# Ветка dev — только тесты и сборка, без релиза.
-# Каждая сборка из main — релиз `ios-build-<N>` (N = число коммитов = CFBundleVersion) с `Sonar.ipa`,
-# и тот же файл — в служебном релизе `ios-latest`, постоянная ссылка на свежую сборку:
-#   https://github.com/folzy1092/Sonar/releases/download/ios-latest/Sonar.ipa
-# Оба релиза НЕ помечаются Latest. GitHub — только запасной источник файла: обновления клиенты берут с сервера
-# (`/api/updates/ios/<канал>.json`), сервер без своей сборки отвечает 302 на ios-latest.
-# Объявление (2026-12-02): каждая сборка из main уходит на сервер в **бету** (`POST /api/updates/ci` с секретом
-# SONAR_CI_TOKEN; видит только SONAR_BETA_USERS), в релиз всем — владелец кнопкой в админке или в боте.
-# Секрета нет — только предупреждение: updates/ios-update.json CI больше не пишет.
-# Ручной запуск — только с `announce: true`.
+# Push и обычный ручной запуск: тесты и IPA только в Actions.
+# GitHub Releases (включая ios-latest) обновляются только при ручном запуске из main с publish.
+# Отдельный флаг announce передаёт этот релиз серверу. Каналы выпуска выбирает владелец.
 on:
   push:
     branches: [main, dev]
@@ -24,8 +17,12 @@ on:
       - '.github/workflows/ios.yml'
   workflow_dispatch:
     inputs:
+      publish:
+        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        type: boolean
+        default: false
       announce:
-        description: 'Объявить эту сборку в бету на сервере (нужен секрет SONAR_CI_TOKEN)'
+        description: 'Передать опубликованную сборку серверу (только вместе с publish)'
         type: boolean
         default: false
 
@@ -285,7 +282,7 @@ jobs:
 
   release:
     needs: [test, build]
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -348,7 +345,7 @@ jobs:
             --notes "Служебный релиз: здесь всегда Sonar.ipa последней сборки — сейчас $VERSION ($BUILD), ios-build-$BUILD. Все сборки — релизы ios-build-*."
 
       - name: Объявить обновление
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.announce)
+        if: inputs.announce == true
         env:
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
         run: |

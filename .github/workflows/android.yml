@@ -1,11 +1,19 @@
 name: Android
 
 # Сборка Android-клиента (docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK (артефакт прогона).
-# Пуш в main с секретом ANDROID_KEYSTORE_B64 — job `release`: подписанный release-APK → релиз `android-build-<N>`
-# и `android-latest` на GitHub (по образцу ios.yml). Без секрета job пропускается. Выпускает сборку владелец
-# в админке / боте, как у iPhone; на dev и PR релиз не делается.
+# Push и обычный ручной запуск: тесты и debug-APK только в Actions.
+# Подписанный APK публикуется в GitHub Releases только при ручном запуске из main с publish.
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        type: boolean
+        default: false
+      announce:
+        description: 'Передать опубликованную сборку серверу (только вместе с publish)'
+        type: boolean
+        default: false
   push:
     branches: [main, dev]
     paths:
@@ -102,7 +110,7 @@ jobs:
 
   release:
     needs: [build, scripts]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
     runs-on: ubuntu-latest
     # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у ios.yml и windows.yml
     environment: default
@@ -219,7 +227,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/sonar.jks"
 
       - name: Объявить обновление
-        if: env.HAS_KEY == 'true'
+        if: env.HAS_KEY == 'true' && inputs.announce == true
         env:
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
         run: |
