@@ -49,9 +49,13 @@ const player = vi.hoisted(() => ({
     }
     this.entryIds = ids
   },
-  dropUpNext(keep: number, drop: (t: { ref: string; artist: string }, index: number) => boolean) {
+  dropUpNext(keep: number, drop: (t: { ref: string; artist: string }, index: number) => boolean, byUser = true) {
     const rows = this.tracks.map((track, i) => ({ track, i, id: this.entryIds[i] }))
     const out = dropUpcoming(rows, this.order, this.pos, (row) => drop(row.track, row.i), keep)
+    if (out.dropped.length && byUser) {
+      this.intentGeneration++
+      this.recommendationIntentGeneration++
+    }
     this.tracks = out.tracks.map(row => row.track)
     this.entryIds = out.tracks.map(row => row.id)
     this.order = out.order
@@ -346,11 +350,13 @@ describe('Sonar Mix: серия ранних пропусков', () => {
     const generated = player.entryIds[5]
     await player.addToQueue([tr('a5')])
     const manual = player.entryIds.at(-1)!
+    const intent = player.recommendationIntentGeneration
     skip()
     skip()
     await flush()
     expect(player.entryIds).not.toContain(generated)
     expect(player.entryIds).toContain(manual)
+    expect(player.recommendationIntentGeneration).toBe(intent)
     expect(refs()).toEqual(['a0', 'a1', 'a2', 'a3', 'a5', 'more0', 'more1'])
     expect(api.wavePortion.mock.calls[1][0].repeat_history).toEqual(['a0', 'a1', 'a2', 'a3', 'a5'])
   })

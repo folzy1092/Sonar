@@ -473,7 +473,7 @@ class Wave {
   private rebuild() {
     if (player.context !== WAVE_CONTEXT) return
     const ids = player.entryIds
-    const gone = player.dropUpNext(1, (_, i) => this.generatedEntries.has(ids[i]))
+    const gone = player.dropUpNext(1, (_, i) => this.generatedEntries.has(ids[i]), false)
     if (!gone.length) return
     const remaining = new Set(player.entryIds)
     for (const id of this.generatedEntries) if (!remaining.has(id)) this.generatedEntries.delete(id)

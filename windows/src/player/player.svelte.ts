@@ -698,8 +698,8 @@ class Player {
 
   /** Убрать из «Далее» ещё не игравшие треки, подходящие под `drop`, кроме `keep` ближайших
    *  (волна после серии пропусков: очередь подбиралась под вкус, которого сейчас нет). Вернёт убранные. */
-  dropUpNext(keep: number, drop: (t: Track, index: number) => boolean): Track[] {
-    return this.dropUpNextImpl(keep, drop, true)
+  dropUpNext(keep: number, drop: (t: Track, index: number) => boolean, byUser = true): Track[] {
+    return this.dropUpNextImpl(keep, drop, byUser)
   }
 
   /** `byUser` — действие пользователя: снимает «не слать серверу после восстановления». Автоматическая чистка
