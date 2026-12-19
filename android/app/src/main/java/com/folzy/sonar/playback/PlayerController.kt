@@ -101,11 +101,14 @@ class PlayerController internal constructor(
         return PlaybackService.commands.shared(track, audio, intent)
     }
 
+    internal fun beginTempoPreparation(cancel: () -> Unit) = PlaybackCommands.beginTempoPreparation(cancel)
+    internal fun finishTempoPreparation(ticket: PlaybackModeStart.Ticket) = PlaybackCommands.finishModeStart(ticket)
+
     /**
      * Main-thread UI request. Keep the active queue and account untouched across every suspension.
      * Итог всегда с текстом, кроме отмены корутины (человек нажал «Отменить подбор по темпу» или запустил новый подбор).
      */
-    suspend fun prepareFixedTempo(seed: Track): FixedTempoResult {
+    internal suspend fun prepareFixedTempo(seed: Track, ticket: PlaybackModeStart.Ticket): FixedTempoResult {
         val task = currentCoroutineContext()
         val rate = PlaybackCommands.tempoSeedRate(seed.ref)
         val hub = SonarApp.blend
@@ -114,7 +117,9 @@ class PlayerController internal constructor(
             PlaybackCommands.forwarder?.isActive == true, PlaybackCommands.tempoSeedRate(seed.ref),
         )
         val initial = snapshot()
-        fun verdict() = FixedTempoGuard.check(initial, snapshot(), task.isActive, OfflineFlag.isOn)
+        fun verdict() = FixedTempoGuard.check(
+            initial, snapshot(), task.isActive && PlaybackCommands.ownsModeStart(ticket), OfflineFlag.isOn,
+        )
         fun valid() = verdict() == FixedTempoVerdict.Ok
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
         fun failed(key: String) = FixedTempoResult(t(key))
@@ -148,12 +153,12 @@ class PlayerController internal constructor(
             connect()
             askNotificationsOnce()
             val started = suspendCancellableCoroutine<Boolean> { result ->
-                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), { result.isActive && valid() }) {
+                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, { result.isActive && valid() }) {
                     if (result.isActive) result.resume(it)
                 }
             }
             when {
-                started -> FixedTempoResult(
+                started && PlaybackCommands.ownsModeStart(ticket) -> FixedTempoResult(
                     t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(target.bpm).toInt().toString())),
                     started = true,
                 )

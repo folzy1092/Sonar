@@ -16,6 +16,9 @@ import com.folzy.sonar.playback.wave.zero
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -101,7 +104,8 @@ class WaveDriverTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private val source = FakeSource()
     private val inputs = FakeInputs()
-    private val wave = MyWave(source, inputs, random = zero, now = { 0L })
+    private val created = mutableListOf<MyWave>()
+    private fun createWave() = MyWave(source, inputs, random = zero, now = { 0L }).also { created += it }
 
     // драйвер пишет в общий `WaveStore` — после теста вернуть покой
     @After
@@ -109,12 +113,12 @@ class WaveDriverTest {
         WaveStore.update { WaveState() }
     }
 
-    private fun driverFor(host: WaveHost) = WaveDriver(ContextWrapper(null), scope, host, wave, storedMode = { WaveMode.Own })
+    private fun driverFor(host: WaveHost) = WaveDriver(ContextWrapper(null), scope, host, ::createWave, storedMode = { WaveMode.Own })
 
     private fun startedDriver(host: WaveHost): WaveDriver {
         // контекста нет, поэтому сохранённый режим подставляем сами: `getSharedPreferences` в юнит-тесте не замокан, а
         // исключение из корутины утекало в следующий `runTest` (флак `BlendAnalysisHubTest`)
-        val driver = WaveDriver(ContextWrapper(null), scope, host, wave, storedMode = { WaveMode.Own })
+        val driver = WaveDriver(ContextWrapper(null), scope, host, ::createWave, storedMode = { WaveMode.Own })
         driver.start(null, WaveMode.Own)
         return driver
     }
@@ -123,6 +127,7 @@ class WaveDriverTest {
     fun rejectedPortionGoesBackToPool() {
         val host = FakeHost(accepts = false)
         val driver = startedDriver(host)
+        val wave = created.single()
         val servedBefore = wave.session.served
 
         driver.topUpIfNeeded()
@@ -136,6 +141,7 @@ class WaveDriverTest {
     fun acceptedPortionStaysServed() {
         val host = FakeHost(accepts = true)
         val driver = startedDriver(host)
+        val wave = created.single()
         val servedBefore = wave.session.served
 
         driver.topUpIfNeeded()
@@ -198,8 +204,10 @@ class WaveDriverTest {
                 return "medium"
             }
         }
-        val flappingWave = MyWave(source, flapping, random = zero, now = { 0L })
-        val driver = WaveDriver(ContextWrapper(null), scope, host, flappingWave, storedMode = { WaveMode.Own })
+        val driver = WaveDriver(
+            ContextWrapper(null), scope, host, { MyWave(source, flapping, random = zero, now = { 0L }) },
+            storedMode = { WaveMode.Own },
+        )
 
         driver.start(null, WaveMode.Own)
 
@@ -250,6 +258,33 @@ class WaveDriverTest {
         assertEquals("старый старт молчит", 1, host.replaced)
         assertEquals(false, WaveStore.state.value.loading)
         assertEquals(WaveMode.Calm, WaveStore.state.value.mode)
+    }
+
+    @Test
+    fun newerTempoClosesPendingMixEvenIfNetworkReturnsAfterCancellation() {
+        val host = FakeHost(accepts = true)
+        val driver = startedDriver(host)
+        val activeWave = created.single()
+        val activeSession = activeWave.session
+        val arbiter = PlaybackModeStart()
+        lateinit var reply: Continuation<Unit>
+        // Неотменяемый ответ имитирует сетевой вызов, уже завершившийся в момент отмены.
+        source.onFirstCall = { suspendCoroutine { reply = it } }
+        val mix = arbiter.begin(driver::cancelPendingStart)
+        driver.start(makeTrack("sc:pending", "Other"), WaveMode.Own, { arbiter.owns(mix) }, { arbiter.finish(mix) })
+        assertTrue(WaveStore.state.value.loading)
+
+        val tempo = arbiter.begin {}
+        assertEquals(false, WaveStore.state.value.loading)
+        reply.resume(Unit)
+
+        assertTrue("поздний finally не забирает новый билет", arbiter.owns(tempo))
+        assertEquals("только первоначальная очередь", 1, host.replaced)
+        assertTrue("ранее запущенный Mix не остановлен до готовности темпа", WaveStore.state.value.active)
+        assertEquals(activeSession, activeWave.session)
+        assertEquals(null, driver.notice)
+        driver.topUpIfNeeded()
+        assertTrue("следующая порция принадлежит старой волне", host.appended.single().isNotEmpty())
     }
 
     @Test

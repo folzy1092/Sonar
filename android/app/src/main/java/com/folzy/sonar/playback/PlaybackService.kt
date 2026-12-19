@@ -168,7 +168,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // волна Sonar Mix (A6): подбор и правила — `WaveDriver`, здесь только короткие вызовы
-    private val waveDriver by lazy { WaveDriver(this, scope, waveHost, newWave()) }
+    private val waveDriver by lazy { WaveDriver(this, scope, waveHost, ::newWave) }
 
     // волна пишет в обезличенную суточную сводку (`privacy.improve_mix`): выдачу и исходы треков; темп и тон — из кэша анализа сведения
     private fun newWave() = MyWave(
@@ -1235,10 +1235,17 @@ class PlaybackService : MediaLibraryService() {
         }
 
     /** Запуск волны Sonar Mix ([seed] — «Волна по треку»). Подбор — в [WaveDriver]; сеть и ошибки — там же. */
-    internal fun startWave(seed: Track?, mode: WaveMode) {
+    internal fun startWave(seed: Track?, mode: WaveMode, ticket: PlaybackModeStart.Ticket = PlaybackCommands.beginWave()) {
+        if (!PlaybackCommands.ownsModeStart(ticket)) return
         touched()
-        waveDriver.start(seed, mode)
+        waveDriver.start(
+            seed, mode,
+            stillCurrent = { PlaybackCommands.ownsModeStart(ticket) },
+            done = { PlaybackCommands.finishModeStart(ticket) },
+        )
     }
+
+    internal fun cancelPendingWave() = waveDriver.cancelPendingStart()
 
     // Состояние для приложения
 

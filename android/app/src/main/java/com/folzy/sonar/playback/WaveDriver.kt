@@ -62,11 +62,12 @@ internal class WaveDriver(
     private val context: Context,
     private val scope: CoroutineScope,
     private val host: WaveHost,
-    private val wave: MyWave,
+    private val createWave: () -> MyWave,
     private val nowMs: () -> Long = System::currentTimeMillis,
     /** Сохранённый режим волны (настройки); в тестах подменяется, чтобы не трогать `SharedPreferences`. */
     private val storedMode: () -> WaveMode = { WaveStore.storedMode(context) },
 ) {
+    private var wave: MyWave? = null
     private var active = false
     private var seed: Track? = null
     private var mode = WaveMode.Own
@@ -100,30 +101,45 @@ internal class WaveDriver(
      * Старт волны: [seed] — «Волна по треку» (null — Sonar Mix), [mode] — режим. Последнее нажатие побеждает: идущий подбор
      * отменяется молча и начинается новый. Сменились настройки волны — подбор перезапускается сам, индикатор не гаснет.
      */
-    fun start(seed: Track?, mode: WaveMode) {
+    fun start(seed: Track?, mode: WaveMode, stillCurrent: () -> Boolean = { true }, done: () -> Unit = {}) {
+        cancelPendingStart()
         if (OfflineFlag.isOn) {
-            startJob?.cancel()
-            startToken += 1
-            loading = false
             say(t("Нет доступа к сети: включён офлайн-режим"))
+            done()
             return
         }
-        startJob?.cancel()
-        startToken += 1
         loading = true
         pendingMode = mode
         pendingSeed = seed
         notice = null
         moreJob?.cancel()
         publish()
-        launchStart(seed, mode, startToken, MAX_RESTARTS, wave.ownerId())
+        // Подбор меняет сессию ещё до сети. Не трогаем действующий Mix, пока старт не победил.
+        val candidate = createWave()
+        launchStart(seed, mode, startToken, MAX_RESTARTS, candidate.ownerId(), candidate, stillCurrent, done)
     }
 
-    private fun launchStart(seed: Track?, mode: WaveMode, token: Int, restartsLeft: Int, owner: String?) {
-        startJob = scope.launch {
+    fun cancelPendingStart() {
+        startToken += 1
+        val job = startJob
+        startJob = null
+        if (loading) {
+            loading = false
+            pendingSeed = null
+            publish()
+        }
+        job?.cancel()
+    }
+
+    private fun launchStart(
+        seed: Track?, mode: WaveMode, token: Int, restartsLeft: Int, owner: String?, candidate: MyWave,
+        stillCurrent: () -> Boolean, done: () -> Unit,
+    ) {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var restart = false
             try {
-                val list = wave.start(seed, mode)
+                val list = candidate.start(seed, mode)
+                if (token != startToken || !coroutineContext.isActive || !stillCurrent()) return@launch
                 // пульт включён: список собран здесь, играет ПК (как `forward` в iOS `startWave`)
                 if (PlaybackCommands.forwarder?.forward(list, 0) == true) return@launch
                 replacing = true
@@ -132,37 +148,47 @@ internal class WaveDriver(
                 } finally {
                     replacing = false
                 }
+                wave = candidate
                 active = true
                 this@WaveDriver.seed = seed
                 this@WaveDriver.mode = mode
-                if (wave.takeFreshNote()) notice = t(FRESH_SHORT)
+                if (candidate.takeFreshNote()) notice = t(FRESH_SHORT)
             } catch (cancel: CancellationException) {
                 // отбраковка волны (сменились настройки) — задача жива; отмена старта — задача уже отменена
-                when (cancelOutcome(coroutineContext.isActive, restartsLeft, ownerChanged = wave.ownerId() != owner)) {
+                val current = token == startToken && stillCurrent() && coroutineContext.isActive
+                when (cancelOutcome(current, restartsLeft, ownerChanged = candidate.ownerId() != owner)) {
                     StartCancel.Restart -> restart = true
                     // настройки дрожат слишком долго: не молчим, иначе «Подбираю…» просто пропадёт
                     StartCancel.GiveUp -> notice = t("Сейчас режим не включился. Попробуй ещё раз.")
                     StartCancel.Silent -> throw cancel
                 }
             } catch (e: Exception) {
-                notice = failureText(e)
+                if (token == startToken && stillCurrent() && coroutineContext.isActive) notice = failureText(e)
             } finally {
-                if (token == startToken && !restart) {
-                    loading = false
-                    publish()
-                    host.refresh()
+                if (!restart) {
+                    if (token == startToken) {
+                        loading = false
+                        pendingSeed = null
+                        startJob = null
+                        publish()
+                        host.refresh()
+                    }
+                    done()
                 }
             }
-            if (restart) launchStart(seed, mode, token, restartsLeft - 1, owner)
+            if (restart) launchStart(seed, mode, token, restartsLeft - 1, owner, candidate, stillCurrent, done)
         }
+        startJob = job
+        job.start()
     }
 
     /** Очередь заменена не волной (пользователь запустил своё) — волна закончилась. Вызывает сервис до смены очереди. */
     fun queueReplaced() {
         queueGen += 1
         moreJob?.cancel()
-        if (!replacing) startJob?.cancel()
+        if (!replacing) cancelPendingStart()
         if (!active) return
+        wave = null
         active = false
         seed = null
         notice = null
@@ -172,8 +198,9 @@ internal class WaveDriver(
     /** Исход трека волны (`reward` — оценка исхода `PlayHistory.ended`). Серия ранних пропусков — пересборка «Далее». */
     fun ended(track: Track, reward: Double, manualSkip: Boolean, listenedMs: Int) {
         if (!active) return
+        val running = wave ?: return
         notice = null
-        if (!wave.ended(track, reward, manualSkip, listenedMs)) return
+        if (!running.ended(track, reward, manualSkip, listenedMs)) return
         // позицию плеер сменит сразу после этого вызова — пересборка следующим шагом главного потока
         scope.launch(Dispatchers.Main) { rebuild() }
     }
@@ -183,9 +210,10 @@ internal class WaveDriver(
         if (!active || moreJob?.isActive == true || host.size - host.position - 1 >= LEFT) return
         if (OfflineFlag.isOn || nowMs() < retryAtMs) return
         val gen = queueGen
+        val running = wave ?: return
         moreJob = scope.launch {
             val fresh = try {
-                wave.more()
+                running.more()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -194,10 +222,10 @@ internal class WaveDriver(
             }
             if (gen != queueGen || !active || !host.append(fresh)) {
                 // очередь пересобрана, пока шёл запрос, или итоги не приняли порцию — вернуть в пул
-                wave.unserve(fresh)
+                running.unserve(fresh)
                 return@launch
             }
-            if (wave.takeFreshNote()) say(t(FRESH_SHORT))
+            if (running.takeFreshNote()) say(t(FRESH_SHORT))
             // до конца всё ещё близко (порция мала) — следующий тик попросит ещё
         }
     }
@@ -205,9 +233,9 @@ internal class WaveDriver(
     /** Сервис остановлен — состояние волны сбросить. */
     fun reset() {
         queueGen += 1
-        startJob?.cancel()
-        startToken += 1
+        cancelPendingStart()
         moreJob?.cancel()
+        wave = null
         active = false
         loading = false
         seed = null
@@ -222,7 +250,7 @@ internal class WaveDriver(
         val gone = host.truncate(minOf(host.size, host.position + KEEP_AFTER_CURRENT))
         if (gone.isEmpty()) return
         queueGen += 1
-        wave.unserve(gone)
+        wave?.unserve(gone)
         topUpIfNeeded()
     }
 

@@ -113,8 +113,25 @@ object PlaybackCommands {
         }
     }
 
-    fun fixedTempo(seed: Track, checkedCandidates: List<Track>, title: String, stillCurrent: () -> Boolean = { true }, done: (Boolean) -> Unit = {}) {
-        post { done(stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title)) }
+    private val modeStart = PlaybackModeStart()
+
+    // В отличие от intentGeneration ссылок, этот билет относим только к явным запускам Mix/темпа.
+    internal fun beginTempoPreparation(cancel: () -> Unit) = modeStart.begin(cancel)
+    internal fun beginWave() = modeStart.begin { service?.cancelPendingWave() }
+    internal fun ownsModeStart(ticket: PlaybackModeStart.Ticket) = modeStart.owns(ticket)
+    internal fun finishModeStart(ticket: PlaybackModeStart.Ticket) {
+        if (onMain()) modeStart.finish(ticket) else poster { modeStart.finish(ticket) }
+    }
+
+    internal fun fixedTempo(
+        seed: Track,
+        checkedCandidates: List<Track>,
+        title: String,
+        ticket: PlaybackModeStart.Ticket,
+        stillCurrent: () -> Boolean,
+        done: (Boolean) -> Unit,
+    ) {
+        post { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title)) }
     }
 
     internal fun tempoSeedRate(ref: String): Double =
@@ -232,9 +249,17 @@ object PlaybackCommands {
      * (`WaveDriver.start`), как в iOS `startWave`.
      */
     fun startWave(seed: Track?, mode: WaveMode) {
-        if (!SonarApp.buildPlaybackAllowed()) return
-        if (seed == null && forwarder?.forwardWave() == true) return
-        post { it.startWave(seed, mode) }
+        val start: () -> Unit = wave@{
+            if (!SonarApp.buildPlaybackAllowed()) return@wave
+            // Регистрируем выбор сейчас, а не когда очередь команд доберётся до сервиса.
+            val ticket = beginWave()
+            if (seed == null && forwarder?.forwardWave() == true) {
+                finishModeStart(ticket)
+                return@wave
+            }
+            post { if (ownsModeStart(ticket)) it.startWave(seed, mode, ticket) }
+        }
+        if (onMain()) start() else poster(start)
     }
 
     /** «Нет» / «Никогда» артистам (`ArtistPrefs.key`): убрать из «Далее» их треки, поставленные волной; играет такой — дальше. */
