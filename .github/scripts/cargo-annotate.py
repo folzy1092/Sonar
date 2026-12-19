@@ -9,6 +9,9 @@ import sys
 CHUNK = 3000
 LIMIT = 24000
 
+# GitHub workflow commands are UTF-8 even when the Windows runner's redirected stdout is CP1252.
+sys.stdout.reconfigure(encoding="utf-8")
+
 log = open(sys.argv[1], encoding="utf-8", errors="replace").read().replace("\r", "")
 parts = re.findall(r"(?ms)^failures:\n\n(.*?)^failures:", log)
 if not parts:

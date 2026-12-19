@@ -186,10 +186,15 @@ fn split_blobs(changes: Vec<Change>, mut pending: Vec<PendingBlob>) -> (Vec<Chan
   (rest, pending)
 }
 
-/// Докачанные до обрыва байты по sha — в памяти между кругами, чтобы продолжить с места обрыва (на диск не пишем).
-static PARTS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
-/// Сколько раз sha не сошёлся: после `BLOB_BAD_MAX` ожидание снимается.
-static BAD_SUMS: LazyLock<Mutex<HashMap<String, u8>>> = LazyLock::new(Default::default);
+/// Состояние докачки принадлежит очереди одного Store, на диск не пишется.
+#[derive(Default)]
+struct BlobDownloads {
+  /// Докачанные до обрыва байты по sha, в памяти между кругами.
+  parts: Mutex<HashMap<String, Vec<u8>>>,
+  /// Сколько раз sha не сошёлся: после `BLOB_BAD_MAX` ожидание снимается.
+  bad_sums: Mutex<HashMap<String, u8>>,
+}
+
 /// Попыток на один кусок при ошибке сети.
 const BLOB_TRIES: u32 = 3;
 const BLOB_BAD_MAX: u8 = 3;
@@ -223,8 +228,8 @@ async fn fill_blob(t: &impl Transport, b: &PendingBlob, buf: &mut Vec<u8>) -> Re
 }
 
 /// Докачать одно значение. `None` — сервер ответил 404 или контрольная сумма трижды не сошлась (ожидание снимается).
-async fn download_blob(t: &impl Transport, b: &PendingBlob) -> Result<Option<Value>> {
-  let mut buf = PARTS.lock().unwrap().remove(&b.sha).unwrap_or_default();
+async fn download_blob(t: &impl Transport, b: &PendingBlob, cache: &BlobDownloads) -> Result<Option<Value>> {
+  let mut buf = cache.parts.lock().unwrap().remove(&b.sha).unwrap_or_default();
   if buf.len() as u64 > b.bytes {
     buf.clear();
   }
@@ -232,37 +237,37 @@ async fn download_blob(t: &impl Transport, b: &PendingBlob) -> Result<Option<Val
     Ok(true) => {}
     Ok(false) => return Ok(None),
     Err(e) => {
-      PARTS.lock().unwrap().insert(b.sha.clone(), buf); // продолжим с этого места
+      cache.parts.lock().unwrap().insert(b.sha.clone(), buf); // продолжим с этого места
       return Err(e);
     }
   }
   let sha = format!("{:x}", Sha256::digest(&buf));
   if sha != b.sha {
     let n = {
-      let mut bad = BAD_SUMS.lock().unwrap();
+      let mut bad = cache.bad_sums.lock().unwrap();
       let c = bad.entry(b.sha.clone()).or_default();
       *c += 1;
       *c
     };
     if n >= BLOB_BAD_MAX {
-      BAD_SUMS.lock().unwrap().remove(&b.sha);
+      cache.bad_sums.lock().unwrap().remove(&b.sha);
       log::warn!("синхронизация: картинка {} — контрольная сумма не сошлась {n} раза, ожидание снято", b.key);
       return Ok(None);
     }
     bail!("контрольная сумма не сошлась ({sha}), попытка {n}");
   }
-  BAD_SUMS.lock().unwrap().remove(&b.sha);
+  cache.bad_sums.lock().unwrap().remove(&b.sha);
   Ok(Some(serde_json::from_slice(&buf)?))
 }
 
 /// Докачка после обмена: ошибка — оставить до следующего раза, 404 — убрать. Вернёт, сколько применено.
-async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport) -> usize {
+async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownloads) -> usize {
   let mut applied = 0;
   let list = db.lock().unwrap().pending_blobs();
   // недокачанное для снятых записей не копим
-  PARTS.lock().unwrap().retain(|sha, _| list.iter().any(|b| &b.sha == sha));
+  cache.parts.lock().unwrap().retain(|sha, _| list.iter().any(|b| &b.sha == sha));
   for b in list {
-    let done = match download_blob(t, &b).await {
+    let done = match download_blob(t, &b, cache).await {
       Ok(v) => v,
       Err(e) => {
         log::warn!("синхронизация: картинка {} не докачана: {e:#}", b.key);
@@ -297,6 +302,7 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   use std::sync::atomic::{AtomicBool, Ordering};
   use tauri::{Emitter, Manager};
   static RUNNING: AtomicBool = AtomicBool::new(false);
+  static DOWNLOADS: LazyLock<BlobDownloads> = LazyLock::new(BlobDownloads::default);
   let has = app.try_state::<crate::commands::Db>().is_some_and(|db| !db.0.lock().unwrap().pending_blobs().is_empty());
   if !has || RUNNING.swap(true, Ordering::SeqCst) {
     return;
@@ -305,7 +311,7 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   tauri::async_runtime::spawn(async move {
     if let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) {
       if let Some((base, token)) = configured(&db.0).filter(|_| !crate::offline::is_on()) {
-        let n = fetch_blobs(&db.0, &Http { http: core.sonar(), base, token }).await;
+        let n = fetch_blobs(&db.0, &Http { http: core.sonar(), base, token }, &DOWNLOADS).await;
         if n > 0 {
           let _ = app.emit("sync-applied", n);
         }
@@ -1080,7 +1086,7 @@ mod tests {
     let a = Mutex::new(Store::memory().unwrap());
     let r = block(sync_once(&a, &Stubbed)).unwrap();
     assert_eq!(r.pulled, 0);
-    assert_eq!(block(fetch_blobs(&a, &Stubbed)), 0);
+    assert_eq!(block(fetch_blobs(&a, &Stubbed, &BlobDownloads::default())), 0);
     let s = a.lock().unwrap();
     assert_eq!(s.setting("profile.avatar").unwrap(), None, "заглушка не применяется как есть");
     assert_eq!(s.pending_blobs().len(), 1, "ожидание пережило ошибку");
@@ -1116,7 +1122,7 @@ mod tests {
       let client = reqwest::Client::new();
       let t = http(&client, base);
       sync_once(&a, &t).await.unwrap();
-      assert_eq!(fetch_blobs(&a, &t).await, 1);
+      assert_eq!(fetch_blobs(&a, &t, &BlobDownloads::default()).await, 1);
     });
     assert_eq!(ranges.load(Ordering::SeqCst), 2, "два куска Range");
     let s = a.lock().unwrap();
@@ -1150,7 +1156,7 @@ mod tests {
     let t = Parts(raw, sha, AtomicUsize::new(0));
     let a = Mutex::new(Store::memory().unwrap());
     block(sync_once(&a, &t)).unwrap();
-    assert_eq!(block(fetch_blobs(&a, &t)), 1);
+    assert_eq!(block(fetch_blobs(&a, &t, &BlobDownloads::default())), 1);
     assert_eq!(t.2.load(Ordering::SeqCst), 2, "20 КБ = два куска по 12 КБ");
     let s = a.lock().unwrap();
     assert_eq!(s.setting("profile.avatar").unwrap(), Some(value));
@@ -1173,7 +1179,7 @@ mod tests {
     }
     let a = Mutex::new(Store::memory().unwrap());
     block(sync_once(&a, &Gone)).unwrap();
-    block(fetch_blobs(&a, &Gone));
+    block(fetch_blobs(&a, &Gone, &BlobDownloads::default()));
     assert!(a.lock().unwrap().pending_blobs().is_empty());
   }
 
@@ -1269,33 +1275,32 @@ mod tests {
     let value = serde_json::Value::String("A".repeat(len));
     let raw = serde_json::to_vec(&value).unwrap();
     let sha = format!("{:x}", Sha256::digest(&raw));
-    // sha у каждого теста свой: докачка хранит состояние в статиках по sha
-    let sha = format!("{sha}{len:08}{fails}{corrupt}");
     let f = Flaky { raw, sha, fails: fails.into(), calls: Mutex::new(vec![]), corrupt };
     (f, value)
   }
 
   #[test]
   fn blob_chunk_is_retried_then_succeeds() {
-    // sha в ожидании должен быть настоящим — подменим его в тесте через свой sha от содержимого
-    let (mut t, value) = flaky(20_000, 2, false);
-    t.sha = format!("{:x}", Sha256::digest(&t.raw));
+    let (t, value) = flaky(20_000, 2, false);
     let a = Mutex::new(Store::memory().unwrap());
     block(sync_once(&a, &t)).unwrap();
-    assert_eq!(block(fetch_blobs(&a, &t)), 1);
+    assert_eq!(block(fetch_blobs(&a, &t, &BlobDownloads::default())), 1);
     assert_eq!(t.calls.lock().unwrap().len(), 4, "первый кусок + второй с двумя повторами");
     assert_eq!(a.lock().unwrap().setting("profile.banner").unwrap(), Some(value));
   }
 
   #[test]
   fn blob_download_resumes_from_the_break() {
-    let (mut t, value) = flaky(20_001, 3, false);
-    t.sha = format!("{:x}", Sha256::digest(&t.raw));
+    let (t, value) = flaky(20_001, 3, false);
     let a = Mutex::new(Store::memory().unwrap());
     block(sync_once(&a, &t)).unwrap();
-    assert_eq!(block(fetch_blobs(&a, &t)), 0, "три обрыва подряд — ждём следующего круга");
+    let downloads = BlobDownloads::default();
+    assert_eq!(block(fetch_blobs(&a, &t, &downloads)), 0, "три обрыва подряд — ждём следующего круга");
     assert_eq!(a.lock().unwrap().pending_blobs().len(), 1);
-    assert_eq!(block(fetch_blobs(&a, &t)), 1);
+    // В другом Store пустая очередь скачивания. Она не должна убрать частичный буфер из первой.
+    let other = Mutex::new(Store::memory().unwrap());
+    assert_eq!(block(fetch_blobs(&other, &t, &BlobDownloads::default())), 0);
+    assert_eq!(block(fetch_blobs(&a, &t, &downloads)), 1);
     let calls = t.calls.lock().unwrap();
     assert_eq!(calls.iter().filter(|c| c.map(|r| r.0) == Some(0)).count(), 1, "первый кусок не качается заново: {calls:?}");
     drop(calls);
@@ -1304,15 +1309,15 @@ mod tests {
 
   #[test]
   fn blob_with_wrong_sum_is_dropped_after_three_tries() {
-    let (mut t, _) = flaky(100, 0, true);
-    t.sha = format!("{:x}", Sha256::digest(&t.raw)); // sha настоящий, а отдаём испорченное
+    let (t, _) = flaky(100, 0, true);
     let a = Mutex::new(Store::memory().unwrap());
     block(sync_once(&a, &t)).unwrap();
+    let downloads = BlobDownloads::default();
     for _ in 0..2 {
-      block(fetch_blobs(&a, &t));
+      block(fetch_blobs(&a, &t, &downloads));
       assert_eq!(a.lock().unwrap().pending_blobs().len(), 1);
     }
-    block(fetch_blobs(&a, &t));
+    block(fetch_blobs(&a, &t, &downloads));
     assert!(a.lock().unwrap().pending_blobs().is_empty(), "после трёх неудач ожидание снято");
     assert_eq!(a.lock().unwrap().setting("profile.banner").unwrap(), None);
   }
