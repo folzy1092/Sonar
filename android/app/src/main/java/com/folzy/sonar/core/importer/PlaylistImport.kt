@@ -364,6 +364,7 @@ class PlaylistImporter(
     private val scope: CoroutineScope,
     private val journal: Journal = Journal.None,
     private val parallel: Int = PlaylistImport.PARALLEL,
+    private val isCurrent: () -> Boolean = { true },
 ) {
     private val flow = MutableStateFlow(ImportProgress())
     private val runs = AtomicInteger()
@@ -371,16 +372,37 @@ class PlaylistImporter(
 
     val progress: StateFlow<ImportProgress> = flow.asStateFlow()
 
+    /** A non-cooperative provider may return after sign-out or link replacement. Do not start the next provider call
+     * (e.g. resolving A's link into a playlist/search under B's account), even before the navigation UI recomposes. */
+    private fun backendFor(run: Int): ImportBackend = object : ImportBackend {
+        private suspend fun <T> guarded(call: suspend () -> T): T {
+            fun checkOwner() {
+                if (!isCurrent() || runs.get() != run) throw CancellationException("Import superseded")
+            }
+            checkOwner()
+            return call().also { checkOwner() }
+        }
+
+        override suspend fun resolve(raw: String) = guarded { backend.resolve(raw) }
+        override suspend fun playlist(ref: String) = guarded { backend.playlist(ref) }
+        override suspend fun album(ref: String) = guarded { backend.album(ref) }
+        override suspend fun order() = guarded { backend.order() }
+        override suspend fun search(query: String, service: ServiceID) = guarded { backend.search(query, service) }
+    }
+
     /** Новый перенос; прежний останавливается. */
     fun start(raw: String) {
+        if (!isCurrent()) return
         val run = runs.incrementAndGet()
         job?.cancel()
         flow.value = ImportProgress(running = true)
         job = scope.launch {
-            PlaylistImport.events(raw, backend, parallel, journal).collect { event ->
-                if (run == runs.get()) flow.update { apply(it, event) }
+            if (!isCurrent()) return@launch
+            PlaylistImport.events(raw, backendFor(run), parallel, journal).collect { event ->
+                if (!isCurrent() || run != runs.get()) throw CancellationException("Import superseded")
+                flow.update { if (isCurrent() && run == runs.get()) apply(it, event) else it }
             }
-            if (run == runs.get()) flow.update { it.copy(running = false) }
+            flow.update { if (isCurrent() && run == runs.get()) it.copy(running = false) else it }
         }
     }
 
@@ -391,13 +413,24 @@ class PlaylistImporter(
         flow.update { if (it.state.head == null && it.error == null) ImportProgress() else it.copy(running = false) }
     }
 
+    /** Discard everything on an explicit new link or when the owning account changes. */
+    fun reset() {
+        runs.incrementAndGet()
+        job?.cancel()
+        job = null
+        flow.value = ImportProgress()
+    }
+
     /** Сохранить найденное; нечего сохранять — null. [cap] — сколько треков взять из найденных (Sonar Deep, `DeepAccess.importCap`). */
     fun save(store: PlaylistStore, name: String = "", cap: (Int) -> Int = { it }): ImportSaved? {
+        if (!isCurrent()) return null
         flow.value.saved?.let { return it }
         val state = flow.value.state
         val head = state.head ?: return null
         val all = PlaylistImport.importTracks(state)
-        val saved = PlaylistImport.save(store, head.source, head.title, all.take(cap(all.size)), name) ?: return null
+        val kept = all.take(cap(all.size))
+        if (!isCurrent()) return null
+        val saved = PlaylistImport.save(store, head.source, head.title, kept, name) ?: return null
         flow.update { it.copy(saved = saved) }
         return saved
     }

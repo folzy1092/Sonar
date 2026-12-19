@@ -186,6 +186,26 @@ class AccountStoreTest {
     }
 
     @Test
+    fun ownerGenerationDetectsLogoutAndReloginWithoutRetiringOnProfileRefresh() = runBlocking {
+        dispatch { request -> reply(200, if (request.url.encodedPath.endsWith("/me")) userJson else authResult()) }
+        val anonymous = store.ownerGeneration.value
+        store.login("ann", "secret-pass")
+        val first = store.ownerGeneration.value
+        assertTrue(first > anonymous)
+        store.refreshMe()
+        assertEquals(first, store.ownerGeneration.value)
+        assertEquals(7, store.withCurrentOwner(first) { 7 })
+        store.signedOut()
+        store.login("ann", "secret-pass")
+        val second = store.ownerGeneration.value
+        assertTrue(second > first)
+        assertNull(store.withCurrentOwner(first) { error("old draft wrote into the next session") })
+        // Explicit sign-in with the same ID still creates a fresh session; a routine /me does not.
+        store.login("ann", "secret-pass")
+        assertTrue(store.ownerGeneration.value > second)
+    }
+
+    @Test
     fun wrongPasswordKeepsSignedOutAndRethrowsServerText() = runBlocking {
         dispatch { reply(401, errorBody("invalid_credentials", "Неверный логин или пароль")) }
 

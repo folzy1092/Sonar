@@ -93,6 +93,15 @@ class AccountStore(
     private val _pendingApproval = MutableStateFlow<String?>(null)
     private val _events = MutableSharedFlow<SessionEvent>(extraBufferCapacity = EVENT_BUFFER)
 
+    // Process-only ownership boundary. Unlike comparing IDs at completion, it also detects A → logout → A.
+    private val _ownerGeneration = MutableStateFlow(0L)
+    val ownerGeneration: StateFlow<Long> = _ownerGeneration.asStateFlow()
+
+    /** Commit a small synchronous local edit, or skip it if the account changed before the click was handled. */
+    internal fun <T> withCurrentOwner(generation: Long, edit: () -> T): T? = synchronized(lock) {
+        if (generation == _ownerGeneration.value) edit() else null
+    }
+
     val state: StateFlow<AccountState> = _state.asStateFlow()
 
     /** Сервер ответил на `/health` при последней проверке (`checkServer`). */
@@ -422,7 +431,10 @@ class AccountStore(
     private fun change(newSession: Boolean = false, transform: (Core) -> Core): Core = synchronized(lock) {
         val before = core
         val next = transform(before)
-        if (newSession || next.user?.id != before.user?.id) onSessionBoundary()
+        if (newSession || next.user?.id != before.user?.id) {
+            _ownerGeneration.value += 1
+            onSessionBoundary()
+        }
         core = next
         publish()
         before

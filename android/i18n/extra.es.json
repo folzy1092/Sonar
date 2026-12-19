@@ -1,4 +1,5 @@
 {
+ "Другая ссылка": "Otro enlace",
  "Нужна подписка сервиса (HTTP 402)": "El servicio requiere suscripción (HTTP 402)",
  "Ошибка: {reason}": "Error: {reason}",
  "Сервис ограничил запросы (HTTP 429), попробуй позже": "El servicio limitó las solicitudes (HTTP 429), inténtalo más tarde",

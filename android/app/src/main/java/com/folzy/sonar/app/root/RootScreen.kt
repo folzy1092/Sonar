@@ -39,6 +39,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
@@ -397,6 +398,10 @@ private fun RootContent(
 
     val pages = rememberPages()
     val serviceLists = rememberServiceLists()
+    val importOwner = SonarApp.account.ownerGeneration.collectAsState().value
+    DisposableEffect(serviceLists, importOwner) {
+        onDispose { serviceLists.releaseOwner(importOwner) }
+    }
     LaunchedEffect(nav.stacks) {
         pages.cache.retain(nav.stacks.liveIds())
         serviceLists.retain(nav.stacks.liveIds())
@@ -488,20 +493,23 @@ private fun RootContent(
                         onPlay = player::play,
                         onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
                     )
-                    Route.Import -> ImportScreen(
-                        session = remember(entry.id) { serviceLists.import(entry.id) },
-                        store = SonarApp.playlists,
-                        env = env,
-                        onOpenPlaylist = { id, name ->
-                            nav.pop(tab)
-                            nav.push(tab, Route.Playlist(id, name))
-                        },
-                        onSearch = { query ->
-                            search.setQuery(query, immediately = true)
-                            nav.pop(tab)
-                            chrome.tapped(Tab.search, hasMini)
-                        },
-                    )
+                    Route.Import -> key(importOwner) {
+                        ImportScreen(
+                            session = remember(entry.id, importOwner) { serviceLists.import(entry.id) },
+                            ownerGeneration = importOwner,
+                            store = SonarApp.playlists,
+                            env = env,
+                            onOpenPlaylist = { id, name ->
+                                nav.pop(tab)
+                                nav.push(tab, Route.Playlist(id, name))
+                            },
+                            onSearch = { query ->
+                                search.setQuery(query, immediately = true)
+                                nav.pop(tab)
+                                chrome.tapped(Tab.search, hasMini)
+                            },
+                        )
+                    }
                     is Route.SharedList -> SharedListScreen(
                         code = route.code,
                         store = SonarApp.playlists,
@@ -825,11 +833,15 @@ private fun rememberPages(): Pages {
     return remember { Pages(PageCache(scope, MusicPageBackend(SonarApp.music))) }
 }
 
-/** Плейлисты сервисов, их страницы и переносы: живут, пока запись есть в стеке. */
+/** Страницы сервиса живут в стеке; общий черновик переноса ограничен текущим сеансом аккаунта. */
 @Composable
 private fun rememberServiceLists(): ServiceListsCache {
     val scope = rememberCoroutineScope()
-    return remember { ServiceListsCache(scope, CoreImportBackend(SonarApp.music)) { SonarApp.music.myPlaylists() } }
+    return remember {
+        ServiceListsCache(scope, CoreImportBackend(SonarApp.music), currentOwner = { SonarApp.account.ownerGeneration.value }) {
+            SonarApp.music.myPlaylists()
+        }
+    }
 }
 
 /** Поиск живёт в корне: строка, результаты и история не пропадают от push и смены вкладки. */

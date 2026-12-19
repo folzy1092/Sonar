@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 // Модели плейлистов сервисов: список в Медиатеке (живёт в корне, пока открыто приложение — `reloadPlaylists` iPhone),
-// страница плейлиста сервиса и экран переноса (живут, пока запись в стеке навигации, как `PageCache`).
+// страница плейлиста сервиса (пока запись в стеке), один черновик переноса на сеанс аккаунта.
 
 /** Список «плейлисты подключённых сервисов» для блока Медиатеки: читается при первом показе, смене аккаунта и раз в 5 минут. */
 class ServicePlaylistsModel(
@@ -78,41 +78,84 @@ class ServicePlaylistModel(scope: CoroutineScope, backend: ImportBackend, ref: S
 }
 
 /** Экран переноса по ссылке: сам перенос и введённая ссылка (пусто — ещё не спросили). */
-class ImportSession(backend: ImportBackend, scope: CoroutineScope) {
-    val importer = PlaylistImporter(backend, scope)
+class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent: () -> Boolean = { true }) {
+    @Volatile private var retired = false
+    val isCurrent: () -> Boolean = { !retired && ownerCurrent() }
+    val importer = PlaylistImporter(backend, scope, isCurrent = isCurrent)
     private val linkFlow = MutableStateFlow("")
     val link: StateFlow<String> = linkFlow.asStateFlow()
+    val input = MutableStateFlow("")
+    val name = MutableStateFlow("")
 
-    /** Начать перенос [raw]; прежний останавливается. */
     fun start(raw: String) {
-        linkFlow.value = raw.trim()
-        importer.start(linkFlow.value)
+        val next = raw.trim()
+        if (!isCurrent() || next.isEmpty()) return
+        val progress = importer.progress.value
+        if (next == link.value && progress.error == null && (progress.running || (progress.state.head != null && progress.saved == null))) return
+        if (next != link.value) name.value = ""
+        linkFlow.value = next
+        importer.start(next)
     }
 
-    /** «Остановить» или закрытие экрана: остальные треки не ищутся. Остановили до шапки — снова спрашиваем ссылку. */
+    /** Explicit stop retains matches. Simply leaving the screen is not a stop. */
     fun cancel() {
         importer.cancel()
         if (importer.progress.value == ImportProgress()) linkFlow.value = ""
     }
+
+    fun retire() {
+        retired = true
+        reset()
+    }
+
+    fun reset() {
+        importer.reset()
+        linkFlow.value = ""
+        input.value = ""
+        name.value = ""
+    }
 }
 
-/** Модели открытых экранов по id записи стека; закрытые отменяются через [retain]. */
+/** Страницы сервиса живут в стеке; черновик импорта переживает Back, но не смену сеанса аккаунта. */
 class ServiceListsCache(
     private val scope: CoroutineScope,
     private val backend: ImportBackend,
+    private val currentOwner: () -> Long = { 0L },
     mine: suspend () -> List<ServicePlaylist>,
 ) {
     val playlists = ServicePlaylistsModel(scope, mine)
     private val pages = HashMap<Int, ServicePlaylistModel>()
-    private val imports = HashMap<Int, ImportSession>()
+    private var draft: ImportSession? = null
+    private var draftOwner: Long? = null
+    private var lastImportEntry: Int? = null
 
     fun page(id: Int, ref: String): ServicePlaylistModel = pages.getOrPut(id) { ServicePlaylistModel(scope, backend, ref) }
 
-    fun import(id: Int): ImportSession = imports.getOrPut(id) { ImportSession(backend, scope) }
+    /** One bounded draft per account generation. Service playlist pages keep their independent stack lifetime. */
+    fun import(id: Int): ImportSession {
+        val owner = currentOwner()
+        if (draftOwner != owner) {
+            draft?.retire()
+            draftOwner = owner
+            draft = ImportSession(backend, scope) { currentOwner() == owner }
+        }
+        val session = checkNotNull(draft)
+        val progress = session.importer.progress.value
+        if (id != lastImportEntry && (progress.saved != null || progress.error != null)) session.reset()
+        lastImportEntry = id
+        return session
+    }
+
+    fun releaseOwner(owner: Long) {
+        if (owner != draftOwner) return
+        draft?.retire()
+        draft = null
+        draftOwner = null
+        lastImportEntry = null
+    }
 
     /** Оставить только модели записей [live]; остальные перестают грузиться. */
     fun retain(live: Set<Int>) {
         pages.keys.filter { it !in live }.forEach { pages.remove(it)?.cancel() }
-        imports.keys.filter { it !in live }.forEach { imports.remove(it)?.cancel() }
     }
 }

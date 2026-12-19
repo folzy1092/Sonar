@@ -19,10 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -61,6 +58,7 @@ private const val SAVED_LABEL_MAX = 100
 @Composable
 fun ImportScreen(
     session: ImportSession,
+    ownerGeneration: Long,
     store: PlaylistStore,
     env: PageEnv,
     onOpenPlaylist: (id: String, name: String) -> Unit,
@@ -70,21 +68,25 @@ fun ImportScreen(
     val progress by session.importer.progress.collectAsState()
     val link by session.link.collectAsState()
     val screen = ImportLogic.state(link, progress)
-    var input by rememberSaveable { mutableStateOf("") }
-    var name by rememberSaveable { mutableStateOf("") }
+    val input by session.input.collectAsState()
+    val name by session.name.collectAsState()
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     fun save() {
+        if (!session.isCurrent()) return
         // Sonar Deep: без подписки при включённых пределах (и в «Тест Free») — до 2000 треков за раз и до 5 своих плейлистов
         val user = SonarApp.account.user
         val sub = SonarDeep.mine(user)
         var total = 0
         var kept = 0
         val quotas = FreeTestMode.quotasOn(user)
-        val saved = session.importer.save(store, name) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
+        val saved = SonarApp.account.withCurrentOwner(ownerGeneration) {
+            session.importer.save(store, name) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
+        }
+        if (!session.isCurrent()) return
         if (saved == null) {
             // предел плейлистов — причину уже показал `FreeTestMode.notice`
             if (DeepAccess.canCreatePlaylist(store.playlists.value.size, sub, quotas)) say(t("Переносить нечего: ни один трек не нашёлся"))
@@ -113,12 +115,21 @@ fun ImportScreen(
                 modifier = Modifier.padding(horizontal = PageGutter).padding(top = Sp.s4),
             )
         }
+        if (link.isNotEmpty()) item(key = "another") {
+            Text(
+                text = t("Другая ссылка"),
+                color = Theme.textSecondary,
+                style = TypeScale.small.style(FontWeight.SemiBold),
+                modifier = Modifier.padding(horizontal = PageGutter)
+                    .pressable(role = Role.Button, onClick = session::reset).padding(vertical = Sp.s2),
+            )
+        }
         when (screen) {
             ImportScreenState.Ask -> item(key = "ask") {
-                AskLink(input, { input = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
+                AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
             }
             ImportScreenState.Reading -> item(key = "reading") {
-                Reading(Modifier.padding(horizontal = PageGutter))
+                Reading(session::cancel, Modifier.padding(horizontal = PageGutter))
             }
             is ImportScreenState.Failed -> item(key = "failed") {
                 Failed(screen.message, { session.start(link) }, Modifier.padding(horizontal = PageGutter))
@@ -127,11 +138,11 @@ fun ImportScreen(
                 screen = screen,
                 progress = progress,
                 name = name,
-                onName = { name = it },
+                onName = { session.name.value = it },
                 onStop = session::cancel,
                 onSave = ::save,
-                onOpenSaved = { id -> onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
-                onSearch = { track -> onSearch(PlaylistImport.manualQuery(track)) },
+                onOpenSaved = { id -> if (session.isCurrent()) onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
+                onSearch = { track -> if (session.isCurrent()) onSearch(PlaylistImport.manualQuery(track)) },
             )
         }
     }
@@ -162,9 +173,10 @@ private fun AskLink(input: String, onInput: (String) -> Unit, onGo: () -> Unit, 
 
 /** Источник читается: причина ожидания словами и каркас строк. */
 @Composable
-private fun Reading(modifier: Modifier = Modifier) {
+private fun Reading(onStop: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.padding(top = Sp.s5), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
         Text(t("Читаю список треков…"), style = TypeScale.small.style(), color = Theme.textSecondary)
+        Text(t("Остановить"), color = Theme.textSecondary, modifier = Modifier.pressable(role = Role.Button, onClick = onStop).padding(vertical = Sp.s2))
         TrackRowsSkeleton(rows = SKELETON_ROWS)
     }
 }
