@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Sonar
 
@@ -41,6 +43,28 @@ final class LyricPeekReserveTests: XCTestCase {
         let heights = outcomes.map { LyricPeek.reservedHeight(for: $0.phase, scaledMinHeight: 44) }
         XCTAssertEqual(Set(heights), [44])
         XCTAssertEqual(Set(outcomes.map { LyricPeek.reservedLines(for: $0.phase) }), [2])
+    }
+
+    /// Native SwiftUI layout, not just the constant returned by the reservation helper.
+    @MainActor
+    func testHostedLineFitsSameReserveWithAndWithoutUnusualGlyphs() {
+        let lyrics = "🧑🏽‍🚀 دعا ꧁ ቃል 文字 ⚡️ " + String(repeating: "Звучит 🎶 сейчас ", count: 6)
+        for size in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
+            for width: CGFloat in [280, 335] {
+                func height(_ phase: LyricPeek.Phase, _ line: String = "") -> CGFloat {
+                    let peek = LyricPeek(ref: "sc:1", phase: phase, line: line)
+                    let host = UIHostingController(rootView: LyricPeekLine(peek: peek, onTap: {})
+                        .dynamicTypeSize(size))
+                    return host.sizeThatFits(in: CGSize(width: width, height: 600)).height
+                }
+                let empty = height(.loading)
+                XCTAssertGreaterThan(empty, 0)
+                for phase in [LyricPeek.Phase.none, .error, .unsynced] {
+                    XCTAssertEqual(height(phase), empty, accuracy: 0.5)
+                }
+                XCTAssertEqual(height(.synced, lyrics), empty, accuracy: 0.5)
+            }
+        }
     }
 
     func testPhases() {

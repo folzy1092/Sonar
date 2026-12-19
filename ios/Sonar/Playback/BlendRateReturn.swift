@@ -139,10 +139,10 @@ final class BlendRateReturn {
         return .keep
     }
 
-    /// Скорость для экрана: выбор человека посреди перехода — сразу (дек доедет до неё на `hold(false)`), иначе то, что
-    /// звучит (коэффициент сведения до возврата), иначе цель.
-    nonisolated static func shown(temporary: Float?, target: Float, userChose: Bool) -> Float {
-        userChose ? target : (temporary ?? target)
+    /// Наблюдение не управляет деком. Во время hold — фактическая скорость слышимого дека (на паузе
+    /// та, с которой он продолжит), после промоута — коэффициент до возврата, затем действующая цель.
+    nonisolated static func heard(heldDeck: Float?, temporary: Float?, effective: Float) -> Float {
+        heldDeck ?? temporary ?? effective
     }
 
     // MARK: - события плеера

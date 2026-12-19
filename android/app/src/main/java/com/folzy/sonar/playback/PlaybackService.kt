@@ -310,14 +310,12 @@ class PlaybackService : MediaLibraryService() {
     /** Возврат скорости после сведения: шаги по таймеру, пока не доедет до цели (`BlendRateReturn`). */
     private fun startRateReturn(deckSpeed: Double) {
         rateReturn.begin(deckSpeed, nowSec())
-        publishHeardRate()
         rateReturnJob?.cancel()
         rateReturnJob = scope.launch {
             while (isActive && rateReturn.active) {
                 delay(BlendRateReturn.STEP_MS)
                 val quiet = !decks.holdingRate && !decks.blend.isActive
                 rateReturn.step(nowSec(), heardSound().exactRate, quiet, exo.isPlaying)?.let(::writeDeckSpeed)
-                publishHeardRate()
             }
         }
     }
@@ -326,12 +324,11 @@ class PlaybackService : MediaLibraryService() {
         rateReturn.cancel()
         rateReturnJob?.cancel()
         rateReturnJob = null
-        publishHeardRate()
     }
 
-    /** Слышимая скорость для экрана звука и часов текста: пока идёт возврат после сведения — та, что дек играет сейчас. */
+    /** Same source as MediaSession: the currently selected ExoPlayer, including during fixed tempo, a blend or a room. */
     private fun publishHeardRate() {
-        mutableHeardRate.value = rateReturn.heardSpeed
+        mutableHeardRate.value = SoundMath.activeDeckRate(currentTrack?.ref, exo.currentMediaItem?.mediaId, loading, exo.playbackParameters.speed)
     }
 
     /** Дописать возврат сразу (следующий переход, перемотка): дек — на цели. */
@@ -340,7 +337,6 @@ class PlaybackService : MediaLibraryService() {
         rateReturnJob?.cancel()
         rateReturnJob = null
         writeDeckSpeed(target)
-        publishHeardRate()
     }
 
     /** Скорость [speed] главному деку с тоном по звуку пользователя (связанный идёт за скоростью, свой — держится). */
@@ -364,16 +360,11 @@ class PlaybackService : MediaLibraryService() {
             holdSound.onHold()
             return
         }
-        if (restoreUserTempoOnRelease || fixedTempoRate != null) {
-            restoreUserTempoOnRelease = false
-            holdSound.onHold()
-            holdSound.onNewTrack()
-            applySound()
-            return
-        }
         val params = exo.playbackParameters
         val own = SoundPrefs.of(this).state.value
-        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own))
+        // Explicit session exit is immediate. A normal promoted B glides, including to a fixed-tempo target.
+        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own), restoreUserTempoOnRelease)
+        restoreUserTempoOnRelease = false
         if (result.pitchMismatch) {
             decks.note("PITCH_MISMATCH", "reason=pitch_mismatch speed=${BlendTrace.fmt("%.3f", result.speed)} deck_pitch=${BlendTrace.fmt("%.3f", params.pitch.toDouble())}")
         }
@@ -395,7 +386,6 @@ class PlaybackService : MediaLibraryService() {
         snapshots.flush()
         snapshots.close()
         PlaybackCommands.detach(this)
-        mutableHeardRate.value = null
         waveDriver.reset()
         sleep.reset()
         decks.release()
@@ -404,6 +394,7 @@ class PlaybackService : MediaLibraryService() {
         session?.release()
         session = null
         queuePlayers.keys.forEach { it.release() }
+        mutableHeardRate.value = null
         mutableBlend.value = BlendUiState()
         mutableState.value = PlaybackState()
         super.onDestroy()
@@ -1236,6 +1227,8 @@ class PlaybackService : MediaLibraryService() {
     // Состояние для приложения
 
     internal fun publish() {
+        // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
+        publishHeardRate()
         val track = currentTrack
         val exoDuration = exo.duration.takeIf { !loading && it != C.TIME_UNSET && it > 0 }
         mutableState.value = PlaybackState(
@@ -1400,9 +1393,8 @@ class PlaybackService : MediaLibraryService() {
         private val mutableHeardRate = MutableStateFlow<Double?>(null)
 
         /**
-         * Скорость, которую дек играет на самом деле, пока идёт возврат после сведения (1.05 / 0.93 → цель, ~15–20 с с
-         * тихим ожиданием); иначе null — тогда слышимая скорость равна выбранной (`SoundPrefs`). Подпись экрана звука и
-         * часы текста берут её отсюда; в `SoundPrefs` она не пишется. Как `heardRate` в `PlaybackEngine.swift`.
+         * Фактическая скорость выбранного дека для экрана звука и часов текста, не настройка пользователя.
+         * Пока подходящий медиа-элемент ещё не установлен, null. В SoundPrefs никогда не пишется.
          */
         val heardRate: StateFlow<Double?> = mutableHeardRate.asStateFlow()
 

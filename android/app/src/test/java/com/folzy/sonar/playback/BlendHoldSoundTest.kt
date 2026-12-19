@@ -131,6 +131,17 @@ class BlendHoldSoundTest {
     }
 
     @Test
+    fun onlyExplicitFixedTempoExitImmediatelyRestoresUserRate() {
+        for (rate in listOf(1.05f, 0.97f, 0.93f)) {
+            val fixed = plain.copy(deckRate = 1.2)
+            assertEquals(HoldOutcome.GLIDE, promoted().release(plain, false, rate, 1f, fixed, explicitTempoExit = false).outcome)
+            val exit = promoted()
+            assertEquals(HoldOutcome.WRITE, exit.release(plain, false, rate, 1f, plain, explicitTempoExit = true).outcome)
+            assertTrue(exit.shouldWrite(plain))
+        }
+    }
+
+    @Test
     fun humanChangeDuringFixedTempoReturnStillWrites() {
         val effective = plain.copy(deckRate = 1.2)
         val hold = promoted(plain)

@@ -97,7 +97,23 @@ final class PlaybackEngine {
     fileprivate var effectiveRate: Float { currentTempoRate.map(Float.init) ?? rate }
     /// Скорость, которая реально звучит: после сведения, пока идёт возврат, — коэффициент перехода, иначе цель.
     /// Её показывают экран блокировки и часы текста.
-    var heardRate: Float { blendRate ?? effectiveRate }
+    var heardRate: Float { BlendRateReturn.heard(heldDeck: heldDeckRate, temporary: blendRate, effective: effectiveRate) }
+
+    /// Отдельный снимок для индикатора и часов, а не для планирования/хранения. Ни одной записи в AVPlayer.
+    private var heldDeckRate: Float?
+    private func refreshHeldDeckRate() {
+        let next: Float?
+        if blendHold {
+            let deck = audibleDeck
+            next = deck.rate > 0 ? deck.rate : deck.defaultRate
+        } else {
+            next = nil
+        }
+        guard heldDeckRate != next else { return }
+        heldDeckRate = next
+        // Обновление на измеренной ступеньке, а не на каждом тике. При снятии hold итог публикует его обработчик.
+        if next != nil { nowPlaying.update() }
+    }
     /// Свой тон в полутонах −12…+12, когда не связан со скоростью (`AudioTap` — только файлы, не HLS).
     private(set) var pitch: Double = 0
     /// Тон едет вместе со скоростью — slowed / sped up (сам AVPlayer, работает и на HLS).
@@ -806,6 +822,7 @@ final class PlaybackEngine {
         guard !blendHold else {
             // выбор человека во время перехода применим при `hold(false)`; скорость нового трека — нет (дек идёт на темпе сведения)
             if user { userRateInHold = true }
+            refreshHeldDeckRate()
             nowPlaying.update()
             return
         }
@@ -825,17 +842,16 @@ final class PlaybackEngine {
     /// Тон, который звучит: связан — от скорости, иначе свой.
     var semitones: Double { pitchLinked ? TrackSound.linkedSemitones(Double(rate)) : pitch }
 
-    /// Скорость для экрана — та, что звучит: после сведения, пока не прошёл возврат, — коэффициент перехода (1.05×),
-    /// потом цель. На кнопке скорости, подсветке «менялась» и пресетах листа — значение до 0,01.
-    /// Выбор человека посреди перехода показывается сразу, хотя дек доедет до него на `hold(false)` (`BlendRateReturn.shown`).
-    var displayRate: Float {
-        Self.displayRate(BlendRateReturn.shown(temporary: blendRate, target: rate, userChose: userRateInHold))
-    }
+    /// Кнопка плеера отражает дек и активный фиксированный темп, а не отложенное редактирование скорости.
+    var displayRate: Float { Self.displayRate(heardRate) }
 
-    /// Тон для экрана — от `displayRate` (иначе 1.0003× зажигал бы кнопку скорости ложным сдвигом тона).
+    /// Барабан и пресеты редактируют пользовательскую настройку, а не временный темп сведения.
+    var editableRate: Float { Self.displayRate(rate) }
+
     var displaySemitones: Double {
-        Self.displaySemitones(rate: BlendRateReturn.shown(temporary: blendRate, target: rate, userChose: userRateInHold),
-                              pitch: pitch, linked: pitchLinked)
+        if inRoom { return 0 }
+        if currentTempoRate != nil { return BlendFixedTempoTarget.userPitch(linked: pitchLinked, ownRate: Double(rate), pitch: pitch) }
+        return Self.displaySemitones(rate: heardRate, pitch: pitch, linked: pitchLinked)
     }
 
     nonisolated static func displayRate(_ rate: Float) -> Float {
@@ -2509,6 +2525,8 @@ extension PlaybackEngine: BlendHost {
     /// сам контроллер событиями (`blendEvent`, docs/BLEND_DIAG.md), здесь — только монитор рендера: дырки между
     /// блоками тапа (`AUDIO_GAP`) и перестройка графа (`AUDIO_GRAPH_RESET`) собираются со звукового потока.
     func trace() {
+        // Наблюдение с тика контроллера: работает, даже если на переходе замерли часы основного дека.
+        if blendHold { refreshHeldDeckRate() }
         traceBlend()
     }
 
@@ -2742,6 +2760,7 @@ extension PlaybackEngine: BlendHost {
             rateReturn.promoted(PlayerRateDeck(player: bd.player, item: bd.item, dsp: bd.hls ? nil : bd.dsp),
                                 heard: Float(bd.rate))
         }
+        refreshHeldDeckRate()
         self.listenedMs = listenedMs
         isPlaying = true
         updateFades()
@@ -2811,8 +2830,10 @@ extension PlaybackEngine: BlendHost {
             userRateInHold = false
             // новый переход: план посчитан от цели (`rateA`), недоигранный возврат прошлого — сейчас, пока B тихо грузится
             rateReturn.transitionStarting()
+            refreshHeldDeckRate()
             return
         }
+        refreshHeldDeckRate()
         // Переход кончился. Скорость дека тут НЕ пишем: каждая запись `AVPlayer.rate` на играющем деке заново оценивает
         // буфер и роняет звук на сотни мс (журнал сборки 1352) — после промоута это был обрыв ~100 мс.
         let chosen = userRateInHold

@@ -187,7 +187,7 @@ private final class Player: BlendHost {
     }
 
     /// Что видят кнопка скорости и экран блокировки (`heardRate`).
-    var heard: Float { back.temporary ?? target }
+    var heard: Float { BlendRateReturn.heard(heldDeck: blendHold ? deck.playingRate : nil, temporary: back.temporary, effective: target) }
 
     // MARK: BlendHost
 
@@ -494,7 +494,11 @@ final class BlendRateReturnTests: XCTestCase {
         try p.toPreroll()
         // на преролле смена `rateA` пересобрала бы план — меняем, когда B уже звучит
         try p.until { p.ctl.phase == .running }
+        let actualBeforeChoice = p.deck.playingRate
         p.setRate(1.25)
+        XCTAssertEqual(p.target, 1.25)
+        XCTAssertEqual(p.heard, actualBeforeChoice)
+        XCTAssertNotEqual(p.heard, p.target)
         try p.until { !p.promotedAt.isEmpty }
         let deckB = p.deck!
         XCTAssertEqual(p.target, 1)
@@ -727,12 +731,13 @@ final class BlendRateReturnTests: XCTestCase {
         }
     }
 
-    /// Скорость для экрана: выбор человека в переходе — сразу, иначе слышимая, иначе цель.
-    func testShownRatePrefersUserChoiceInHold() {
-        XCTAssertEqual(BlendRateReturn.shown(temporary: 1.05, target: 1.25, userChose: true), 1.25)
-        XCTAssertEqual(BlendRateReturn.shown(temporary: 1.05, target: 1, userChose: false), 1.05)
-        XCTAssertEqual(BlendRateReturn.shown(temporary: nil, target: 1, userChose: false), 1)
-        XCTAssertEqual(BlendRateReturn.shown(temporary: nil, target: 1.25, userChose: true), 1.25)
+    /// Кнопка/часы показывают слышимое, даже когда в редакторе уже выбран следующий коэффициент.
+    /// При фиксированном темпе после возврата показывается эффективная скорость режима, а не настройка 1×.
+    func testAudibleRateSeparatesHeldDeckPendingReturnAndEffectiveTarget() {
+        XCTAssertEqual(BlendRateReturn.heard(heldDeck: 0.93, temporary: nil, effective: 1.25), 0.93)
+        XCTAssertEqual(BlendRateReturn.heard(heldDeck: 1.05, temporary: 0.97, effective: 1.25), 1.05)
+        XCTAssertEqual(BlendRateReturn.heard(heldDeck: nil, temporary: 0.97, effective: 1.25), 0.97)
+        XCTAssertEqual(BlendRateReturn.heard(heldDeck: nil, temporary: nil, effective: 1.09), 1.09)
     }
 
     /// Человек менял скорость, пока B уже текущий, а переход ещё держит деки: на конце — его выбор, возврата нет.

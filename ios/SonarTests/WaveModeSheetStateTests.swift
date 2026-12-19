@@ -14,7 +14,7 @@ final class WaveModeSheetStateTests: XCTestCase {
         let enough = need * 2 + WaveModeLayout.spacing
         XCTAssertEqual(WaveModeLayout.columns(available: enough, widestTitle: widest), 2)
         XCTAssertEqual(WaveModeLayout.columns(available: enough - 2, widestTitle: widest), 1, "на пиксель-другой меньше — уже не влезает")
-        XCTAssertEqual(WaveModeLayout.columns(available: 0, widestTitle: widest), 2, "ширина ещё не измерена — первая раскладка двухколоночная")
+        XCTAssertEqual(WaveModeLayout.columns(available: 0, widestTitle: widest), 1, "до измерения не обещаем, что две колонки поместятся")
     }
 
     func testRealTitlesOnPhoneWidths() {
@@ -31,6 +31,17 @@ final class WaveModeSheetStateTests: XCTestCase {
         let large = WaveModeLayout.titleWidth("Концентрация", size: 28)
         XCTAssertGreaterThan(large, normal * 1.5)
         XCTAssertEqual(WaveModeLayout.columns(available: 430 - 40, widestTitle: large), 1, "крупный шрифт — одна колонка")
+    }
+
+    func testNarrowPhoneUsesOneColumnForLargeTranslatedTitles() {
+        let available: CGFloat = 320 - 2 * Theme.gutter
+        for lang in Lang.allCases {
+            let titles = WaveMode.allCases.map { I18n.translate($0.title, lang: lang) }
+            XCTAssertEqual(titles.count, WaveMode.allCases.count)
+            let widest = titles.map { WaveModeLayout.titleWidth($0, size: 28) }.max() ?? 0
+            XCTAssertGreaterThan(widest, 70, lang.rawValue)
+            XCTAssertEqual(WaveModeLayout.columns(available: available, widestTitle: widest), 1, lang.rawValue)
+        }
     }
 
     func testRowsKeepEveryModeOnce() {

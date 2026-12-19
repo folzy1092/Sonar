@@ -69,28 +69,37 @@ struct LyricPeekLine: View {
     @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 44
 
     var body: some View {
-        ZStack {
-            Text(verbatim: Array(repeating: "Ag", count: LyricPeek.reservedLines(for: peek.phase)).joined(separator: "\n"))
-                .sonarFont(.body, weight: .semibold)
-                .lineLimit(LyricPeek.reservedLines(for: peek.phase))
-                .hidden()
-                .accessibilityHidden(true)
-            Text(peek.line)
-                .sonarFont(.body, weight: .semibold)
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(LyricPeek.reservedLines(for: peek.phase))
-                .multilineTextAlignment(.center)
+        // The current string can contain taller emoji or fallback glyphs. An overlay draws it inside
+        // the reserved size instead of letting the string participate in the VStack's layout.
+        let lines = LyricPeek.reservedLines(for: peek.phase)
+        Text(verbatim: Array(repeating: "Ag", count: lines).joined(separator: "\n"))
+            .sonarFont(.body, weight: .semibold)
+            .lineLimit(lines)
+            .hidden()
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity,
+                   minHeight: LyricPeek.reservedHeight(for: peek.phase, scaledMinHeight: minHeight))
+            .overlay {
+                Button(action: onTap) {
+                    Text(verbatim: peek.line)
+                        .sonarFont(.body, weight: .semibold)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(lines)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .contentTransition(.opacity)
+                }
+                .buttonStyle(.plain)
                 .opacity(peek.isVisible ? 1 : 0)
-                .contentTransition(.opacity)
                 .animation(.easeInOut(duration: 0.3), value: peek.line)
                 .accessibilityHidden(!peek.isVisible)
-        }
-        .frame(maxWidth: .infinity,
-               minHeight: LyricPeek.reservedHeight(for: peek.phase, scaledMinHeight: minHeight))
-        .contentShape(Rectangle())
-        .allowsHitTesting(peek.isVisible)
-        .onTapGesture { onTap() }
-        .accessibilityAddTraits(peek.isVisible ? .isButton : [])
-        .accessibilityHint(peek.isVisible ? t("Текст песни") : "")
+                .accessibilityHint(t("Текст песни"))
+                .allowsHitTesting(peek.isVisible)
+                // Never crossfade the old track's lyrics into a new track's empty placeholder.
+                .id(peek.ref)
+                .transition(.identity)
+            }
+            .clipped()
     }
 }

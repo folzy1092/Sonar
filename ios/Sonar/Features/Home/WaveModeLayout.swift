@@ -23,9 +23,9 @@ enum WaveModeLayout {
 
     /// Две колонки, пока самое длинное название влезает в плитку одной строкой; иначе одна — там название при
     /// нужде переносится по словам (крупный шрифт, длинные переводы на de / pl / uk, маленький экран).
-    /// Ширина ещё не измерена (0) — две колонки, первый же кадр после измерения поправит.
+    /// До измерения ширины не режем название в первой отрисовке: безопасная раскладка в одну колонку.
     static func columns(available: CGFloat, widestTitle: CGFloat) -> Int {
-        guard available > 0 else { return 2 }
+        guard available > 0 else { return 1 }
         let cell = (available - spacing) / 2
         return cell >= tileWidthNeeded(widestTitle: widestTitle) ? 2 : 1
     }

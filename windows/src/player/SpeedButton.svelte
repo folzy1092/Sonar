@@ -6,10 +6,26 @@
   import { indicator } from '../lib/indicator'
   import Ruler from '../components/Ruler.svelte'
   import { t } from '../lib/i18n.svelte'
-  import { PITCH_MAX, PITCH_MIN, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, tempo } from './tempo.svelte'
+  import { PITCH_MAX, PITCH_MIN, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, badge, tempo } from './tempo.svelte'
+  import { player } from './player.svelte'
   import { SPACE_PRESETS } from './space'
   import { mySubscription } from '../lib/my-subscription.svelte'
   import { DEEP_SPACE_FROM, deepLocked } from '../lib/subscription'
+
+  // The badge reports the active deck. The ruler and preset remain the user's target, never the transient blend rate.
+  let deckRate = $state<number | null>(null)
+  $effect(() => {
+    const media = player.current ? player.media : null
+    const update = () => {
+      const rate = media?.playbackRate
+      deckRate = rate != null && Number.isFinite(rate) && rate > 0 ? Math.round(rate * 100) / 100 : null
+    }
+    update()
+    media?.addEventListener('ratechange', update)
+    return () => media?.removeEventListener('ratechange', update)
+  })
+  const shownRate = $derived(deckRate ?? tempo.rate)
+  const shownBadge = $derived(badge(shownRate, tempo.linked ? 0 : tempo.pitch, tempo.reverbOn ? tempo.reverb : 0, tempo.space))
 
   let open = $state(false)
   /** Оплата включена, а Sonar Deep нет: реверб и пространство с 3D закрыты (docs/DEEP.md). */
@@ -105,21 +121,21 @@
   <button
     class="speed"
     bind:this={trigger}
-    class:active={tempo.active}
+    class:active={shownBadge !== ''}
     class:mine={tempo.perTrack}
     class:open
-    title={tempo.perTrack
-      ? t('Свой звук трека: {rate}', { rate: fmtRate(tempo.rate) })
-      : tempo.active
-        ? t('Скорость и тональность: {rate}', { rate: fmtRate(tempo.rate) })
+    title={tempo.perTrack && shownRate === tempo.rate
+      ? t('Свой звук трека: {rate}', { rate: fmtRate(shownRate) })
+      : shownBadge !== ''
+        ? t('Скорость и тональность: {rate}', { rate: fmtRate(shownRate) })
         : t('Скорость и тональность')}
     aria-label={t('Скорость и тональность')}
     aria-expanded={open}
     onclick={toggle}
   >
-    {#key tempo.badge}
-      <span class="face" class:badge={tempo.badge !== ''}>
-        {#if tempo.badge}{tempo.badge}{:else}<Icon name="clock" size={17} />{/if}
+    {#key shownBadge === ''}
+      <span class="face" class:badge={shownBadge !== ''}>
+        {#if shownBadge}{shownBadge}{:else}<Icon name="clock" size={17} />{/if}
       </span>
     {/key}
   </button>

@@ -589,7 +589,7 @@ struct FullPlayerView: View {
                         onLineChange: { _ in lineChanged() }
                     )
                     .id(track.ref)
-                } else if lyricsStore.loading {
+                } else if lyricsStore.trackRef != track.ref || lyricsStore.loading {
                     ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     VStack(spacing: 12) {
@@ -1441,7 +1441,7 @@ struct SpeedSheet: View {
         if engine.pitchLinked, let pitchDrag {
             return min(2, max(0.5, (TrackSound.pitchRatio(pitchDrag) * 100).rounded() / 100))
         }
-        return Double(engine.displayRate)
+        return Double(engine.editableRate)
     }
 
     /// Тон на экране: тянут его — под пальцем; связан со скоростью и тянут скорость — тон из скорости вживую
@@ -1474,15 +1474,15 @@ struct SpeedSheet: View {
                     Button { withAnimation(Motion.spring) { engine.setRate(value) } } label: {
                         Text(String(format: "%g×", value))
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(engine.displayRate == value ? Theme.accentInk : Theme.text)
+                            .foregroundStyle(engine.editableRate == value ? Theme.accentInk : Theme.text)
                             .frame(maxWidth: .infinity, minHeight: 38)
-                            .background(engine.displayRate == value ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
+                            .background(engine.editableRate == value ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
                     }
                     .buttonStyle(PressableStyle(scale: 0.92))
                 }
             }
             // скорость — «барабан», как на ПК: шаг 0.01, деление каждые 0.05, подпись каждые 0.25
-            DrumRuler(value: rateDrag == nil ? shownRate : Double(engine.displayRate), range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
+            DrumRuler(value: rateDrag == nil ? shownRate : Double(engine.editableRate), range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
                       label: { String(format: "%g×", $0) }, reset: 1,
                       onPreview: { rateDrag = $0 }) { engine.setRate(Float($0)) }
                 .accessibilityLabel(t("Скорость"))
@@ -1490,7 +1490,7 @@ struct SpeedSheet: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 24)
-        .animation(Motion.spring, value: engine.displayRate)
+        .animation(Motion.spring, value: engine.editableRate)
         .animation(Motion.spring, value: engine.reverb > 0)
         .animation(Motion.spring, value: engine.space)
         .animation(Motion.spring, value: engine.hasTrackSound)

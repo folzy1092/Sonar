@@ -62,10 +62,13 @@ internal class BlendHoldSound {
      * если дек пришёл с перехода (промоут), не в комнате и человек не менял скорость и тон во время перехода (тогда его
      * выбор пишет `applySound`). Временный коэффициент в `SoundPrefs` не попадает.
      */
-    fun release(own: SoundState, inRoom: Boolean, deckSpeed: Float, deckPitch: Float, effective: SoundState = own): HoldResult {
+    fun release(
+        own: SoundState, inRoom: Boolean, deckSpeed: Float, deckPitch: Float, effective: SoundState = own,
+        explicitTempoExit: Boolean = false,
+    ): HoldResult {
         val wasPromoted = promoted
         promoted = false
-        if (!wasPromoted || inRoom || baseline?.sameDeckSound(own) != true) {
+        if (!wasPromoted || explicitTempoExit || inRoom || baseline?.sameDeckSound(own) != true) {
             held = null
             return HoldResult(HoldOutcome.WRITE)
         }

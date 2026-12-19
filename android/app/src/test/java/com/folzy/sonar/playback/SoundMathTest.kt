@@ -6,6 +6,17 @@ import org.junit.Test
 // Те же числа, что у `TrackSound` на iPhone: связь тона со скоростью.
 class SoundMathTest {
     @Test
+    fun activeDeckNotRetiredOrUnresolvedTrackIsSourceForLyricsAndUi() {
+        for (rate in listOf(1.05f, 0.97f, 0.93f, 1.2f, 1f)) {
+            assertEquals(rate.toDouble(), SoundMath.activeDeckRate("B", "B", false, rate))
+        }
+        assertEquals(null, SoundMath.activeDeckRate("B", "A", false, 1.05f))
+        assertEquals(null, SoundMath.activeDeckRate("B", "B", true, 1.05f))
+        assertEquals(null, SoundMath.activeDeckRate(null, null, false, 1.05f))
+        assertEquals(null, SoundMath.activeDeckRate("B", "B", false, Float.NaN))
+    }
+
+    @Test
     fun pitchRatioIsOctaveForTwelveSemitones() {
         assertEquals(2.0, SoundMath.pitchRatio(12.0), 1e-12)
         assertEquals(0.5, SoundMath.pitchRatio(-12.0), 1e-12)

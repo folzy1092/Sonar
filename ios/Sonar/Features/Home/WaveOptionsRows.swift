@@ -84,8 +84,9 @@ struct WaveOptionsRows: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
-                    .frame(minHeight: 40)
+                    .frame(minHeight: 44)
                     .background(Theme.raised, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(PressableStyle(scale: 0.96))
             .accessibilityAddTraits(active ? .isSelected : [])

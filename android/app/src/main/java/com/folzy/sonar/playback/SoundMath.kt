@@ -15,6 +15,10 @@ object SoundMath {
     const val RATE_MAX = 2.0
     const val PITCH_MAX = 12.0
 
+    /** The selected track can change before the old ExoPlayer media item is replaced. Never label B with A's speed. */
+    fun activeDeckRate(trackRef: String?, mediaRef: String?, loading: Boolean, speed: Float): Double? =
+        if (!loading && trackRef != null && trackRef == mediaRef && speed.isFinite() && speed > 0) speed.toDouble() else null
+
     /** Скорость 0.5…2, шаг 0.01. */
     fun clampRate(value: Double): Double = roundTo(min(RATE_MAX, max(RATE_MIN, value)), 100.0)
 
