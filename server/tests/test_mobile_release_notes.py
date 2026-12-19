@@ -112,8 +112,10 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
             assert set(feed["sections"]) == section_keys
     for platform, b in builds_by_platform.items():
         assert builds.get(con, b.id).notes == mixed
-        assert replace(b, channel="dev").display_notes() == mixed
-        assert replace(b, channel="beta").display_notes() == mixed
+        for channel in ("dev", "beta"):
+            # There is no reliable way to classify unmarked custom text. Never
+            # replace independent notes with the version-wide card just because a v2 exists.
+            assert replace(b, channel=channel).display_notes() == mixed
         preview = people.build_html(b)
         assert ("«Вид и текст»" in preview) == (platform == "windows")
         for marker, target in zip(mobile_only, ("ios", "android")):
@@ -131,3 +133,57 @@ def test_windows_stored_legacy_and_unknown_build_notes_are_preserved(client, con
     assert release_notes.github_body("windows", "1.1.1", tag) != history_notes["ru"]
     assert client.get("/api/updates/windows/release.json?lang=ru").json()["notes"] == history_notes["ru"]
     assert replace(b, version="1.2.0+425").display_notes() == history_notes  # тег не должен подбирать чужую версию
+
+
+def test_private_feeds_apply_platform_notes_without_changing_channels_or_metadata(client, con, tmp_path, gh):
+    from test_build_channels import login
+
+    tester = login(con, "ios_tester", "test1", beta=1)
+    ordinary = login(con, "ios_free", "test2")
+    tag = "ios-build-2030"
+    gh.by_tag[tag] = ios_release(tag, "1.2.0")
+    mixed = {
+        "ru": ("Добавлено:\n- На ПК в полноэкранном плеере появилась панель «Вид и текст»."
+               "\n\nИзменено:\n- Главная приветствует тебя по местному времени устройства. На ПК в «Недавнем» помещается до 30 треков."
+               "\n- Перед автообновлением Sonar определяет идентификатор приложения по профилю подписи."
+               "\n- Исправлена синхронизация iPhone и Windows"),
+        "en": "Added:\n- On Windows, the fullscreen player now has a single panel for appearance and lyrics.",
+    }
+    b = pub(con, tmp_path, gh, tag, "beta", notes=mixed)
+    path = "/api/updates/ios/beta.json?lang=ru"
+    response = client.get(path, headers=tester)
+    assert response.status_code == 200
+    assert response.json()["build"] == 2030
+    assert "по профилю подписи" in response.json()["notes"]
+    assert "На ПК" not in response.json()["notes"] and "«Вид и текст»" not in response.json()["notes"]
+    assert "Главная приветствует тебя по местному времени устройства." in response.json()["notes"]
+    assert "Исправлена синхронизация iPhone и Windows" in response.json()["notes"]
+    assert set(response.json()["sections"]) == {"changed"}
+    english = client.get("/api/updates/ios/beta.json?lang=en", headers=tester).json()["notes"]
+    assert "signing profile" in english and "appearance and lyrics" not in english
+    assert client.get(path, headers=ordinary).status_code == 404
+    assert builds.get(con, b.id).notes == mixed
+
+
+def test_private_without_scoped_version_preserves_manual_note(client, con, tmp_path, gh):
+    tag = "ios-build-2031"
+    gh.by_tag[tag] = ios_release(tag, "1.1.1")
+    manual = {"ru": "Исправлено:\n- Ручная заметка для этой сборки", "en": "Fixed:\n- A note just for this build"}
+    b = pub(con, tmp_path, gh, tag, "dev", notes=manual)
+    assert b.display_notes() == manual
+
+
+def test_private_notes_only_remove_foreign_registry_items():
+    path = release_notes.VERSION_NOTES / "1.2.0.json"
+    import json
+    catalog = json.loads(path.read_text(encoding="utf-8"))["notes"]
+    manual = "- Ручная заметка именно ветки dev"
+    mobile = catalog["ios"]["ru"]["changed"][0]
+    desktop = catalog["windows"]["ru"]["added"][0]
+    notes = {"ru": f"Добавлено:\n- {desktop}\n{manual}\n\nИзменено:\n- {mobile}"}
+    assert release_notes.private_notes("ios", "1.2.0", "ios-build-2030", notes) == {
+        "ru": f"Добавлено:\n{manual}\n\nИзменено:\n- {mobile}"
+    }
+    assert release_notes.private_notes("windows", "1.2.0", "windows-v1.2.0+445", notes) == {
+        "ru": f"Добавлено:\n- {desktop}\n{manual}"
+    }

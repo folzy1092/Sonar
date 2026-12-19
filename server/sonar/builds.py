@@ -125,9 +125,9 @@ class Build:
         return not self.file
 
     def display_notes(self) -> dict[str, str]:
-        """Публичные заметки поверх старых записей, без перезаписи базы или изменения закрытых каналов."""
+        """Подготовленные заметки платформы поверх старых записей, не меняя базу и допуск."""
         if self.channel != "release":
-            return self.notes
+            return release_notes.private_notes(self.platform, self.display_version, self.tag, self.notes)
         if self.platform == "windows":
             if self.tag == f"windows-v{self.version}":
                 notes = release_notes.curated_notes("windows", self.display_version, self.tag, allow_legacy_shared=False)

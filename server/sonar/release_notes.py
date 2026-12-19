@@ -55,22 +55,25 @@ def _valid_tag(platform: str, version: str, tag: str) -> bool:
     return False
 
 
-def _version_notes(platform: str, version: str, *, allow_legacy_shared: bool) -> dict[str, str] | None:
-    """v1 — общий текст; v2 — общий блок плюс только блок запрошенной платформы."""
+def _version_document(version: str) -> dict | None:
     if not _VERSION.fullmatch(version):
         return None
     try:
         data = json.loads((VERSION_NOTES / f"{version}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or type(data.get("schema_version")) is not int:
+    if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
+            or data.get("version") != version or not isinstance(data.get("platforms"), list)
+            or not isinstance(data.get("notes"), dict)):
         return None
-    platforms = data.get("platforms")
-    notes = data.get("notes")
-    if data.get("version") != version or not isinstance(platforms, list) or platform not in platforms:
+    return data
+
+
+def _version_notes(data: dict, platform: str, *, allow_legacy_shared: bool) -> dict[str, str] | None:
+    """v1 — общий текст; v2 — общий блок плюс только блок запрошенной платформы."""
+    if platform not in data["platforms"]:
         return None
-    if not isinstance(notes, dict):
-        return None
+    notes = data["notes"]
     schema = data["schema_version"]
     if schema == 1 and allow_legacy_shared:
         return {lang: body for lang in _KIND_TITLES if (body := _body(lang, notes.get(lang)))}
@@ -81,6 +84,75 @@ def _version_notes(platform: str, version: str, *, allow_legacy_shared: bool) ->
         return {lang: body for lang in _KIND_TITLES
                 if (body := _body(lang, _language(common, lang), _language(own, lang)))}
     return None
+
+
+# Known explicit prefixes in old mixed CI cards. Do not infer platform from an
+# arbitrary mention inside a manual note ("sync between iPhone and Windows").
+_OLD_SCOPE = {
+    "windows": ("На ПК ", "On Windows, ", "Windows: ", "ПК: "),
+    "ios": ("На iPhone ", "On iPhone, ", "iPhone: ", "iOS: "),
+    "android": ("На Android ", "On Android, ", "Android: "),
+}
+_OLD_HOME = {
+    "Главная приветствует тебя по местному времени устройства. На ПК ": (
+        "Главная приветствует тебя по местному времени устройства.", "windows"),
+    "Home greets you using your device’s local time. On Windows, ": (
+        "Home greets you using your device’s local time.", "windows"),
+}
+_BULLET = re.compile(r"^(\s*[-–—•*]\s+)(.+)$")
+
+
+def private_notes(platform: str, version: str, tag: str, raw: dict[str, str]) -> dict[str, str]:
+    """Retire foreign list items from legacy mixed cards; keep build-specific author notes."""
+    if not _valid_tag(platform, version, tag):
+        return raw
+    data = _version_document(version)
+    if data is None or (scoped := _version_notes(data, platform, allow_legacy_shared=False)) is None:
+        return raw
+    others = [_version_notes(data, p, allow_legacy_shared=False) or {} for p in _PLATFORMS if p != platform]
+    prefixes = tuple(prefix for p, spellings in _OLD_SCOPE.items() if p != platform for prefix in spellings)
+    headers = {title + ":" for kinds in _KIND_TITLES.values() for title in kinds.values()}
+
+    def bullets(card: str) -> set[str]:
+        return {m[2] for line in card.splitlines() if (m := _BULLET.fullmatch(line))}
+
+    result = dict(raw)
+    for lang, text in raw.items():
+        own_items = bullets(scoped.get(lang, ""))
+        foreign = set().union(*(bullets(card.get(lang, "")) for card in others)) - own_items
+        lines = []
+        changed = False
+        for line in text.splitlines():
+            item = _BULLET.fullmatch(line)
+            if item:
+                words = item[2]
+                if words.startswith(prefixes) or words in foreign:
+                    changed = True
+                    continue
+                for starts, (common, target) in _OLD_HOME.items():
+                    if platform != target and words.startswith(starts):
+                        line = item[1] + common
+                        changed = True
+                        break
+            lines.append(line)
+        if changed:
+            # Drop dangling section headings, preserve any unscoped handwritten content.
+            kept = []
+            has_body = False
+            for line in reversed(lines):
+                if line.strip() in headers:
+                    if has_body:
+                        kept.append(line)
+                    has_body = False
+                else:
+                    kept.append(line)
+                    has_body |= bool(line.strip())
+            cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(reversed(kept))).strip()
+            if cleaned:
+                result[lang] = cleaned
+            else:
+                result[lang] = (curated_notes(platform, version, tag, allow_legacy_shared=False) or {}).get(lang, "")
+    return result
 
 
 def curated_notes(platform: str, version: str, tag: str, *, allow_legacy_shared: bool = True) -> dict[str, str] | None:
@@ -99,7 +171,8 @@ def curated_notes(platform: str, version: str, tag: str, *, allow_legacy_shared:
         if isinstance(entry, dict) and entry.get("tag") == tag:
             notes = entry.get("notes")
             return {lang: body for lang in _KIND_TITLES if (body := _body(lang, _language(notes, lang)))}
-    return _version_notes(platform, version, allow_legacy_shared=allow_legacy_shared)
+    data = _version_document(version)
+    return _version_notes(data, platform, allow_legacy_shared=allow_legacy_shared) if data else None
 
 
 def legacy_git_notes(text: str, platform: str, version: str, build: int | None) -> bool:
