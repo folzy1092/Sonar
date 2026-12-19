@@ -8,8 +8,11 @@
   import { lang, t } from '../../lib/i18n.svelte'
   import { entryGroups, kindTitle, stripBuild } from '../../lib/update-core'
 
-  $effect(() => { if (updater.historyAllowed) untrack(() => void updater.loadChangelog()) })
-  const history = $derived(updater.historyAllowed ? updater.changelog ?? [] : [])
+  $effect(() => {
+    void updater.historyKey
+    if (updater.historyAllowed) untrack(() => void updater.loadChangelog())
+  })
+  const history = $derived(updater.historyEntries)
 
   const LOCALES = { ru: 'ru-RU', en: 'en-US', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   const dateText = (d: string) => {

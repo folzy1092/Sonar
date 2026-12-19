@@ -253,6 +253,21 @@ describe('история обновлений не оставляет пусту
     expect(updater.changelog).toBeNull()
   })
 
+  it('не показывает уже загруженную историю беты после смены прав у того же аккаунта', async () => {
+    account.user = { id: 'me', build_channels: ALL }
+    store.set('update.channel', 'beta')
+    invoke.mockResolvedValueOnce({ items: [{ version: '1.2.1', notes: 'Закрытая заметка' }] })
+    await updater.loadChangelog()
+    expect(updater.historyEntries).toHaveLength(1)
+    account.user = { id: 'me', build_channels: ['release'] }
+    expect(updater.historyEntries).toEqual([])
+    invoke.mockResolvedValueOnce({ items: [{ version: '1.2.1', notes: 'Публичная заметка' }] })
+    await updater.loadChangelog()
+    expect(updater.historyEntries[0].changes).toEqual(['Публичная заметка'])
+    offline.on = true
+    expect(updater.historyEntries[0].changes).toEqual(['Публичная заметка'])
+  })
+
   it('при отказе бета-истории завершает загрузку без запасного GitHub', async () => {
     account.user = { id: 'me', build_channels: ALL }
     store.set('update.channel', 'beta')

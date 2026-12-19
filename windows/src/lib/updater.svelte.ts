@@ -40,13 +40,22 @@ class Updater {
   error = $state('')
   checkedAt = $state<number | null>(null)
   changelog = $state<ChangelogEntry[] | null>(null)
-  historyPending = $state(false)
+  private historyCacheKey = $state('')
+  private historyRequest = $state.raw<{ key: string } | null>(null)
+  get historyKey() {
+    return JSON.stringify([account.signedIn ? account.user?.id : null, selectedChannel(), reviewedAccount(), lang()])
+  }
   get historyAllowed() {
     return !offline.on && !reviewedAccount() && selectedChannel() !== 'dev'
   }
+  get historyPending() {
+    return this.historyAllowed && this.historyRequest?.key === this.historyKey
+  }
+  get historyEntries() {
+    return this.historyCacheKey === this.historyKey ? this.changelog ?? [] : []
+  }
   get detailSections() {
-    const history = this.historyAllowed ? this.changelog ?? [] : []
-    return displayGroups(whatsNew(history, this.current, this.version, this.notes))
+    return displayGroups(whatsNew(this.historyEntries, this.current, this.version, this.notes))
   }
   /** Всплывашка «Доступно обновление»: показывается сама, закрывается только кликом. */
   popup = $state(false)
@@ -217,7 +226,8 @@ class Updater {
     this.phase = 'idle'
     this.releaseVersion = ''
     this.changelog = null
-    this.historyPending = false
+    this.historyCacheKey = ''
+    this.historyRequest = null
     this.notes = []
     this.notice = null
     this.mandatory = false
@@ -241,19 +251,23 @@ class Updater {
   }
 
   async loadChangelog() {
-    if (this.changelog || this.historyPending || !this.historyAllowed) return
-    const epoch = this.sourceEpoch
+    const key = this.historyKey
+    if (!this.historyAllowed || this.historyPending || (this.historyCacheKey === key && this.changelog)) return
     const channel = selectedChannel()
-    const user = account.signedIn ? account.user?.id : null
-    const stillCurrent = () => epoch === this.sourceEpoch && this.historyAllowed &&
-      channel === selectedChannel() && user === (account.signedIn ? account.user?.id : null)
-    this.historyPending = true
+    const request = { key }
+    this.historyRequest = request
+    const stillCurrent = () => this.historyRequest === request && this.historyAllowed && this.historyKey === key
+    const storeHistory = (history: ChangelogEntry[]) => {
+      if (!stillCurrent()) return
+      this.historyCacheKey = key
+      this.changelog = history
+    }
     try {
       // Не смешиваем приватную историю со стабильной при отказе сервера.
       const fromServer = await withTimeout(serverHistory(channel), 10_000, 'update history timeout').catch(() => null)
       if (!stillCurrent()) return
       if (fromServer || channel !== 'release') {
-        this.changelog = fromServer ?? []
+        storeHistory(fromServer ?? [])
         return
       }
       const signal = AbortSignal.timeout(10_000)
@@ -265,11 +279,11 @@ class Updater {
           .then((r) => (r.ok ? r.json() : []))
           .catch(() => []),
       ])
-      if (stillCurrent()) this.changelog = mergeReleases(parseChangelog(log), Array.isArray(rel) ? rel : [])
+      storeHistory(mergeReleases(parseChangelog(log), Array.isArray(rel) ? rel : []))
     } catch {
-      if (stillCurrent()) this.changelog = []
+      storeHistory([])
     } finally {
-      if (epoch === this.sourceEpoch) this.historyPending = false
+      if (this.historyRequest === request) this.historyRequest = null
     }
   }
 

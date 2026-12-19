@@ -15,7 +15,10 @@
 
   let { onclose }: { onclose: () => void } = $props()
 
-  $effect(() => { if (updater.historyAllowed) untrack(() => void updater.loadChangelog()) })
+  $effect(() => {
+    void updater.historyKey
+    if (updater.historyAllowed) untrack(() => void updater.loadChangelog())
+  })
 
   const p = $derived(updater.phase)
   const sections = $derived(updater.detailSections)
