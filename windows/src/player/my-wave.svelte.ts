@@ -92,6 +92,8 @@ class Wave {
   /** Выданные рекомендации этой сессии: защита от повторной выдачи и учет пересборки. Стык порций
    *  для артистов берется из реальной очереди, куда также могли добавиться треки вручную. */
   private served = new Set<string>()
+  /** Удалять при пересборке можно только конкретные строки, добавленные этой сессией. */
+  private generatedEntries = new Set<number>()
   private paused = new Set<string>()
   private skipRun = new Map<string, number>()
   /** Дослушанные / лайкнутые в сессии — сиды следующих порций (новые в конце). */
@@ -328,6 +330,7 @@ class Wave {
     // Keep the playing session intact until the picked replacement actually has a queue.
     this.sid = sid
     this.served = new Set()
+    this.generatedEntries.clear()
     this.paused = new Set()
     this.skipRun = new Map()
     this.good = []
@@ -342,7 +345,10 @@ class Wave {
     // обложки — только если их ещё нет: клик по обложке выбирает стиль, сами обложки остаются
     if (!this.covers.length) this.covers = list.slice(0, 3)
     player.shuffle = false
-    await player.playList(list, 0, WAVE_CONTEXT, seed ? t('Sonar Mix по «{title}»', { title: seed.title }) : t('Sonar Mix'))
+    const before = player.entryIds
+    const installing = player.playList(list, 0, WAVE_CONTEXT, seed ? t('Sonar Mix по «{title}»', { title: seed.title }) : t('Sonar Mix'))
+    this.tagGeneratedEntries(before)
+    await installing
   }
 
   /** A separate Wave session can verify playable candidates without changing this Wave or the current queue. */
@@ -430,7 +436,13 @@ class Wave {
         })
         for (const t of fresh) this.serve(t)
         this.noteFresh(fresh)
-        if (fresh.length) await player.addToQueue(fresh, false, false, true)
+        if (fresh.length) {
+          const before = player.entryIds
+          const firstAdded = player.tracks.length
+          const appending = player.addToQueue(fresh, false, false, true)
+          this.tagGeneratedEntries(before, firstAdded)
+          await appending
+        }
         if (current()) this.error = null
         return
       }
@@ -448,12 +460,23 @@ class Wave {
     toast.show(t('Свежего мало, добавил незнакомое'))
   }
 
+  private tagGeneratedEntries(before: readonly number[], firstAdded = 0) {
+    // playList/addToQueue install the IDs synchronously. Do not tag entries on
+    // restore or after awaiting audio: a manual edit could already be there.
+    if (player.context !== WAVE_CONTEXT || before === player.entryIds) return
+    // addToQueue may regenerate missing IDs, but only appends rows to tracks.
+    for (const id of player.entryIds.slice(firstAdded)) this.generatedEntries.add(id)
+  }
+
   /** Серия ранних пропусков: «Далее» подобрано под вкус, которого сейчас нет. Убираем ещё не
    *  игравшие треки волны, кроме ближайшего, и просим новую порцию с учётом пропусков. */
   private rebuild() {
     if (player.context !== WAVE_CONTEXT) return
-    const gone = player.dropUpNext(1, (t) => this.served.has(t.ref))
+    const ids = player.entryIds
+    const gone = player.dropUpNext(1, (_, i) => this.generatedEntries.has(ids[i]))
     if (!gone.length) return
+    const remaining = new Set(player.entryIds)
+    for (const id of this.generatedEntries) if (!remaining.has(id)) this.generatedEntries.delete(id)
     this.epoch++
     // убранные не звучали — вернуть их в пул, иначе до конца сессии они выпадут из волны
     for (const t of gone) this.unserve(t)

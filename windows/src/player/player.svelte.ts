@@ -698,13 +698,13 @@ class Player {
 
   /** Убрать из «Далее» ещё не игравшие треки, подходящие под `drop`, кроме `keep` ближайших
    *  (волна после серии пропусков: очередь подбиралась под вкус, которого сейчас нет). Вернёт убранные. */
-  dropUpNext(keep: number, drop: (t: Track) => boolean): Track[] {
+  dropUpNext(keep: number, drop: (t: Track, index: number) => boolean): Track[] {
     return this.dropUpNextImpl(keep, drop, true)
   }
 
   /** `byUser` — действие пользователя: снимает «не слать серверу после восстановления». Автоматическая чистка
    *  (уход в офлайн) флаг не трогает. */
-  private dropUpNextImpl(keep: number, drop: (t: Track) => boolean, byUser: boolean): Track[] {
+  private dropUpNextImpl(keep: number, drop: (t: Track, index: number) => boolean, byUser: boolean): Track[] {
     const dropped = this.dropEntries(drop, keep)
     if (dropped.length) {
       if (byUser) this.touch()

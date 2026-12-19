@@ -6,6 +6,8 @@ const player = vi.hoisted(() => ({
   context: null as string | null,
   tracks: [] as { ref: string; artist: string }[],
   order: [] as number[],
+  entryIds: [] as number[],
+  lastEntryId: 0,
   pos: 0,
   intentGeneration: 0,
   recommendationIntentGeneration: 0,
@@ -23,6 +25,7 @@ const player = vi.hoisted(() => ({
     this.intentGeneration++
     this.recommendationIntentGeneration++
     this.tracks = tracks.slice()
+    this.entryIds = tracks.map(() => ++this.lastEntryId)
     this.order = tracks.map((_, i) => i)
     this.pos = index
     this.context = context
@@ -38,16 +41,21 @@ const player = vi.hoisted(() => ({
   async addToQueue(tracks: { ref: string; artist: string }[], _next = false, auto = false, atTail = false) {
     this.intentGeneration++
     if (!auto && !atTail) this.recommendationIntentGeneration++
+    const ids = this.entryIds.length === this.tracks.length ? this.entryIds.slice() : this.tracks.map(() => ++this.lastEntryId)
     for (const t of tracks) {
       this.tracks.push(t)
+      ids.push(++this.lastEntryId)
       this.order.push(this.tracks.length - 1)
     }
+    this.entryIds = ids
   },
-  dropUpNext(keep: number, drop: (t: { ref: string; artist: string }) => boolean) {
-    const out = dropUpcoming(this.tracks, this.order, this.pos, drop, keep)
-    this.tracks = out.tracks
+  dropUpNext(keep: number, drop: (t: { ref: string; artist: string }, index: number) => boolean) {
+    const rows = this.tracks.map((track, i) => ({ track, i, id: this.entryIds[i] }))
+    const out = dropUpcoming(rows, this.order, this.pos, (row) => drop(row.track, row.i), keep)
+    this.tracks = out.tracks.map(row => row.track)
+    this.entryIds = out.tracks.map(row => row.id)
     this.order = out.order
-    return out.dropped
+    return out.dropped.map(row => row.track)
   },
   get current() {
     return this.tracks[this.order[this.pos]] ?? null
@@ -330,6 +338,35 @@ describe('Sonar Mix: серия ранних пропусков', () => {
     await flush()
     expect(api.wavePortion).toHaveBeenCalledTimes(2)
     expect(refs().length).toBeGreaterThanOrEqual(before.length)
+  })
+
+  it('пересборка удаляет выданную строку, оставляя вручную поставленную строку с тем же ref', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a', 8)).mockResolvedValueOnce(batch('more', 2))
+    await wave.start()
+    const generated = player.entryIds[5]
+    await player.addToQueue([tr('a5')])
+    const manual = player.entryIds.at(-1)!
+    skip()
+    skip()
+    await flush()
+    expect(player.entryIds).not.toContain(generated)
+    expect(player.entryIds).toContain(manual)
+    expect(refs()).toEqual(['a0', 'a1', 'a2', 'a3', 'a5', 'more0', 'more1'])
+    expect(api.wavePortion.mock.calls[1][0].repeat_history).toEqual(['a0', 'a1', 'a2', 'a3', 'a5'])
+  })
+
+  it('чужие или восстановленные строки не считаются результатом текущего подбора даже при совпадающем ref', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a', 8))
+    await wave.start()
+    // Restore creates fresh queue row IDs. Previous session refs are insufficient permission to erase a row.
+    await player.playList(batch('a', 8), 0, 'wave')
+    const restored = player.entryIds.slice()
+    skip()
+    skip()
+    await flush()
+    expect(player.entryIds).toEqual(restored)
+    expect(refs()).toHaveLength(8)
+    expect(api.wavePortion).toHaveBeenCalledTimes(1)
   })
 
   it('свои «В очередь» (не из волны) пересборка не убирает', async () => {
