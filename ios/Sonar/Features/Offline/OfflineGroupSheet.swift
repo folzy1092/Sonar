@@ -44,10 +44,6 @@ struct OfflineGroupSheet: View {
         .presentationBackground(Theme.background)
         .sheet(item: $trackMenu) { item in
             TrackSheet(item: item)
-                .presentationDetents([.fraction(0.86), .large])
-                .presentationDragIndicator(.hidden)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
         }
     }
 }

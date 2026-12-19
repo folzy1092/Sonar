@@ -20,6 +20,7 @@ struct FullPlayerView: View {
     @State private var flipDir: CGFloat = -1
     /// Палец на экране: GestureState сам гаснет и при прерванном жесте (без onEnded) — тогда сдвиг вниз возвращаем сами.
     @GestureState private var dragging = false
+    @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -166,14 +167,14 @@ struct FullPlayerView: View {
             }
             .zIndex(2)
         }
-        .coordinateSpace(.named(Self.space))
+        .coordinateSpace(.named(Self.contentSpace))
         // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
         .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
         .offset(y: max(0, dragDown))
         .gesture(
             // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
-            DragGesture(coordinateSpace: .named(Self.space))
+            DragGesture(coordinateSpace: .named(Self.viewportSpace))
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { value in
                     let dx = value.translation.width, dy = value.translation.height
@@ -195,6 +196,7 @@ struct FullPlayerView: View {
                     }
                     if dy > 140, abs(dy) > abs(dx) {
                         close()
+                        return
                     }
                     // не дотянули — плеер возвращается пружиной (единственная анимация здесь)
                     withAnimation(Motion.spring) { dragDown = 0 }
@@ -202,11 +204,14 @@ struct FullPlayerView: View {
             // в тексте вертикальный жест — прокрутка строк, закрывать плеер нельзя
             including: showLyrics ? .subviews : .all
         )
-        .onChange(of: dragging) { _, now in
+        // Жест измеряется в неподвижной рамке после offset, а обложка — внутри сдвигаемого содержимого.
+        // В покое системы совпадают, поэтому начало свайпа проверяется по исходной рамке обложки.
+        .coordinateSpace(.named(Self.viewportSpace))
+        .onChange(of: dragging || headerDragging) { _, now in
             guard !now else { return }
             // жест прервали без onEnded (смена трека, системный жест) — плеер на место
             Task {
-                guard dragDown != 0 else { return }
+                guard router.playerOpen, !dragging, !headerDragging, dragDown != 0 else { return }
                 withAnimation(Motion.spring) { dragDown = 0 }
             }
         }
@@ -262,16 +267,12 @@ struct FullPlayerView: View {
         }
         .sheet(item: $trackMenu) { item in
             TrackSheet(item: item)
-                .presentationDetents([.fraction(0.86), .large])
-                .presentationDragIndicator(.hidden)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $addToPlaylist) {
             if let track = engine.current {
                 AddToPlaylistSheet(tracks: [track]) { message in
                     addToPlaylist = false
-                    // тост Router рисуется под fullScreenCover — поверх плеера показывает только свой
+                    // тост Router рисуется под слоем плеера — поверх него показываем только свой
                     engine.message = message
                 }
                 .presentationDetents([.medium, .large])
@@ -312,7 +313,8 @@ struct FullPlayerView: View {
 
     // MARK: - Обложка: стили, жесты
 
-    nonisolated private static let space = "player"
+    nonisolated private static let viewportSpace = "player-viewport"
+    nonisolated private static let contentSpace = "player-content"
     /// Минимальный внутренний отступ колонки названия и строки текста от края обложки.
     private static let belowCoverInset: CGFloat = 10
     /// Поле плеера у обложки и колонки под ней; нижний блок и шапка его не используют.
@@ -428,7 +430,7 @@ struct FullPlayerView: View {
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
         .gesture(coverTaps)
         .overlay { likeBurstView }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { coverFrame = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
@@ -799,6 +801,7 @@ struct FullPlayerView: View {
     /// Смахнуть вниз за верх экрана — свернуть плеер.
     private var closeDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($headerDragging) { _, state, _ in state = true }
             .onChanged { value in
                 let dy = value.translation.height
                 if dy > 0, dy > abs(value.translation.width) { dragDown = dy }
@@ -807,6 +810,7 @@ struct FullPlayerView: View {
                 let dy = value.translation.height
                 if dy > 0, dy > abs(value.translation.width), dy > 120 || value.predictedEndTranslation.height > 320 {
                     close()
+                    return
                 }
                 withAnimation(Motion.spring) { dragDown = 0 }
                 touched()

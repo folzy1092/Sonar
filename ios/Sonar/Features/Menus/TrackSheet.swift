@@ -177,6 +177,7 @@ struct TrackSheet: View {
                 .padding(.horizontal, Theme.gutter)
             }
             .padding(.bottom, 30)
+            .trackSheetContentBacking(Theme.background)
         }
         .onChange(of: engine.tempoSearchRef) { old, new in
             // идущий подбор кончился (любой трек: лист B показывал подбор, запущенный из листа A): тост приложения лежит
@@ -190,7 +191,10 @@ struct TrackSheet: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        .background(Theme.background)
+        .presentationDetents([.fraction(0.86), .large])
+        .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(30)
+        .presentationBackground(.clear)
         .sheet(item: $shareItem) { item in
             VStack(spacing: 0) {
                 if let note = item.note {
@@ -503,4 +507,19 @@ private struct ShareItem: Identifiable {
     /// Подпись над системным листом (например, «короткую получить не удалось»).
     let note: String?
     var id: String { url.absoluteString }
+}
+
+extension View {
+    /// Заливка едет вместе с содержимым, не закрывая плеер/список в просвете сверху.
+    /// Дополнительная высота снизу заполняет лист, даже когда его содержимое короткое.
+    func trackSheetContentBacking(_ fill: Color) -> some View {
+        background(alignment: .bottom) {
+            fill.overlay(alignment: .bottom) {
+                fill
+                    .containerRelativeFrame(.vertical)
+                    .alignmentGuide(.bottom) { $0[.top] }
+            }
+            .allowsHitTesting(false)
+        }
+    }
 }

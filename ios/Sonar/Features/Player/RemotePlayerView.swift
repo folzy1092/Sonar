@@ -8,7 +8,8 @@ struct RemotePlayerView: View {
     @Environment(Router.self) private var router
     @State private var scrubbing: Double?
     @State private var volume: Double?
-    @State private var dragDown: CGFloat = 0
+    @GestureState(resetTransaction: Transaction(animation: Motion.spring)) private var dragDown: CGFloat = 0
+    @State private var dismissedAt: CGFloat = 0
 
     private var remote: RemoteControl { RemoteControl.shared }
     /// Обновление позиции на экране.
@@ -43,7 +44,7 @@ struct RemotePlayerView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .offset(y: max(0, dragDown))
+        .offset(y: max(dismissedAt, dragDown))
         .playerToast()
         .animation(Motion.spring, value: state?.track?.ref)
         .animation(Motion.spring, value: remote.isConnected)
@@ -125,11 +126,13 @@ struct RemotePlayerView: View {
         .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
         .gesture(
             // вниз — закрыть плеер, как у обычного
-            DragGesture(minimumDistance: 20)
-                .onChanged { value in dragDown = max(0, value.translation.height) }
+            DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                .updating($dragDown) { value, offset, _ in offset = max(0, value.translation.height) }
                 .onEnded { value in
-                    if value.translation.height > 140 { close() }
-                    withAnimation(Motion.spring) { dragDown = 0 }
+                    guard value.translation.height > 140 else { return }
+                    // На закрытии не отпрыгиваем вверх; отменённый жест сам вернёт GestureState в ноль.
+                    dismissedAt = value.translation.height
+                    close()
                 }
         )
     }

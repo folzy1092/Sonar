@@ -285,10 +285,10 @@ struct RootView: View {
 
     /// Полный плеер, отчёт о сбое, подтверждение входа.
     private func appPresented(_ content: some View) -> some View {
-        @Bindable var router = router
-        return content
-        .fullScreenCover(isPresented: $router.playerOpen) {
+        content
+        .playerLayer(isPresented: router.playerOpen, animations: settings.bool(LookKey.animations)) {
             FullPlayerView()
+                .accessibilityAction(.escape) { router.playerOpen = false }
                 .onAppear { Journal.shared.action(.screen, .player) }
                 .settingsProfileReview(enabled: router.playerOpen)
         }
@@ -329,10 +329,6 @@ struct RootView: View {
         return content
         .sheet(item: $router.trackMenu) { item in
             TrackSheet(item: item)
-                .presentationDetents([.fraction(0.86), .large])
-                .presentationDragIndicator(.hidden)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $showUpdate) {
             NavigationStack { UpdateView() }
