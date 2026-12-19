@@ -56,7 +56,7 @@ final class ProbeHistoryTests: XCTestCase {
         skip.outcome = "skipped"
         wifi.attempts = [a, control]; cell.attempts = [payload, skip]
         let txt = try ProbeReport.text([wifi, cell])
-        for x in ["Режим: Wi-Fi", "Режим: Мобильная", "Расхождение пары 1", "183 Б", "имя хоста / DNS", "0/0 | 1 | нет", "2025-01-01T00:00:00.125Z"] {
+        for x in ["Режим: Wi-Fi", "Режим: Мобильная", "Расхождение пары 1", "183 Б", "имя хоста / DNS", "0/0 | 1 | 0 | нет", "2025-01-01T00:00:00.125Z"] {
             XCTAssertTrue(txt.contains(x), x)
         }
         let lines = txt.components(separatedBy: "\nJSONL\n")[1].split(separator: "\n")
@@ -64,6 +64,53 @@ final class ProbeHistoryTests: XCTestCase {
         XCTAssertTrue(txt.contains(#""dnsMs":null"#))
         XCTAssertTrue(txt.contains(#""reused":true"#))
         for l in lines { XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(l.utf8))) }
+    }
+
+    func testLegacyWiFiRemainsReadableAndNewManualModeRoundTrips() throws {
+        let v1 = #"{"schema":1,"id":"00000000-0000-0000-0000-000000000001","appVersion":"1.0","osVersion":"18","startedUTC":"2025-01-01T00:00:00Z","offsetSeconds":0,"mode":"wifi","state":"completed","paths":[],"attempts":[]}"#
+        let legacy = try JSONDecoder().decode(ProbeRecord.self, from: Data(v1.utf8))
+        XCTAssertEqual(legacy.mode, .wifi)
+        XCTAssertTrue(ProbeMode.allCases.contains(.wifiVPN)) // The manual picker reads allCases.
+        var new = sampleRun(.wifiVPN)
+        var a = ProbeStep(target: .diag).attempt(at: Date())
+        a.outcome = "ok"
+        new.attempts = [a]
+        let roundTrip = try JSONDecoder().decode(ProbeRecord.self, from: JSONEncoder().encode(new))
+        XCTAssertEqual(roundTrip.mode, .wifiVPN)
+        let text = try ProbeReport.text([legacy, roundTrip])
+        XCTAssertTrue(text.contains("Режим: Wi-Fi с VPN"))
+        XCTAssertTrue(text.contains(#""mode":"wifiVPN""#))
+        XCTAssertTrue(text.contains(#""mode":"wifi""#))
+    }
+
+    func testRunStopsDoNotCountAsCompletedOrDisagreeWithAControl() throws {
+        var record = sampleRun(.wifiVPN)
+        let d = Date(timeIntervalSince1970: 1735689600.125)
+        record.state = "timeBudget"
+        func attempt(_ target: ProbeTarget, _ outcome: String, pair: Int? = nil, bytes: Int = 0) -> ProbeAttempt {
+            var a = ProbeStep(target: target, pair: pair).attempt(at: d)
+            a.outcome = outcome; a.receivedBytes = bytes; a.durationMs = 10
+            return a
+        }
+        var skip = attempt(.payload(64), "skipped")
+        skip.reason = "twoSmallTransportFailures"
+        record.attempts = [
+            attempt(.config, "background", pair: 1), attempt(.shop, "ok", pair: 1),
+            attempt(.config, "timeBudget", pair: 2, bytes: 42), attempt(.shop, "ok", pair: 2),
+            attempt(.config, "timeout", pair: 3), attempt(.shop, "ok", pair: 3),
+            attempt(.config, "ok"), skip,
+        ]
+        let text = try ProbeReport.text([record])
+        XCTAssertTrue(text.contains("/api/config | 1/2 | 0 | 2 | 10/10"))
+        XCTAssertTrue(text.contains("0/0 | 1 | 0 | нет"))
+        XCTAssertTrue(text.contains("Остановлена при уходе из приложения, получено 0 Б"))
+        XCTAssertTrue(text.contains("Истекло время проверки, получено 42 Б"))
+        XCTAssertTrue(text.contains("Пропущена: две неудачные пробы с малым размером ответа"))
+        XCTAssertTrue(text.contains("Расхождение пары 3"))
+        XCTAssertFalse(text.contains("Расхождение пары 1"))
+        XCTAssertFalse(text.contains("Расхождение пары 2"))
+        XCTAssertTrue(text.contains(#""outcome":"background""#))
+        XCTAssertTrue(text.contains(#""outcome":"timeBudget""#))
     }
 
     func testOnlyChosenMetadataCanReachTheReport() throws {

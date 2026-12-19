@@ -1,19 +1,19 @@
 СИНТЕТИЧЕСКИЙ ПРИМЕР • Не является замером сети. Адреса приведены для иллюстрации формы отчёта.
 
 Sonar Probe · схема 1
-Колонки: цель | успешные/выполненные | пропуски | медиана/максимум (мс).
+Колонки: цель | успешные/выполненные | пропуски | прерванные | медиана/максимум (мс).
 TCP показывает доступность порта; ответ Access показывает только доступность входного узла.
 Адреса для справки: 217.60.245.201:5007 и :5009. Фактический удалённый адрес приведён в метриках, когда он известен.
 
 Режим: Мобильная
-HTTPS alone-shop.n5.host.rooni.dev:443/ | 1/1 | 0 | 90/90
-HTTPS try-sonar.ru:443/api/config | 0/1 | 0 | нет
+HTTPS alone-shop.n5.host.rooni.dev:443/ | 1/1 | 0 | 0 | 90/90
+HTTPS try-sonar.ru:443/api/config | 0/1 | 0 | 0 | нет
 
 2025-01-01T00:00:00.125Z · Мобильная (метка вручную) · Остановлена
 ID FFC18505-BDB3-46AC-BF9D-DF5F26C0B1C7 · iOS 18 · Sonar Probe SYNTHETIC · UTC offset 0 с
 Сеть: cellular; IPv4 true, IPv6 true, expensive true, constrained false.
-HTTPS alone-shop.n5.host.rooni.dev:443/ | 1/1 | 0 | 90/90
-HTTPS try-sonar.ru:443/api/config | 0/1 | 0 | нет
+HTTPS alone-shop.n5.host.rooni.dev:443/ | 1/1 | 0 | 0 | 90/90
+HTTPS try-sonar.ru:443/api/config | 0/1 | 0 | 0 | нет
   2025-01-01T00:00:00.125Z: timeout (этап не установлен), получено 0 Б.
 Расхождение пары 1: 2025-01-01T00:00:00.125Z config=timeout; 2025-01-01T00:00:00.125Z shop=ok
 

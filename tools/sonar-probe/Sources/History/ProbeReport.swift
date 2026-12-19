@@ -46,7 +46,33 @@ enum ProbeReport {
     private static func good(_ a: ProbeAttempt) -> Bool {
         ["ok", "tcpOK", "accessResponse"].contains(a.outcome)
     }
-    private static func skipped(_ a: ProbeAttempt) -> Bool { a.outcome == "skipped" }
+    private enum Completion {
+        case completed, skipped, interrupted
+    }
+    private static func completion(_ a: ProbeAttempt) -> Completion {
+        switch a.outcome {
+        case "skipped": return .skipped
+        case "background", "timeBudget", "byteBudget", "pathChanged", "cancelled",
+             "storageError", "interrupted", "pending":
+            return .interrupted
+        default: return .completed // e.g. a per-request timeout is a completed network observation
+        }
+    }
+
+    private static func excludedReason(_ a: ProbeAttempt) -> String? {
+        switch completion(a) {
+        case .completed: return nil
+        case .skipped:
+            switch a.reason {
+            case "serverRateLimit": return "Пропущена: лимит запросов сервера"
+            case "localRateLimit": return "Пропущена: лимит запросов приложения"
+            case "twoSmallTransportFailures": return "Пропущена: две неудачные пробы с малым размером ответа"
+            default: return "Пропущена"
+            }
+        case .interrupted:
+            return a.outcome == "pending" ? "Не завершена" : stateTitle(a.outcome)
+        }
+    }
 
     private static func groupKey(_ a: ProbeAttempt) -> String {
         let tcp = ["sonarTCP", "shopTCP"].contains(a.target)
@@ -72,17 +98,19 @@ enum ProbeReport {
     }
 
     private static func row(_ attempts: [ProbeAttempt]) -> String {
-        let done = attempts.filter { !skipped($0) }
+        let done = attempts.filter { completion($0) == .completed }
+        let skipped = attempts.filter { completion($0) == .skipped }.count
+        let interrupted = attempts.count - done.count - skipped
         let times = done.filter(good).map(\.durationMs).sorted()
         let n = times.count
         let median = n == 0 ? nil : (times[(n-1)/2] + times[n/2]) / 2
         let timing = median.flatMap { m in times.last.map { "\(ms(m))/\(ms($0))" } } ?? "нет"
-        return "\(n)/\(done.count) | \(attempts.count - done.count) | \(timing)"
+        return "\(n)/\(done.count) | \(skipped) | \(interrupted) | \(timing)"
     }
 
     static func summary(_ records: [ProbeRecord]) -> String {
         var lines = ["Sonar Probe · схема 1",
-                     "Колонки: цель | успешные/выполненные | пропуски | медиана/максимум (мс).",
+                     "Колонки: цель | успешные/выполненные | пропуски | прерванные | медиана/максимум (мс).",
                      "TCP показывает доступность порта; ответ Access показывает только доступность входного узла.",
                      "Адреса для справки: 217.60.245.201:5007 и :5009. Фактический удалённый адрес приведён в метриках, когда он известен."]
         for mode in ProbeMode.allCases {
@@ -100,19 +128,23 @@ enum ProbeReport {
                     lines.append("Видна только IPv6. TCP-проба числового IPv4 может не отражать доступность HTTPS.")
                 }
             }
-            if r.attempts.isEmpty { lines.append("Нет завершённых проб.") }
+            if !r.attempts.contains(where: { completion($0) == .completed }) { lines.append("Нет завершённых проб.") }
             let groups = Dictionary(grouping: r.attempts, by: groupKey)
             for name in groups.keys.sorted() {
                 let attempts = groups[name]!
                 lines.append("\(name) | \(row(attempts))")
-                for a in attempts where !skipped(a) && !good(a) {
-                    let status = a.status.map { " HTTP \($0)" } ?? ""
-                    lines.append("  \(a.startedUTC): \(a.outcome)\(status) (\(stage(a))), получено \(a.receivedBytes) Б.")
+                for a in attempts where !good(a) {
+                    if let reason = excludedReason(a) {
+                        lines.append("  \(a.startedUTC): \(reason), получено \(a.receivedBytes) Б.")
+                    } else {
+                        let status = a.status.map { " HTTP \($0)" } ?? ""
+                        lines.append("  \(a.startedUTC): \(a.outcome)\(status) (\(stage(a))), получено \(a.receivedBytes) Б.")
+                    }
                 }
             }
             let paired = Dictionary(grouping: r.attempts.filter { $0.pair != nil }, by: { $0.pair! })
             for (p, items) in paired.sorted(by: { $0.key < $1.key }) {
-                let done = items.filter { !skipped($0) }
+                let done = items.filter { completion($0) == .completed }
                 guard done.contains(where: good), done.contains(where: { !good($0) }) else { continue }
                 lines.append("Расхождение пары \(p): " + done.map { "\($0.startedUTC) \($0.target)=\($0.outcome)" }.joined(separator: "; "))
             }

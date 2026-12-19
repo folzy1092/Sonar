@@ -1,13 +1,14 @@
 import Foundation
 
 enum ProbeMode: String, Codable, CaseIterable, Identifiable {
-    case cellular, wifi, cellularVPN, other
+    case cellular, wifi, cellularVPN, wifiVPN, other
     var id: String { rawValue }
     var title: String {
         switch self {
         case .cellular: return NSLocalizedString("Мобильная", comment: "Метка режима сети")
         case .wifi: return "Wi-Fi"
         case .cellularVPN: return NSLocalizedString("Мобильная с VPN", comment: "Метка выбрана вручную")
+        case .wifiVPN: return NSLocalizedString("Wi-Fi с VPN", comment: "Метка выбрана вручную")
         case .other: return NSLocalizedString("Другое", comment: "")
         }
     }
