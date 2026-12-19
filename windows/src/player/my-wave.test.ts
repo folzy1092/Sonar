@@ -229,6 +229,21 @@ it.each([true, false])('добор старого Tempo не отменяет я
   expect(player.context).toBe('wave')
 })
 
+it('поздний подбор по темпу не затирает ручную правку очереди при том же текущем треке', async () => {
+  await player.playList([tr('seed')], 0, 'playlist')
+  let resolve!: (v: unknown) => void
+  api.wavePortion.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  const tempo = fixedTempoWave.start(tr('seed'), 'Tempo')
+  await flush()
+  await player.addToQueue([tr('manual')])
+  resolve([tr('stale')])
+  expect(await tempo).toBe('unsafe')
+  expect(fixedTempoWave.status).toBe('unsafe')
+  expect(player.launchFixedTempo).not.toHaveBeenCalled()
+  expect(refs()).toEqual(['seed', 'manual'])
+  expect(player.context).toBe('playlist')
+})
+
 describe('Sonar Mix: серия ранних пропусков', () => {
   it('передаёт в обычный Mix оба выбранных профиля без вымышленных лайков', async () => {
     selectedArtists.selected = [{ref: 'sca:1', name: 'One', source: 'sc'}, {ref: 'yma:2', name: 'Two', source: 'ym'}]

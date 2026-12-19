@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 const deps = vi.hoisted(() => ({
   player: {
     context: 'favorites',
+    recommendationIntentGeneration: 0,
     current: { ref: 'seed' },
     order: [0, 1],
     upNext: [{ ref: 'old' }],
@@ -32,6 +33,7 @@ beforeEach(() => {
   fixedTempoWave.stop()
   deps.offline.on = false
   deps.player.context = 'favorites'
+  deps.player.recommendationIntentGeneration = 0
   deps.player.current.ref = 'seed'
   deps.player.order = [0, 1]
   deps.player.upNext = [{ ref: 'old' }]

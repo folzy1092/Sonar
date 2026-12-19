@@ -78,17 +78,19 @@ class FixedTempoWave {
     const accountId = identity()
     const context = player.context
     const track = player.current?.ref
-    // Only what the user does changes the outcome: the track and the context. The queue itself is not compared,
-    // because autoplay appends "similar" tracks while the search runs and launchFixedTempo replaces the queue anyway.
+    const intent = player.recommendationIntentGeneration
+    // Protect explicit queue edits without treating a system append as a change of intent.
     const ownsStart = () => !signal.aborted && version === this.version
-    const unchanged = () => ownsStart() && accountId === identity() && context === player.context && track === player.current?.ref
+    const sameTrack = () => accountId === identity() && context === player.context && track === player.current?.ref
+    const unchanged = () => ownsStart() && sameTrack() && intent === player.recommendationIntentGeneration
     const allowed = () => unchanged() && !offline.on
     const result = (status: FixedTempoStatus): FixedTempoStatus => {
       if (ownsStart()) this.status = status
       return status
     }
     // Silent 'idle' only when this run was replaced by a newer start() or stopped by the user.
-    const aborted = (): FixedTempoStatus => result(!ownsStart() ? 'idle' : offline.on ? 'offline' : 'changed')
+    const aborted = (): FixedTempoStatus =>
+      result(!ownsStart() ? 'idle' : offline.on ? 'offline' : sameTrack() ? 'unsafe' : 'changed')
     // A failure of a run the user already cancelled stays silent; a failure caused by going offline says so.
     const failed = (status: 'failed' | 'unsafe'): FixedTempoStatus =>
       !ownsStart() ? 'idle' : result(offline.on ? 'offline' : status)
