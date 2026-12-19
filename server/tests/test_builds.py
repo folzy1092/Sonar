@@ -48,6 +48,14 @@ class FakeGitHub(GitHub):
             raise BuildError("github")
         return self.feeds[url]
 
+    async def inbox_on_main(self, tag):
+        return tag in self.by_tag
+
+    async def inbox_page(self, page):
+        rows = list(self.by_tag.values())
+        start = (page - 1) * 16
+        return rows[start:start + 16], len(rows) > start + 16
+
     async def releases(self):
         return list(self.by_tag.values())
 
@@ -527,24 +535,21 @@ def test_admin_promote_configure_and_broadcast(client, con, tmp_path, gh):
     assert {"promote_build", "configure_build", "broadcast"} <= actions
 
 
-def test_ci_announce_needs_token_and_publishes_to_dev(client, con, gh, monkeypatch):
+def test_ci_announce_records_receipt_without_publication(client, con, gh, monkeypatch):
     assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}).status_code == 404   # токена нет — адреса нет
     monkeypatch.setenv("SONAR_CI_TOKEN", "c" * 40)
     assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"},
                        headers={"Authorization": "Bearer nope"}).status_code == 401
     assert client.post("/api/updates/ci", json={"tag": "../x"},
                        headers={"Authorization": "Bearer " + "c" * 40}).status_code == 400
-    with client:   # фоновая задача живёт в цикле TestClient
+    for _ in range(2):
         r = client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}, headers={"Authorization": "Bearer " + "c" * 40})
         assert r.status_code == 202 and r.json()["channel"] == "dev"
-        for _ in range(50):
-            if builds.current(con, "windows", "dev"):
-                break
-            client.get("/api/updates/windows/release.json")
-    b = builds.current(con, "windows", "dev")
-    assert b is not None and b.tag == "windows-v0.1.13" and b.channel == "dev" and b.published_by == "ci"
-    assert b.audience is None and b.notes == {"ru": "CI notes", "en": "CI notes"}
-    assert builds.current(con, "windows", "beta") is None and builds.current(con, "windows", "release") is None
+    receipts = con.execute("SELECT platform,tag FROM build_inbox_receipts").fetchall()
+    assert [tuple(row) for row in receipts] == [("windows", "windows-v0.1.13")]
+    assert builds.listing(con) == []
+    assert all(builds.current(con, "windows", c) is None for c in builds.CHANNELS)
+    assert builds.selected_id(con, "windows", "dev") is None
 
 
 def test_beta_prefers_newer_server_build_over_stale_github_feed(client, con, tmp_path, gh):
@@ -628,7 +633,8 @@ def test_ci_rerun_keeps_owner_edits(client, con, tmp_path, gh, monkeypatch):
         assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"},
                            headers={"Authorization": "Bearer " + "c" * 40}).status_code == 202
         client.get("/api/updates/windows/release.json")
-    assert builds.get(con, b.id).notes == {"ru": "моё", "en": "mine"}
+    assert builds.get(con, b.id) == b
+    assert con.execute("SELECT COUNT(*) FROM build_inbox_receipts WHERE tag=?", (b.tag,)).fetchone()[0] == 1
 
 
 def test_broadcast_duplicate_is_refused(con):
@@ -717,9 +723,11 @@ def test_bot_text_and_state_for_part_builds(con, tmp_path, gh):
     from sonar.bot import people, publishing
     b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "release", NOTES, "folzy", rollout=20))
     assert "try-sonar.ru" not in people.build_html(b)
-    assert publishing._state({b.tag: b}, b.tag) == "part"
+    ctx = SimpleNamespace(accounts=SimpleNamespace(con=con))
+    assert "часть людей" in publishing._branch(ctx, "windows", "release", 0).html
     full = pub(con, tmp_path, gh, "windows-v0.1.12")
-    assert "try-sonar.ru" in people.build_html(full) and publishing._state({full.tag: full}, full.tag) == "release"
+    assert "try-sonar.ru" in people.build_html(full)
+    assert full.tag in publishing._branch(ctx, "windows", "release", 0).html
     people._recent.clear()
     ctx = SimpleNamespace(accounts=SimpleNamespace(con=con))
     assert people.broadcast(ctx, "<b>y</b>", []) == 0

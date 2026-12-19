@@ -629,6 +629,22 @@ CREATE TABLE IF NOT EXISTS rollout_alerts (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (build_id, kind)
 ) WITHOUT ROWID;
+-- Отдельная выдача проверенной беты подписчикам. Канал тестеров, сайт и релиз от неё не меняются.
+CREATE TABLE IF NOT EXISTS subscriber_beta_publications (
+  build_id INTEGER PRIMARY KEY REFERENCES builds(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  reviewed_at INTEGER NOT NULL,
+  reviewed_by TEXT NOT NULL
+);
+-- Квитанции от CI — для сверки с GitHub, не для отбора сборок в обновления.
+CREATE TABLE IF NOT EXISTS build_inbox_receipts (
+  platform TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY(platform, tag)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS update_artifacts (
   tag TEXT PRIMARY KEY,
   sha256 TEXT NOT NULL,
@@ -796,6 +812,7 @@ def _migrate(con: sqlite3.Connection) -> None:
         have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in have:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    _public_build_history(con)
     _sync_dev(con)
     _tickets_tg_id_nullable(con)
     _drop_news_chat(con)
@@ -803,6 +820,25 @@ def _migrate(con: sqlite3.Connection) -> None:
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL")
     for name, on in SUPPORT_INDEXES:
         con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
+
+
+def _public_build_history(con: sqlite3.Connection) -> None:
+    """Релиз однажды открыт всем: удаление файлов и скрытие сайта не запирают установленное приложение."""
+    with tx(con):
+        con.execute("CREATE TABLE IF NOT EXISTS public_build_history (platform TEXT NOT NULL, tag TEXT NOT NULL, "
+                    "sha256 TEXT NOT NULL, PRIMARY KEY(platform, tag, sha256)) WITHOUT ROWID")
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(builds)")}
+        if not {"platform", "channel", "tag", "sha256", "audience_json", "published_by", "revoked"} <= cols:
+            return  # Старая неполная схема: происхождение файла не установлено. Следующая миграция проверит заново.
+        public = ("channel='release' AND audience_json IS NULL AND published_by NOT IN ('ci','') AND revoked=0 "
+                  "AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'")
+        con.execute("INSERT OR IGNORE INTO public_build_history SELECT platform,tag,sha256 FROM builds WHERE " + public)
+        for verb in ("INSERT", "UPDATE"):
+            con.execute(f"CREATE TRIGGER IF NOT EXISTS remember_public_build_{verb} AFTER {verb} ON builds "
+                        f"WHEN NEW.channel='release' AND NEW.audience_json IS NULL AND NEW.published_by!='ci' "
+                        "AND NEW.published_by!='' AND NEW.revoked=0 AND length(NEW.sha256)=64 "
+                        "AND NEW.sha256 NOT GLOB '*[^0-9a-f]*' BEGIN INSERT INTO public_build_history(platform,tag,sha256) "
+                        "VALUES(NEW.platform,NEW.tag,NEW.sha256) ON CONFLICT DO NOTHING; END")
 
 
 def _drop_news_chat(con: sqlite3.Connection) -> None:

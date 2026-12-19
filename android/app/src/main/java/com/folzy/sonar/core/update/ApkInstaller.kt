@@ -410,12 +410,19 @@ class ApkInstaller(
             throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
         }
         var current = decision
-        if (SignedDecisionRules.isExpired(decision, now())) {
+        if (decision.channel == "dev" || SignedDecisionRules.isExpired(decision, now())) {
             // `refreshRelease` сам бросит `ApkDownloadException` при сбое сети или ленты — файл остаётся
             val fresh = refreshRelease(decision.build)?.manifest?.signed
             current = SignedDecisionRules.renewed(decision, fresh) ?: run {
                 withContext(io) { file.delete() }
                 throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
+            }
+        }
+        if (decision.channel == "dev") {
+            val same = withContext(io) { runCatching { signerCheck?.sameSignerAsInstalled(file) }.getOrNull() == true }
+            if (!same) {
+                withContext(io) { file.delete() }
+                throw ApkDownloadException(GithubDevErrors.SIGNER_MISMATCH)
             }
         }
         if (OfflineFlag.isOn) throw ApkDownloadException(UpdateChecker.OFFLINE)

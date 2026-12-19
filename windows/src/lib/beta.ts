@@ -2,7 +2,7 @@
 // Какие каналы доступны, решает сервер: `build_channels` в ответе /me — от старшего к младшему, ровно один из вариантов
 // ["dev","beta","release"] | ["beta","release"] | ["release"]. Клиент берёт выбранный в настройках канал и, как сервер,
 // понижает его до самого высокого разрешённого. Источники (docs/UPDATE_CHANNELS.md): «Для всех» и «Бета» — сервер Sonar,
-// «Только мне» (`dev`) — прямо GitHub Releases, сервер не нужен; список каналов хранится на устройстве до выхода.
+// «Только мне» (`dev`) — выбранная владельцем сборка с сервера; список каналов хранится на устройстве до выхода.
 
 export type Channel = 'dev' | 'beta' | 'release'
 
@@ -35,8 +35,8 @@ export function channelsToRemember(user: { build_channels?: unknown } | null | u
   return Array.isArray(user?.build_channels) ? allowedChannels(user) : null
 }
 
-/** Откуда сборка в канале: «Только мне» — прямо с GitHub, остальные — через сервер Sonar. */
-export const channelSource = (c: Channel): 'github' | 'server' => (c === 'dev' ? 'github' : 'server')
+/** Для «Только мне» используется отдельная подписанная лента выбора владельца. */
+export const channelSource = (c: Channel): 'selected' | 'server' => (c === 'dev' ? 'selected' : 'server')
 
 /** Канал, по которому ходить за обновлением: выбранный в настройках, но не выше доступного. */
 export function updateChannel(setting: unknown, user: { build_channels?: unknown } | null | undefined): Channel {

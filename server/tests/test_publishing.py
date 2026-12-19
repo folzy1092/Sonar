@@ -52,95 +52,88 @@ def buttons(screen):
     return [b.cb for row in screen.kb for b in row]
 
 
-def test_list_starts_with_platforms_and_each_shows_only_its_builds(ctx, con, tmp_path):
-    press(ctx, "bld:gh")
-    menu = ctx.shower.shown[-1]
-    assert buttons(menu)[1:4] == ["bld:gh:windows", "bld:gh:ios", "bld:gh:android"]   # [0] — «свежие везде»
-    assert "windows-v0.3.0" not in menu.html                                  # сначала — только платформы
-    press(ctx, "bld:gh:windows")
-    screen = ctx.shower.shown[-1]
-    assert "windows-v0.3.0" in screen.html and "ios-build-776" not in screen.html and "не выпущена" in screen.html
-    assert "bld:pub:windows-v0.3.0" in buttons(screen) and "bld:pub:ios-build-776" not in buttons(screen)
-    press(ctx, "bld:gh:ios")
-    assert "bld:pub:ios-build-776" in buttons(ctx.shower.shown[-1]) and "windows" not in ctx.shower.shown[-1].html
-    press(ctx, "bld:gh:android")
-    screen = ctx.shower.shown[-1]
-    assert "android-build-14" in screen.html and "не выпущена" in screen.html and "windows" not in screen.html
-    assert "bld:pub:android-build-14" in buttons(screen) and "bld:fresh:android" in buttons(screen)
-    asyncio.run(builds.publish(con, tmp_path, ctx.github, "windows-v0.3.0", "release", {"ru": "а", "en": "b"}, "x"))
-    press(ctx, "bld:gh:windows")
-    again = ctx.shower.shown[-1]
-    assert "на сайте" in again.html and "bld:pub:windows-v0.3.0" not in buttons(again)      # выпущенную второй раз не предлагаем
-    assert "bld:pub:windows-v0.2.9" in buttons(again)
+def private(ctx, tag):
+    from test_build_channels import login
+    from sonar import build_access
+    if not build_access.beta_holders(ctx.accounts.con):
+        login(ctx.accounts.con, "tester", "t_test")
+        build_access.grant_beta(ctx.accounts.con, "tester", True, "fixture")
+    press(ctx, "bld:b2:" + tag)
+    confirmation = next(x for x in buttons(ctx.shower.shown[-1]) if x.startswith("bld:private:"))
+    press(ctx, confirmation)
 
 
-def test_publish_makes_a_release_with_notes_and_writes_the_journal(ctx, con, tmp_path):
-    press(ctx, "bld:pub:windows-v0.3.0")
-    shown = ctx.shower.shown
-    assert "Скачиваю" in shown[-2].html and "Выпущено" in shown[-1].html and "0.3.0" in shown[-1].html
+def reviewed(ctx, tag):
+    press(ctx, "bld:review:" + tag)
+    cb = next(x for x in buttons(ctx.shower.shown[-1]) if x.startswith("bld:accept:"))
+    press(ctx, cb)
+
+
+def publish_public(ctx, tag):
+    press(ctx, "bld:self:" + tag)
+    private(ctx, tag)
+    reviewed(ctx, tag)
+    press(ctx, "bld:r2:" + tag)
+
+
+def test_platforms_never_mix_github_inbox_rows(ctx):
+    for platform, expected in (("windows", ["windows-v0.3.0", "windows-v0.2.9"]),
+                               ("ios", ["ios-build-776"]), ("android", ["android-build-14"])):
+        press(ctx, f"bld:in:{platform}:1")
+        assert [x for x in buttons(ctx.shower.shown[-1]) if x.startswith("bld:self:")] == [
+            "bld:self:" + tag for tag in expected]
+
+
+def test_promoted_windows_file_and_owner_audit(ctx, con):
+    publish_public(ctx, "windows-v0.3.0")
     b = builds.current(con, "windows", "release")
-    assert (b.tag, b.version, b.channel) == ("windows-v0.3.0", "0.3.0", "release")
-    assert b.notes_for("ru") == "- Блокировки\n- Обновления с сайта" == b.notes_for("en")
-    assert builds.file_path(tmp_path, b).read_bytes() == EXE
-    row = con.execute("SELECT admin, action, target, detail FROM admin_audit WHERE action = 'publish_build'").fetchone()
-    assert (row["admin"], row["target"]) == (f"telegram:{OWNER}", "windows-v0.3.0") and '"via": "bot"' in row["detail"]
+    assert b.version == "0.3.0" and b.notes_for("ru") == "- Блокировки\n- Обновления с сайта"
+    assert builds.file_path(ctx.settings.data_dir, b).read_bytes() == EXE
+    assert con.execute("SELECT COUNT(*) FROM admin_audit WHERE action='promote_build' AND admin=?",
+                       (f"telegram:{OWNER}",)).fetchone()[0] == 2
 
 
-def test_publish_ios_build(ctx, con):
-    press(ctx, "bld:pub:ios-build-776")
-    b = builds.current(con, "ios", "release")
-    assert (b.build, b.version) == (776, "0.3.0")
-
-
-def test_publish_ios_build_notes_are_sections_without_install_text(ctx, con):
+def test_publish_ios_notes_keep_release_sections(ctx, con):
     ctx.github.by_tag["ios-build-776"]["body"] = (
         "Sonar 0.3.0 (776) для iPhone. Ставится через ESign / Feather.\n\n- feat(ios): новый плеер\n"
         "- fix(sync): курсор\n- fix(server): лимит\n- docs: доки [skip ci]")
-    press(ctx, "bld:pub:ios-build-776")
-    notes = builds.current(con, "ios", "release").notes_for("ru")
-    assert notes == "Добавлено:\n- Новый плеер\n\nИсправлено:\n- Курсор" and "ESign" not in notes
+    publish_public(ctx, "ios-build-776")
+    b = builds.current(con, "ios", "release")
+    assert (b.build, b.version) == (776, "0.3.0")
+    assert b.notes_for("ru") == "Добавлено:\n- Новый плеер\n\nИсправлено:\n- Курсор"
 
 
-def test_publish_android_build_from_bot(ctx, con, tmp_path):
-    press(ctx, "bld:pub:android-build-14")
-    shown = ctx.shower.shown
-    assert "Выпущено" in shown[-1].html and "Android" in shown[-1].html and "0.1.0" in shown[-1].html
+def test_android_release_preserves_package_and_version(ctx, con):
+    publish_public(ctx, "android-build-14")
     b = builds.current(con, "android", "release")
     assert (b.build, b.version, b.tag) == (14, "0.1.0", "android-build-14")
-    assert builds.file_path(tmp_path, b).read_bytes() == APK
-    press(ctx, "bld:gh:android")
-    assert "на сайте" in ctx.shower.shown[-1].html and "bld:del:android-build-14" in buttons(ctx.shower.shown[-1])
+    assert builds.file_path(ctx.settings.data_dir, b).read_bytes() == APK
 
 
-def test_missing_body_still_gets_a_description(ctx, con):
+def test_no_release_notes_still_has_private_description(ctx, con):
     ctx.github.by_tag["windows-v0.2.9"].pop("body", None)
-    press(ctx, "bld:pub:windows-v0.2.9")
-    assert builds.current(con, "windows", "release").notes_for("ru") == "Сборка windows-v0.2.9"
+    press(ctx, "bld:self:windows-v0.2.9")
+    assert builds.current(con, "windows", "dev").notes_for("ru") == "Сборка windows-v0.2.9"
 
 
-def test_only_the_owner_can_publish(ctx, con):
-    q = press(ctx, "bld:pub:windows-v0.3.0", STRANGER)
-    assert q.answers == ["Только для владельца"] and ctx.shower.shown == [] and builds.current(con, "windows", "release") is None
-
-
-def test_junk_tags_are_ignored(ctx, con):
-    for bad in ("bld:pub:../../etc", "bld:pub:windows-v1;rm", "bld:pub:", "bld:what"):
-        press(ctx, bad)
+def test_bad_tags_and_unknown_callbacks_have_no_effect(ctx, con):
+    for cb in ("bld:self:../../etc", "bld:r2:windows-v1;rm", "bld:self:", "bld:what"):
+        press(ctx, cb)
     assert builds.listing(con) == []
 
 
-def test_github_failure_is_explained_not_swallowed(ctx, con):
+def test_github_down_while_selecting_remains_an_error(ctx, con):
     async def broken(tag):
         raise BuildError("github")
     ctx.github.release = broken
-    press(ctx, "bld:pub:windows-v0.3.0")
+    press(ctx, "bld:self:windows-v0.3.0")
     assert "Не выпустилось" in ctx.shower.shown[-1].html and "GitHub" in ctx.shower.shown[-1].html
     assert builds.listing(con) == []
 
 
-def test_no_github_client_says_so(ctx):
+def test_unconfigured_github_is_not_an_empty_inbox(ctx):
     ctx.github = None
-    press(ctx, "bld:gh")
+    press(ctx, "bld:in:ios:1")
     assert "недоступен" in ctx.shower.shown[-1].html
 
 
@@ -150,9 +143,9 @@ def test_versions_screen_reflects_published_builds(ctx, con, tmp_path):
     assert "Windows: ещё не выпущено" in before.html and "iOS: ещё не выпущено" in before.html and "—" not in before.html
     assert "Android: ещё не выпущено" in before.html
     assert "bld:list" in buttons(before)                                     # владельцу — кнопка выпуска
-    press(ctx, "bld:pub:windows-v0.3.0")
-    press(ctx, "bld:pub:ios-build-776")
-    press(ctx, "bld:pub:android-build-14")
+    publish_public(ctx, "windows-v0.3.0")
+    publish_public(ctx, "ios-build-776")
+    publish_public(ctx, "android-build-14")
     after = versions_screen(ctx, user, STRANGER)
     assert "Windows: <b>0.3.0</b>" in after.html and "iOS: <b>0.3.0</b> (776)" in after.html
     assert "Android: <b>0.1.0</b> (14)" in after.html
@@ -162,56 +155,19 @@ def test_versions_screen_reflects_published_builds(ctx, con, tmp_path):
                                                                               f"{s.site_url}/downloads/release/Sonar.apk"]
 
 
-def test_callbacks_fit_telegram_limit():
-    rows = [{"tag": "windows-v0.3.12345", "platform": "windows", "version": "x", "state": "new"},
-            {"tag": "ios-build-123456789", "platform": "ios", "version": "y", "state": "new"}]
-    assert all(len((b.cb or "").encode()) <= 64 for row in S.builds_list(rows, "windows").kb for b in row)
+@pytest.mark.parametrize("old", ["bld:gh", "bld:fresh:all", "bld:fresh:ios", "bld:pub:ios-build-776",
+                                   "bld:prom:1", "bld:tobeta:1", "bld:deep:1", "bld:open:1"])
+def test_obsolete_publication_buttons_only_open_read_only_screens(ctx, con, old):
+    press(ctx, old)
+    assert ctx.shower.shown and builds.listing(con) == []
+    assert not con.execute("SELECT 1 FROM admin_audit").fetchone()
 
 
-def test_remove_deletes_the_build_and_its_files(ctx, con):
-    press(ctx, "bld:pub:ios-build-776")
+@pytest.mark.parametrize("cb", ["bld:rev:ios-build-776", "bld:del:ios-build-776"])
+def test_obsolete_site_removal_never_deletes_release_or_files(ctx, con, cb):
+    publish_public(ctx, "ios-build-776")
     b = builds.current(con, "ios", "release")
-    path = builds.file_path(ctx.settings.data_dir, b)
-    press(ctx, "bld:gh:ios")
-    assert "bld:del:ios-build-776" in buttons(ctx.shower.shown[-1]) and not any("res:" in (c or "") for c in buttons(ctx.shower.shown[-1]))
-    press(ctx, "bld:del:ios-build-776")
-    assert builds.current(con, "ios", "release") is None and builds.listing(con) == [] and not path.exists()
-    assert "bld:pub:ios-build-776" in buttons(ctx.shower.shown[-1])        # снова «не выпущена» — можно выпустить заново
-    actions = [r["action"] for r in con.execute("SELECT action FROM admin_audit ORDER BY id")]
-    assert actions[-1] == "delete_build"
-
-
-def test_fresh_button_publishes_the_newest_build_of_a_platform(ctx, con):
-    press(ctx, "bld:gh:windows")
-    top = ctx.shower.shown[-1].kb[0][0]
-    assert (top.cb, top.style) == ("bld:fresh:windows", "success") and "windows-v0.3.0" in top.text
-    press(ctx, "bld:fresh:windows")
-    assert builds.current(con, "windows", "release").tag == "windows-v0.3.0"
-    assert builds.current(con, "ios", "release") is None
-    press(ctx, "bld:gh:windows")
-    assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:windows"            # свежая уже на сайте — зелёной нет
-
-
-def test_fresh_everywhere_publishes_newest_of_each_platform(ctx, con):
-    press(ctx, "bld:gh")
-    top = ctx.shower.shown[-1].kb[0][0]
-    assert (top.cb, top.style) == ("bld:fresh:all", "success")
-    press(ctx, "bld:fresh:all")
-    assert builds.current(con, "windows", "release").tag == "windows-v0.3.0"
-    assert builds.current(con, "ios", "release").tag == "ios-build-776"
-    assert builds.current(con, "android", "release").tag == "android-build-14"
-    assert "Выпущено" in ctx.shower.shown[-1].html
-    assert {b.tag for b in builds.listing(con)} == {"windows-v0.3.0", "ios-build-776", "android-build-14"}   # старую 0.2.9 не трогали
-    press(ctx, "bld:gh")
-    assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:all"
-
-
-def test_revoke_unknown_build_is_explained(ctx):
-    press(ctx, "bld:rev:windows-v0.9.9")
-    assert "нет в релизе" in ctx.shower.shown[-1].html
-
-
-def test_only_the_owner_can_revoke(ctx, con):
-    press(ctx, "bld:pub:ios-build-776")
-    q = press(ctx, "bld:rev:ios-build-776", uid=123)
-    assert builds.current(con, "ios", "release") is not None and q.answers == ["Только для владельца"]
+    press(ctx, cb)
+    assert builds.current(con, "ios", "release").id == b.id
+    assert builds.file_path(ctx.settings.data_dir, b).is_file()
+    assert press(ctx, cb, STRANGER).answers == ["Только для владельца"]

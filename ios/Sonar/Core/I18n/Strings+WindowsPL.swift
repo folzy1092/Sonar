@@ -2003,7 +2003,7 @@ extension I18n {
         "Свежее": "Świeże",
         "Свежие артисты": "Świeżi wykonawcy",
         "Свежие релизы": "Świeże wydania",
-        "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Świeże wersje z main prosto z GitHub, serwer Sonar niepotrzebny",
+        "Сборка, выбранная владельцем на сервере Sonar": "Kompilacja wybrana przez właściciela na serwerze Sonar",
         "Свежий релиз: ты его ещё не слышал": "Świeża premiera: jeszcze jej nie słyszałeś",
         "Свежих артистов ищу по счётчику прослушиваний SoundCloud. Слушай и лайкай больше — подборка обновится завтра.": "Świeżych wykonawców szukam po liczbie odtworzeń na SoundCloud. Słuchaj i lajkuj więcej — zestaw odświeży się jutro.",
         "Свернул Sonar или спрятал в трей: оверлей показывается. Вернул окно: прячется": "Zminimalizuj Sonar lub schowaj go w zasobniku: overlay się pokaże. Przywróć okno: ukryje się",

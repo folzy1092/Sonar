@@ -10,41 +10,30 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-// Какой источник спрашивает какой канал (docs/UPDATE_CHANNELS.md): «Только мне» — только GitHub, бета — права заново.
+// Какой источник спрашивает какой канал (docs/UPDATE_CHANNELS.md): «Только мне» — подписанный выбор владельца, бета — права заново.
 class UpdateChannelRoutingTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    private class ServerSource : UpdateSource {
+    private class ServerSource(var selectedReply: (() -> UpdateReply)? = null) : UpdateSource {
         val calls = mutableListOf<String>()
 
         override suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply? {
             calls += path
+            if (path.startsWith("updates/selected/") && selectedReply != null) return selectedReply!!.invoke()
             if (path.endsWith("history")) return UpdateReply(200, """{"items":[]}""")
             return UpdateReply(
                 200,
                 """{"published_at":200,"installed_at":100,"enabled":true,"build":30,"version":"0.2.0","minimum_build":0,
                   |"notes":"- Новое","apk_url":"https://try-sonar.ru/a.apk","url":"https://try-sonar.ru/"}""".trimMargin(),
             )
-        }
-    }
-
-    private class FakeDev(var result: DevCheck, val archiveResult: List<UpdateHistoryEntry>? = emptyList()) : DevUpdateSource {
-        var checks = 0
-        var archives = 0
-
-        override suspend fun check(installedBuild: Int): DevCheck {
-            checks++
-            return result
-        }
-
-        override suspend fun archive(): List<UpdateHistoryEntry>? {
-            archives++
-            return archiveResult
         }
     }
 
@@ -62,71 +51,67 @@ class UpdateChannelRoutingTest {
         sections = null, github = artifact,
     )
 
-    private val entry = UpdateHistoryEntry(15, "1.2.0", 5L, listOf("x"), emptyList(), emptyList())
+    private fun selectedTrust(): SignedUpdateVerifier {
+        val vectors = Json.parseToJsonElement(File(System.getProperty("sonar.signingVectors")).readText()).jsonObject
+        val keys = vectors.getValue("keys").jsonObject
+        fun keysOf(role: String) = keys.getValue(role).jsonObject.values.map { it.jsonPrimitive.content }
+        return SignedUpdateVerifier(keysOf("artifact"), keysOf("decision"))
+    }
 
     private fun checker(
         server: UpdateSource,
         channel: String,
         allowed: List<String>?,
-        dev: DevUpdateSource? = null,
         rights: (suspend () -> BetaRights)? = null,
+        trust: () -> SignedUpdateVerifier? = { null },
+        token: () -> String? = { "test-session" },
     ) = UpdateChecker(
         server, Settings(channel), Memory(), installedBuild = 10, allowedChannels = { allowed }, isOffline = { false },
-        dev = dev, betaRights = rights,
+        accountId = { "test-owner" }, verifier = trust, sessionToken = token, betaRights = rights,
     )
 
     @Test
-    fun `dev never asks the sonar server, neither for the build nor for what is new`() = runTest {
-        val server = ServerSource()
-        val dev = FakeDev(DevCheck.Found(devManifest, listOf(entry), listOf(entry)))
-        val checker = checker(server, "dev", listOf("dev", "beta", "release"), dev, rights = { error("бета не спрашивается") })
-
+    fun `dev asks only the selected feed and has no implicit candidate`() = runTest {
+        val server = ServerSource { UpdateReply(204, "") }
+        val checker = checker(server, "dev", listOf("dev", "release"), trust = ::selectedTrust)
         checker.check()
         checker.loadArchive()
-
-        val status = assertIs<UpdateStatus.Available>(checker.status.value)
-        assertEquals(artifact, status.release.manifest.github)
-        assertEquals(listOf(entry), status.release.changes)
-        assertEquals(listOf(entry), checker.archive.value.entries)
-        assertTrue(server.calls.isEmpty())
-        assertEquals(1, dev.checks)
-        assertEquals(0, dev.archives)
-        assertNull(checker.notice.value)
+        assertIs<UpdateStatus.UpToDate>(checker.status.value)
+        assertEquals(listOf("updates/selected/android/dev.json"), server.calls)
     }
 
     @Test
-    fun `dev failure is reported as is and still no server request`() = runTest {
+    fun `dev fails closed if the selected manifest is unsigned or the session changes`() = runTest {
+        var token = "first"
         val server = ServerSource()
-        val dev = FakeDev(DevCheck.Failed(GithubDevErrors.RATE_LIMITED, mapOf("minutes" to "3")))
-        val checker = checker(server, "dev", listOf("dev", "release"), dev)
-
+        val checker = checker(server, "dev", listOf("dev", "release"), trust = ::selectedTrust, token = { token })
         checker.check()
-        checker.loadArchive()
+        assertEquals(UpdateStatus.Failed(UpdateChecker.SIGNATURE_FAILED), checker.status.value)
 
-        assertEquals(UpdateStatus.Failed(GithubDevErrors.RATE_LIMITED, mapOf("minutes" to "3")), checker.status.value)
-        assertEquals(1, dev.archives)
+        server.selectedReply = { token = "second"; UpdateReply(204, "") }
+        checker.check()
+        assertEquals(UpdateStatus.Failed(UpdateChecker.DECISION_REPLACED), checker.status.value)
+        assertEquals(List(2) { "updates/selected/android/dev.json" }, server.calls)
+    }
+
+    @Test
+    fun `dev requires trust and an active session before fetching`() = runTest {
+        val server = ServerSource()
+        val noTrust = checker(server, "dev", listOf("dev", "release"))
+        val noSession = checker(server, "dev", listOf("dev", "release"), trust = ::selectedTrust, token = { null })
+        noTrust.check()
+        noSession.check()
+        assertEquals(UpdateStatus.Failed(UpdateChecker.SIGNATURE_FAILED), noTrust.status.value)
+        assertEquals(UpdateStatus.Failed(UpdateChecker.DECISION_REPLACED), noSession.status.value)
         assertTrue(server.calls.isEmpty())
     }
 
     @Test
-    fun `dev without its source fails honestly`() = runTest {
-        val checker = checker(ServerSource(), "dev", listOf("dev", "release"))
-
-        checker.check()
-
-        assertEquals(UpdateStatus.Failed(GithubDevErrors.UNAVAILABLE), checker.status.value)
-    }
-
-    @Test
-    fun `stable asks the server and never github or the rights`() = runTest {
+    fun `stable asks the server without looking up rights`() = runTest {
         val server = ServerSource()
-        val dev = FakeDev(DevCheck.Failed("x"))
-        val checker = checker(server, "stable", listOf("dev", "beta", "release"), dev, rights = { error("права не нужны") })
-
+        val checker = checker(server, "stable", listOf("dev", "beta", "release"), rights = { error("права не нужны") })
         checker.check()
-
         assertEquals("updates/android/release.json", server.calls.first())
-        assertEquals(0, dev.checks)
     }
 
     @Test
@@ -161,15 +146,13 @@ class UpdateChannelRoutingTest {
     @Test
     fun `beta with the server down fails without a silent fallback`() = runTest {
         val server = ServerSource()
-        val dev = FakeDev(DevCheck.Failed("x"))
-        val checker = checker(server, "beta", listOf("beta", "release"), dev, rights = { BetaRights.Unreachable })
+        val checker = checker(server, "beta", listOf("beta", "release"), rights = { BetaRights.Unreachable })
 
         checker.check()
 
         val status = assertIs<UpdateStatus.Failed>(checker.status.value)
         assertEquals(UpdateChecker.BETA_UNREACHABLE, status.reason)
         assertTrue(server.calls.isEmpty())
-        assertEquals(0, dev.checks)
         assertEquals(UpdateChecker.BETA_UNREACHABLE, UpdateUiLogic.statusText(status, checking = false))
     }
 

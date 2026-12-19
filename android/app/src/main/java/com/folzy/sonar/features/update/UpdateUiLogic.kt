@@ -36,7 +36,7 @@ object UpdateUiLogic {
 
     /** Откуда берутся сборки канала — строка под выбором канала (docs/UPDATE_CHANNELS.md). */
     fun sourceLine(channel: String): String = when (channel) {
-        "dev" -> t("Свежие сборки main прямо с GitHub, сервер Sonar не нужен")
+        "dev" -> t("Сборка, выбранная владельцем на сервере Sonar")
         "beta" -> t("Бета-сборки владельца, нужен доступ и сервер Sonar")
         else -> t("Релиз с сервера Sonar")
     }

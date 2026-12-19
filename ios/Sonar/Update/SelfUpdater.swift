@@ -102,20 +102,11 @@ final class SelfUpdater {
 
     func start(_ release: UpdateRelease) {
         guard !isRunning, !OfflineFlag.isOn, release.downloadURL != nil else { return }
-        // «Только мне» (dev): файл прямо с GitHub, проверка — размер и SHA-256 из GitHub (и подпись CI, если ключи
-        // вшиты); решение сервера Sonar не нужно и не запрашивается
-        let github = release.github
-        let strict = github == nil && UpdateChecker.requiresSignedUpdates
-        guard !strict || release.signed != nil else {
+        // Клиент больше не ставит входящие сборки GitHub напрямую.
+        let strict = release.channel == "dev" || UpdateChecker.requiresSignedUpdates
+        guard release.github == nil, !strict || release.signed != nil else {
             fail(SelfUpdateError.badSignature)
             return
-        }
-        if let github {
-            guard GitHubBuilds.allowsRedirect(to: github.downloadURL),
-                  github.ciVerified || SignedUpdateVerifier.ciPublicKeys() == nil else {
-                fail(GitHubBuilds.Failure.verification)
-                return
-            }
         }
         runId += 1
         let run = runId
@@ -156,10 +147,9 @@ final class SelfUpdater {
                     selected = release
                 }
                 guard self.runId == run else { return }
-                guard let url = github?.downloadURL ?? selected.downloadURL else { throw SelfUpdateError.badSignature }
-                let signed = github == nil ? selected.signed : nil
-                let download = IPADownload(destination: destination, signedSize: signed.map { Int64($0.size) },
-                                           githubSize: github.map { Int64($0.size) }) { [weak self] received, total in
+                guard let url = selected.downloadURL else { throw SelfUpdateError.badSignature }
+                let signed = selected.signed
+                let download = IPADownload(destination: destination, signedSize: signed.map { Int64($0.size) }) { [weak self] received, total in
                     Task { @MainActor in
                         guard let self, self.runId == run else { return }
                         self.stage = .downloading(received: received, total: total)
@@ -172,9 +162,6 @@ final class SelfUpdater {
                 // сначала содержимое: «подпись не сошлась» — только если не сошёлся файл
                 try await Task.detached(priority: .userInitiated) {
                     if let signed { try signed.verifyIPA(at: destination) }
-                    if let github {
-                        do { try github.verifyIPA(at: destination) } catch { throw GitHubBuilds.Failure.verification }
-                    }
                 }.value
                 guard self.runId == run else { return }
                 // срок решения мог кончиться, пока качался большой файл
@@ -221,7 +208,7 @@ final class SelfUpdater {
         guard let decision else { return nil }
         guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
         do {
-            if !SignedDecisionRules.isExpired(decision, nowMS: SignedUpdateVerifier.nowMS()) {
+            if decision.channel != "dev", !SignedDecisionRules.isExpired(decision, nowMS: SignedUpdateVerifier.nowMS()) {
                 do {
                     try acceptDecision(decision)
                     return decision

@@ -49,12 +49,12 @@ enum UpdateFeed {
         channel == "release" ? "stable" : channel
     }
 
-    /// Откуда брать обновление (docs/UPDATE_CHANNELS.md): `dev` — прямо GitHub, без сервера Sonar; бета — сервер
+    /// Откуда брать обновление (docs/UPDATE_CHANNELS.md): `dev` — выбранная владельцем сборка с сервера Sonar; бета — сервер
     /// после проверки доступа; остальное — релиз с сервера. Выбранный dev без права dev — бета, если она доступна.
     static func route(setting: String, allowed: [String]) -> UpdateRoute {
         let allowed = allowedChannels(allowed)
         switch setting {
-        case "dev" where allowed.contains("dev"): return .github
+        case "dev" where allowed.contains("dev"): return .selected
         case "dev", "beta": return allowed.contains("beta") || setting == "beta" ? .beta : .release
         default: return .release
         }
@@ -63,7 +63,7 @@ enum UpdateFeed {
     /// Подпись под выбором канала в настройках: откуда придёт обновление (ключ для `t()`).
     static func sourceLine(channel: String) -> String {
         switch channel {
-        case "dev": "Свежие сборки main прямо с GitHub, сервер Sonar не нужен"
+        case "dev": "Сборка, выбранная владельцем на сервере Sonar"
         case "beta": "Бета-сборки владельца, нужен доступ и сервер Sonar"
         default: "Релиз с сервера Sonar"
         }
@@ -96,7 +96,7 @@ enum UpdateFeed {
     static func signedURL(channel: String, lang: String, installed: Int) -> URL {
         var components = URLComponents(url: serverURL(channel: channel, lang: lang, installed: installed),
                                        resolvingAgainstBaseURL: false)!
-        components.path = components.path.replacingOccurrences(of: "/updates/ios/", with: "/updates/signed/ios/")
+        components.path = components.path.replacingOccurrences(of: "/updates/ios/", with: channel == "dev" ? "/updates/selected/ios/" : "/updates/signed/ios/")
         return components.url!
     }
 
@@ -110,9 +110,9 @@ enum UpdateFeed {
     }
 }
 
-/// Путь проверки обновления: GitHub (dev), бета или релиз с сервера Sonar.
+/// Путь проверки обновления: выбранная владельцем сборка, бета или релиз.
 enum UpdateRoute: Equatable, Sendable {
-    case github, beta, release
+    case selected, beta, release
 }
 
 /// Итог проверки права на бету перед каждой проверкой беты.

@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 // Проверка обновлений (docs/SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено `update.auto_check`.
-// Источник — по каналу (docs/UPDATE_CHANNELS.md): «Для всех» и «Бета» — сервер Sonar, «Только мне» — напрямую GitHub Releases
+// Источник — по каналу (docs/UPDATE_CHANNELS.md): «Для всех» и «Бета» — сервер Sonar, «Только мне» — выбранная владельцем сборка с сервера
 // ([DevUpdateSource], сервер не спрашивается). Канал `update.channel` понижается до последнего известного `build_channels`
 // ([BuildChannelsStore]); бета при каждой проверке заново читает права ([BetaRights]). Нашлась новая сборка —
 // всплывашка (один раз на сборку: запоминается при закрытии) и плашка «Доступно обновление» в настройках.
@@ -43,7 +43,7 @@ interface UpdateSource {
 /** Лента через общий клиент сервера: `Authorization: Bearer` и сторож офлайна уже внутри. */
 class ApiUpdateSource(private val api: () -> ApiClient, private val signedApi: () -> ApiClient = api) : UpdateSource {
     override suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply? = try {
-        val signed = path.startsWith("updates/signed/")
+        val signed = path.startsWith("updates/signed/") || path.startsWith("updates/selected/")
         val body = (if (signed) signedApi() else api()).data("GET", path, query).decodeToString()
         UpdateReply(if (signed && body.isEmpty()) 204 else OK, body)
     } catch (error: ApiError) {
@@ -191,8 +191,7 @@ class UpdateChecker(
     private val verifier: () -> SignedUpdateVerifier? = { null },
     private val accountId: () -> String? = { null },
     private val acceptDecision: (VerifiedSignedUpdate, String?, String, Int) -> Unit = { _, _, _, _ -> },
-    /** Канал «Только мне»: GitHub Releases. `null` — источника нет (проверка честно не удаётся). */
-    private val dev: DevUpdateSource? = null,
+    private val sessionToken: () -> String? = { null },
     /** Свежие права перед проверкой беты; `null` — берутся из [allowedChannels] (как в юнит-тестах ленты). */
     private val betaRights: (suspend () -> BetaRights)? = null,
 ) {
@@ -205,9 +204,6 @@ class UpdateChecker(
     private val popupFlow = MutableStateFlow<UpdateRelease?>(null)
     private val noticeFlow = MutableStateFlow<String?>(null)
     private var timer: Job? = null
-
-    /** «Что нового» канала «Только мне» из последней проверки — чтобы не спрашивать GitHub второй раз. */
-    @Volatile private var devArchive: List<UpdateHistoryEntry>? = null
 
     val status: StateFlow<UpdateStatus?> = statusFlow.asStateFlow()
     val isChecking: StateFlow<Boolean> = checkingFlow.asStateFlow()
@@ -284,37 +280,31 @@ class UpdateChecker(
             }
         }
         noticeFlow.value = notice
-        return if (channel == "dev") fetchDev(withHistory) else fetchServer(channel, withHistory)
+        return fetchServer(channel, withHistory)
     }
 
-    /** «Только мне»: GitHub Releases, сервер Sonar не спрашивается. */
-    private suspend fun fetchDev(withHistory: Boolean): UpdateStatus {
-        val source = dev ?: return UpdateStatus.Failed(GithubDevErrors.UNAVAILABLE)
-        return when (val result = source.check(installedBuild)) {
-            is DevCheck.Failed -> UpdateStatus.Failed(result.reason, result.params)
-            is DevCheck.UpToDate -> {
-                devArchive = result.archive
-                UpdateStatus.UpToDate(null)
-            }
-            is DevCheck.Found -> {
-                devArchive = result.archive
-                val release = UpdateRules.release(result.manifest, installedBuild) ?: return UpdateStatus.UpToDate(result.manifest)
-                UpdateStatus.Available(if (withHistory) release.withChanges(result.changes) else release)
-            }
-        }
-    }
-
-    /** «Для всех» и «Бета»: лента сервера Sonar (подписанная, если вшиты ключи). */
+    /** Закрытый канал читает только явный выбор владельца из отдельной подписанной ленты. */
     private suspend fun fetchServer(channel: String, withHistory: Boolean): UpdateStatus {
         val scope = accountId()
+        val selected = channel == "dev"
+        val session = if (selected) sessionToken() else null
+        if (selected && (scope == null || session == null)) return UpdateStatus.Failed(DECISION_REPLACED)
         val trust = try {
             verifier()
         } catch (_: IllegalArgumentException) {
             return UpdateStatus.Failed(SIGNATURE_FAILED)
         }
-        val prefix = if (trust == null) "updates/android" else "updates/signed/android"
+        if (selected && trust == null) return UpdateStatus.Failed(SIGNATURE_FAILED)
+        val prefix = when {
+            selected -> "updates/selected/android"
+            trust == null -> "updates/android"
+            else -> "updates/signed/android"
+        }
         val reply = source.get("$prefix/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
             ?: return UpdateStatus.Failed("Нет связи с сервером обновлений")
+        if (selected && (session != sessionToken() || scope != accountId() || channel != channel() || isOffline())) {
+            return UpdateStatus.Failed(DECISION_REPLACED)
+        }
         if (trust != null && reply.code == 204) return UpdateStatus.UpToDate(null)
         if (reply.code == NOT_FOUND) return UpdateStatus.Failed("Объявленных сборок пока нет")
         if (reply.code !in OK_RANGE) {
@@ -327,6 +317,7 @@ class UpdateChecker(
                 require(!isOffline() && scope == accountId() && channel == channel() && reply.body.length <= 64 * 1024)
                 val metadata = kotlinx.serialization.json.Json.parseToJsonElement(reply.body).jsonObject
                 val verified = trust.verify(reply.body, scope, channel, installedBuild)
+                require(!selected || verified.pinned)
                 acceptDecision(verified, scope, channel, installedBuild)
                 UpdateManifest(
                     enabled = true, build = verified.build, version = metadata["version"]?.jsonPrimitive?.content,
@@ -340,7 +331,7 @@ class UpdateChecker(
             }
         }
         val release = UpdateRules.release(manifest, installedBuild) ?: return UpdateStatus.UpToDate(manifest.takeIf { it.enabled })
-        if (!withHistory) return UpdateStatus.Available(release)
+        if (!withHistory || selected) return UpdateStatus.Available(release)
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
         val entries = loadHistory(channel, since = installedBuild) ?: return UpdateStatus.Available(release)
         return UpdateStatus.Available(release.withChanges(UpdateHistoryEntry.between(installedBuild, release.build, entries)))
@@ -390,7 +381,7 @@ class UpdateChecker(
             archiveRequest
         }
         val offline = isOffline()
-        val entries = if (offline) null else if (channel == "dev") devArchive ?: dev?.archive() else loadHistory(channel, since = 0)
+        val entries = if (offline) null else if (channel == "dev") emptyList() else loadHistory(channel, since = 0)
         synchronized(archiveFlow) {
             if (archiveRequest != ticket || channel != channel() || lang() != language) return
             val old = archiveFlow.value

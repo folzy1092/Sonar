@@ -35,7 +35,6 @@ def test_windows_display_does_not_change_feed_or_build_identity(client, con, tmp
     assert "1.1.0 (423)" in s_builds.build_published(b).html
     broadcast = people.build_html(b)
     assert "Вышла Sonar 1.1.0 для Windows" in broadcast and "423" not in broadcast
-    rows = [{"tag": tag, "platform": "windows", "version": "1.1.0+423", "state": "new"}]
-    gh_screen = s_builds.builds_list(rows, "windows")
+    gh_screen = s_builds.builds_inbox("windows", 1, [(tag, "готова к выбору")], False)
     assert "1.1.0 (423)" in gh_screen.html and tag not in gh_screen.html
-    assert any(btn.cb == f"bld:pub:{tag}" for row in gh_screen.kb for btn in row)
+    assert any(btn.cb == f"bld:self:{tag}" for row in gh_screen.kb for btn in row)

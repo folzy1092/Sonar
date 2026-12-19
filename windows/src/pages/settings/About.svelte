@@ -57,7 +57,7 @@
   const CHANNEL_SOURCES: Record<Channel, string> = {
     release: t('Релиз с сервера Sonar'),
     beta: t('Бета-сборки владельца, нужен доступ и сервер Sonar'),
-    dev: t('Свежие сборки main прямо с GitHub, сервер Sonar не нужен'),
+    dev: t('Сборка, выбранная владельцем на сервере Sonar'),
   }
 
   function pickChannel(c: Channel) {

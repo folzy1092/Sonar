@@ -71,7 +71,7 @@ class UpdateUiLogicTest {
     fun `source line says where each channel takes its builds`() {
         assertEquals("Релиз с сервера Sonar", UpdateUiLogic.sourceLine("release"))
         assertEquals("Бета-сборки владельца, нужен доступ и сервер Sonar", UpdateUiLogic.sourceLine("beta"))
-        assertEquals("Свежие сборки main прямо с GitHub, сервер Sonar не нужен", UpdateUiLogic.sourceLine("dev"))
+        assertEquals("Сборка, выбранная владельцем на сервере Sonar", UpdateUiLogic.sourceLine("dev"))
     }
 
     @Test

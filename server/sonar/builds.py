@@ -311,6 +311,36 @@ def plan(release: dict) -> Plan:
     return Plan(platform, title.group(1), int(tag.rsplit("-", 1)[1]), package["url"], int(package.get("size") or 0), None)
 
 
+def inbox_eligible(release: dict, tag: str) -> bool:
+    if (not isinstance(tag, str) or not TAG_RE.fullmatch(tag) or release.get("draft")
+            or release.get("tag_name") != tag or len(("bld:self:" + tag).encode()) > 64):
+        return False
+    try:
+        # A release still uploading an unrelated archive (for example dSYM) is fine.
+        available = {**release, "assets": [a for a in release.get("assets", []) if isinstance(a, dict)
+                                           and a.get("state", "uploaded") == "uploaded"]}
+        p = plan(available)
+        return bool(p.size > 0 and allowed(p.url) and (not p.sig_url or allowed(p.sig_url)))
+    except (BuildError, ValueError, TypeError, KeyError):
+        return False
+
+
+def check_inbox_artifact(con, b: Build) -> None:
+    """An old CI copy can be admitted only under the same trust policy as a fresh import."""
+    try:
+        keys = update_keys.artifact_keys()
+        if not keys:
+            return
+        row = con.execute("SELECT envelope FROM update_artifacts WHERE tag = ?", (b.tag,)).fetchone()
+        if row is not None:
+            meta = update_signing.verify_artifact(row["envelope"], keys)
+            if (meta["id"], meta["platform"], meta["size"], meta["sha256"]) == (b.tag, b.platform, b.size, b.sha256):
+                return
+    except update_signing.SigningError:
+        pass
+    raise BuildError("invalid_artifact_signature")
+
+
 class GitHub:
     """Релизы репо Sonar. Токен необязателен (репо публичное), нужен для приватного репо и лимита 5000/ч."""
 
@@ -362,6 +392,20 @@ class GitHub:
     async def releases(self) -> list[dict]:
         data = await self._json(f"{API}/releases?per_page=30")
         return [r for r in data if isinstance(r, dict) and not r.get("draft") and TAG_RE.match(r.get("tag_name", ""))]
+
+    async def inbox_on_main(self, tag: str) -> bool:
+        platform_of(tag)
+        data = await self._json(f"{API}/compare/main...{quote(tag, safe='')}")
+        return isinstance(data, dict) and data.get("status") in ("identical", "behind")
+
+    async def inbox_page(self, page: int) -> tuple[list[dict], bool]:
+        """One bounded page of official release candidates, no download or publication."""
+        limit = 16
+        data = await self._json(f"{API}/releases?per_page={limit}&page={page}")
+        if not isinstance(data, list):
+            raise BuildError("github")
+        # Count before filtering: a page of site releases must not hide older app builds.
+        return [r for r in data if isinstance(r, dict)], len(data) == limit
 
     async def release(self, tag: str) -> dict:
         platform_of(tag)
@@ -671,8 +715,15 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
     # отмеченные «Показывать на сайте» владелец оставил для выбора версии — их не чистим (2026-12-06),
     # но только пока они реально видны на сайте: отозванная или закрытая сборка с флагом чистится как обычная
     chosen = selected_id(con, platform, channel)
+    protected_ids = {chosen}
+    if channel == "beta":
+        # A newer private test must not evict the last reviewed package from the subscriber feed.
+        from . import subscriber_beta
+        reviewed = subscriber_beta.newest(con, platform)
+        if reviewed is not None:
+            protected_ids.add(reviewed.id)
     old = [(b.id, b.tag) for b in rows[keep:]
-           if b.id != chosen and b.id not in paused and b.tag != published_tag and b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
+           if b.id not in protected_ids and b.id not in paused and b.tag != published_tag and b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
     with tx(con):
         con.executemany("UPDATE builds SET file = '', size = 0 WHERE id = ?", [(id_,) for id_, _ in old])
     for _, tag in old:
@@ -682,7 +733,8 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
 
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
-                  minimum: str | None = None, rollout: int | None = None, deep: bool = False) -> Build:
+                  minimum: str | None = None, rollout: int | None = None, deep: bool = False, *,
+                  inbox_import: bool = False) -> Build:
     """Скачать сборку `tag` с GitHub и выпустить в канал. Повторный выпуск того же тега обновляет описание,
     перекачивает файлы и снимает отзыв; дата выпуска не меняется — старая сборка не становится «текущей»."""
     chan = channel_of(channel)
@@ -691,6 +743,8 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     minimum = clean_minimum(platform_of(tag), minimum)
     clean = clean_notes(notes)
     release = await gh.release(tag)
+    if inbox_import and (chan != "dev" or not inbox_eligible(release, tag)):
+        raise BuildError("no_release")
     p = plan(release)
     if con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND tag = ? AND channel != ? AND {PAUSED_SQL}",
                    (p.platform, tag, chan)).fetchone() is not None:
@@ -742,8 +796,16 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             except (UnicodeError, update_signing.SigningError):
                 raise BuildError("invalid_artifact_signature") from None
             (stage / ARTIFACT_SIGNATURE).unlink()
+        if inbox_import and update_keys.artifact_keys() and signed is None:
+            raise BuildError("invalid_artifact_signature")
         rel = f"{chan}/{p.platform}/{tag}/{name}"
         with tx(con):
+            if inbox_import:
+                live = pinned(con, p.platform, chan, tag, any_state=True)
+                if (live != was or (live is not None and (live.revoked or not live.removed))
+                        or con.execute(f"SELECT 1 FROM builds WHERE platform=? AND tag=? AND {PAUSED_SQL}",
+                                       (p.platform, tag)).fetchone()):
+                    raise BuildError("bad_target")  # old menu/download must never undo a newer decision
             previous = con.execute("SELECT sha256, size, published_at FROM update_artifacts WHERE tag = ?", (tag,)).fetchone()
             if previous is not None:
                 if (sha256, size) != (previous["sha256"], previous["size"]):
@@ -935,7 +997,7 @@ def open_to_all(con: sqlite3.Connection, build_id: int) -> Build:
 
 
 def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, target: str = "release",
-            deep: bool = False) -> Build:
+            deep: bool = False, *, tester_audience: list[str] | None = None) -> Build:
     """Сборку — выше по каналам: dev → beta, dev → release, beta → release. Те же файлы (жёсткие ссылки), описание и
     «обязательность», аудитория — все. Понижение и тот же канал — `bad_target`. Без `target` — в релиз (прежняя
     кнопка «Бета → релиз»). `deep=True` и релиз — выпуск только подписчикам Deep (потом `open_to_all`)."""
@@ -946,6 +1008,8 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
         raise BuildError("paused")
     if target not in RANK or RANK[target] >= RANK[b.channel]:
         raise BuildError("bad_target")
+    if tester_audience is not None and (target != "beta" or not tester_audience):
+        raise BuildError("bad_audience")  # empty is never an unrestricted private grant
     existing = pinned(con, b.platform, target, b.tag, any_state=True)
     if existing is not None and is_paused(con, existing.id):
         raise BuildError("paused")   # перенос перезаписал бы сборку на паузе в целевом канале
@@ -958,7 +1022,7 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
         if f.is_file():
             _link_or_copy(f, dst / f.name)
     rel = f"{target}/{b.platform}/{b.tag}/{FILES[b.platform]}"
-    audience_json = None
+    audience_json = _audience_json(tester_audience, None)
     if deep and target == "release":
         old = pinned(con, b.platform, "release", b.tag)
         if old is not None and visible_to(old, None):

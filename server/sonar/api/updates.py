@@ -3,7 +3,7 @@
 - `GET /api/updates/windows/<канал>.json` — формат `tauri-plugin-updater`. Канал из пути, а заголовок
   `X-Sonar-Channel` его перекрывает: адрес в `tauri.conf.json` один, канал выбирают в настройках.
 - Три канала: **release** — то, что владелец выпустил всем; **beta** — подписчики с выданной бетой (`users.beta`);
-  **dev** — аккаунты разработчиков (`users.dev` / `SONAR_DEV_USERS`). CI кладёт сборку только в dev, дальше — руками
+  **dev** — аккаунты разработчиков (`users.dev` / `SONAR_DEV_USERS`). CI добавляет тег во входящие без выдачи, дальше — руками
   владельца (`builds.promote`). Запрошенный канал понижается до самого высокого из разрешённых человеку
   (`build_access.channels_for`, по `Authorization: Bearer`) — не 404. Лента Windows `latest.json` с GitHub — только dev.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
@@ -19,7 +19,6 @@
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import json
@@ -35,7 +34,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, sessions, update_keys, update_signing, web_sessions
+from .. import build_access, builds, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms, tx
 from .deps import bearer
@@ -191,13 +190,21 @@ def _sign(request: Request, b: Build, user_id: str, exp: int) -> str:
     return hmac.new(_link_key(request), msg, hashlib.sha256).hexdigest()[:32]
 
 
-def file_url(request: Request, b: Build) -> str:
+_SELECTION_SCOPE = "owner-selection:"
+_SUBSCRIBER_SCOPE = "reviewed-subscriber:"
+
+
+def file_url(request: Request, b: Build, *, owner_selection: bool = False, reviewed: bool = False) -> str:
     """Адрес файла для манифеста обновления. Закрытая сборка — с подписью на полчаса (`?u=&e=&s=`): iPhone качает ipa без
     сессии, а ссылка из ответа уходит только тому, кому сборка видна."""
     url = f"{request.app.state.settings.site_url}/downloads/{b.channel}/{b.tag}/{FILES[b.platform]}"
     uid = _viewer_id(request)
     if not _closed(b) or uid is None:
         return url
+    if reviewed:
+        uid = _SUBSCRIBER_SCOPE + uid
+    elif owner_selection:
+        uid = _SELECTION_SCOPE + uid  # отдельное назначение в той же подписанной ссылке
     exp = now_ms() + LINK_TTL_MS
     return f"{url}?{urlencode({'u': uid, 'e': exp, 's': _sign(request, b, uid, exp)})}"
 
@@ -208,17 +215,48 @@ def _may_download(request: Request, b: Build) -> bool:
         return True
     q = request.query_params
     uid, exp, sig = q.get("u", ""), q.get("e", ""), q.get("s", "")
-    if (uid and exp.isascii() and exp.isdigit() and len(exp) <= 15 and _SIG.fullmatch(sig)
-            and int(exp) > now_ms() and hmac.compare_digest(sig, _sign(request, b, uid, int(exp)))):
+    verified = bool(uid and exp.isascii() and exp.isdigit() and len(exp) <= 15 and _SIG.fullmatch(sig)
+                    and int(exp) > now_ms() and hmac.compare_digest(sig, _sign(request, b, uid, int(exp))))
+    if uid.startswith(_SUBSCRIBER_SCOPE):
+        ident = uid.removeprefix(_SUBSCRIBER_SCOPE)
+        return bool(verified and subscriber_beta.is_published(request.app.state.con, b)
+                    and _subscriber(request, ident) is not None)
+    if uid.startswith(_SELECTION_SCOPE):
+        ident = uid.removeprefix(_SELECTION_SCOPE)
+        return bool(verified and b.channel == "dev" and b.published_by != "ci"
+                    and _selected(request, b, "dev") and _owner_visible(request, b, ident))
+    if verified:
         return _visible(request, b, uid)
     viewer = _viewer_id(request)
     return viewer is not None and _visible(request, b, viewer)
+
+
+def _subscriber(request: Request, uid: str):
+    con = request.app.state.con
+    active = con.execute("SELECT 1 FROM users WHERE id=? AND banned=0", (uid,)).fetchone()
+    return subs.effective(con, uid, now_ms()) if active else None
+
+
+def _app_viewer(request: Request):
+    token = bearer(request)
+    session = sessions.app_session(request.app.state.con, token) if token else None
+    return request.app.state.accounts.by_id(session.user_id) if session else None
+
+
+def _owner_visible(request: Request, b: Build, uid: str) -> bool:
+    from ..installed_build_access import is_owner
+    st = request.app.state
+    user = st.accounts.by_id(uid)
+    active = st.con.execute("SELECT 1 FROM users WHERE id=? AND banned=0", (uid,)).fetchone()
+    return bool(active and is_owner(user, st.settings.owner_tg_id) and builds.visible_to(b, uid, st.con))
 
 
 def _visible(request: Request, b: Build, uid: str) -> bool:
     user = request.app.state.accounts.by_id(uid)
     if user is None:
         return False
+    if b.channel == "dev" and _selected(request, b, "dev"):
+        return _owner_visible(request, b, uid)
     if b.channel not in build_access.channels_for(request.app.state.con, user):
         return False                              # канал закрыт человеку — аудитория и процент его не открывают
     return builds.visible_to(b, uid, request.app.state.con)   # люди, процент, Deep (у кого действует сейчас)
@@ -300,6 +338,28 @@ def _signed_revision(con, scope: str, target: str) -> int:
 @router.get("/signed/{platform}/{channel}.json")
 async def signed_update(request: Request, platform: str, channel: str, installed: str):
     """Лента для клиентов с проверкой подписей. Выбор канала такой же, как в прежней ленте."""
+    return _signed_response(request, platform, channel, installed, exact_owner=False)
+
+
+@router.get("/selected/{platform}/dev.json")
+async def selected_dev_update(request: Request, platform: str, installed: str):
+    """Только выбранный владельцем файл; отсутствие выбора не заменяется GitHub latest или другой лентой."""
+    return _signed_response(request, platform, "dev", installed, exact_owner=True)
+
+
+@router.get("/reviewed/{platform}/beta.json")
+async def reviewed_beta_update(request: Request, platform: str, installed: str):
+    """Проверка по выбору подписчика на устройстве; не смешивается со списком частных кандидатов."""
+    return _signed_response(request, platform, "beta", installed, exact_owner=False, reviewed=True)
+
+
+@router.get("/capabilities")
+async def update_capabilities(request: Request):
+    viewer = _app_viewer(request)
+    return JSONResponse({"reviewed_beta": bool(viewer and _subscriber(request, viewer.id))}, headers=SIGNED_CACHE)
+
+
+def _signed_response(request: Request, platform: str, channel: str, installed: str, *, exact_owner: bool, reviewed: bool = False):
     if platform not in FILES or channel not in builds.CHANNELS:
         return Response(status_code=404, headers=SIGNED_CACHE)
     tag = f"windows-v{installed}" if platform == "windows" else f"{platform}-build-{installed}"
@@ -308,6 +368,15 @@ async def signed_update(request: Request, platform: str, channel: str, installed
         return Response(status_code=400, headers=SIGNED_CACHE)
 
     st = request.app.state
+    grant = None
+    if exact_owner or reviewed:
+        from ..installed_build_access import is_owner
+        viewer = _app_viewer(request)
+        if reviewed:
+            grant = _subscriber(request, viewer.id) if viewer else None
+        if (exact_owner and not is_owner(viewer, st.settings.owner_tg_id)) or (reviewed and grant is None):
+            return Response(status_code=403, headers=SIGNED_CACHE)
+        request.state.viewer = viewer
     try:
         trusted = update_keys.artifact_keys()
         key = update_keys.decision_key()
@@ -315,20 +384,30 @@ async def signed_update(request: Request, platform: str, channel: str, installed
         log.error("Не удалось подключить ключи для подписанной ленты")
         return Response(status_code=503, headers=SIGNED_CACHE)
     if not trusted or key is None:
-        return Response(status_code=404, headers=SIGNED_CACHE)
+        return Response(status_code=503 if exact_owner or reviewed else 404, headers=SIGNED_CACHE)
 
     uid = _viewer_id(request)
-    chan = _clamp(request, channel)
+    chan = channel if exact_owner or reviewed else _clamp(request, channel)
     scope = _update_scope(platform, channel, uid)
     with tx(st.con):
-        b = builds.current(st.con, platform, chan, uid)
+        if reviewed:
+            b = subscriber_beta.newest(st.con, platform)
+        elif exact_owner:
+            ident = builds.selected_id(st.con, platform, "dev")
+            b = builds.get(st.con, ident) if ident else None
+            if (not b or b.platform != platform or b.channel != "dev" or b.revoked or b.removed
+                    or b.published_by == "ci" or builds.is_paused(st.con, b.id)
+                    or not builds.visible_to(b, uid, st.con)):
+                b = None
+        else:
+            b = builds.current(st.con, platform, chan, uid)
         if b is None:
             _signed_revision(st.con, scope, "")
             return Response(status_code=204, headers=SIGNED_CACHE)
         row = st.con.execute("SELECT envelope FROM update_artifacts WHERE tag = ?", (b.tag,)).fetchone()
         if row is None:
             _signed_revision(st.con, scope, "")
-            return Response(status_code=204, headers=SIGNED_CACHE)
+            return Response(status_code=503 if exact_owner or reviewed else 204, headers=SIGNED_CACHE)
         envelope = row["envelope"]
         try:
             meta = update_signing.verify_artifact(envelope, trusted)
@@ -338,9 +417,9 @@ async def signed_update(request: Request, platform: str, channel: str, installed
                 raise update_signing.SigningError("Не совпадают метаданные файла")
         except update_signing.SigningError:
             _signed_revision(st.con, scope, "")
-            return Response(status_code=204, headers=SIGNED_CACHE)
+            return Response(status_code=503 if exact_owner or reviewed else 204, headers=SIGNED_CACHE)
 
-        selected = _selected(request, b, chan)
+        selected = not reviewed and _selected(request, b, chan)
         target = json.dumps([b.channel, b.tag, b.sha256, selected, b.minimum], separators=(",", ":"))
         revision = _signed_revision(st.con, scope, target)
         if b.tag == tag or (platform == "android" and int(installed) >= b.build):
@@ -360,7 +439,8 @@ async def signed_update(request: Request, platform: str, channel: str, installed
             "platform": platform, "artifact_id": b.tag, "sha256": b.sha256, "channel": channel,
             "audience": _update_scope(platform, channel, uid, installed),
             "mode": "pinned" if selected else "normal", "mandatory": mandatory,
-            "revision": revision, "expires_at": now_ms() + DECISION_TTL_MS, "url": file_url(request, b),
+            "revision": revision, "expires_at": min(now_ms() + DECISION_TTL_MS, grant.ends_at) if grant else now_ms() + DECISION_TTL_MS,
+            "url": file_url(request, b, owner_selection=exact_owner, reviewed=reviewed),
         }
         try:
             update_signing.validate_download_url(decision, st.settings.site_url)
@@ -502,6 +582,18 @@ def _viewer_channel_builds(request: Request, platform: str) -> list[Build]:
     return found
 
 
+@router.get("/access/{platform}/{build}")
+async def installed_access(request: Request, platform: str, build: str, tag: str | None = None):
+    """Сам клиент передаёт свою идентичность из сборки, а не канал, выбранный в настройках."""
+    from .. import installed_build_access as access
+    target = access.identity(platform, build, tag)
+    if target is None:
+        raise ApiError(400, "bad_build", "Некорректная сборка")
+    st = request.app.state
+    result = access.decide(st.con, platform, *target, _app_viewer(request), owner_tg_id=st.settings.owner_tg_id, now=now_ms())
+    return JSONResponse(result, headers=SIGNED_CACHE)
+
+
 @builds_router.get("/builds/site")
 async def site_builds(request: Request, response: Response):
     """Версии для «Скачать» на сайте. Гость — только релизные сборки для всех (не отозванные, без аудитории и процента):
@@ -579,6 +671,8 @@ async def download_current(request: Request, channel: str, name: str):
         if chan != "dev" or builds.has_paused(request.app.state.con, platform, chan):
             return Response(status_code=404)   # сборка на паузе: на GitHub может лежать именно она
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
+    if b.channel == "dev" and _selected(request, b, "dev") and not _may_download(request, b):
+        return Response(status_code=404)
     return _send(request, b)
 
 
@@ -601,9 +695,7 @@ def _ci_token() -> str:
 
 @router.post("/ci", status_code=202)
 async def ci_announce(request: Request):
-    """CI после сборки: `{"tag": "windows-v0.3.12"}` с `Authorization: Bearer $SONAR_CI_TOKEN` — сервер сам скачает
-    релиз в канал **dev** (его видят только аккаунты разработчиков). В бету и в релиз — только владелец, руками. Без
-    `SONAR_CI_TOKEN` в окружении сервера — 404, как будто адреса нет."""
+    """Релиз добавлен во входящие владельца. Отметка CI не загружает файл и не меняет ни один канал."""
     expected = _ci_token()
     if not expected:
         raise ApiError(404, "not_found", "Не найдено")
@@ -615,36 +707,12 @@ async def ci_announce(request: Request):
     except ValueError:
         data = None
     tag = data.get("tag") if isinstance(data, dict) else None
-    if not isinstance(tag, str) or not builds.TAG_RE.match(tag):
+    if not isinstance(tag, str) or not builds.TAG_RE.fullmatch(tag):
         raise ApiError(400, "bad_request", "tag: windows-v…, ios-build-… или android-build-…")
-    st = request.app.state
-    tasks = getattr(st, "ci_tasks", None)
-    if tasks is None:
-        tasks = st.ci_tasks = set()
-    if len(tasks) >= 2:
-        raise ApiError(429, "busy", "Уже качаю сборки, повтори позже")
-    task = asyncio.create_task(_ci_publish(st, tag))
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    # Источник списка — GitHub Releases. Квитанция пригодна для сверки пропущенного уведомления;
+    # ни это уведомление, ни его повтор после ручной публикации не изменяют builds, выбор и аудиторию.
+    with tx(request.app.state.con):
+        request.app.state.con.execute(
+            "INSERT INTO build_inbox_receipts(platform,tag,received_at) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+            (builds.platform_of(tag), tag, now_ms()))
     return {"queued": True, "tag": tag, "channel": "dev"}
-
-
-async def _ci_publish(st, tag: str) -> None:
-    from ..admin import users as admin_users
-    if builds.pinned(st.con, builds.platform_of(tag), "dev", tag, any_state=True) is not None:
-        # перезапуск джобы CI: правки владельца (описание, аудитория, обязательность) не затираем
-        log.info("CI %s: уже в dev — пропускаю", tag)
-        return
-    try:
-        release = await st.github.release(tag)
-        # канал dev сам закрыт: файл без прав на него не отдаётся, дальше — только руками владельца
-        b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, "dev", builds.ci_notes(release), "ci")
-    except BuildError as err:
-        log.warning("CI %s: не выпущено в dev (%s)", tag, err.code)
-        return
-    except Exception:  # noqa: BLE001 — фоновая задача: ошибка только в журнал
-        log.exception("CI %s: сбой выпуска", tag)
-        return
-    admin_users.audit(st.con, "ci", "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
-                      sha256=b.sha256)
-    # объявление в канал / пост — только когда владелец сам выпускает сборку выше dev, а не на каждый CI

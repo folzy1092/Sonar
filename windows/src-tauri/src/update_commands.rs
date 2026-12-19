@@ -85,7 +85,7 @@ impl Candidate {
       Some(policy) => tolerate_expiry(policy.check_context(account_id, channel, &installed(app), now_ms()))?,
       None => false,
     };
-    if !expired {
+    if !expired && self.binding.channel != "dev" {
       return self.check_context(app, channel, account_id);
     }
     self.binding.check(channel, account_id)?;
@@ -143,6 +143,10 @@ pub(crate) async fn signed_update_check(
     return Err(CONTEXT.into());
   }
   let binding = Binding::from_session(channel, account_id, token.as_deref())?;
+  if binding.channel == "dev" {
+    if binding.account_id.is_none() || token.is_none() { return Err(CONTEXT.into()); }
+    if trust.is_none() { return Err(SIGNATURE.into()); }
+  }
   let lang = match lang.as_str() {
     "en" | "uk" | "es" | "de" | "pl" => lang.as_str(),
     _ => "ru",
@@ -170,7 +174,8 @@ async fn check_signed(
 ) -> Res<Option<(Update, Option<VerifiedUpdate>, UpdateDetails)>> {
   let installed = installed(app);
   let client = crate::net::update_client();
-  let request = client.get(format!("{ORIGIN}/api/updates/signed/windows/{}.json", binding.channel))
+  let kind = if binding.channel == "dev" { "selected" } else { "signed" };
+  let request = client.get(format!("{ORIGIN}/api/updates/{kind}/windows/{}.json", binding.channel))
     .query(&[("installed", installed.as_str()), ("lang", lang)])
     .timeout(CHECK_TIMEOUT);
   let request = if let Some(token) = token { request.bearer_auth(token) } else { request };
@@ -195,6 +200,7 @@ async fn check_signed(
     &feed, binding.account_id.as_deref(), &binding.channel, &installed, now_ms(),
   ).map_err(message)?;
   binding.check(&binding.channel, binding.account_id.as_deref())?;
+  if binding.channel == "dev" && !policy.pinned { return Err(SIGNATURE.into()); }
   policy.accept_revision(&revisions_path(app)?).map_err(message)?;
   if rejected_prerelease(&policy.version.to_string(), &binding.channel, policy.pinned) {
     return Ok(None);
@@ -309,7 +315,11 @@ pub(crate) async fn signed_update_download(
   let mut state = state.0.lock().await;
   crate::offline::guard()?;
   let current = state.as_mut().ok_or(NOT_READY)?;
-  current.check_context(&app, &channel, account_id.as_deref())?;
+  if channel == "dev" {
+    current.confirm_after_download(&app, &channel, account_id.as_deref()).await?;
+  } else {
+    current.check_context(&app, &channel, account_id.as_deref())?;
+  }
   if let Some(bytes) = &current.downloaded {
     let _ = on_progress.send(DownloadEvent::Started { content_length: Some(bytes.len() as u64) });
     let _ = on_progress.send(DownloadEvent::Progress { chunk_length: bytes.len() });

@@ -42,8 +42,7 @@ enum SignedFeedReply: Equatable, Sendable {
 }
 
 /// Проверка обновлений (SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено
-/// `update.auto_check`. Релиз и бета — с сервера Sonar (канал `update.channel`), «Только мне» (dev) — прямо с GitHub
-/// Releases, без сервера (`GitHubBuildSource`, docs/UPDATE_CHANNELS.md). Нашлась новая сборка — всплывашка снизу
+/// `update.auto_check`. Релиз, бета и выбранная владельцем сборка — с сервера Sonar. Нашлась новая сборка — всплывашка снизу
 /// (один раз на сборку) и бейдж на «Обновлениях» в профиле.
 @MainActor
 @Observable
@@ -115,7 +114,7 @@ final class UpdateChecker {
         var result: UpdateStatus
         var notice: String?
         // Какой канал доступен, решает сервер (`build_channels` из /me, кэш последнего ответа — `AccountStore`):
-        // выбранный в настройках понижается до разрешённого. dev — GitHub, сервер не спрашиваем вовсе.
+        // выбранный в настройках понижается до разрешённого. dev запрашивает только подписанный выбор владельца.
         let account = AccountStore.shared
         let setting = SettingsStore.shared.string("update.channel")
         let route = UpdateFeed.route(setting: setting, allowed: UpdateFeed.allowedChannels(account.buildChannels))
@@ -133,21 +132,8 @@ final class UpdateChecker {
             }
         }
         // после свежего /me (или с кэшем): бета без права здесь уже "release"
-        let channel = route == .github ? "dev" : (notice == nil ? Self.currentChannel : "release")
-        if route == .github {
-            do {
-                if let build = try await GitHubBuildSource().latest(installedBuild: installed ?? 0) {
-                    result = .available(UpdateRelease(github: build))
-                } else {
-                    result = .upToDate(nil)
-                }
-            } catch {
-                let failure = GitHubBuilds.failure(transport: error)
-                // фоновая проверка про сеть, лимит и сбой GitHub молчит: повтор — при следующей проверке
-                if silent, failure.isTransient { return }
-                result = .failed(t(failure.messageKey, failure.messageParams))
-            }
-        } else if Self.requiresSignedUpdates {
+        let channel = route == .selected ? "dev" : (notice == nil ? Self.currentChannel : "release")
+        if channel == "dev" || Self.requiresSignedUpdates {
             do {
                 if let release = try await Self.signedRelease() {
                     result = .available(release)
@@ -174,8 +160,8 @@ final class UpdateChecker {
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
         if case var .available(release) = result {
             release.channel = channel
-            // dev — только GitHub (changelog.json в репозитории), сервер Sonar не трогаем
-            if let entries = await loadChangelog(fromServer: route != .github) {
+            // Закрытая сборка показывает описание из выбранной записи, не историю входящих сборок.
+            if channel != "dev", let entries = await loadChangelog() {
                 release.changelog = ChangelogEntry.changes(installedBuild: installed, announcedBuild: release.build, entries: entries)
             }
             result = .available(release)
@@ -221,6 +207,7 @@ final class UpdateChecker {
         let accountID = account.user?.id
         let channel = currentChannel
         let token = account.sessionToken
+        if channel == "dev", accountID == nil || token == nil { throw SelfUpdateError.replaced }
         let url = UpdateFeed.signedURL(channel: channel, lang: currentLang().rawValue, installed: installed)
         let reply = await fetch(url, token: token, signed: true)
         guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
@@ -240,6 +227,7 @@ final class UpdateChecker {
         }
         let envelope = try JSONSerialization.data(withJSONObject: ["artifact": artifact, "decision": decision])
         let verified = try verifier.verify(envelope, accountID: accountID, channel: channel, installedBuild: installed)
+        if channel == "dev", !verified.pinned { throw SelfUpdateError.badSignature }
         try SignedUpdateReplayStore.shared.accept(verified, accountID: accountID, channel: channel, installedBuild: installed)
         guard verified.build != installed else { return nil }
         let stamp = Bundle.main.object(forInfoDictionaryKey: "SonarReleaseAt") as? String
@@ -261,14 +249,15 @@ final class UpdateChecker {
     }
 
     func loadArchive() async {
-        if let entries = await loadChangelog(fromServer: true) { archive = entries }
+        if Self.currentChannel == "dev" { archive = []; return }
+        if let entries = await loadChangelog() { archive = entries }
         else if archive == nil { archive = [] }
     }
 
     /// История сборок: сначала наш сервер (репо закроют — GitHub пропадёт), не ответил или записей нет — прежний путь
-    /// через `changelog.json` на GitHub. `fromServer: false` — канал dev: только GitHub.
-    private func loadChangelog(fromServer: Bool) async -> [ChangelogEntry]? {
-        if fromServer, let entries = await loadServerHistory() {
+    /// через `changelog.json` на GitHub.
+    private func loadChangelog() async -> [ChangelogEntry]? {
+        if let entries = await loadServerHistory() {
             archive = entries
             return entries
         }

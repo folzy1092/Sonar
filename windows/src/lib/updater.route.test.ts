@@ -1,5 +1,3 @@
-// Каналы обновлений (docs/UPDATE_CHANNELS.md): «Только мне» идёт прямо в GitHub (Rust `dev_update_*`) и сервер Sonar
-// не зовёт; бета перечитывает права из /me при каждой проверке; без сервера «Только мне» держится на сохранённом списке.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '1.1.1+420' }))
@@ -40,11 +38,11 @@ beforeEach(() => {
   updater.notice = null
 })
 
-describe('«Только мне» — прямо с GitHub', () => {
-  it('проверка, скачивание и установка не зовут сервер Sonar и не перечитывают /me', async () => {
+describe('«Только мне» — подписанный выбор владельца', () => {
+  it('проверяет, скачивает и устанавливает только по подписанным серверным командам', async () => {
     account.user = { id: 'me', build_channels: ALL }
     store.set('update.channel', 'dev')
-    invoke.mockImplementation(async (command: string) => (command === 'dev_update_check' ? DETAILS : undefined))
+    invoke.mockImplementation(async (command: string) => (command === 'signed_update_check' ? DETAILS : undefined))
     await updater.check()
     expect(updater.phase).toBe('available')
     expect(updater.version).toBe('1.1.1')
@@ -52,85 +50,47 @@ describe('«Только мне» — прямо с GitHub', () => {
     await updater.download()
     expect(updater.phase).toBe('ready')
     await updater.install()
-    expect(called()).toEqual(['dev_update_check', 'dev_update_download', 'dev_update_install'])
-    expect(invoke.mock.calls[0][1]).toBeUndefined()
-    expect(account.reread).not.toHaveBeenCalled()
+    expect(called()).toEqual(['signed_update_check', 'signed_update_download', 'signed_update_install'])
+    for (const [, args] of invoke.mock.calls) expect(args).toMatchObject({ channel: 'dev', accountId: 'me' })
   })
 
-  it('сервер Sonar не ответил на /me — канал виден по сохранённому списку и работает', async () => {
+  it('сохранённые права — подсказка для меню, серверная ошибка не открывает запасной GitHub', async () => {
     account.user = null
     store.set('update.known_channels', ALL)
     store.set('update.channel', 'dev')
     expect(selectedChannel()).toBe('dev')
     expect(channelRights()).toEqual({ build_channels: ALL })
-    invoke.mockResolvedValueOnce(null)
+    invoke.mockRejectedValueOnce('Update feed not found')
     await updater.check()
-    expect(updater.phase).toBe('none')
-    expect(called()).toEqual(['dev_update_check'])
+    expect(updater.phase).toBe('error')
+    expect(called()).toEqual(['signed_update_check'])
   })
 
-  it('после выхода (список стёрт) «Только мне» не берётся: релиз через сервер', async () => {
-    account.user = null
+  it('после выхода не спрашивает выбранную приватную сборку', async () => {
     account.signedIn = false
     store.set('update.channel', 'dev')
+    store.set('update.known_channels', ALL)
     invoke.mockResolvedValueOnce(null)
     await updater.check()
     expect(called()).toEqual(['signed_update_check'])
     expect(invoke.mock.calls[0][1]).toMatchObject({ channel: 'release' })
   })
 
-  it('ошибки GitHub различаются: лимит — с минутами до повтора', async () => {
+  it('если владелец ещё не выбрал сборку, не запрашивает даже входящий список GitHub', async () => {
     account.user = { id: 'me', build_channels: ALL }
     store.set('update.channel', 'dev')
-    const cases: [string, string][] = [
-      ['update:rate_limited:12: GitHub rate limit reached', 'GitHub ограничил число запросов — повтори через 12 мин'],
-      ['update:offline: No network connection', 'Нет связи с GitHub — проверь интернет'],
-      ['update:github_unavailable: GitHub is unavailable', 'GitHub не отвечает — попробуй позже'],
-      ['update:no_builds: No suitable builds on GitHub', 'На GitHub нет подходящих сборок'],
-      ['update:verification_failed: Update verification failed', 'Сборка не прошла проверку — файл не установлен'],
-      ['update:timeout: GitHub did not respond in time', 'GitHub не ответил вовремя'],
-    ]
-    for (const [raw, shown] of cases) {
-      invoke.mockRejectedValueOnce(raw)
-      await updater.check()
-      expect(updater.phase).toBe('error')
-      expect(updater.error).toBe(shown)
-    }
-    expect(called().every((command) => command === 'dev_update_check')).toBe(true)
-  })
-
-  it('GitHub молчит — проверка не висит: через 50 с ошибка «не ответил вовремя»', async () => {
-    vi.useFakeTimers()
-    try {
-      account.user = { id: 'me', build_channels: ALL }
-      store.set('update.channel', 'dev')
-      invoke.mockImplementationOnce(() => new Promise(() => {}))
-      const done = updater.check()
-      await vi.advanceTimersByTimeAsync(50_000)
-      await done
-      expect(updater.phase).toBe('error')
-      expect(updater.error).toBe('GitHub не ответил вовремя')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('история версий — из GitHub, без сервера', async () => {
-    account.user = { id: 'me', build_channels: ALL }
-    store.set('update.channel', 'dev')
-    const fetch = vi.fn(async () => ({ ok: true, json: async () => [] }))
+    invoke.mockResolvedValueOnce(null)
+    const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     try {
+      await updater.check()
       updater.changelog = null
       await updater.loadChangelog()
-      expect(called()).not.toContain('update_history')
-      expect(fetch.mock.calls.map((call) => String((call as unknown[])[0]))).toEqual([
-        expect.stringContaining('raw.githubusercontent.com'),
-        expect.stringContaining('api.github.com'),
-      ])
+      expect(updater.phase).toBe('none')
+      expect(called()).toEqual(['signed_update_check'])
+      expect(fetch).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()
-      updater.changelog = null
     }
   })
 })
@@ -190,13 +150,14 @@ describe('«Бета» — через сервер Sonar, права занов�
     }
   })
 
-  it('свежий /me дал «Только мне» при выбранном dev — идём в GitHub', async () => {
+  it('свежий /me дал «Только мне» при выбранном dev — идём в подписанную ленту выбора', async () => {
     account.user = { id: 'me', build_channels: ['beta', 'release'] }
     store.set('update.channel', 'dev')
     account.reread.mockResolvedValueOnce({ id: 'me', build_channels: ALL })
     invoke.mockResolvedValueOnce(null)
     await updater.check()
-    expect(called()).toEqual(['dev_update_check'])
+    expect(called()).toEqual(['signed_update_check'])
+    expect(invoke.mock.calls[0][1]).toMatchObject({ channel: 'dev' })
   })
 })
 

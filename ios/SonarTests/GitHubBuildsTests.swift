@@ -231,7 +231,11 @@ final class GitHubBuildsTests: XCTestCase {
     }
 
     func testRouting() {
-        XCTAssertEqual(UpdateFeed.route(setting: "dev", allowed: ["dev", "beta", "release"]), .github)
+        XCTAssertEqual(UpdateFeed.route(setting: "dev", allowed: ["dev", "beta", "release"]), .selected)
+        XCTAssertEqual(UpdateFeed.signedURL(channel: "dev", lang: "ru", installed: 10).path,
+                       "/api/updates/selected/ios/dev.json")
+        XCTAssertEqual(UpdateFeed.signedURL(channel: "beta", lang: "ru", installed: 10).path,
+                       "/api/updates/signed/ios/beta.json")
         XCTAssertEqual(UpdateFeed.route(setting: "dev", allowed: ["beta", "release"]), .beta, "dev без права — бета")
         XCTAssertEqual(UpdateFeed.route(setting: "dev", allowed: ["release"]), .release)
         XCTAssertEqual(UpdateFeed.route(setting: "beta", allowed: ["dev", "beta", "release"]), .beta)
@@ -245,7 +249,7 @@ final class GitHubBuildsTests: XCTestCase {
                        "сервер не ответил — ошибка, а не тихий релиз")
         XCTAssertEqual(UpdateFeed.sourceLine(channel: "release"), "Релиз с сервера Sonar")
         XCTAssertEqual(UpdateFeed.sourceLine(channel: "beta"), "Бета-сборки владельца, нужен доступ и сервер Sonar")
-        XCTAssertEqual(UpdateFeed.sourceLine(channel: "dev"), "Свежие сборки main прямо с GitHub, сервер Sonar не нужен")
+        XCTAssertEqual(UpdateFeed.sourceLine(channel: "dev"), "Сборка, выбранная владельцем на сервере Sonar")
     }
 
     // MARK: - Редиректы

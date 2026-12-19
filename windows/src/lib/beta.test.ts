@@ -95,8 +95,8 @@ describe('channelsToRemember', () => {
 })
 
 describe('channelSource', () => {
-  it('«Только мне» — GitHub, остальные — сервер Sonar', () => {
-    expect(channelSource('dev')).toBe('github')
+  it('«Только мне» — отдельная лента выбора владельца', () => {
+    expect(channelSource('dev')).toBe('selected')
     expect(channelSource('beta')).toBe('server')
     expect(channelSource('release')).toBe('server')
   })

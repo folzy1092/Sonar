@@ -398,7 +398,7 @@
  "Открыть комнату": "Abrir sala",
  "Релиз с сервера Sonar": "Versiones desde el servidor de Sonar",
  "Бета-сборки владельца, нужен доступ и сервер Sonar": "Compilaciones beta del propietario, requiere acceso y el servidor de Sonar",
- "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Compilaciones recientes de main directamente desde GitHub, sin servidor de Sonar",
+ "Сборка, выбранная владельцем на сервере Sonar": "Versión seleccionada por el propietario en el servidor Sonar",
  "Бета недоступна для этого аккаунта": "La beta no está disponible para esta cuenta",
  "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "No se pudo comprobar el acceso a la beta: el servidor de Sonar no responde",
  "GitHub недоступен": "GitHub no está disponible",

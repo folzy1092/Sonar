@@ -8,24 +8,6 @@ from .s_base import BUILD_PLATFORMS, Btn, Screen, quote
 
 # ---- выпуск сборок из бота (только владелец, bot/publishing.py) ----
 
-def builds_platforms(new: dict[str, int], error: str | None = None, fresh: list[str] | None = None) -> Screen:
-    """Сборки с GitHub, шаг 1: платформа. `new` — сколько сборок CI ещё не выпущено у каждой; `fresh` — самые свежие
-    невыпущенные (по одной на платформу) — для зелёной «Выпустить свежие везде»."""
-    lines = []
-    for p, (name, _) in BUILD_PLATFORMS.items():
-        n = new.get(p, 0)
-        lines.append(f"{name}: " + (f"{e('new')} не выпущено — {n}" if n else "всё выпущено или сборок нет"))
-    body = "\n".join(lines)
-    if error:
-        body = f"{e('warning')} {h(error)}\n" + body
-    kb = []
-    if fresh:
-        kb.append([Btn(f"Выпустить свежие везде ({len(fresh)})", "download", "bld:fresh:all", style="success")])
-    kb += [[Btn(name, icon, f"bld:gh:{p}") for p, (name, icon) in BUILD_PLATFORMS.items()],
-           [Btn("Обновить", "refresh", "bld:gh"), Btn("Назад", "back", "bld:list")]]
-    return Screen(html=f"{e('versions')} <b>Сборки с GitHub</b>\n" + quote(body, "Выбери платформу"), kb=kb)
-
-
 def _tag_label(tag: str) -> str:
     if tag.startswith("windows-v"):
         version, number = windows_display_parts(tag.removeprefix("windows-v"))
@@ -34,50 +16,9 @@ def _tag_label(tag: str) -> str:
     return tag
 
 
-def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Screen:
-    """Сборки с GitHub, шаг 2: сборки одной платформы.
-    rows: {tag, platform, version, state} — state: `release` (выпущена), `part` (людям / процентом), `revoked`, `new` (ещё нет на сайте)."""
-    name, _ = BUILD_PLATFORMS.get(platform, (platform, ""))
-    lines = []
-    for r in rows:
-        mark = {"release": f"{e('ok')} на сайте", "part": f"{e('ok')} части людей", "revoked": f"{e('warning')} отозвана", "new": f"{e('new')} не выпущена"}[r["state"]]
-        lines.append(f"<code>{h(_tag_label(r['tag']))}</code> · {mark}")
-    body = "\n".join(lines) or "Сборок CI на GitHub не нашлось."
-    if error:
-        body = f"{e('warning')} {h(error)}\n" + body
-    kb = []
-    if rows and rows[0]["state"] == "new":
-        kb.append([Btn(f"Выпустить свежую · {_tag_label(rows[0]['tag'])}", "download", f"bld:fresh:{platform}", style="success")])
-    for r in rows:
-        tag = r["tag"]
-        if r["state"] == "new":
-            kb.append([Btn(f"Выпустить {_tag_label(tag)}", "download", f"bld:pub:{tag}")])
-        else:
-            kb.append([Btn(f"Убрать с сайта {_tag_label(tag)}", "cancel", f"bld:del:{tag}")])
-    kb += [[Btn("Обновить список", "refresh", f"bld:gh:{platform}")], [Btn("Назад", "back", "bld:gh")]]
-    return Screen(html=f"{e('versions')} <b>Сборки с GitHub · {h(name)}</b>\n"
-                       + quote(body, "Последние сборки CI") +
-                  quote("«Выпустить» скачивает сборку с GitHub на сервер и делает её релизом: приложения обновятся с сайта, "
-                        "кнопки «Скачать» отдадут файл с try-sonar.ru. Описание берётся из заметок сборки. "
-                        "«Убрать с сайта» удаляет сборку с сервера совсем — приложения её больше не видят, место освобождается."), kb=kb)
-
-
-def builds_fresh_done(done: list, failed: list[tuple[str, str]]) -> Screen:
-    """Итог «Выпустить свежую / свежие везде»: что вышло, что нет."""
-    lines = [f"{e('ok')} {BUILD_PLATFORMS.get(b.platform, (b.platform, ''))[0]} <b>{_ver(b)}</b>" for b in done]
-    lines += [f"{e('cancel')} <code>{h(_tag_label(tag))}</code> — {h(why)}" for tag, why in failed]
-    head = f"{e('success')} <b>Выпущено</b>" if done and not failed else f"{e('warning')} <b>Выпуск</b>"
-    return Screen(html=head + "\n" + quote("\n".join(lines) or "Выпускать нечего — всё свежее уже на сайте."),
-                  kb=[[Btn("К сборкам", "back", "bld:list")]])
-
-
-def build_publishing(tag: str) -> Screen:
-    return Screen(html=f"{e('wait')} Скачиваю <code>{h(_tag_label(tag))}</code> с GitHub и выпускаю…")
-
-
 CHANNEL_NOTE = {
     "release": "Приложения увидят обновление при следующей проверке, файл — на try-sonar.ru.",
-    "beta": "Её видят тестеры беты и ты; всем — кнопкой «Выпустить всем».",
+    "beta": "Закрытая бета: только назначенные тестеры. Для подписчиков нужна отдельная проверка.",
     "dev": "Видишь только ты.",
 }
 
@@ -98,11 +39,11 @@ def build_published(b) -> Screen:
             channel += " · только Deep"
             note = "Её видят подписчики Deep; всем — кнопкой «Открыть всем» в карточке сборки."
             kb.append([Btn("Разослать Deep", "sent", f"bld:castd:{b.id}")])
-            kb.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:open:{b.id}")])
+            kb.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:o2:{b.tag}")])
         elif _only_part(b):
             note = "Её видит только часть людей; всем — кнопкой «Открыть всем» в карточке сборки."
             kb.append([Btn("Разослать людям", "sent", f"bld:cast:{b.id}")])
-            kb.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:open:{b.id}")])
+            kb.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:o2:{b.tag}")])
         else:
             kb += [[Btn("Разослать всем", "sent", f"bld:cast:{b.id}")], [Btn("Разослать только Deep", "sent", f"bld:castd:{b.id}")]]
         kb.append([Btn("Пост в канал", "sent", "post:new")])
@@ -115,13 +56,13 @@ def build_published(b) -> Screen:
 CAST_WHO = {"all": "всем", "deep": "подписчикам Deep", "people": "людям сборки"}
 
 
-def build_cast_confirm(b, people: int, who: str = "all") -> Screen:
+def build_cast_confirm(b, people: int, who: str, token: str) -> Screen:
     """Подтверждение рассылки «вышла версия»: `who` — `all` / `deep` / `people`. Получатели — у кого привязан Telegram.
-    Рассылка только Deep уходит по своей кнопке (`bld:castdok`), остальные — `bld:castok`."""
+    Любой вариант подтверждается отдельной одноразовой кнопкой, привязанной к полному снимку получателей."""
     name = BUILD_PLATFORMS.get(b.platform, (b.platform, ""))[0]
-    ok = f"bld:castdok:{b.id}" if who == "deep" else f"bld:castok:{b.id}"
+    ok = f"bld:send2:{token}"
     return Screen(html=f"{e('warning')} <b>Разослать о выходе?</b>\n" + quote(
-        f"{name} <b>{_ver(b)}</b> — кому: {CAST_WHO.get(who, who)}, получателей: {people}. "
+        f"{name} <b>{_ver(b)}</b> · <code>{h(b.tag)}</code> — кому: {CAST_WHO.get(who, who)}, получателей: {people}. "
         "Так же, как галочка «разослать» в админке."),
         kb=[[Btn("Разослать", "success", ok, style="success"), Btn("Отмена", None, f"bld:list:{b.platform}")]])
 
@@ -142,7 +83,7 @@ BRANCH_BUILDS_SHOWN = 8    # кнопок «выдать» в одном спи�
 
 
 def _action_version(b) -> str:
-    return b.display_label if b.platform == "windows" else b.display_version
+    return b.display_label
 
 
 def _ver(b) -> str:
@@ -159,19 +100,18 @@ def builds_home(latest: dict) -> Screen:
         lines.append(f"<b>{name}</b>: " + " · ".join(per))
     kb = [[Btn(name, icon, f"bld:list:{p}") for p, (name, icon) in BUILD_PLATFORMS.items() if p in latest],
           [Btn("Бета-тестеры", "key", "bld:tst")],
-          [Btn("Сборки с GitHub", "download", "bld:gh")],
           [Btn("Назад", "back", "adm:menu")]]
     return Screen(html=f"{e('versions')} <b>Сборки</b>\n" + quote("\n".join(lines), "Последние в каналах")
-                  + quote("CI кладёт сборки только в «Только мне» (приложения 1.2.0+ берут их прямо с GitHub). Проверил — «Выдать в бету», потом «Выпустить всем»."), kb=kb)
+                  + quote("«Только мне» показывает входящие сборки GitHub. Выбери сборку для себя, затем для тестеров. После совместной проверки можно открыть бету подписчикам, а позже отдельно выпустить всем."), kb=kb)
 
 
 def builds_channels(platform: str, counts: dict[str, int], latest: dict) -> Screen:
     """Платформа → выбор канала. `counts` — сколько сборок в канале, `latest` — {канал: Build | None}."""
     name, _ = BUILD_PLATFORMS.get(platform, (platform, ""))
-    lines = [f"{BUILD_CHANNELS[c]}: " + (f"<b>{_ver(latest[c])}</b> · всего {counts.get(c, 0)}" if latest.get(c) else "пусто")
+    lines = [f"{BUILD_CHANNELS[c]}: " + (f"<b>{_ver(latest[c])}</b> · всего {counts.get(c, 0)}" if latest.get(c) else "ещё не выбрана · входящие GitHub" if c == "dev" else "пусто")
              for c in BUILD_CHANNELS]
     return Screen(html=f"{e('versions')} <b>Сборки · {h(name)}</b>\n" + quote("\n".join(lines), "Выбери канал"),
-                  kb=[[Btn(label, None, f"bld:br:{platform}:{c}:0") for c, label in BUILD_CHANNELS.items()],
+                  kb=[[Btn(label, None, f"bld:in:{platform}:1" if c == "dev" else f"bld:br:{platform}:{c}:0") for c, label in BUILD_CHANNELS.items()],
                       [Btn("Назад", "back", "bld:list")]])
 
 
@@ -190,41 +130,51 @@ def _build_line(b, also: list[str], paused: bool = False) -> str:
     return line
 
 
-def _build_buttons(b, channel: str, also: list[str]) -> list[list[Btn]]:
+def _build_buttons(b, channel: str, also: list[str], reviewed: bool = False) -> list[list[Btn]]:
     if b.revoked:
         return []
     rows = []
     if channel == "dev" and "beta" not in also:
-        rows.append([Btn(f"Выдать в бету · {_action_version(b)}", "download", f"bld:tobeta:{b.id}")])
-    if channel in ("dev", "beta") and "release" not in also:
-        rows.append([Btn(f"Выпустить всем · {_action_version(b)}", "download", f"bld:prom:{b.id}")])
-        rows.append([Btn(f"Выпустить Deep · {_action_version(b)}", "download", f"bld:deep:{b.id}")])
+        rows.append([Btn(f"Выдать тестерам · {_action_version(b)}", "download", f"bld:b2:{b.tag}")])
+    if channel == "beta" and "release" not in also and not reviewed:
+        rows.append([Btn(f"Одобрить для подписчиков · {_action_version(b)}", "versions", f"bld:review:{b.tag}")])
+    if channel == "beta" and "release" not in also and reviewed:
+        rows.append([Btn(f"Выпустить всем · {_action_version(b)}", "download", f"bld:r2:{b.tag}")])
     if channel == "release" and _only_part(b):
-        rows.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:open:{b.id}")])
+        rows.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:o2:{b.tag}")])
     return rows
 
 
-def builds_branch(platform: str, channel: str, branch: dict | None, others: int, fresh, paused: frozenset[int] = frozenset()) -> Screen:
+def builds_branch(platform: str, channel: str, branch: dict | None, others: int, fresh, paused: frozenset[int] = frozenset(),
+                  chosen_id: int | None = None, reviewed_ids: frozenset[int] = frozenset()) -> Screen:
     """Одна ветка канала: сборки по Z (свежая сверху) с пометкой, где уже выпущены. `others` — сколько есть ещё веток,
     `fresh` — её последняя не отозванная сборка (для «Выпустить свежую»), `paused` — id сборок на паузе."""
     name, _ = BUILD_PLATFORMS.get(platform, (platform, ""))
     head = f"{e('versions')} <b>{h(name)} · {BUILD_CHANNELS[channel]}</b>\n"
     back_row = [Btn("Назад", "back", f"bld:list:{platform}")]
     if branch is None:
-        return Screen(html=head + quote("В этом канале пока пусто." + (" Сборки CI сами попадают сюда." if channel == "dev" else "")),
-                      kb=[back_row])
+        return Screen(html=head + quote("В этом канале пока пусто." + (" Выбери сборку во входящих." if channel == "dev" else "")),
+                      kb=([[Btn("Выбрать для тестеров", "versions", f"bld:br:{platform}:dev:0")]] if channel == "beta" else []) + [back_row])
     from ..builds_view import branch_title
     shown = branch["builds"][:BRANCH_BUILDS_SHOWN]
     also = {b.tag: [c for c in branch["released_in"][b.tag] if c != channel] for b in shown}
-    body = "\n".join(_build_line(b, also[b.tag], b.id in paused) for b in shown)
+    body = "\n".join(_build_line(b, also[b.tag], b.id in paused) +
+                     ((" · бета для подписчиков" if b.id in reviewed_ids else " · только назначенные тестеры")
+                      if channel == "beta" else "") for b in shown)
     kb: list[list[Btn]] = []
-    if fresh is not None and channel in ("dev", "beta") and "release" not in branch["released_in"][fresh.tag]:
-        kb.append([Btn(f"Выпустить свежую · {_action_version(fresh)}", "download", f"bld:prom:{fresh.id}", style="success")])
-        kb.append([Btn(f"Выпустить Deep · {_action_version(fresh)}", "download", f"bld:deep:{fresh.id}")])
+    if fresh is not None and fresh.id not in paused and fresh.id in reviewed_ids and channel == "beta" and "release" not in branch["released_in"][fresh.tag]:
+        kb.append([Btn(f"Выпустить свежую · {_action_version(fresh)}", "download", f"bld:r2:{fresh.tag}", style="success")])
     for b in shown:
-        kb += _build_buttons(b, channel, also[b.tag])
+        if channel == "dev" and b.id != chosen_id and not b.revoked and b.id not in paused:
+            kb.append([Btn(f"Показать мне · {_action_version(b)}", "download", f"bld:self:{b.tag}")])
+        elif b.id not in paused:
+            kb += _build_buttons(b, channel, also[b.tag], b.id in reviewed_ids)
     if others:
         kb.append([Btn("Другие ветки", "versions", f"bld:brs:{platform}:{channel}")])
+    if channel == "beta":
+        kb.append([Btn("Выбрать для тестеров", "versions", f"bld:br:{platform}:dev:0")])
+    if channel == "dev":
+        kb.append([Btn("Входящие GitHub", "download", f"bld:in:{platform}:1")])
     kb.append(back_row)
     return Screen(html=head + quote(body, h(branch_title(branch))), kb=kb)
 
@@ -246,3 +196,36 @@ def beta_testers(logins: list[str], notice: str | None = None) -> Screen:
     kb.append([Btn("Назад", "back", "bld:list")])
     return Screen(html=head + quote(body, "Видят канал «Бета»")
                   + quote("Добавить: <code>/beta логин</code> — например <code>/beta lev</code>."), kb=kb)
+
+
+def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None = None) -> Screen:
+    name = BUILD_PLATFORMS[platform][0]
+    lines, kb = [], []
+    for tag, state in rows:
+        lines.append(f"<code>{h(_tag_label(tag))}</code> · {h(state)}")
+        if state not in ("выбрана", "недоступна"):
+            kb.append([Btn(f"Показать мне · {_tag_label(tag)}", "download", f"bld:self:{tag}")])
+    body = h(error) if error else "\n".join(lines) or "На этой странице сборок этой платформы нет."
+    nav = []
+    if page > 1:
+        nav.append(Btn("Новее", "back", f"bld:in:{platform}:{page - 1}"))
+    if more:
+        nav.append(Btn("Старее", "versions", f"bld:in:{platform}:{page + 1}"))
+    if nav:
+        kb.append(nav)
+    kb.extend([[Btn("Обновить", "refresh", f"bld:in:{platform}:{page}")],
+               [Btn("Выбранные · выдать в бету", "versions", f"bld:br:{platform}:dev:0")],
+               [Btn("Назад", "back", f"bld:list:{platform}")]])
+    return Screen(html=f"{e('versions')} <b>{name} · Только мне</b>\n" + quote(body, f"Входящие GitHub Releases · {page}")
+                  + quote("Здесь пакеты из Releases, не архивы Actions. Просмотр ничего не публикует. «Показать мне» выбирает версию только для личного канала."), kb=kb)
+
+
+def subscriber_beta_confirm(b, token: str) -> Screen:
+    """Owner attests to external joint review; this is not a second developer login."""
+    return Screen(html=f"{e('warning')} <b>Открыть бету подписчикам?</b>\n" + quote(
+        f"<code>{h(b.tag)}</code> · {_ver(b)}\n"
+        "Подтверди, что эту сборку вы уже проверили со вторым разработчиком. "
+        "Кроме назначенных тестеров, доступ получат пользователи с действующим Deep (личным или по месту), "
+        "которые включили бету. В список тестеров они не добавятся. На сайте и в публичном релизе ничего не изменится."),
+        kb=[[Btn("Проверили · открыть подписчикам", "versions", f"bld:accept:{token}")],
+            [Btn("Отмена", "back", f"bld:br:{b.platform}:beta:0")]])

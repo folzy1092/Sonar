@@ -194,7 +194,7 @@ export default {
   'Конец журнала уйдёт на сервер, а ты получишь код для обращения': 'El final del registro se envía al servidor y recibes un código para tu solicitud',
   'Релиз с сервера Sonar': 'Versión del servidor de Sonar',
   'Бета-сборки владельца, нужен доступ и сервер Sonar': 'Compilaciones beta del propietario, requieren acceso y el servidor de Sonar',
-  'Свежие сборки main прямо с GitHub, сервер Sonar не нужен': 'Compilaciones recientes de main directamente desde GitHub, sin servidor de Sonar',
+  'Сборка, выбранная владельцем на сервере Sonar': 'Versión seleccionada por el propietario en el servidor Sonar',
   'Бета недоступна для этого аккаунта — показан релиз «Для всех»': 'La beta no está disponible para esta cuenta — se muestra la versión «Para todos»',
   'Нет связи с GitHub — проверь интернет': 'Sin conexión con GitHub — revisa tu internet',
   'GitHub не отвечает — попробуй позже': 'GitHub no responde — inténtalo más tarde',

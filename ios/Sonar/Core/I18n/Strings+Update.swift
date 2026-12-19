@@ -7,7 +7,7 @@ extension I18n {
     static let updateEN: [String: String] = [
         "Релиз с сервера Sonar": "Release from the Sonar server",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Owner's beta builds; needs access and the Sonar server",
-        "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Fresh main builds straight from GitHub; no Sonar server needed",
+        "Сборка, выбранная владельцем на сервере Sonar": "A build selected by the owner on the Sonar server",
         "Бета недоступна для этого аккаунта": "Beta isn't available for this account",
         "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Couldn't check beta access: the Sonar server isn't responding",
         "Проверен канал «Для всех»": "Checked the “For everyone” channel",
@@ -33,7 +33,7 @@ extension I18n {
     static let updateUK: [String: String] = [
         "Релиз с сервера Sonar": "Реліз із сервера Sonar",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Бета-збірки власника, потрібні доступ і сервер Sonar",
-        "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Свіжі збірки main просто з GitHub, сервер Sonar не потрібен",
+        "Сборка, выбранная владельцем на сервере Sonar": "Збірка, яку власник вибрав на сервері Sonar",
         "Бета недоступна для этого аккаунта": "Бета недоступна для цього акаунта",
         "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Не вдалося перевірити доступ до бети: сервер Sonar не відповідає",
         "Проверен канал «Для всех»": "Перевірено канал «Для всіх»",
@@ -59,7 +59,7 @@ extension I18n {
     static let updateES: [String: String] = [
         "Релиз с сервера Sonar": "Versión estable del servidor de Sonar",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Versiones beta del propietario; requiere acceso y el servidor de Sonar",
-        "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Versiones recientes de main directamente desde GitHub; no hace falta el servidor de Sonar",
+        "Сборка, выбранная владельцем на сервере Sonar": "Versión seleccionada por el propietario en el servidor Sonar",
         "Бета недоступна для этого аккаунта": "La beta no está disponible para esta cuenta",
         "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "No se pudo comprobar el acceso a la beta: el servidor de Sonar no responde",
         "Проверен канал «Для всех»": "Se comprobó el canal «Para todos»",
@@ -85,7 +85,7 @@ extension I18n {
     static let updateDE: [String: String] = [
         "Релиз с сервера Sonar": "Release vom Sonar-Server",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Beta-Builds des Inhabers; Zugriff und Sonar-Server nötig",
-        "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Aktuelle main-Builds direkt von GitHub; kein Sonar-Server nötig",
+        "Сборка, выбранная владельцем на сервере Sonar": "Vom Eigentümer auf dem Sonar-Server ausgewählter Build",
         "Бета недоступна для этого аккаунта": "Die Beta ist für dieses Konto nicht verfügbar",
         "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Beta-Zugriff konnte nicht geprüft werden: Der Sonar-Server antwortet nicht",
         "Проверен канал «Для всех»": "Kanal „Für alle“ geprüft",
@@ -111,7 +111,7 @@ extension I18n {
     static let updatePL: [String: String] = [
         "Релиз с сервера Sonar": "Wydanie z serwera Sonar",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Kompilacje beta właściciela; wymaga dostępu i serwera Sonar",
-        "Свежие сборки main прямо с GitHub, сервер Sonar не нужен": "Świeże kompilacje main prosto z GitHuba; serwer Sonar niepotrzebny",
+        "Сборка, выбранная владельцем на сервере Sonar": "Kompilacja wybrana przez właściciela na serwerze Sonar",
         "Бета недоступна для этого аккаунта": "Beta nie jest dostępna dla tego konta",
         "Не удалось проверить доступ к бете: сервер Sonar не отвечает": "Nie udało się sprawdzić dostępu do bety: serwer Sonar nie odpowiada",
         "Проверен канал «Для всех»": "Sprawdzono kanał „Dla wszystkich”",

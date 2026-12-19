@@ -21,6 +21,7 @@ mod local;
 mod lyrics;
 mod media;
 mod calls;
+#[cfg(test)]
 mod github_dev;
 mod glass;
 mod gvideo;
@@ -257,7 +258,6 @@ pub fn run() {
       app.manage(Db(Mutex::new(db)));
       app.manage(StreamPort(port));
       app.manage(update_commands::Updates::default());
-      app.manage(github_dev::DevUpdates::default());
       app.manage(media::Media(Mutex::new(controls)));
       // пульт с iPhone: сервер стартует, когда интерфейс включит `remote.enabled`
       app.manage(remote::Remote::new(app.handle().clone()));
@@ -287,9 +287,6 @@ pub fn run() {
       update_commands::signed_update_check,
       update_commands::signed_update_download,
       update_commands::signed_update_install,
-      github_dev::dev_update_check,
-      github_dev::dev_update_download,
-      github_dev::dev_update_install,
       account::account_status,
       first_artists::starter_artists_state,
       first_artists::starter_artists_service,

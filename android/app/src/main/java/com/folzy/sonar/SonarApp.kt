@@ -62,10 +62,6 @@ import com.folzy.sonar.core.update.PrefsUpdatePopupMemory
 import com.folzy.sonar.core.update.PrefsUpdateSettings
 import com.folzy.sonar.core.update.SignedUpdateReplayStore
 import com.folzy.sonar.core.update.BetaRights
-import com.folzy.sonar.core.update.CiArtifactVerifier
-import com.folzy.sonar.core.update.GithubApkDownloader
-import com.folzy.sonar.core.update.GithubDevSource
-import com.folzy.sonar.core.update.OkHttpGithub
 import com.folzy.sonar.core.update.PackageSignerCheck
 import com.folzy.sonar.core.update.PrefsBuildChannels
 import com.folzy.sonar.core.update.SignedUpdateVerifier
@@ -541,9 +537,6 @@ class SonarApp : Application() {
     val buildChannels: PrefsBuildChannels by lazy { PrefsBuildChannels(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
     private fun knownBuildChannels(): List<String>? = buildChannels.channels.value ?: accountStore.user?.buildChannels
 
-    /** «Только мне»: GitHub без токенов и cookies, свои таймауты; сервер Sonar не участвует. */
-    private val githubHttp by lazy { OkHttpGithub(Http.client) }
-
     /** Бета: права заново с сервера (`/me`) перед каждой проверкой; не ответил — проверка беты не удалась. */
     private suspend fun betaRights(): BetaRights {
         val store = accountStore
@@ -579,7 +572,7 @@ class SonarApp : Application() {
             verifier = SignedUpdateVerifier::configuration,
             accountId = { accountStore.user?.id },
             acceptDecision = signedUpdateReplay::accept,
-            dev = GithubDevSource(githubHttp, CiArtifactVerifier::configuration, hasNetwork = { networkStatus.isOnline }),
+            sessionToken = { sessionVault.token },
             betaRights = ::betaRights,
         )
     }
@@ -597,7 +590,6 @@ class SonarApp : Application() {
             acceptDecision = { verified ->
                 signedUpdateReplay.accept(verified, accountStore.user?.id, updateChecker.channel(), BuildConfig.VERSION_CODE)
             },
-            devDownloader = GithubApkDownloader(githubHttp, File(cacheDir, ApkFiles.DIRECTORY), hasNetwork = { networkStatus.isOnline }),
             signerCheck = PackageSignerCheck(this),
         )
     }
