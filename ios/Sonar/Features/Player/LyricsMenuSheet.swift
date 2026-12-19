@@ -17,6 +17,13 @@ struct LyricsMenuSheet: View {
     private var offset: Double { store.offset(for: track.ref) }
 
     var body: some View {
+        ScrollView(.vertical) {
+            controls
+                .padding(.bottom, 16)
+        }
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Button {

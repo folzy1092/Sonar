@@ -265,7 +265,8 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showLyricsMenu) {
             if let track = engine.current {
                 LyricsMenuSheet(track: track, onCard: startPick)
-                    .presentationDetents([.height(530)])
+                    .presentationDetents([.fraction(0.7), .large])
+                    .presentationContentInteraction(.scrolls)
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(30)
                     .presentationBackground(Theme.background)
