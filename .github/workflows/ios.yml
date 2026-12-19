@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # тесты и IPA — параллельно (ждать вдвое меньше); релиз — только когда прошли оба
@@ -49,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Xcode 16
@@ -175,6 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Xcode 16
@@ -282,6 +284,9 @@ jobs:
 
   release:
     needs: [test, build]
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у windows.yml
     environment: default
