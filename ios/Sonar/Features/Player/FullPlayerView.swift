@@ -42,8 +42,8 @@ struct FullPlayerView: View {
     @State private var scrubbing: Double?
     @State private var showQueue = false
     @State private var showSpeed = false
-    /// Эквалайзер — 4-я кнопка капсулы (PLAYER_D4 §2.1).
-    @State private var showEqualizer = false
+    /// Звук — одна панель для эквалайзера и сведения, четвёртая кнопка капсулы.
+    @State private var soundPanel = PlayerSoundPanelState()
     @State private var dragDown: CGFloat = 0
     /// Текст песни на весь экран (`IMG_6787..6790`); держится между открытиями плеера.
     @AppStorage("player.lyrics_open") private var showLyrics = false
@@ -290,8 +290,8 @@ struct FullPlayerView: View {
                 .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
                 .presentationBackground(.ultraThinMaterial)
         }
-        .sheet(isPresented: $showEqualizer) {
-            EqualizerSheet()
+        .sheet(isPresented: $soundPanel.isPresented) {
+            PlayerSoundPanel(selection: $soundPanel.selection)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(PlayerMetrics.Sheets.equalizerCornerRadius)
@@ -727,7 +727,7 @@ struct FullPlayerView: View {
     /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
     private func idleCheck() {
         guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !addToPlaylist, !showSpeed, !showEqualizer, !showDevices, dragDown == 0, scrubbing == nil,
+              !addToPlaylist, !showSpeed, !soundPanel.isPresented, !showDevices, dragDown == 0, scrubbing == nil,
               !LyricPick.shared.on, cardItem == nil else { return }
         if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
     }
@@ -1176,14 +1176,14 @@ struct FullPlayerView: View {
             .environment(\.colorScheme, .dark)
     }
 
-    /// Одна капсула из пяти равных колонок: ♥ · ＋ · Т · эквалайзер · «1×». Колонка нажимается вся, подписей нет.
+    /// Одна капсула из пяти равных колонок: ♥ · ＋ · Т · звук · «1×». Колонка нажимается вся, подписей нет.
     private var iconCapsule: some View {
         let c = PlayerMetrics.Bottom.IconCapsule.self
         return HStack(spacing: 0) {
             likeButton
             addButton
             lyricsButton
-            equalizerButton
+            soundButton
             speedButton
         }
         .padding(.horizontal, c.innerPadding)
@@ -1265,15 +1265,17 @@ struct FullPlayerView: View {
         .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
     }
 
-    /// Эквалайзер — тот же лист, что в настройках звука (`EqualizerSheet`).
-    private var equalizerButton: some View {
-        Button { touched(); showEqualizer = true } label: {
+    /// Единственная кнопка звука в нижней капсуле; открывается с эквалайзера независимо от прошлой вкладки.
+    private var soundButton: some View {
+        Button { touched(); soundPanel.open() } label: {
             capsuleCell {
                 SonarIcon(.equalizer, size: PlayerMetrics.Bottom.IconCapsule.equalizerIcon)
                     .foregroundStyle(capsuleIconColor)
             }
         }
-        .accessibilityLabel(t("Эквалайзер"))
+        .accessibilityLabel(t("Звук"))
+        .accessibilityHint(PlayerSoundSection.allCases.map { t($0.title) }.joined(separator: ", "))
+        .accessibilityIdentifier("player.quickSound")
     }
 
     /// «1×» — число, не значок: скорость, акцент — если скорость ≠ 1 или тон сдвинут. Открывает лист скорости и тона.

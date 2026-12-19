@@ -232,11 +232,12 @@ struct EqualizerSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Эквалайзер")
+                Text(t("Эквалайзер"))
+                    .accessibilityHidden(true)
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(Theme.text)
                 Spacer()
-                Toggle("", isOn: Binding(get: { enabled }, set: { value in
+                Toggle(t("Эквалайзер"), isOn: Binding(get: { enabled }, set: { value in
                     withAnimation(Motion.spring) { settings.set(Equalizer.enabledKey, value) }
                     Haptics.select()
                 }))
