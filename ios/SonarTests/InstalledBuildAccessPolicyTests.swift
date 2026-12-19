@@ -10,10 +10,10 @@ final class InstalledBuildAccessPolicyTests: XCTestCase {
     }
 
     private func reply(allowed: Bool, reason: String, channel: String = "null", expires: String = "null",
-                       platform: String = "ios", tag: String = "ios-build-1657") -> String {
+                       platform: String = "ios", tag: String = "ios-build-1657", offline: String = "null") -> String {
         """
         {"platform":"\(platform)","build":1657,"tag":"\(tag)","allowed":\(allowed),
-        "reason":"\(reason)","channel":\(channel),"valid_until_ms":\(expires)}
+        "reason":"\(reason)","channel":\(channel),"valid_until_ms":\(expires),"offline_until_ms":\(offline)}
         """
     }
 
@@ -36,6 +36,16 @@ final class InstalledBuildAccessPolicyTests: XCTestCase {
         XCTAssertEqual(try decide(reply(allowed: true, reason: "entitled", channel: #""dev""#, expires: "800000")),
                        .lease(milliseconds: 300_000))
         XCTAssertEqual(try decide(reply(allowed: true, reason: "entitled", channel: #""dev""#)), .invalid)
+    }
+
+    func testOfflineWindowIsSeparateBoundedAndNeverAllowedForGuest() throws {
+        let reply = reply(allowed: true, reason: "entitled", channel: #""beta""#, expires: "800000", offline: "9000000")
+        XCTAssertEqual(try decide(reply), .lease(milliseconds: 300_000, offlineMilliseconds: 3_600_000))
+        XCTAssertEqual(try decide(reply, signedIn: false), .invalid)
+        let short = self.reply(allowed: true, reason: "entitled", channel: #""beta""#, expires: "10003", offline: "10004")
+        XCTAssertEqual(try decide(short), .lease(milliseconds: 3, offlineMilliseconds: 4))
+        let malformed = self.reply(allowed: true, reason: "entitled", channel: #""beta""#, expires: "10003", offline: "10002")
+        XCTAssertEqual(try decide(malformed), .invalid)
     }
 
     func testDeniedResponsesNeverBecomePublic() throws {

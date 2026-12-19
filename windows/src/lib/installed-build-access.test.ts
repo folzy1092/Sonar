@@ -85,6 +85,82 @@ describe('installed-build admission', () => {
     test.state.dispose()
   })
 
+  it('keeps only a prior same-session grant offline and expires it exactly once at the known cutoff', async () => {
+    vi.useFakeTimers()
+    const begin = Date.now()
+    const request = vi.fn(async (): Promise<InstalledAccess> => ({ kind: 'offline' }))
+      .mockImplementationOnce(async () => ({
+        kind: 'restricted', validForMs: 120_000, validUntilMs: begin + 120_000,
+        offlineUntilMs: begin + 720_000,
+      }))
+    const test = gate(request)
+    test.state.refresh('session')
+    await settle()
+    await vi.advanceTimersByTimeAsync(719_999)
+    expect(test.playable()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(test.playable()).toBe(false)
+    test.state.refresh('another-session')
+    await settle()
+    expect(test.playable()).toBe(false)
+    test.state.dispose()
+  })
+
+  it('treats a malformed online result as invalid, not as permission to use offline cache', async () => {
+    const request = vi.fn(async (): Promise<InstalledAccess> => ({ kind: 'offline' }))
+      .mockImplementationOnce(async () => ({
+        kind: 'restricted', validForMs: 90_000, validUntilMs: Date.now() + 90_000,
+        offlineUntilMs: Date.now() + 180_000,
+      }))
+      .mockImplementationOnce(async () => ({ kind: 'unavailable' }))
+    const test = gate(request)
+    test.state.refresh('session')
+    await settle()
+    expect(test.playable()).toBe(true)
+    test.state.refresh('session')
+    await settle()
+    expect(test.playable()).toBe(false)
+    test.state.refresh('session')
+    await settle()
+    expect(test.playable()).toBe(false)
+    test.state.dispose()
+  })
+
+  it('caps even a longer reported offline window at one hour without refreshing it offline', async () => {
+    vi.useFakeTimers()
+    const start = Date.now()
+    const request = vi.fn(async (): Promise<InstalledAccess> => ({ kind: 'offline' }))
+      .mockImplementationOnce(async () => ({
+        kind: 'restricted', validForMs: 90_000, validUntilMs: start + 90_000,
+        offlineUntilMs: start + 7_200_000,
+      }))
+    const test = gate(request)
+    test.state.refresh('session')
+    await settle()
+    await vi.advanceTimersByTimeAsync(3_599_999)
+    expect(test.playable()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(test.playable()).toBe(false)
+    test.state.dispose()
+  })
+
+  it('does not let a fresh session use a previous account session’s still-valid offline grant', async () => {
+    const start = Date.now()
+    const request = vi.fn(async (): Promise<InstalledAccess> => ({ kind: 'offline' }))
+      .mockImplementationOnce(async () => ({
+        kind: 'restricted', validForMs: 90_000, validUntilMs: start + 90_000,
+        offlineUntilMs: start + 300_000,
+      }))
+    const test = gate(request)
+    test.state.refresh('session-a')
+    await settle()
+    expect(test.playable()).toBe(true)
+    test.state.refresh('session-b')
+    await settle()
+    expect(test.playable()).toBe(false)
+    test.state.dispose()
+  })
+
   it('does not open a restricted build from an expired/replayed verdict', async () => {
     const request = vi.fn(async (): Promise<InstalledAccess> => ({ kind: 'restricted', validForMs: 1, validUntilMs: Date.now() - 1 }))
     const test = gate(request)

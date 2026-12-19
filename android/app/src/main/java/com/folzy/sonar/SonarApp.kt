@@ -156,6 +156,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // Словари и язык ставит SonarActivity при создании (`I18n.install`): язык системы мог смениться с прошлого запуска.
@@ -611,11 +612,15 @@ class SonarApp : Application() {
         )
     }
 
-    private val installedAccessApi by lazy {
-        ApiClient(sessionVault, baseUrl = { InstalledBuildGate.trustedApi(serverBaseUrl()) },
-            client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false).build(),
-            onSessionEnded = { accountStore.sessionEnded(it) })
+    private fun restrictedUpdateApi(callTimeoutSeconds: Long? = null): ApiClient {
+        val client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false)
+        if (callTimeoutSeconds != null) client.callTimeout(callTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+        return ApiClient(sessionVault, baseUrl = { InstalledBuildGate.trustedApi(serverBaseUrl()) },
+            client = client.build(), onSessionEnded = { accountStore.sessionEnded(it) })
     }
+
+    private val installedAccessApi by lazy { restrictedUpdateApi() }
+    private val installedGateApi by lazy { restrictedUpdateApi(callTimeoutSeconds = 12) }
 
     internal val installedBuild by lazy {
         // Not included in settings sync/backup. Single app installation, official API origin and exact build only.
@@ -628,17 +633,25 @@ class SonarApp : Application() {
     internal fun checkInstalledBuild() {
         if (!BuildConfig.SONAR_INSTALLED_BUILD_GATE) return
         val gate = installedBuild
+        if (gate.state.value is BuildAccessState.Public) return
         (gate.state.value as? BuildAccessState.Private)?.let(gate::expire)
         val req = gate.begin()
         appScope.launch(Dispatchers.IO) {
+            if (InstalledBuildGate.trustedApi(serverBaseUrl()) == null) { gate.reject(req); return@launch }
             val user = accountStore.user?.id
             val token = user?.let(sessionVault::tokenFor)
+            if (OfflineFlag.isOn) { gate.fail(req); return@launch }
             try {
-                val reply = installedAccessApi.installedBuildAccess(BuildConfig.VERSION_CODE, token)
+                val reply = installedGateApi.installedBuildAccess(BuildConfig.VERSION_CODE, token)
                 if (user == accountStore.user?.id && token == user?.let(sessionVault::tokenFor))
                     gate.accept(req, token != null, reply)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { gate.fail(req) }
+            catch (error: ApiError) {
+                if (error.kind == ApiError.Kind.NETWORK && error.detail in setOf(
+                        "офлайн-режим", "DNS", "нет соединения с узлом", "таймаут", "связь оборвалась"))
+                    gate.fail(req)
+                else gate.reject(req)
+            } catch (_: Exception) { gate.reject(req) }
         }
     }
 
@@ -648,16 +661,22 @@ class SonarApp : Application() {
         appScope.launch {
             installedBuild.state.collectLatest { value ->
                 if (value is BuildAccessState.Private) {
-                    fun left() = (value.deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
-                    // Renew before the deadline. The independent deadline does not wait for a hung network call.
-                    val remaining = left()
-                    if (remaining > 2_000) {
-                        delay(remaining - minOf(30_000L, remaining / 4))
-                        checkInstalledBuild()
+                    // Independent of the request or changing device clock.
+                    while (isActive) {
+                        val remaining = minOf(value.deadline - android.os.SystemClock.elapsedRealtime(),
+                            value.wallDeadline - System.currentTimeMillis())
+                        if (remaining <= 0) break
+                        delay(remaining)
                     }
-                    delay(left())
                     installedBuild.expire(value)
                 }
+            }
+        }
+        appScope.launch { OfflineFlag.state.drop(1).collect { checkInstalledBuild() } }
+        appScope.launch {
+            while (isActive) {
+                delay(InstalledBuildGate.RECHECK_MS)
+                if (installedBuild.state.value !is BuildAccessState.Public) checkInstalledBuild()
             }
         }
     }

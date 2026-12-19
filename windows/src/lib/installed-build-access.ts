@@ -1,8 +1,8 @@
 /** Native decisions carry no token. Only an unexpired lease of the current account may admit restricted builds. */
 export type InstalledAccess =
-  | { kind: 'disabled' | 'public' | 'unavailable' }
+  | { kind: 'disabled' | 'public' | 'offline' | 'unavailable' }
   | { kind: 'denied'; reason: 'sign_in_required' | 'access_denied' | 'unpublished' }
-  | { kind: 'restricted'; validForMs: number; validUntilMs: number }
+  | { kind: 'restricted'; validForMs: number; validUntilMs: number; offlineUntilMs?: number }
 
 export type InstalledAccessView = InstalledAccess | { kind: 'checking' }
 
@@ -10,9 +10,16 @@ export const admitsInstalledBuild = (view: InstalledAccessView): boolean =>
   view.kind === 'disabled' || view.kind === 'public' || view.kind === 'restricted'
 
 const MAX_LEASE_MS = 5 * 60_000
+const MAX_OFFLINE_MS = 60 * 60_000
 const RECHECK_MS = 30_000
 
-type Lease = { answer: Extract<InstalledAccess, { kind: 'restricted' }>; monotonicEnd: number }
+type Lease = {
+  answer: Extract<InstalledAccess, { kind: 'restricted' }>
+  onlineEnd: number
+  offlineEnd: number
+  offlineUntil: number
+  offline: boolean
+}
 
 export class InstalledBuildGate {
   private scope = ''
@@ -49,17 +56,30 @@ export class InstalledBuildGate {
       this.pending = false
       this.expire()
       if (answer.kind === 'restricted') {
-        const duration = Math.min(answer.validForMs, answer.validUntilMs - this.wall(), MAX_LEASE_MS)
-        if (!(duration > 0) || !Number.isFinite(duration)) {
+        const wall = this.wall()
+        const mono = this.monotonic()
+        const duration = Math.min(answer.validForMs, answer.validUntilMs - wall, MAX_LEASE_MS)
+        const offlineUntil = answer.offlineUntilMs ?? answer.validUntilMs
+        const offlineDuration = Math.min(offlineUntil - wall, MAX_OFFLINE_MS)
+        this.clearLease()
+        if (duration > 0 && offlineDuration >= duration && Number.isFinite(duration) && Number.isFinite(offlineDuration)) {
+          this.lease = { answer, onlineEnd: mono + duration, offlineEnd: mono + offlineDuration, offlineUntil, offline: false }
+          this.armExpiry(duration)
+          this.show(answer)
+        } else {
+          this.show({ kind: 'unavailable' })
+        }
+      } else if (answer.kind === 'offline') {
+        const lease = this.lease
+        if (lease && this.remaining(lease, true) > 0) {
+          lease.offline = true
+          this.armExpiry(this.remaining(lease, true))
+          if (this.view.kind !== 'restricted') this.show(lease.answer)
+        } else {
           this.clearLease()
           this.show({ kind: 'unavailable' })
-          return
         }
-        this.clearLease()
-        this.lease = { answer, monotonicEnd: this.monotonic() + duration }
-        this.armExpiry(duration)
-        this.show(answer)
-      } else if (answer.kind !== 'unavailable' || !this.lease) {
+      } else {
         this.clearLease()
         this.show(answer)
       }
@@ -83,15 +103,29 @@ export class InstalledBuildGate {
     }, delay)
   }
 
+  private remaining(lease: Lease, offline: boolean) {
+    return Math.min(
+      (offline ? lease.offlineEnd : lease.onlineEnd) - this.monotonic(),
+      (offline ? lease.offlineUntil : lease.answer.validUntilMs) - this.wall(),
+    )
+  }
+
   private expire(): boolean {
     const lease = this.lease
     if (!lease) return false
-    const remaining = Math.min(lease.monotonicEnd - this.monotonic(), lease.answer.validUntilMs - this.wall())
+    const remaining = this.remaining(lease, lease.offline)
     if (remaining > 0) {
       this.armExpiry(remaining)
       return false
     }
-    this.clearLease()
+    const grace = this.remaining(lease, true)
+    if (grace > 0 && !lease.offline) {
+      // Не пускаем по истекшей проверке, пока запрос не подтвердит отсутствие связи.
+      this.armExpiry(grace)
+    } else {
+      this.clearLease()
+    }
+    if (this.view.kind !== 'restricted') return false
     this.show({ kind: 'denied', reason: 'access_denied' })
     return true
   }
