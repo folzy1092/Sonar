@@ -1,0 +1,25 @@
+СИНТЕТИЧЕСКИЙ ПРИМЕР • Не является замером сети. Адреса приведены для иллюстрации формы отчёта.
+
+Sonar Probe · схема 1
+Колонки: цель | успешные/выполненные | пропуски | медиана/максимум (мс).
+TCP показывает доступность порта; ответ Access показывает только доступность входного узла.
+Адреса для справки: 217.60.245.201:5007 и :5009. Фактический удалённый адрес приведён в метриках, когда он известен.
+
+Режим: Мобильная
+HTTPS alone-shop.n5.host.rooni.dev:443/ | 1/1 | 0 | 90/90
+HTTPS try-sonar.ru:443/api/config | 0/1 | 0 | нет
+
+2025-01-01T00:00:00.125Z · Мобильная (метка вручную) · Остановлена
+ID FFC18505-BDB3-46AC-BF9D-DF5F26C0B1C7 · iOS 18 · Sonar Probe SYNTHETIC · UTC offset 0 с
+Сеть: cellular; IPv4 true, IPv6 true, expensive true, constrained false.
+HTTPS alone-shop.n5.host.rooni.dev:443/ | 1/1 | 0 | 90/90
+HTTPS try-sonar.ru:443/api/config | 0/1 | 0 | нет
+  2025-01-01T00:00:00.125Z: timeout (этап не установлен), получено 0 Б.
+Расхождение пары 1: 2025-01-01T00:00:00.125Z config=timeout; 2025-01-01T00:00:00.125Z shop=ok
+
+Для сравнения сопоставьте UTC и идентификаторы запросов с логами хостера. При расхождении Sonar/магазин сравните DNS, SNI, vhost и время ответа upstream. Для короткого ответа сопоставьте число байт и ретрансляции. Эти пробы не проверяют авторизацию, синхронизацию или WebSocket и сами по себе не устанавливают причину.
+
+JSONL
+{"appVersion":"SYNTHETIC","mode":"cellular","offsetSeconds":0,"osVersion":"18","paths":[{"network":{"constrained":false,"expensive":true,"interfaces":["cellular"],"ipv4":true,"ipv6":true,"state":"satisfied"},"utc":"2025-01-01T00:00:00.125Z"}],"runID":"FFC18505-BDB3-46AC-BF9D-DF5F26C0B1C7","schema":1,"startedUTC":"2025-01-01T00:00:00.125Z","state":"cancelled","type":"run"}
+{"probe":{"acceptedBytes":0,"cfRay":null,"diagnostic":null,"durationMs":15000,"errors":[],"expectedBytes":null,"firstByteMs":null,"headersMs":null,"host":"try-sonar.ru","id":"44758E29-5F3A-4A45-AB8F-86467721570E","lastProgressMs":null,"metrics":[],"outcome":"timeout","pair":1,"path":"/api/config","port":443,"reason":null,"receivedBytes":0,"requestID":null,"retryAfter":null,"startedUTC":"2025-01-01T00:00:00.125Z","status":null,"target":"config","wasWaitingForConnectivity":false},"runID":"FFC18505-BDB3-46AC-BF9D-DF5F26C0B1C7","schema":1,"type":"attempt"}
+{"probe":{"acceptedBytes":0,"cfRay":null,"diagnostic":null,"durationMs":90,"errors":[],"expectedBytes":null,"firstByteMs":null,"headersMs":null,"host":"alone-shop.n5.host.rooni.dev","id":"0DABB8EA-C5B3-4DA2-B203-E05D8531C011","lastProgressMs":null,"metrics":[],"outcome":"ok","pair":1,"path":"/","port":443,"reason":null,"receivedBytes":300,"requestID":null,"retryAfter":null,"startedUTC":"2025-01-01T00:00:00.125Z","status":200,"target":"shop","wasWaitingForConnectivity":false},"runID":"FFC18505-BDB3-46AC-BF9D-DF5F26C0B1C7","schema":1,"type":"attempt"}
