@@ -95,13 +95,6 @@ object PlayerContext {
     fun label(context: String?, fallback: String): String = context?.takeIf { it.isNotBlank() } ?: fallback
 }
 
-/** Закрытие плеера смахиванием вниз: вниз дальше [CLOSE_DISTANCE_DP] и вертикаль сильнее горизонтали. */
-object PlayerClose {
-    const val CLOSE_DISTANCE_DP = 140f
-
-    fun shouldClose(dy: Float, dx: Float, threshold: Float): Boolean = dy > threshold && abs(dy) > abs(dx)
-}
-
 /** Состояние без позиции: экран перерисовывается от смены трека и кнопок, а не от тиков позиции (раз в 500 мс). */
 fun PlaybackState.withoutPosition(): PlaybackState = if (positionMs == 0L) this else copy(positionMs = 0)
 

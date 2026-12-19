@@ -2,8 +2,6 @@ package com.folzy.sonar.features.player
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +42,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -94,7 +90,6 @@ private val VolumeHeight = 56.dp
 private val WaveHeight = 52.dp
 private val QueueCoverSide = 44.dp
 private val QueueCoverRadius = 8.dp
-private const val DRAG_CLOSE_DP = 140f
 private const val PLATE_ALPHA = 0.1f
 private const val OFF_ALPHA = 0.6f
 private const val COVER_SHADOW_ALPHA = 0.35f
@@ -108,24 +103,20 @@ fun RemotePlayerScreen(onClose: () -> Unit, onDevices: () -> Unit, modifier: Mod
     val ui by controller.ui.collectAsState()
     val state = ui.state
     val position = rememberRemotePosition(ui)
-    val density = LocalDensity.current
-    val closeThreshold = with(density) { DRAG_CLOSE_DP.dp.toPx() }
-    var dragDown by remember { mutableFloatStateOf(0f) }
+    val closeDrag = rememberCloseDrag(Float.MAX_VALUE, onClose)
 
     BackHandler(onBack = onClose)
     LaunchedEffect(Unit) { controller.reconnectIfNeeded() }
 
-    Box(
-        modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
-            // тапы не проваливаются на экран под плеером
-            .pointerInput(Unit) { detectTapGestures { } },
+    PlayerPullSurface(
+        modifier = modifier,
+        pull = closeDrag,
+        // Обложка закрывает пульт, остальная колонка по-прежнему прокручивается.
+        backdrop = Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background)),
     ) {
         Column(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationY = dragDown.coerceAtLeast(0f) }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
@@ -137,19 +128,7 @@ fun RemotePlayerScreen(onClose: () -> Unit, onDevices: () -> Unit, modifier: Mod
                 track = state?.track,
                 modifier = Modifier
                     .padding(top = Sp.s4 + 2.dp)
-                    .pointerInput(closeThreshold) {
-                        // вниз — закрыть плеер, как у обычного
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                if (PlayerClose.shouldClose(dragDown, dx = 0f, threshold = closeThreshold)) onClose()
-                                dragDown = 0f
-                            },
-                            onDragCancel = { dragDown = 0f },
-                        ) { change, delta ->
-                            change.consume()
-                            dragDown = (dragDown + delta).coerceAtLeast(0f)
-                        }
-                    },
+                    .then(closeDrag.modifier),
             )
             RemoteTitle(state?.track, Modifier.padding(top = Sp.s5 - 2.dp))
             if (RemotePlayerLogic.showsProgress(state)) {

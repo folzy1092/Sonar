@@ -302,8 +302,9 @@ private fun RootContent(
     val onUpdateScreen = nav.stacks.top(tab).route.let { it == Route.Update || it == Route.Updates }
     val updatePopupShown = updatePopup != null && !fullScreen && !onUpdateScreen && !(nested && !hasMini)
     val tipsBlocked = playerOpen || keyboardOpen || menuOpen || updatePopupShown
-    // пока подсказки на экране, TalkBack не должен добраться до приложения под слоем (касания закрывает сам слой)
-    val behindTips = if (tipsOn && !tipsBlocked) Modifier.clearAndSetSemantics { } else Modifier
+    // При оттягивании фон остаётся видимым, но TalkBack не активирует кнопки под открытым плеером.
+    val behindPlayer = if (playerOpen && hasMini) Modifier.clearAndSetSemantics { } else Modifier
+    val behindOverlay = if (tipsOn && !tipsBlocked) Modifier.clearAndSetSemantics { } else behindPlayer
     val offlineOn by SonarApp.offline.state.collectAsState()
     val suggestOffline by SonarApp.offline.suggesting.collectAsState()
     val rootContext = LocalContext.current
@@ -436,7 +437,7 @@ private fun RootContent(
                 tab = tab,
                 stacks = nav.stacks,
                 onBack = { backDispatcher?.onBackPressed() ?: nav.pop(tab) },
-                modifier = behindTips,
+                modifier = behindOverlay,
             ) { entry, topPadding ->
                 val density = LocalDensity.current.density
                 val connection = remember(entry.id, density) { ScrollOffsetConnection(density, chrome::scrolled) }
@@ -717,7 +718,7 @@ private fun RootContent(
                     onMiniOpen = { Actions.note(Action.OPEN, Action.PLAYER_OPEN); playerOpen = true },
                     onMiniToggleLike = player::toggleLike,
                     onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggle,
-                    modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindTips),
+                    modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindOverlay),
                     nested = nested,
                 )
             }
@@ -726,7 +727,7 @@ private fun RootContent(
             val freeTestOwner by FreeTestMode.owner.collectAsState()
             AnimatedVisibility(
                 visible = freeTestOwner != null && freeTestOwner == SonarApp.account.user?.id && !fullScreen,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp).then(behindPlayer),
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { FreeTestChip() }
@@ -734,7 +735,7 @@ private fun RootContent(
             // офлайн-режим включён — капсула «Офлайн» над нижней панелью, тап выключает (там же, где на iPhone)
             AnimatedVisibility(
                 visible = offlineOn && !(nested && !hasMini) && !fullScreen,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp).then(behindPlayer),
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { OfflinePill() }
@@ -755,7 +756,7 @@ private fun RootContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = Sp.gutter)
-                    .padding(bottom = chromeOffset + UPDATE_POPUP_GAP.dp),
+                    .padding(bottom = chromeOffset + UPDATE_POPUP_GAP.dp).then(behindPlayer),
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
             ) {

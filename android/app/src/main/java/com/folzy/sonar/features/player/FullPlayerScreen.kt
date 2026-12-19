@@ -2,15 +2,7 @@ package com.folzy.sonar.features.player
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.verticalDrag
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,16 +19,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -51,10 +37,8 @@ import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 // Полноэкранный плеер — порт `FullPlayerView` iPhone (`Features/Player/FullPlayerView.swift`, IOS_COMPACT Э5): чип
 // источника сверху (тап — очередь), обложка со свайпом, название и ♥, полоска, кнопки, «Далее», нижний ряд «Т» / «Звук».
@@ -67,8 +51,6 @@ private val HeaderInset = 16.dp
 private val BottomGap = 10.dp
 private const val HEADER_ZONE_DP = 64
 private const val BACKGROUND_FADE = 0.7f
-private const val SPRING_DAMPING = 0.84f
-private const val SPRING_STIFFNESS = 220f
 
 private const val PREFS = "sonar_player"
 private const val LYRICS_OPEN_KEY = "player.lyrics_open"
@@ -147,26 +129,20 @@ private fun LocalFullPlayerScreen(
     val openMenu: () -> Unit = { trackMenu?.open(track, null) }
     val upNext = state.upcoming.firstOrNull()
 
-    Box(
-        modifier
-            .fillMaxSize()
-            // вид «Большой»: обложка на весь экран (`PlayerLargeBackdrop`); при тексте песни — прежний градиент (на светлой обложке текст нечитаем)
-            .then(
-                if (lyricsOpen) {
-                    Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
-                } else {
-                    Modifier.background(Color.Black)
-                },
-            )
-            // тапы не проваливаются на экран под плеером
-            .pointerInput(Unit) { detectTapGestures { } }
-            .then(closeDrag.modifier),
+    PlayerPullSurface(
+        modifier = modifier,
+        pull = closeDrag,
+        gesture = closeDrag.modifier,
+        backdrop = if (lyricsOpen) {
+            Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
+        } else {
+            Modifier.background(Color.Black)
+        },
     ) {
         if (!lyricsOpen) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
         Column(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationY = closeDrag.offset() }
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
@@ -239,38 +215,4 @@ private fun LocalFullPlayerScreen(
     if (showQueue) QueueSheet(player) { showQueue = false }
     if (showSound) soundSheet { showSound = false }
     if (showBlend && !blendOff) BlendSheet(player) { showBlend = false }
-}
-
-/** Смахивание плеера вниз: [offset] — текущий сдвиг, [modifier] ловит вертикальный жест (порог — [PlayerClose]). */
-private class CloseDrag(val modifier: Modifier, val offset: () -> Float)
-
-/** Жест начинается только в верхней зоне [zonePx] (в режиме текста: дальше вниз листает текст). */
-@Composable
-private fun rememberCloseDrag(zonePx: Float, onClose: () -> Unit): CloseDrag {
-    val scope = rememberCoroutineScope()
-    val shift = remember { Animatable(0f) }
-    val threshold = with(LocalDensity.current) { PlayerClose.CLOSE_DISTANCE_DP.dp.toPx() }
-    val currentClose by rememberUpdatedState(onClose)
-    val drag = Modifier.pointerInput(zonePx, threshold) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (down.position.y > zonePx) return@awaitEachGesture
-            val slop = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
-                change.consume()
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { shift.snapTo((shift.value + over).coerceAtLeast(0f)) }
-            } ?: return@awaitEachGesture
-            verticalDrag(slop.id) { change ->
-                change.consume()
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    shift.snapTo((shift.value + change.positionChange().y).coerceAtLeast(0f))
-                }
-            }
-            if (PlayerClose.shouldClose(shift.value, dx = 0f, threshold = threshold)) {
-                currentClose()
-            } else {
-                scope.launch { shift.animateTo(0f, spring(SPRING_DAMPING, SPRING_STIFFNESS)) }
-            }
-        }
-    }
-    return remember(drag) { CloseDrag(drag) { shift.value } }
 }
