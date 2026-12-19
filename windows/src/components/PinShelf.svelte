@@ -3,6 +3,7 @@
   // (`tabs.pins`, lib/pins.svelte.ts), что в колонке Rail, — полкой первой на Главной и рядом в Медиатеке. Клик — открыть,
   // правый клик — открепить. Закрепов нет — блока нет.
   import Cover from './Cover.svelte'
+  import HomeServer from './HomeServer.svelte'
   import Icon from './Icon.svelte'
   import NavIcon from './NavIcon.svelte'
   import { pins } from '../lib/pins.svelte'
@@ -15,7 +16,8 @@
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
 
-  const shown = $derived(pins.shown)
+  let { withHandoff = false }: { withHandoff?: boolean } = $props()
+  const shown = $derived(withHandoff ? pins.shown.slice(0, 5) : pins.shown)
   const likedCount = $derived([...library.liked].filter(isTrackRef).length)
 
   function open(p: PinItem) {
@@ -50,8 +52,8 @@
   }
 </script>
 
-{#if shown.length}
-  <section class="block pins">
+{#if shown.length || withHandoff}
+  <section class="block pins" class:with-handoff={withHandoff}>
     <h2>{t('Закреплённое')}</h2>
     <ul use:cascade={shown.map((p) => p.ref).join('|')}>
       {#each shown as p (p.ref)}
@@ -79,6 +81,7 @@
           </button>
         </li>
       {/each}
+      {#if withHandoff}<li class="handoff"><HomeServer /></li>{/if}
     </ul>
   </section>
 {/if}
@@ -98,6 +101,27 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(calc(var(--card-w) + var(--sp-7)), 1fr));
     gap: var(--sp-2);
+  }
+  .with-handoff { container-type: inline-size; }
+  .with-handoff:not(:has(.pin, .handoff > :global(.resume))) { display: none; }
+  .with-handoff ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .handoff {
+    display: none;
+    min-width: 0;
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .handoff:has(> :global(.resume)) { display: block; }
+  .handoff:nth-child(-n + 3) { grid-row: 1; }
+  @container (max-width: 620px) {
+    .with-handoff ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .handoff { grid-column: 2; grid-row: 3; }
+    .handoff:nth-child(-n + 4) { grid-row: 2; }
+    .handoff:nth-child(-n + 2) { grid-row: 1; }
+  }
+  @container (max-width: 360px) {
+    .with-handoff ul { grid-template-columns: minmax(0, 1fr); }
+    .handoff:nth-child(n) { grid-column: 1; grid-row: auto; }
   }
   .pin {
     width: 100%;

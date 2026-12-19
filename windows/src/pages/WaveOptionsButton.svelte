@@ -5,10 +5,15 @@
   import { t } from '../lib/i18n.svelte'
   import { settings } from '../lib/settings.svelte'
   import { discoveryChoices, genreChoices, languageChoices, waveChoices, WAVE_FILTER_EMPTY } from '../lib/wave-controls'
-  import { wave } from '../player/my-wave.svelte'
+  import { wave, WAVE_MODES } from '../player/my-wave.svelte'
+  import { pins } from '../lib/pins.svelte'
+  import { reducedMotion } from '../lib/motion'
+  import { cubicOut } from 'svelte/easing'
 
-  let { open = $bindable(false), onOpen }: { open?: boolean; onOpen: () => void } = $props()
-  let trigger = $state<HTMLButtonElement>()
+  type Menu = 'mood' | 'music'
+  let active = $state<Menu | null>(null)
+  let moodTrigger = $state<HTMLButtonElement>()
+  let musicTrigger = $state<HTMLButtonElement>()
   let panel = $state<HTMLElement>()
   const picked = $derived(waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre')))
   const selection = $derived(discoveryChoices.find(item => item.id === picked.discovery) ?? discoveryChoices[1])
@@ -16,24 +21,53 @@
   const noMatches = $derived(wave.error === t(WAVE_FILTER_EMPTY))
 
   function close(focus = true) {
-    open = false
+    const trigger = active === 'mood' ? moodTrigger : musicTrigger
+    active = null
     if (focus) trigger?.focus()
   }
 
-  async function toggle() {
-    if (open) { close(); return }
-    onOpen()
-    open = true
+  async function toggle(menu: Menu) {
+    if (active === menu) { close(); return }
+    active = menu
     await tick()
-    panel?.querySelector<HTMLButtonElement>('[data-discovery][aria-pressed=true]')?.focus()
+    if (active === menu) panel?.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus()
   }
 
   function pointer(event: PointerEvent) {
-    if (open && event.target instanceof Node && !trigger?.contains(event.target) && !panel?.contains(event.target)) close(false)
+    if (active && event.target instanceof Node && !moodTrigger?.contains(event.target)
+        && !musicTrigger?.contains(event.target) && !panel?.contains(event.target)) close(false)
   }
   function keyboard(event: KeyboardEvent) {
-    if (open && event.key === 'Escape') { event.preventDefault(); close() }
+    if (active && event.key === 'Escape') { event.preventDefault(); close() }
   }
+
+  function place(node: HTMLElement) {
+    const anchor = node.parentElement
+    if (!anchor) return
+    const update = () => {
+      const rect = anchor.getBoundingClientRect()
+      const width = node.offsetWidth
+      const side = rect.right + 12 + width + 12 <= window.innerWidth
+      const availableBelow = window.innerHeight - (side ? rect.top : rect.bottom + 10) - 12
+      const availableAbove = rect.top - 22
+      const above = !side && availableBelow < 180 && availableAbove > availableBelow
+      node.classList.toggle('side', side)
+      node.classList.toggle('above', above)
+      node.style.left = `${side ? anchor.clientWidth + 12 : Math.min(0, window.innerWidth - 12 - rect.left - width)}px`
+      node.style.maxHeight = `${Math.max(0, Math.min(480, above ? availableAbove : availableBelow))}px`
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(anchor)
+    window.addEventListener('resize', update)
+    return { destroy: () => { observer.disconnect(); window.removeEventListener('resize', update) } }
+  }
+
+  function pop(_node: Element) {
+    if (reducedMotion()) return { duration: 0 }
+    return { duration: 200, easing: cubicOut, css: (t: number, u: number) => `opacity:${t};transform:translateY(${-6 * u}px) scale(${0.97 + 0.03 * t})` }
+  }
+
   function reset() {
     settings.set('wave.track_language', 'any')
     settings.set('wave.genre', 'any')
@@ -42,12 +76,31 @@
 </script>
 
 <svelte:window onpointerdown={pointer} onkeydown={keyboard} />
-<button bind:this={trigger} class="trigger press" class:on={open || activeFilters} type="button" aria-expanded={open}
-  aria-label={t('Новые артисты')} title={t('Новые артисты') + ' · ' + t(selection.title)} onclick={toggle}>
+<button bind:this={moodTrigger} class="trigger press" class:on={active === 'mood'} type="button" aria-expanded={active === 'mood'}
+  aria-label={t('Настроение Sonar Mix')} title={t('Настроение Sonar Mix')} onclick={() => toggle('mood')}>
+  <Icon name="adjustments" size={18} />
+</button>
+<button bind:this={musicTrigger} class="trigger press" class:on={active === 'music' || activeFilters} type="button" aria-expanded={active === 'music'}
+  aria-label={t('Новые артисты')} title={t('Новые артисты') + ' · ' + t(selection.title)} onclick={() => toggle('music')}>
   <Icon name="sparkles" size={18} />
 </button>
-{#if open}
-  <div bind:this={panel} class="panel" role="dialog" aria-label={t('Подбор музыки')}>
+{#if active}
+  {#key active}
+  <div bind:this={panel} class="panel" role="dialog" aria-label={active === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:pop>
+    {#if active === 'mood'}
+      <h3>{t('Какое настроение?')}</h3>
+      <div class="chips">
+        {#each WAVE_MODES as mode (mode.id)}
+          <button class="press" type="button" aria-pressed={wave.mode === mode.id} title={t(mode.sub)} onclick={() => void wave.setMode(mode.id, wave.active)}>
+            <Icon name={mode.icon} size={15} />{t(mode.title)}
+          </button>
+        {/each}
+      </div>
+      <button class="pin-wave press" type="button" onclick={() => pins.toggle({ ref: 'wave', title: '', cover: null })}>
+        <Icon name="pin" size={15} filled={pins.has('wave')} />
+        {pins.has('wave') ? t('Открепить от панели') : t('Закрепить Sonar Mix в панели')}
+      </button>
+    {:else}
     <h3>{t('Подбор музыки')}</h3>
     <fieldset>
       <legend>{t('Сколько нового?')}</legend>
@@ -79,16 +132,21 @@
       <small>{t('Фильтры сработают при следующем подборе.')}</small>
       <button class="reset" type="button" onclick={reset}>{t('Сбросить фильтры')}</button>
     {/if}
+    {/if}
   </div>
+  {/key}
 {/if}
-{#if noMatches && activeFilters && !open}
+{#if noMatches && activeFilters && !active}
   <div class="notice" role="status">{t(WAVE_FILTER_EMPTY)} <button type="button" onclick={reset}>{t('Сбросить фильтры')}</button></div>
 {/if}
 
 <style>
   .trigger { display:grid; place-items:center; width:46px; height:46px; flex:none; border-radius:50%; color:var(--text-2); background:var(--plate); border:1px solid var(--card-line) }
   .trigger:hover,.trigger.on { color:var(--text); background:var(--hover) }
-  .panel { position:absolute; top:calc(100% + 10px); left:0; z-index:6; width:min(340px, calc(100vw - 42px)); max-height:min(480px, 55vh); overflow:auto; background:var(--surface-1, var(--surface-0)); border:1px solid var(--card-line); border-radius:18px; padding:14px; box-shadow:0 12px 32px rgb(0 0 0 / 28%) }
+  .panel { position:absolute; top:calc(100% + 10px); left:0; z-index:6; width:min(350px, calc(100vw - 24px)); max-height:min(480px, 45vh); overflow:auto; transform-origin:top left; background:var(--surface-1, var(--surface-0)); border:1px solid var(--card-line); border-radius:18px; padding:14px; box-shadow:0 12px 32px rgb(0 0 0 / 28%) }
+  .panel:global(.side) { top:0 }
+  .panel:global(.above) { top:auto; bottom:calc(100% + 10px); transform-origin:bottom left }
+  .pin-wave { display:flex; align-items:center; gap:var(--sp-2); margin-top:var(--sp-2) }
   fieldset { display:grid; gap:4px; min-width:0; border:0; padding:0; margin:0 0 10px }
   legend { color:var(--text); font-weight:650; padding:0 0 5px }
   button:not(.trigger) { text-align:left; color:var(--text); border-radius:9px; padding:7px 9px }

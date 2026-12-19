@@ -60,15 +60,16 @@
 
 {#if offer}
   <div class="resume">
-    <Cover url={offer.state.track?.cover_url ?? null} size={44} />
-    <span class="text">
-      <b>{t('Продолжить с {device}', { device: deviceName })}</b>
-      <small>
-        {offer.state.track?.title} · {offer.state.track?.artist}{#if queueLen > 1}
-          · {t('{n} {word} в очереди', { n: queueLen, word: tn(queueLen, ['трек', 'трека', 'треков']) })}{/if}
-      </small>
-    </span>
-    <button class="pill primary" onclick={resume} disabled={busy} aria-busy={busy}><Icon name="play" size={14} />{t('Продолжить')}</button>
+    <button class="resume-main press" title={t('Продолжить с {device}', { device: deviceName })} onclick={resume} disabled={busy} aria-busy={busy}>
+      <Cover url={offer.state.track?.cover_url ?? null} size={44} />
+      <span class="text">
+        <b>{t('Продолжить с {device}', { device: deviceName })}</b>
+        <small>
+          {offer.state.track?.title} · {offer.state.track?.artist}{#if queueLen > 1}
+            · {t('{n} {word} в очереди', { n: queueLen, word: tn(queueLen, ['трек', 'трека', 'треков']) })}{/if}
+        </small>
+      </span>
+    </button>
     <button class="x" title={t('Скрыть')} aria-label={t('Скрыть')} onclick={() => offer && (homeServer.dismissedAt = offer.updated_at)}><Icon name="x" size={15} /></button>
   </div>
 {/if}
@@ -78,9 +79,8 @@
   .resume {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
-    margin-top: var(--section-gap, var(--sp-6)); /* как .block на Главной: отступ сверху, иначе прилипает к закрепам */
+    height: 100%;
+    padding: 0 var(--sp-1) 0 0;
     border-radius: var(--radius-l);
     background: var(--plate);
   }
@@ -90,31 +90,29 @@
     display: flex;
     flex-direction: column;
   }
-  .text small {
-    color: var(--text-3);
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  .text b, .text small {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .pill {
-    display: inline-flex;
+  .text small {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .resume-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    height: var(--ctl-s);
-    padding: 0 var(--sp-3);
-    border-radius: 999px;
-    font-weight: 600;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+    border-radius: var(--radius-l);
+    text-align: left;
   }
-  .pill.primary {
-    background: var(--accent);
-    color: var(--accent-ink);
-    transition: opacity 0.15s;
-  }
-  .pill.primary:disabled {
-    opacity: 0.6;
-  }
+  .resume-main:hover { background: var(--hover); }
+  .resume-main:disabled { opacity: 0.6; }
   .x {
+    flex: none;
     display: grid;
     place-items: center;
     width: var(--ctl-s);

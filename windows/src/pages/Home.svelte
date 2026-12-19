@@ -12,8 +12,6 @@
   import RecapInvite from '../components/RecapInvite.svelte'
   import FriendsNow from '../components/FriendsNow.svelte'
   import PinShelf from '../components/PinShelf.svelte'
-  import { isTopStyle } from '../app/top-nav'
-  import HomeServer from '../components/HomeServer.svelte'
   import SonarCharts from '../components/SonarCharts.svelte'
   import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
@@ -26,9 +24,6 @@
   import { player } from '../player/player.svelte'
   import { settings } from '../lib/settings.svelte'
   import { WAVE_MODES } from '../player/my-wave.svelte'
-  import { reducedMotion } from '../lib/motion'
-  import { cubicOut } from 'svelte/easing'
-  import { pins } from '../lib/pins.svelte'
   import { wave } from '../player/my-wave.svelte'
   import { DAYPART_TEXT, daypart, home, releaseLabel, weekReleases } from './home-data.svelte'
   import { cascade } from '../lib/cascade'
@@ -44,23 +39,6 @@
   $effect(() => {
     if (router.page === 'home' && !offline.on) return watchLocalHour(value => { hour = value })
   })
-  let moodsOpen = $state(false)
-  let optionsOpen = $state(false)
-
-  /** Клик мимо всплывашки настроений — закрыть (открывается и закрывается только кликом). */
-  function outside(node: HTMLElement, close: () => void) {
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (!node.contains(target) && !(target instanceof Element && target.closest('.moods-btn'))) close()
-    }
-    window.addEventListener('mousedown', onDown, true)
-    return { destroy: () => window.removeEventListener('mousedown', onDown, true) }
-  }
-
-  function pop(_n: Element) {
-    if (reducedMotion()) return { duration: 140, css: (t: number) => `opacity:${t}` }
-    return { duration: 200, easing: cubicOut, css: (t: number, u: number) => `opacity:${t};transform:translateY(${-6 * u}px) scale(${0.97 + 0.03 * t})` }
-  }
   const name = $derived(settings.get('profile.name')?.trim() || home.account?.name?.trim() || '')
 
   // За последнюю неделю пусто — берём самые свежие доступные релизы.
@@ -131,37 +109,14 @@
         <PlayPause playing={playingWave} size={18} />
         {playingWave ? t('Пауза') : t('Слушать')}
       </button>
-      <button
-        class="moods-btn press"
-        class:on={moodsOpen}
-        aria-label={t('Настроение Sonar Mix')}
-        title={t('Настроение Sonar Mix')}
-        aria-expanded={moodsOpen}
-        onclick={() => { optionsOpen = false; moodsOpen = !moodsOpen }}
-      >
-        <Icon name="adjustments" size={18} />
-      </button>
-      <WaveOptionsButton bind:open={optionsOpen} onOpen={() => (moodsOpen = false)} />
-      {#if moodsOpen}
-        <div class="moods" role="dialog" aria-label={t('Настроение Sonar Mix')} use:outside={() => (moodsOpen = false)} transition:pop>
-          <b>{t('Какое настроение?')}</b>
-          <div class="chips">
-            {#each WAVE_MODES as m (m.id)}
-              <button class="chip press" class:on={wave.mode === m.id} title={t(m.sub)} onclick={() => void wave.setMode(m.id, wave.active)}>
-                <Icon name={m.icon} size={15} />{t(m.title)}
-              </button>
-            {/each}
-          </div>
-          <button class="pin-wave press" onclick={() => pins.toggle({ ref: 'wave', title: '', cover: null })}>
-            <Icon name="pin" size={15} filled={pins.has('wave')} />
-            {pins.has('wave') ? t('Открепить от панели') : t('Закрепить Sonar Mix в панели')}
-          </button>
-        </div>
-      {/if}
+      <WaveOptionsButton />
     </div>
   </div>
   <div class="hero-field"><SonarField playing={playingWave} /></div>
 </section>
+
+<PinShelf withHandoff />
+<FriendsNow />
 
 <!-- «Для тебя»: подборки-карточки; клик открывает страницу подборки (MixPage), а не очередь -->
 <!-- «Для тебя» — главное на странице (PC_POLISH 2.1): заголовок крупнее остальных, карточки шире релизов -->
@@ -187,11 +142,6 @@
   {/if}
 </section>
 
-<div class="compact-rows">
-  {#if isTopStyle(settings.get('tabs.style'))}<PinShelf />{/if}
-  <HomeServer />
-  <FriendsNow />
-</div>
 <RecapInvite />
 
 <section class="block">
@@ -331,89 +281,6 @@
     opacity: 0.5;
     pointer-events: none;
   }
-  .moods-btn {
-    display: grid;
-    place-items: center;
-    width: 46px;
-    height: 46px;
-    border-radius: 50%;
-    background: var(--plate);
-    border: 1px solid var(--card-line);
-    color: var(--text-2);
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
-  }
-  .moods-btn:hover,
-  .moods-btn.on {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .moods {
-    position: absolute;
-    top: calc(100% + 10px);
-    left: 0;
-    z-index: 5;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    width: min(380px, 80vw);
-    padding: 14px;
-    border-radius: 18px;
-    background: var(--surface-1, var(--surface-0));
-    border: 1px solid var(--card-line);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
-  }
-  .moods b {
-    font-size: calc(13px * var(--fs, 1));
-  }
-  .pin-wave {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    align-self: flex-start;
-    height: var(--ctl-s);
-    padding: 0 var(--sp-3);
-    margin-left: calc(-1 * var(--sp-3));
-    border-radius: 999px;
-    color: var(--text-2);
-    font-size: calc(13px * var(--fs, 1));
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
-  }
-  .pin-wave:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 12px;
-    border-radius: 999px;
-    background: var(--plate);
-    color: var(--text-2);
-    font-size: calc(13px * var(--fs, 1));
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
-  }
-  .chip:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .chip.on {
-    background: var(--text);
-    color: var(--surface-0);
-    font-weight: 600;
-  }
   .hero-field {
     position: relative;
     height: 300px;
@@ -463,15 +330,6 @@
   .row::-webkit-scrollbar {
     display: none;
   }
-  .compact-rows {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-    gap: var(--sp-4);
-    align-items: start;
-  }
-  .compact-rows:has(> :global(*)) { margin-top: var(--section-gap); }
-  .compact-rows > :global(*) { margin-top: 0; min-width: 0; }
-  .compact-rows:has(> :global(.resume)) > :global(.friends-now) { grid-column: 1 / -1; }
   .empty {
     margin: 0;
     color: var(--text-3);
