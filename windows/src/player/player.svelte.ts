@@ -1263,8 +1263,9 @@ class Player {
     const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
     const span = cf > 0 ? cf * 1000 : blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
     if (!span || p === null || !next) return
-    // A media clock at 2× consumes two file seconds per wall second of the fade.
-    const heard = this.scopedTempoTarget && Number.isFinite(a.playbackRate) && a.playbackRate > 0 ? a.playbackRate : 1
+    // Prefetch and gain automation are in wall time, even at a manual speed or during a return glide.
+    const rate = a.playbackRate
+    const heard = Number.isFinite(rate) && rate > 0 ? rate : 1
     const left = (dur - ms) / heard
     if (left < span + 6000 && this.warmedFor !== next.ref) {
       this.warmedFor = next.ref

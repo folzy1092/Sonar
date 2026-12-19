@@ -4,22 +4,61 @@ import { settings } from '../lib/settings.svelte'
 import { player } from './player.svelte'
 import type { BlendAnalysis } from './blend/analysis'
 import { makeFixedTempoTarget } from './blend/fixed-tempo'
+
 const track = (ref: string): Track => ({ ref, title: ref, artist: 'A', artists: [], album: null, duration_ms: 60_000,
   cover_url: null, url: null, explicit: false, available: true })
 const analysis = (ref: string) => ({ ref, bpm: 75, bpmConf: 0.9, gridStable: true }) as BlendAnalysis
-afterEach(() => { player['fixedTempo'] = null; player['ctx'] = null; vi.restoreAllMocks() })
-it('uses wall time, not file time, when a fixed-tempo track falls back to crossfade', () => {
+
+afterEach(() => {
+  player['fixedTempo'] = null
+  player['ctx'] = null
+  player['warmedFor'] = null
+  player.context = null
+  player.playing = false
+  player.blendAnalysisOf = () => null
+  vi.restoreAllMocks()
+})
+
+function prepareCrossfade(context: string | null, playbackRate: number) {
   player['ctx'] = {} as AudioContext
   player.tracks = [track('sc:7'), track('sc:8')]; player.order = [0, 1]; player.pos = 0
-  player.context = 'tempo:r'; player.playing = true; player.loading = false
+  player.context = context; player.playing = true; player.loading = false
+  vi.spyOn(settings, 'get').mockImplementation((key) => key === 'audio.crossfade' ? 6 : false)
+  const warm = vi.spyOn(api, 'streamUrl').mockResolvedValue({
+    kind: 'file', url: 'http://127.0.0.1/test', quality: 'test', via: null, source: null,
+  })
+  const crossfade = vi.spyOn(player as unknown as { crossfade: (p: number, span: number) => Promise<void> }, 'crossfade')
+    .mockResolvedValue(undefined)
+  const audio = { playbackRate, duration: 60 } as HTMLAudioElement
+  return { tick: (mediaMs: number) => player['maybeCrossfade'](audio, mediaMs), crossfade, warm }
+}
+
+it('uses wall time, not file time, when a fixed-tempo track falls back to crossfade', () => {
+  const { tick, crossfade } = prepareCrossfade('tempo:r', 2)
   player.blendAnalysisOf = analysis
   player['fixedTempo'] = { scope: 'tempo:r', target: makeFixedTempoTarget(analysis('sc:7'), 2)! }
-  vi.spyOn(settings, 'get').mockImplementation((key) => key === 'audio.crossfade' ? 6 : false)
-  vi.spyOn(api, 'streamUrl').mockResolvedValue({ kind: 'file', url: 'http://127.0.0.1/test', quality: 'test', via: null, source: null })
-  const request = vi.spyOn(player as unknown as { crossfade: (p: number, span: number) => Promise<void> }, 'crossfade').mockResolvedValue(undefined)
-  const audio = { playbackRate: 2, duration: 60 } as HTMLAudioElement
-  player['maybeCrossfade'](audio, 46_000)
-  expect(request).not.toHaveBeenCalled()
-  player['maybeCrossfade'](audio, 48_100)
-  expect(request).toHaveBeenCalledWith(1, 6000)
+  tick(46_000)
+  expect(crossfade).not.toHaveBeenCalled()
+  tick(48_100)
+  expect(crossfade).toHaveBeenCalledWith(1, 6000)
+})
+
+it.each([0.5, 1, 2])('warms and fades at wall-clock thresholds with manual %s×', (playbackRate) => {
+  const { tick, crossfade, warm } = prepareCrossfade(null, playbackRate)
+  // 13 seconds until end: no warm-up; 7 seconds: warm only; 6 seconds: start the six-second fade.
+  tick(60_000 - 13_000 * playbackRate)
+  expect(warm).not.toHaveBeenCalled()
+  tick(60_000 - 7_000 * playbackRate)
+  expect(warm).toHaveBeenCalledExactlyOnceWith('sc:8', expect.objectContaining({ ref: 'sc:8' }))
+  expect(crossfade).not.toHaveBeenCalled()
+  tick(60_000 - 6_000 * playbackRate)
+  expect(crossfade).toHaveBeenCalledExactlyOnceWith(1, 6000)
+})
+
+it.each([0, -1, NaN, Infinity])('falls back to 1× when playbackRate is %s', (playbackRate) => {
+  const { tick, crossfade } = prepareCrossfade(null, playbackRate)
+  tick(53_000)
+  expect(crossfade).not.toHaveBeenCalled()
+  tick(54_000)
+  expect(crossfade).toHaveBeenCalledExactlyOnceWith(1, 6000)
 })
