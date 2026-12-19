@@ -43,7 +43,7 @@ import kotlinx.coroutines.flow.map
 // Полноэкранный плеер — порт `FullPlayerView` iPhone (`Features/Player/FullPlayerView.swift`, IOS_COMPACT Э5): чип
 // источника сверху (тап — очередь), обложка со свайпом, название и ♥, полоска, кнопки, «Далее», нижний ряд «Т» / «Звук».
 // Менять в обоих местах: состав и порядок блоков, поля 28 под обложкой, порог закрытия смахиванием. Режим текста и
-// лист «Звук» рисуют другие части (`lyricsContent`, `soundSheet`), здесь только место под них.
+// лист скорости рисуют другие части (`lyricsContent`, `speedSheet`), здесь только место под них.
 
 private val CoverTopGap = 0.dp
 private val SideInset = 28.dp
@@ -71,14 +71,14 @@ private class LyricsOpenFlag(context: Context) {
  * Играет ПК (пульт `RemoteController.ui.isActive`) — вместо локального плеера экран пульта (`RemotePlayerScreen`), как
  * `FullPlayerView` на iPhone; лист «Где играть» живёт здесь, чтобы им владел один экран из двух.
  * @param lyricsContent вместо обложки при открытом тексте (получает место под обложку).
- * @param soundSheet лист «Звук»; [soundSheet] вызывается, пока он открыт, `onDismiss` скрывает его.
+ * @param speedSheet прежние скорость, тон и таймер; из них EQ открывает общую панель плеера.
  */
 @Composable
 fun FullPlayerScreen(
     player: PlayerController,
     onClose: () -> Unit,
     lyricsContent: @Composable (Modifier) -> Unit,
-    soundSheet: @Composable (onDismiss: () -> Unit) -> Unit,
+    speedSheet: @Composable (onOpenEqualizer: () -> Unit, onDismiss: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val remoteUi = RemoteGraph.controller.ui
@@ -87,7 +87,7 @@ fun FullPlayerScreen(
     if (remoteActive) {
         RemotePlayerScreen(onClose = onClose, onDevices = { showDevices = true }, modifier = modifier)
     } else {
-        LocalFullPlayerScreen(player, onClose, lyricsContent, soundSheet, modifier)
+        LocalFullPlayerScreen(player, onClose, lyricsContent, speedSheet, modifier)
     }
     if (showDevices) DevicePickerSheet(onDismiss = { showDevices = false })
 }
@@ -97,7 +97,7 @@ private fun LocalFullPlayerScreen(
     player: PlayerController,
     onClose: () -> Unit,
     lyricsContent: @Composable (Modifier) -> Unit,
-    soundSheet: @Composable (onDismiss: () -> Unit) -> Unit,
+    speedSheet: @Composable (onOpenEqualizer: () -> Unit, onDismiss: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // экран слушает состояние без позиции, а позицию читает только полоска: тик раз в 500 мс не перерисовывает всё
@@ -218,7 +218,10 @@ private fun LocalFullPlayerScreen(
     if (showQueue) QueueSheet(player) { showQueue = false }
     when (visiblePanel) {
         PlayerQuickPanel.Closed -> Unit
-        PlayerQuickPanel.Speed -> soundSheet { quickPanel = PlayerQuickPanel.Closed }
+        PlayerQuickPanel.Speed -> speedSheet(
+            { quickPanel = PlayerQuickPanel.openSound() },
+            { quickPanel = PlayerQuickPanel.Closed },
+        )
         PlayerQuickPanel.Equalizer, PlayerQuickPanel.Blend -> PlayerSoundPanel(
             player = player,
             section = visiblePanel,

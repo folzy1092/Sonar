@@ -109,7 +109,6 @@ import com.folzy.sonar.features.onboarding.OnboardingOffer
 import com.folzy.sonar.features.onboarding.OnboardingRefreshEffect
 import com.folzy.sonar.features.onboarding.OnboardingTips
 import com.folzy.sonar.features.onboarding.TipFrames
-import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.FullPlayerScreen
 import com.folzy.sonar.features.player.collectRemoteMiniState
 import com.folzy.sonar.features.player.remoteMiniToggle
@@ -800,7 +799,7 @@ private fun RootContent(
                         player = player,
                         onClose = { playerOpen = false },
                         lyricsContent = { textModifier -> LyricsPane(player, textModifier) },
-                        soundSheet = { dismiss -> SoundAndEqualizer(player, dismiss) },
+                        speedSheet = { openEqualizer, dismiss -> SoundSheet(player, openEqualizer, dismiss) },
                     )
                 }
             }
@@ -826,14 +825,6 @@ private fun RootContent(
             overlay(RootOverlay(chromeOffset, tipsBlocked))
         }
     }
-}
-
-/** Лист «Звук»; «Эквалайзер» в нём меняет лист на эквалайзер (на iOS — лист поверх листа). */
-@Composable
-private fun SoundAndEqualizer(player: PlayerController, onDismiss: () -> Unit) {
-    var equalizer by remember { mutableStateOf(false) }
-    if (equalizer) EqualizerSheet(onDismiss = onDismiss)
-    else SoundSheet(player, onOpenEqualizer = { equalizer = true }, onDismiss = onDismiss)
 }
 
 /** Модели страниц исполнителя и альбома: живут, пока запись есть в стеке, переживают переключение вкладок. */
