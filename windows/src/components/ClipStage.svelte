@@ -31,7 +31,7 @@
 
   function noneText(reason: ClipNone): string {
     switch (reason) {
-      case 'offline': return t('Нет сети — клип не ищу, играет Sonar')
+      case 'offline': return t('Нет сети')
       case 'unconfigured': return t('Поиск клипов не настроен')
       case 'quota': return t('Поиск клипов на сегодня исчерпан')
       case 'limit': return t('Слишком много поисков клипов, попробуй позже')
@@ -139,7 +139,6 @@
   {:else if view.kind === 'searching'}
     <div class="screen note">
       <p role="status">{t('Ищу клип…')}</p>
-      <small>{t('Пока играет Sonar')}</small>
       <div class="actions"><button type="button" onclick={() => ctl.skip()}>{t('Пропустить клип')}</button></div>
     </div>
   {:else if view.kind === 'confirm'}
@@ -164,7 +163,6 @@
     <div class="screen note" class:list={showManual || view.reason === 'unconfigured'}>
       <p role="status">{noneText(view.reason)}</p>
       {#if view.reason === 'unconfigured'}<small>{t('Автоматический поиск не проверен — можно вставить ссылку YouTube вручную.')}</small>{/if}
-      {#if view.reason === 'weak' || view.reason === 'not_found'}<small>{t('Sonar играет дальше и попробует на следующем треке.')}</small>{/if}
       {#if showManual || view.reason === 'unconfigured'}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
       <div class="actions">
         {#if retryable(view.reason) && !offline.on}<button type="button" onclick={() => ctl.retry()}>{t('Повторить')}</button>{/if}
@@ -176,7 +174,6 @@
   {:else if view.kind === 'failed'}
     <div class="screen note">
       <p role="status">{failureText(view.failure)}</p>
-      <small>{t('Sonar продолжает играть. Видео можно открыть на YouTube.')}</small>
       <div class="actions">
         <button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>
         <button type="button" onclick={() => ctl.reject()}>{t('Это не тот клип')}</button>

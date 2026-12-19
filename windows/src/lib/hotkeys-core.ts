@@ -19,6 +19,9 @@ interface ActionDef {
   outside?: boolean
 }
 
+/** Один шаг перемотки в аудио и клипе. */
+export const SEEK_STEP_SEC = 5
+
 /** Действия по порядку строк в настройках. Порядок и id без `local` — те же, что `ACTIONS` в hotkeys.rs. */
 export const HOTKEY_ACTIONS = [
   { id: 'toggle', title: 'Играть / пауза', group: 'player' },

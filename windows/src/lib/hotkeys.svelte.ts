@@ -15,12 +15,12 @@ import { lyrics } from '../lyrics/lyrics.svelte'
 import { router } from '../app/router.svelte'
 import { lyricsAvail, sidePane } from '../app/side-pane.svelte'
 import { settingsPanel } from '../pages/settings-section.svelte'
-import { actionFor, comboFrom, globalMap, hasCommandMod, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
+import { actionFor, comboFrom, globalMap, hasCommandMod, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
 import { clips } from './clips/session.svelte'
 
 export { comboFrom, comboLabel, HOTKEY_ACTIONS, isLocalAction, isOutsideAction, windowOnly, type HotkeyAction, type HotkeyScope } from './hotkeys-core'
 
-const SEEK_STEP_MS = 5000
+const SEEK_STEP_MS = SEEK_STEP_SEC * 1000
 const VOLUME_STEP = 0.05
 
 /** Сочетания с поправкой на действия, которых не было в сохранённой карте (новые — по умолчанию). */

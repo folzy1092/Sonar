@@ -132,6 +132,17 @@ describe('склейка: handles()', () => {
     expect(spies.toggle).not.toHaveBeenCalled()
   })
 
+  it('горячие клавиши двигают время клипа на те же 5 секунд, что и аудио', async () => {
+    await drive()
+    vi.spyOn(clips.video, 'positionSec').mockReturnValue(30)
+    vi.spyOn(clips.video, 'seek').mockImplementation(() => {})
+    expect(clips.handles('seek_fwd')).toBe(true)
+    expect(clips.video.seek).toHaveBeenLastCalledWith(35)
+    expect(clips.handles('seek_back')).toBe(true)
+    expect(clips.video.seek).toHaveBeenLastCalledWith(25)
+    expect(spies.seek).not.toHaveBeenCalled()
+  })
+
   it('медиаклавиши и пульт через player.command: пока видео — источник, трек не запускается', async () => {
     await drive()
     sent.length = 0

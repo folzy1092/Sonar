@@ -1,6 +1,7 @@
 // Режим «Клипы» в окне: автомат `controller.ts` с настоящими зависимостями — сервер Sonar (`clip_search`, только
 // название, исполнители и длительность), офлайн-режим, плеер, локальный видеофон и память выбора на этом устройстве.
 // Флаг режима — только на эту сессию окна: в настройки не пишется и при новом запуске не включается сам.
+import { SEEK_STEP_SEC } from '../hotkeys-core'
 import { onMount, untrack } from 'svelte'
 import { api, type Track } from '../api'
 import { offline } from '../offline.svelte'
@@ -15,7 +16,6 @@ import { INTRO_STEP, readIntro, setIntro, songSec, videoSecFor } from './clip-ti
 const MEMORY_KEY = 'sonar.clip.watch-links.v1'
 const INTRO_KEY = 'sonar.clip.intro.v1'
 /** Шаг клавиш перемотки — как у Sonar (hotkeys.svelte.ts). */
-const SEEK_STEP_SEC = 10
 
 export function loadClipMemory(): ClipMemory {
   try { return readClipMemory(JSON.parse(localStorage.getItem(MEMORY_KEY) ?? 'null')) } catch { return readClipMemory(null) }
