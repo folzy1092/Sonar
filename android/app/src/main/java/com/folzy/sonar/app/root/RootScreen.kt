@@ -269,6 +269,15 @@ private fun RootContent(
     val fullScreen = nav.stacks.top(tab).route.isFullScreen
     // полный плеер — слой поверх всего (A5): тап по мини-плееру открывает, ⌄ / свайп вниз / «назад» закрывают
     var playerOpen by rememberSaveable { mutableStateOf(false) }
+    // AnimatedVisibility сохраняет старую композицию до конца exit. Быстрое повторное
+    // открытие из мини-плеера или по ссылке должно получить новый жест с нулевым сдвигом.
+    var playerPresentation by remember { mutableIntStateOf(0) }
+    fun openPlayer() {
+        if (!playerOpen) {
+            playerPresentation++
+            playerOpen = true
+        }
+    }
     val visible = nav.stacks.top(tab)
     LaunchedEffect(tab, visible.id) { Actions.note(Action.SCREEN, visible.route.action()) }
     LaunchedEffect(playerOpen) { Actions.note(if (playerOpen) Action.PLAYER_OPEN else Action.PLAYER_CLOSE) }
@@ -368,11 +377,11 @@ private fun RootContent(
                     deferredTrack = owner to track
                 } else if (current && state.current?.ref == link.ref && commands.isSettled(link.ref)) {
                     if (!state.isPlaying && !state.isLoading) player.toggle()
-                    playerOpen = true
+                    openPlayer()
                 } else {
                     val ok = track != null && prepared != null && player.playShared(track, prepared, intent)
                     if (latest()) {
-                        if (ok) playerOpen = true
+                        if (ok) openPlayer()
                         else if (track != null && track.available && commands.sessionProtected()) deferredTrack = owner to track
                         else toast(rootContext, t("Трек не найден"))
                     }
@@ -715,7 +724,7 @@ private fun RootContent(
                         // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
                         if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
                     },
-                    onMiniOpen = { Actions.note(Action.OPEN, Action.PLAYER_OPEN); playerOpen = true },
+                    onMiniOpen = { Actions.note(Action.OPEN, Action.PLAYER_OPEN); openPlayer() },
                     onMiniToggleLike = player::toggleLike,
                     onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggle,
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindOverlay),
@@ -786,12 +795,14 @@ private fun RootContent(
                 enter = slideInVertically { it },
                 exit = slideOutVertically { it },
             ) {
-                FullPlayerScreen(
-                    player = player,
-                    onClose = { playerOpen = false },
-                    lyricsContent = { textModifier -> LyricsPane(player, textModifier) },
-                    soundSheet = { dismiss -> SoundAndEqualizer(player, dismiss) },
-                )
+                key(playerPresentation) {
+                    FullPlayerScreen(
+                        player = player,
+                        onClose = { playerOpen = false },
+                        lyricsContent = { textModifier -> LyricsPane(player, textModifier) },
+                        soundSheet = { dismiss -> SoundAndEqualizer(player, dismiss) },
+                    )
+                }
             }
 
             // пропала сеть — предложить офлайн-режим; сам режим не включается
