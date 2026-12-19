@@ -65,13 +65,14 @@ interface Clock {
 
 const now = (c: Clock) => (c.playing ? c.pos + (performance.now() - c.at) / 1000 : c.pos)
 
-function youtube(frame: HTMLIFrameElement, clock: Clock, onChange: () => void, onError: () => void): Player {
+function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: () => void, onError: () => void): Player {
   const send = (msg: object) => frame.contentWindow?.postMessage(JSON.stringify({ ...msg, id: 1, channel: 'widget' }), YT_ORIGIN)
   const cmd = (func: string, args: unknown[] = []) => send({ event: 'command', func, args })
   let ready = false
   // как www-widgetapi: «слушаю» — пока плеер не ответит
   const hello = window.setInterval(() => send({ event: 'listening' }), 250)
-  frame.addEventListener('load', () => send({ event: 'listening' }))
+  signal.addEventListener('abort', () => window.clearInterval(hello), { once: true })
+  frame.addEventListener('load', () => send({ event: 'listening' }), { signal })
   window.addEventListener('message', (e) => {
     if (e.origin !== YT_ORIGIN || e.source !== frame.contentWindow || typeof e.data !== 'string') return
     let m: { event?: string; info?: Record<string, unknown> | number }
@@ -106,11 +107,11 @@ function youtube(frame: HTMLIFrameElement, clock: Clock, onChange: () => void, o
       }
     }
     onChange()
-  })
+  }, { signal })
   return { play: () => cmd('playVideo'), pause: () => cmd('pauseVideo'), seek: (s) => cmd('seekTo', [s, true]) }
 }
 
-function soundcloud(frame: HTMLIFrameElement, clock: Clock, onChange: () => void, onError: () => void): Player {
+function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: () => void, onError: () => void): Player {
   const send = (method: string, value?: unknown) =>
     frame.contentWindow?.postMessage(JSON.stringify(value === undefined ? { method } : { method, value }), SC_ORIGIN)
   window.addEventListener('message', (e) => {
@@ -147,7 +148,7 @@ function soundcloud(frame: HTMLIFrameElement, clock: Clock, onChange: () => void
       if (m.method === 'playProgress') clock.playing = true
     }
     onChange()
-  })
+  }, { signal })
   return { play: () => send('play'), pause: () => send('pause'), seek: (s) => send('seekTo', Math.round(s * 1000)) }
 }
 
@@ -318,7 +319,10 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   if (app) {
     open.href = app
     open.hidden = false
-    open.addEventListener('click', () => { $(root, '[data-open-help]')!.hidden = false })
+    open.addEventListener('click', () => {
+      stopPreview()
+      $(root, '[data-open-help]')!.hidden = false
+    })
   }
 
   // текст
@@ -385,6 +389,8 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   const totalEl = $(root, '[data-total]')!
   const frameBox = $(root, '[data-frame]')!
   let dragging = false
+  let preview: AbortController | null = null
+  let animation = 0
 
   if (noEmbed) {
     $(root, '[data-start]')!.hidden = true
@@ -424,7 +430,31 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
 
   function frame() {
     if (clock.playing) render()
-    requestAnimationFrame(frame)
+    animation = requestAnimationFrame(frame)
+  }
+
+  // Removing the frame also stops an embed that has not accepted messages yet.
+  // Never resume automatically if the browser declines to open the native app.
+  function stopPreview() {
+    if (!preview) return
+    preview.abort()
+    preview = null
+    cancelAnimationFrame(animation)
+    frameBox.replaceChildren()
+    frameBox.hidden = true
+    player = null
+    Object.assign(clock, { pos: 0, at: 0, playing: false, duration: data.d ?? 0 })
+    dragging = false
+    current = -2
+    for (const li of Array.from(linesEl.children)) li.classList.remove('is-now', 'is-past')
+    live.hidden = true
+    linesEl.classList.remove('is-live')
+    $(root, '[data-via]')!.hidden = true
+    $(root, '[data-start]')!.hidden = noEmbed
+    listen.hidden = noEmbed
+    listen.disabled = false
+    listen.classList.remove('is-playing')
+    listenLabel.textContent = s.play
   }
 
   listen.addEventListener('click', () => {
@@ -441,7 +471,8 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     iframe.referrerPolicy = 'strict-origin-when-cross-origin'
     frameBox.dataset.kind = kind
     frameBox.replaceChildren(iframe)
-    player = (kind === 'yt' ? youtube : soundcloud)(iframe, clock, () => {
+    preview = new AbortController()
+    player = (kind === 'yt' ? youtube : soundcloud)(iframe, clock, preview.signal, () => {
       if (!live.hidden) return render()
       $(root, '[data-start]')!.hidden = true
       listen.disabled = false
@@ -450,18 +481,8 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
       render()
     }, () => {
       // сервис не дал играть на сайте — честно говорим и прячем плеер, кнопки сервисов остаются
-      player = null
       noEmbed = true
-      listen.hidden = true
-      listen.disabled = false
-      listen.classList.remove('is-playing')
-      listenLabel.textContent = s.play
-      frameBox.replaceChildren()
-      frameBox.hidden = true
-      live.hidden = true
-      $(root, '[data-start]')!.hidden = true
-      $(root, '[data-via]')!.hidden = true
-      linesEl.classList.remove('is-live')
+      stopPreview()
       const note = $(root, '[data-noplayer]')!
       note.textContent = s.embedError
       note.hidden = false
@@ -471,7 +492,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     const via = $(root, '[data-via]')!
     via.textContent = s.via[kind]
     via.hidden = false
-    requestAnimationFrame(frame)
+    animation = requestAnimationFrame(frame)
   })
 
   toggle.addEventListener('click', () => {

@@ -36,6 +36,41 @@ def fulfill(route):
     return route.fulfill(path=file, content_type=mimetypes.guess_type(str(file))[0] or "application/octet-stream")
 
 
+def preview_handoff(context, service, *, playing):
+    """The provider frame must not keep playing when the listener hands off to the app."""
+    track_id = "123" if service == "sc" else "AbCdEf_1234"
+    track = {**TRACK, "src": service, "ids": {service: track_id}, "play": service}
+    postcard = base64.urlsafe_b64encode(json.dumps(track).encode()).decode().rstrip("=")
+    page = context.new_page()
+    # Simulate the real embed's protocol without touching a provider. The YouTube
+    # fixture deliberately stays pending: merely sending pause would race its autoplay.
+    provider = "https://w.soundcloud.com/player/**" if service == "sc" else "https://www.youtube-nocookie.com/embed/**"
+    body = "<script>parent.postMessage({method:'play'}, '*')</script>" if playing else "<p>Not ready yet</p>"
+    page.route(provider, lambda route: route.fulfill(content_type="text/html", body=body))
+    page.goto(f"{ORIGIN}/en/t/#{postcard}", wait_until="domcontentloaded")
+    listen, app = page.locator("[data-listen]"), page.locator("[data-open]")
+    listen.wait_for(state="visible")
+    assert app.get_attribute("href") == f"sonar://track/{service}:{track_id}"
+    assert not page.locator("iframe").count()  # viewing a card is silent
+    listen.click()
+    page.locator("iframe").wait_for(state="attached")
+    if playing:
+        page.locator("[data-live]").wait_for(state="visible")
+        assert "is-playing" in (listen.get_attribute("class") or "")
+    else:
+        assert listen.is_disabled()
+    app.click()
+    assert not page.locator("iframe").count(), "preview survived the application handoff"
+    assert listen.is_enabled() and listen.is_visible()
+    assert not page.locator("[data-live]").is_visible()
+    assert page.locator("[data-open-help]").is_visible()
+    # If the browser refuses the external protocol, the listener may explicitly restart preview.
+    listen.click()
+    page.locator("iframe").wait_for(state="attached")
+    assert page.locator("iframe").count() == 1
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), headless=True)
@@ -65,5 +100,8 @@ if __name__ == "__main__":
                 assert not page.locator("[data-body]").is_visible()
                 print("Unresolved path stays unresolved OK")
                 page.close()
+            for service, playing in (("sc", True), ("yt", False)):
+                preview_handoff(context, service, playing=playing)
+                print("Preview handoff", service, "OK")
             context.close()
         browser.close()
