@@ -2,16 +2,20 @@ name: Android
 
 # Сборка Android-клиента (docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK (артефакт прогона).
 # Push и обычный ручной запуск: тесты и debug-APK только в Actions.
-# Подписанный APK публикуется в GitHub Releases только при ручном запуске из main с publish.
+# Ручной publish из main готовит подписанного кандидата для бота. Ссылку android-latest меняет только refresh_latest.
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        description: 'Подготовить кандидата в GitHub Releases для списка сборок'
         type: boolean
         default: false
       announce:
         description: 'Передать опубликованную сборку серверу (только вместе с publish)'
+        type: boolean
+        default: false
+      refresh_latest:
+        description: 'Явно заменить постоянную ссылку android-latest (только вместе с publish)'
         type: boolean
         default: false
   push:
@@ -171,6 +175,7 @@ jobs:
       - name: Подписанный release-APK
         if: env.HAS_KEY == 'true'
         env:
+          SONAR_ENFORCE_BUILD_ACCESS: ${{ inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -189,6 +194,7 @@ jobs:
           ls -lh build/Sonar.apk
 
       - name: Релиз android-build-${{ env.BUILD }}
+        id: candidate
         if: env.HAS_KEY == 'true'
         env:
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
@@ -211,9 +217,13 @@ jobs:
               ASSETS+=(build/sonar-artifact.jws)
             fi
             gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-              --title "Sonar $VERSION ($BUILD) для Android" --notes-file ../release.md --latest=false
+              --title "Sonar $VERSION ($BUILD) для Android" --notes-file ../release.md --prerelease --latest=false
           fi
-          # постоянная ссылка на самый свежий APK
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Обновить запасную ссылку android-latest
+        if: env.HAS_KEY == 'true' && steps.candidate.outputs.ready == 'true' && inputs.refresh_latest == true
+        run: |
           gh release view android-latest > /dev/null 2>&1 || \
             gh release create android-latest --target "$GITHUB_SHA" --latest=false \
               --title "Sonar для Android — последняя сборка" \

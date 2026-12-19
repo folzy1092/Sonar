@@ -39,6 +39,10 @@ WINDOWS_PREVIEW = "${{ !cancelled() && (needs.request.result == 'success' || nee
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' && "
 ALLOW_ANNOUNCE = "inputs.announce == true"
 WINDOWS_REFRESH = DISPATCH_ONLY + "steps.ver.outputs.release == 'true' && inputs.refresh_latest == true"
+MOBILE_REFRESH = {
+    "ios": "steps.candidate.outputs.ready == 'true' && inputs.refresh_latest == true",
+    "android": "env.HAS_KEY == 'true' && steps.candidate.outputs.ready == 'true' && inputs.refresh_latest == true",
+}
 ANNOUNCE_GUARDS = {
     "ios": ALLOW_ANNOUNCE,
     "android": f"env.HAS_KEY == 'true' && {ALLOW_ANNOUNCE}",
@@ -59,6 +63,13 @@ PR_PATHS = {"android": PUSH_PATHS["android"], "server": ("server/**",)}
 PREVIEWS = {"ios": ("test", "build"), "android": ("scripts", "build"),
             "windows": ("preview",), "site": ("preview",), "server": ("test",)}
 WRITERS = {"ios": "release", "android": "release", "windows": "build", "site": "build"}
+ACCESS_ENV = "SONAR_ENFORCE_BUILD_ACCESS"
+ACCESS_FLAG = "inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || ''"
+ACCESS_STEPS = {
+    "ios": ("build", "xcodebuild archive", "${{ " + MANUAL_PUBLISH + " && " + ACCESS_FLAG + " }}"),
+    "android": ("release", "./gradlew assembleRelease", "${{ " + ACCESS_FLAG + " }}"),
+    "windows": ("build", "npx tauri build", "${{ " + ACCESS_FLAG + " }}"),
+}
 SAMPLES = {"ios": "ios/Sonar/App.swift", "android": "android/app/build.gradle.kts",
            "windows": "windows/src/index.ts", "site": "site/src/index.astro", "server": "server/sonar/web.py"}
 RELEASE = re.compile(r"\bgh\s+release\s+(create|upload|edit|delete)\b")
@@ -165,6 +176,46 @@ def _windows_latest_eligible(job: dict, step: dict, event: str, ref: str, publis
     return _eligible(job, event, ref, publish) and refresh_latest and release_ready
 
 
+def _build_access_opt_in(label: str, workflow: dict) -> None:
+    jobs = workflow["jobs"]
+    candidates = [(job_name, step) for job_name, job in jobs.items() for step in job["steps"]
+                  if ACCESS_ENV in step.get("env", {})]
+    require(all(ACCESS_ENV not in job.get("env", {}) for job in jobs.values()) and len(candidates) == 1,
+            f"{label}: build access flag must be scoped to one packaging step")
+    [(job_name, step)] = candidates
+    candidate_job, command, expression = ACCESS_STEPS[label]
+    body = step.get("run", "")
+    require(job_name == candidate_job and command in body and step["env"][ACCESS_ENV] == expression,
+            f"{label}: build access requires an explicit 1 on candidate builds only")
+    if label == "ios":
+        require('SONAR_ENFORCE_BUILD_ACCESS="$SONAR_ENFORCE_BUILD_ACCESS"' in body and
+                "Print :SonarEnforceBuildAccess" in body,
+                "ios: pass and verify build access in the archived application")
+
+
+def _mobile_candidate(label: str, job: dict) -> dict:
+    steps = job["steps"]
+    aliases = [step for step in steps if re.search(rf"gh release (?:create|upload|edit) {label}-latest\b",
+                                                  step.get("run", ""))]
+    require(len(aliases) == 1 and aliases[0].get("if") == MOBILE_REFRESH[label],
+            f"{label}: latest alias requires its own explicit opt-in and a ready candidate")
+    candidate = [step for step in steps if step.get("id") == "candidate"]
+    require(len(candidate) == 1 and steps.index(candidate[0]) < steps.index(aliases[0]),
+            f"{label}: prepare the candidate before refreshing latest")
+    body = candidate[0].get("run", "")
+    require('gh release create "$TAG"' in body and '--target "$GITHUB_SHA"' in body and
+            "--prerelease --latest=false" in body and "sign-artifact.mjs" in body and "sonar-artifact.jws" in body and
+            'echo "ready=true" >> "$GITHUB_OUTPUT"' in body,
+            f"{label}: candidate must retain signing and never become GitHub Latest")
+    return aliases[0]
+
+
+def _mobile_latest_eligible(label: str, job: dict, step: dict, event: str, ref: str, publish: bool,
+                            refresh_latest: bool, release_ready: bool) -> bool:
+    require(step.get("if") == MOBILE_REFRESH[label], f"{label}: latest alias requires its own explicit opt-in")
+    return _eligible(job, event, ref, publish) and refresh_latest and release_ready
+
+
 def _client_announcement(label: str, job: dict) -> dict:
     steps = job["steps"]
     posts = [i for i, step in enumerate(steps) if ANNOUNCE.search(step.get("run", ""))]
@@ -180,7 +231,7 @@ def _client_announcement(label: str, job: dict) -> dict:
 def _inputs(workflow: dict, label: str) -> None:
     dispatch = workflow["on"]["workflow_dispatch"]
     inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    boolean = {"publish", "announce"} | ({"refresh_latest"} if label == "windows" else set())
+    boolean = {"publish", "announce", "refresh_latest"}
     require(isinstance(inputs, dict) and set(inputs) == boolean | ({"expected_sha"} if label == "windows" else set()),
             f"{label}: unexpected manual inputs")
     for key in boolean:
@@ -248,6 +299,7 @@ def check(workflows: dict[str, dict]) -> int:
                     f"{label}: pull-request paths changed")
         if label in CLIENTS:
             _inputs(workflow, label)
+            _build_access_opt_in(label, workflow)
 
         require(workflow.get("permissions") == READ and "env" not in workflow,
                 f"{label}: workflow defaults must not provide write permissions or shared environment")
@@ -269,6 +321,8 @@ def check(workflows: dict[str, dict]) -> int:
                     f"{label}: main release environment changed")
             if label in CLIENTS:
                 client_posts[label] = _client_announcement(label, job)
+            if label in MOBILE_REFRESH:
+                _mobile_candidate(label, job)
 
     _windows(workflows["windows"])
     require(workflows["site"].get("concurrency") == {"group": SITE_GROUP, "cancel-in-progress": "false"},

@@ -160,6 +160,7 @@ jobs:
 
       - name: Сборка
         env:
+          SONAR_ENFORCE_BUILD_ACCESS: ${{ inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # номер сборки Rust зашивает через option_env! (build_info.rs): им отличаются сборки одной версии

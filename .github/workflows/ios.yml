@@ -7,7 +7,7 @@ name: iOS
 # приложение при автообновлении (порт ShadowSelfUpdate, SPEC §4.6).
 #
 # Push и обычный ручной запуск: тесты и IPA только в Actions.
-# GitHub Releases (включая ios-latest) обновляются только при ручном запуске из main с publish.
+# Ручной publish из main готовит кандидата для бота. Ссылку ios-latest меняет только refresh_latest.
 # Отдельный флаг announce передаёт этот релиз серверу. Каналы выпуска выбирает владелец.
 on:
   push:
@@ -18,11 +18,15 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        description: 'Подготовить кандидата в GitHub Releases для списка сборок'
         type: boolean
         default: false
       announce:
         description: 'Передать опубликованную сборку серверу (только вместе с publish)'
+        type: boolean
+        default: false
+      refresh_latest:
+        description: 'Явно заменить постоянную ссылку ios-latest (только вместе с publish)'
         type: boolean
         default: false
 
@@ -224,16 +228,21 @@ jobs:
 
       - name: Сборка IPA
         env:
+          SONAR_ENFORCE_BUILD_ACCESS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true && inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}
           SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
           SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
           xcodebuild archive -project Sonar.xcodeproj -scheme Sonar -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/Sonar.xcarchive -derivedDataPath build/DDR \
             CODE_SIGNING_ALLOWED=NO SONAR_RELEASE_AT="$(date -u +%s)" CURRENT_PROJECT_VERSION="$BUILD" \
+            SONAR_ENFORCE_BUILD_ACCESS="$SONAR_ENFORCE_BUILD_ACCESS" \
             SONAR_UPDATE_CI_PUBLIC_KEYS="$SONAR_UPDATE_CI_PUBLIC_KEYS" \
             SONAR_UPDATE_DECISION_PUBLIC_KEYS="$SONAR_UPDATE_DECISION_PUBLIC_KEYS" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
           mkdir -p build/Payload
           cp -R build/Sonar.xcarchive/Products/Applications/Sonar.app build/Payload/
+          # Не полагаемся на архив из кеша: сверяем фактический флаг и для кандидата, и для preview.
+          ACCESS_FLAG="$(/usr/libexec/PlistBuddy -c 'Print :SonarEnforceBuildAccess' build/Payload/Sonar.app/Info.plist 2>/dev/null || true)"
+          test "$ACCESS_FLAG" = "$SONAR_ENFORCE_BUILD_ACCESS"
           # виджет «Домой» встроен в приложение (без него сборка не нужна — ловим сразу)
           test -f build/Payload/Sonar.app/PlugIns/SonarWidget.appex/Info.plist
           # в нём — символ знака Sonar для кнопки Пункта управления (sonar.mark.symbolset → Assets.car)
@@ -312,6 +321,7 @@ jobs:
           path: ios/build
 
       - name: Релиз ios-build-${{ env.BUILD }}
+        id: candidate
         if: github.ref == 'refs/heads/main'
         env:
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
@@ -333,9 +343,13 @@ jobs:
               ASSETS+=(build/sonar-artifact.jws)
             fi
             gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-              --title "Sonar $VERSION ($BUILD) для iPhone" --notes-file ../release.md --latest=false
+              --title "Sonar $VERSION ($BUILD) для iPhone" --notes-file ../release.md --prerelease --latest=false
           fi
-          # постоянная ссылка на самую свежую IPA
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Обновить запасную ссылку ios-latest
+        if: steps.candidate.outputs.ready == 'true' && inputs.refresh_latest == true
+        run: |
           gh release view ios-latest > /dev/null 2>&1 || \
             gh release create ios-latest --target "$GITHUB_SHA" --latest=false \
               --title "Sonar для iPhone — последняя сборка" \
