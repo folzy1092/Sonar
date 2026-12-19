@@ -8,14 +8,14 @@
   import Icon from '../../components/Icon.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { remote } from '../../lib/remote.svelte'
-  import { api, errorText, type RemoteDevice, type RemotePairStart } from '../../lib/api'
+  import { api, errorText, rawError, type RemoteDevice, type RemotePairStart } from '../../lib/api'
   import { cascade } from '../../lib/cascade'
   import { pop, slide, xfade } from '../../lib/motion'
   import { confirm } from '../../lib/confirm.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { dateLong } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
-  import { mySubscription } from '../../lib/my-subscription.svelte'
+  import { deepReason, myPaymentsOpen, mySubscription, testFreeOn } from '../../lib/my-subscription.svelte'
   import { FREE_REMOTE_DEVICES, canPairRemote } from '../../lib/subscription'
 
   const enabled = $derived(settings.get('remote.enabled'))
@@ -23,6 +23,8 @@
   const devices = $derived(status?.devices ?? [])
   /** Без Sonar Deep (когда оплата включена) — до двух телефонов (docs/DEEP.md «Пульт и устройства»). */
   const canPair = $derived(canPairRemote(devices.length, mySubscription()))
+  const pairLimitNote = $derived(testFreeOn() || !myPaymentsOpen() ? deepReason()
+    : t('Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES }))
   const synced = $derived(status?.synced ?? {})
 
   let pair = $state<RemotePairStart | null>(null)
@@ -58,10 +60,14 @@
 
   async function startPair() {
     // предел бесплатного проверяется и здесь, не только на кнопке (в том числе в режиме тестирования Free)
-    if (!canPair) return toast.show(t('Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES }))
+    if (!canPair) return toast.show(pairLimitNote)
     busy = true
     try {
       const p = await api.remotePairStart()
+      if (!enabled || !canPair) {
+        await api.remotePairCancel()
+        return
+      }
       const until = Date.now() + p.expires_in_ms
       pair = p
       leftMs = p.expires_in_ms
@@ -71,7 +77,7 @@
         if (!leftMs) cancelPair()
       }, 1000)
     } catch (e) {
-      toast.show(errorText(e))
+      toast.show(rawError(e) === 'remote_pair_limit' ? pairLimitNote : errorText(e))
     } finally {
       busy = false
     }
@@ -167,7 +173,7 @@
           <span class="big"><Icon name="phone" size={34} /></span>
           <b>{t('Привязать iPhone')}</b>
           <small>{canPair ? t('Покажем код и QR: их нужно ввести на телефоне за 5 минут')
-            : t('Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES })}</small>
+            : pairLimitNote}</small>
         </button>
       {/if}
     </Group>

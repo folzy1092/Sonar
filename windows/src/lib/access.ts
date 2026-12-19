@@ -2,7 +2,7 @@
 // подпиской (`subscriptionOf`) и режимом «Тестировать как бесплатный пользователь». Через неё идут и экран, и действия:
 // `mySubscription()` уже отдаёт результат `effectiveSubscription`, поэтому движок звука, пульт, плейлисты и перенос
 // видят тест Free без своих правок. Режим включает только подтверждённый сервером Dev (флаг `dev` в подписанном `/me`).
-import { FREE_LIMITS, FREE_SUBSCRIPTION, type Subscription } from './subscription'
+import { deepLocked, FREE_LIMITS, FREE_REMOTE_DEVICES, FREE_SUBSCRIPTION, type Subscription } from './subscription'
 
 /** Почему функции открыты или закрыты — для экрана подписки, отдельно от оплаты. */
 export type AccessBasis = 'paid' | 'seat' | 'dev' | 'test-free' | 'payments-off' | 'guest' | 'free'
@@ -54,6 +54,14 @@ export const quotasOn = (sub: Readonly<Subscription>, testing: boolean, live = F
   testing || (live && sub.enforced && !sub.unlimited)
 
 /** Размер кэша треков можно выбрать: при действующих пределах ([quotasOn]) — не больше `FREE_LIMITS.cache_mb`.
- *  Уже выбранный больший размер не урезается и кэш не чистится — запрещён только выбор сверх предела. */
+ *  Сохранённый размер не урезается, старый кэш остаётся на месте. Лимит новых записей — отдельно. */
 export const cacheChoiceAllowed = (mb: number, sub: Readonly<Subscription>, testing = false): boolean =>
   !quotasOn(sub, testing) || mb <= FREE_LIMITS.cache_mb
+
+/** Temporary admission cap: no LRU cleanup just because Free test was enabled. */
+export const cacheAdmissionLimit = (sub: Readonly<Subscription>, testing: boolean): number | null =>
+  quotasOn(sub, testing) ? FREE_LIMITS.cache_mb : null
+
+/** Admission limit for new paired devices on the Windows host, not account device licences. */
+export const remotePairLimit = (sub: Readonly<Subscription>): number | null =>
+  deepLocked(sub) ? FREE_REMOTE_DEVICES : null

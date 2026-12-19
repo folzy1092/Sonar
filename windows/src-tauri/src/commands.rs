@@ -2145,8 +2145,8 @@ pub fn clear_search_history(db: State<'_, Db>) -> Res<()> {
 
 /// Кэш треков (Хранилище): включить / выключить и лимит, МБ.
 #[tauri::command]
-pub fn set_track_cache(on: bool, limit_mb: u64) {
-  crate::track_cache::configure(on, limit_mb);
+pub fn set_track_cache(on: bool, limit_mb: u64, admission_mb: Option<u64>) {
+  crate::track_cache::configure(on, limit_mb, admission_mb);
 }
 
 /// Открыть ссылку в браузере (только https; «О приложении»: канал, сайт).

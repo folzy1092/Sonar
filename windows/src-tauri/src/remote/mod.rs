@@ -42,6 +42,8 @@ struct Running {
 struct Inner {
   vault: Option<Vault>,
   pair: Option<PairCode>,
+  /// Process-local, supplied by the UI's effective subscription (including Dev-test).
+  pair_limit: Option<usize>,
   clients: HashMap<u64, Client>,
   next_conn: u64,
   /// Последнее `state` (уже с `device`) — новому телефону сразу.
@@ -67,6 +69,20 @@ impl Inner {
       let _ = v.save();
       v
     })
+  }
+
+  fn has_pair_slot(&mut self) -> bool {
+    self.pair_limit.is_none_or(|limit| self.vault().devices.len() < limit)
+  }
+
+  /// Invalidate already displayed codes when there is no more room. Existing devices stay paired.
+  fn set_pair_limit(&mut self, limit: Option<usize>) -> bool {
+    self.pair_limit = limit;
+    if self.pair.is_some() && !self.has_pair_slot() {
+      self.pair.take();
+      return true;
+    }
+    false
   }
 
   fn set_vault(&mut self, v: Vault) {
@@ -114,6 +130,12 @@ impl Remote {
   /// `pair`: код с экрана → новый ключ (возвращается один раз, телефону).
   fn pair(&self, d: &DeviceHello, code: &str) -> Result<(PcInfo, String), &'static str> {
     let mut g = self.inner.lock().unwrap();
+    if !g.has_pair_slot() {
+      g.pair = None;
+      drop(g);
+      self.changed();
+      return Err("no_code");
+    }
     let check = pairing::check(&mut g.pair, code, now_ms());
     if check != pairing::Check::Ok {
       drop(g);
@@ -340,6 +362,7 @@ fn qr_svg(text: &str) -> Result<String, String> {
 #[tauri::command]
 pub fn remote_pair_start(remote: State<'_, Arc<Remote>>) -> Result<PairStart, String> {
   let mut g = remote.inner.lock().unwrap();
+  if !g.has_pair_slot() { return Err("remote_pair_limit".into()); }
   let port = g.running.as_ref().map(|r| r.port).ok_or("Пульт выключен")?;
   let pair = PairCode::new(now_ms());
   let host = mdns::lan_ip().map(|ip| ip.to_string()).unwrap_or_default();
@@ -350,6 +373,12 @@ pub fn remote_pair_start(remote: State<'_, Arc<Remote>>) -> Result<PairStart, St
   drop(g);
   remote.changed();
   Ok(out)
+}
+
+#[tauri::command]
+pub fn remote_set_pair_limit(remote: State<'_, Arc<Remote>>, limit: Option<usize>) {
+  let cancelled = remote.inner.lock().unwrap().set_pair_limit(limit);
+  if cancelled { remote.changed(); }
 }
 
 #[tauri::command]
@@ -400,6 +429,26 @@ mod tests {
     assert!(link.starts_with("sonar://remote/pair?pc=pc_ab&name=%D0%9C"));
     assert!(link.ends_with("&host=192.168.1.5&port=53120&code=012345"));
     assert!(!link.contains(' '));
+  }
+
+  #[test]
+  fn pair_limit_cancels_an_open_code_without_unpairing_existing_devices() {
+    let devices = ["one", "two"].into_iter().map(|id| devices::Device {
+      id: id.into(), name: id.into(), key_hash: String::new(), paired_at: 0, last_seen: 0,
+    }).collect();
+    let mut state = Inner {
+      vault: Some(Vault { pc_id: "pc-test".into(), devices }),
+      pair: Some(PairCode { code: "000000".into(), expires_at_ms: 60_000, attempts: 0 }),
+      ..Inner::default()
+    };
+    assert!(state.has_pair_slot());
+    assert!(state.set_pair_limit(Some(2)));
+    assert!(state.pair.is_none());
+    assert!(!state.has_pair_slot());
+    assert_eq!(state.vault().devices.len(), 2);
+    assert!(!state.set_pair_limit(None));
+    assert!(state.has_pair_slot());
+    assert!(state.pair.is_none(), "leaving the mode never resurrects the old code");
   }
 
   #[test]

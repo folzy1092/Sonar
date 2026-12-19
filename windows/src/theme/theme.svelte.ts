@@ -8,6 +8,8 @@ import { offline } from '../lib/offline.svelte'
 import { player } from '../player/player.svelte'
 import { COVER_STRENGTH, coverLightness, DECOR_VARS, oklch, pickAccent, pickBase, themeFrom, TINTS, type CoverStrength, type RGB, type Surface, type Tint } from './palette'
 import { settings } from '../lib/settings.svelte'
+import { cacheAdmissionLimit } from '../lib/access'
+import { mySubscription, testFreeOn } from '../lib/my-subscription.svelte'
 import { titlebarSwitchTarget } from '../lib/settings-migrate'
 import { setAnimations } from '../lib/motion'
 import { CUSTOM_PREFIX, fontStack, RADII, WIDE_FONTS } from './look'
@@ -16,6 +18,7 @@ import { loadCustomFont } from './custom-font'
 
 let port: number | null = null
 let portAsk: Promise<number> | null = null
+let cachePolicy: Promise<void> = Promise.resolve()
 
 const SURFACE_IDS = { classic: 1, echo: 1, signal: 1, edge: 1, tactile: 1, monolith: 1 }
 
@@ -238,7 +241,8 @@ class Theme {
       $effect(() => {
         const on = settings.get('storage.cache_tracks')
         const limit = settings.get('storage.cache_limit_mb')
-        if (isTauri) void api.setTrackCache(on, limit).catch(() => {})
+        const admission = cacheAdmissionLimit(mySubscription(), testFreeOn())
+        if (isTauri) cachePolicy = cachePolicy.then(() => api.setTrackCache(on, limit, admission)).catch(() => {})
       })
       // выбранный стиль следит за осями: ручная правка любой оси (в «Стиле» или «Виде») — «Свой»,
       // оси совпали с готовым или сохранённым стилем — он

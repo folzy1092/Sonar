@@ -6,6 +6,8 @@ import { untrack } from 'svelte'
 import { api, errorText, onRemoteChanged, onRemoteCommand, onRemotePaired, onSyncApplied, type RemoteStatus, type Track } from './api'
 import { isTauri } from './tauri'
 import { settings } from './settings.svelte'
+import { remotePairLimit } from './access'
+import { mySubscription } from './my-subscription.svelte'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
 import { t } from './i18n.svelte'
@@ -23,6 +25,7 @@ class Remote {
   private timer: ReturnType<typeof setInterval> | null = null
   /** Команды по очереди: «играть» и следом 49 «в очередь» с телефона не должны обгонять друг друга. */
   private chain: Promise<void> = Promise.resolve()
+  private pairPolicy: Promise<void> = Promise.resolve()
 
   init() {
     if (this.started || !isTauri) return
@@ -50,6 +53,12 @@ class Remote {
         if (!settings.loaded) return
         const on = settings.get('remote.enabled')
         untrack(() => void this.apply(on))
+      })
+      // Смена прав может застать уже открытый код. Ограничение действует в нативном обработчике,
+      // независимо от того, открыт ли экран настроек. Последняя политика не обгоняет предыдущую.
+      $effect(() => {
+        const limit = remotePairLimit(mySubscription())
+        this.pairPolicy = this.pairPolicy.then(() => api.remoteSetPairLimit(limit)).catch(() => {})
       })
       // изменилось что-то, кроме позиции, — шлём сразу
       $effect(() => {

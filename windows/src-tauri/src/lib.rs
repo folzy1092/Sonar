@@ -342,6 +342,7 @@ pub fn run() {
       hotkeys::set_hotkeys,
       remote::remote_set_enabled,
       remote::remote_status,
+      remote::remote_set_pair_limit,
       remote::remote_pair_start,
       remote::remote_pair_cancel,
       remote::remote_unpair,

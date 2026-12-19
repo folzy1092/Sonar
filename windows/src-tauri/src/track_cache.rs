@@ -33,6 +33,10 @@ static RECENT: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Лимит кэша в байтах (по умолчанию 2 ГБ).
 static LIMIT: AtomicU64 = AtomicU64::new(2 * 1024 * 1024 * 1024);
+/// 0 — обычное LRU; ненулевой лимит — ограничить только новые записи, не вытеснять существующие.
+static ADMISSION_LIMIT: AtomicU64 = AtomicU64::new(0);
+/// Настройка и допуск готового файла не могут обогнать друг друга. Также сериализует параллельные финализации.
+static COMMIT: Mutex<()> = Mutex::new(());
 /// Треки, которые сейчас скачиваются (HLS) — не качать дважды.
 static BUSY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
@@ -155,11 +159,15 @@ pub fn enabled() -> bool {
   ENABLED.load(Ordering::Relaxed) && DIR.get().is_some()
 }
 
-/// Включить / выключить и задать лимит (МБ); при уменьшении лимита лишнее сразу вытесняется.
-pub fn configure(on: bool, limit_mb: u64) {
-  ENABLED.store(on, Ordering::Relaxed);
-  LIMIT.store(limit_mb.max(64) * 1024 * 1024, Ordering::Relaxed);
-  if on {
+/// Включить / выключить и задать лимит (МБ). В режиме `admission_mb` только ограничиваем новые записи.
+pub fn configure(on: bool, limit_mb: u64, admission_mb: Option<u64>) {
+  let _commit = COMMIT.lock().unwrap();
+  let as_bytes = |mb: u64| mb.max(64).saturating_mul(1024 * 1024);
+  let limit = as_bytes(limit_mb);
+  let enabled_was = ENABLED.swap(on, Ordering::Relaxed);
+  let limit_was = LIMIT.swap(limit, Ordering::Relaxed);
+  ADMISSION_LIMIT.store(admission_mb.map_or(0, |mb| as_bytes(mb).min(limit)), Ordering::Relaxed);
+  if on && admission_mb.is_none() && (!enabled_was || limit != limit_was) {
     evict();
   }
 }
@@ -314,7 +322,12 @@ impl Writer {
     if !enabled() || is_pinned(track_ref) {
       return None;
     }
-    Self::open(DIR.get()?, false, track_ref, mime, expect)
+    let dir = DIR.get()?;
+    let limit = ADMISSION_LIMIT.load(Ordering::Relaxed);
+    if limit == 0 { return Self::open(dir, false, track_ref, mime, expect); }
+    let remaining = cache_room_in(dir, limit);
+    if remaining == 0 { return None; }
+    Self::open(dir, false, track_ref, mime, expect)?.capped(remaining)
   }
 
   /// В скачанное (без лимита, автокэш может быть выключен).
@@ -347,6 +360,7 @@ impl Writer {
 
   /// Не больше `bytes`: файл крупнее бросается (Content-Length больше — сразу).
   pub fn capped(mut self, bytes: u64) -> Option<Self> {
+    let bytes = self.cap.map_or(bytes, |larger| larger.min(bytes));
     if self.expect.is_some_and(|n| n > bytes) {
       return None;
     }
@@ -392,7 +406,10 @@ impl Writer {
     if !self.pinned && is_pinned(&self.track_ref) {
       return false;
     }
-    if fs::rename(&self.part, &self.audio).is_err() {
+    let auto = !self.pinned && !self.temp;
+    let _commit = auto.then(|| COMMIT.lock().unwrap());
+    let admission = if auto { ADMISSION_LIMIT.load(Ordering::Relaxed) } else { 0 };
+    if !self.commit_admitted(admission) {
       return false;
     }
     let _ = fs::write(&self.mime_path, &self.mime);
@@ -408,10 +425,17 @@ impl Writer {
     notify(Change::Added { track_ref: track_ref.clone(), file: file_name(&self.audio), mime, bytes: self.written, pinned });
     if pinned {
       drop_cached(&track_ref);
-    } else {
+    } else if admission == 0 {
       evict();
     }
     true
+  }
+
+  fn commit_admitted(&self, admission: u64) -> bool {
+    if admission != 0 && self.audio.parent().is_none_or(|dir| self.written > cache_room_in(dir, admission)) {
+      return false;
+    }
+    fs::rename(&self.part, &self.audio).is_ok()
   }
 }
 
@@ -463,6 +487,10 @@ fn entries(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     }
   }
   out
+}
+
+fn cache_room_in(dir: &Path, limit: u64) -> u64 {
+  entries(dir).into_iter().fold(limit, |room, (_, bytes, _)| room.saturating_sub(bytes))
 }
 
 /// Вытеснить давно не игравшие, пока кэш больше лимита.
@@ -599,6 +627,34 @@ mod tests {
     assert!(dir.join("b.audio").exists() && dir.join("c.audio").exists());
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(key("sc:12/3"), "sc_12_3");
+  }
+
+  #[test]
+  fn temporary_admission_limits_new_cache_without_touching_old_files() {
+    let dir = std::env::temp_dir().join(format!("sonar-cache-admission-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let old = dir.join("old.audio");
+    fs::write(&old, b"old!").unwrap();
+    let new = dir.join("sc_1.audio");
+    let mut w = Writer::open(&dir, false, "sc:1", "audio/mpeg", Some(3)).unwrap();
+    w.write(b"new");
+    drop(w.file.take());
+    // Start with 4 bytes, already above the temporary quota of 2. Reject a newly finished stream.
+    assert!(!w.commit_admitted(2));
+    assert!(!new.exists());
+    assert_eq!(fs::read(&old).unwrap(), b"old!");
+    // Exact remaining space is valid; a second concurrent completion sees the first file.
+    assert!(w.commit_admitted(7));
+    assert_eq!(cache_room_in(&dir, 7), 0);
+    let mut another = Writer::open(&dir, false, "sc:2", "audio/mpeg", Some(1)).unwrap();
+    another.write(b"x");
+    drop(another.file.take());
+    assert!(!another.commit_admitted(7));
+    // Removing the temporary restriction permits the next write, still without deleting data.
+    assert!(another.commit_admitted(0));
+    assert_eq!(fs::read(old).unwrap(), b"old!");
+    assert_eq!(fs::read(new).unwrap(), b"new");
+    fs::remove_dir_all(&dir).unwrap();
   }
 
   /// Папка сведения — один раз на процесс (OnceLock), поэтому все проверки — в одном тесте.

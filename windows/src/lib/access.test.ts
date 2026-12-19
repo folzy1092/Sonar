@@ -9,7 +9,7 @@ vi.mock('./subscription-signature', () => ({
     sub && sub.sig === 'ok' ? sub : { deep: false, plan: null, until: null, via: null, limits: true },
 }))
 
-const { accessBasis, cacheChoiceAllowed, canTestFree, effectiveSubscription, FREE_QUOTAS_LIVE, paymentsOpen, quotasOn } = await import('./access')
+const { accessBasis, cacheAdmissionLimit, remotePairLimit, cacheChoiceAllowed, canTestFree, effectiveSubscription, FREE_QUOTAS_LIVE, paymentsOpen, quotasOn } = await import('./access')
 const { canCreatePlaylist, canPairRemote, deepLocked, FREE_LIMITS, gatedReverb, gatedSpace, importCap, subscriptionOf } =
   await import('./subscription')
 
@@ -87,6 +87,18 @@ describe('таблица прав', () => {
     expect(canPairRemote(1, sub)).toBe(true)
     expect(cacheChoiceAllowed(FREE_LIMITS.cache_mb, sub, true)).toBe(true)
     expect(importCap(2500, sub, quotasOn(sub, true))).toBe(FREE_LIMITS.import_tracks)
+  })
+
+  it('native cache admission and pairing restrictions follow effective rights, not saved settings', () => {
+    const dev = role('dev', false).real
+    const test = effectiveSubscription(dev, true, true)
+    expect(cacheAdmissionLimit(dev, false)).toBeNull()
+    expect(remotePairLimit(dev)).toBeNull()
+    expect(cacheAdmissionLimit(test, true)).toBe(2048)
+    expect(remotePairLimit(test)).toBe(2)
+    expect(cacheAdmissionLimit(role('bad-sig', false).real, false)).toBeNull()
+    expect(remotePairLimit(role('bad-sig', false).real)).toBe(2)
+    expect(cacheAdmissionLimit(role('free', true).real, false)).toBeNull()
   })
 
   it('пределы для настоящих Free выключены до решения владельца; с флагом — включаются при оплате', () => {

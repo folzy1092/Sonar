@@ -542,6 +542,7 @@ export const api = {
   // пульт с iPhone (remote/): сервер в локальной сети, привязка кодом, состояние плеера телефонам
   remoteSetEnabled: (on: boolean) => call<void>('remote_set_enabled', { on }),
   remoteStatus: () => call<RemoteStatus>('remote_status'),
+  remoteSetPairLimit: (limit: number | null) => call<void>('remote_set_pair_limit', { limit }),
   remotePairStart: () => call<RemotePairStart>('remote_pair_start'),
   remotePairCancel: () => call<void>('remote_pair_cancel'),
   remoteUnpair: (id: string) => call<void>('remote_unpair', { id }),
@@ -734,7 +735,7 @@ export const api = {
   searchHistoryCount: () => call<number>('search_history_count'),
   clearSearchHistory: () => call<void>('clear_search_history'),
   /** Кэш треков на диске (Хранилище): включить и лимит, МБ (track_cache.rs). */
-  setTrackCache: (on: boolean, limitMb: number) => call<void>('set_track_cache', { on, limitMb }),
+  setTrackCache: (on: boolean, limitMb: number, admissionMb: number | null) => call<void>('set_track_cache', { on, limitMb, admissionMb }),
   openUrl: (url: string) => call<void>('open_url', { url }),
   /** Ярлык Sonar в меню «Пуск»; true — создан сейчас, false — уже был. */
   addToStartMenu: () => call<boolean>('add_to_start_menu'),
