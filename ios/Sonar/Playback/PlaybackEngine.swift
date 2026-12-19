@@ -1862,7 +1862,9 @@ final class PlaybackEngine {
         let id = queueId, source = wave
         waveMoreSource = source
         Task {
-            func stillCurrent() -> Bool { self.isWave && self.wave === source && self.queueId == id }
+            let stillCurrent: @MainActor @Sendable () -> Bool = {
+                self.isWave && self.wave === source && self.queueId == id
+            }
             defer {
                 if self.waveMoreSource === source { self.waveMoreSource = nil }
                 // Если текущую волну пересобрали, её устаревшую порцию не выдавали. Запросить новую.
