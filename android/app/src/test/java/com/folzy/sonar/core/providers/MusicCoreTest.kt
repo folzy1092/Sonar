@@ -628,7 +628,7 @@ class MusicCoreTest {
                 else -> reply(404, "{}")
             }
         }
-        val list = core().myPlaylists()
+        val list = core().myPlaylists().playlists
         assertEquals(listOf("scpl:likes", "scpl:1", "ympl:likes", "ympl:7:1000"), list.map { it.ref })
     }
 
@@ -637,7 +637,7 @@ class MusicCoreTest {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         seedYandex()
         handler = { reply(500, "{}") }
-        assertEquals(listOf("scpl:likes", "ympl:likes"), core().myPlaylists().map { it.ref })
+        assertEquals(listOf("scpl:likes", "ympl:likes"), core().myPlaylists().playlists.map { it.ref })
     }
 
     @Test

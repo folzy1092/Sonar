@@ -254,7 +254,7 @@ class MusicCoreSpotifyTest {
     @Test
     fun myPlaylistsListsLikesFirstThenAccountPlaylists() = runBlocking<Unit> {
         seedSpotify()
-        val lists = core().myPlaylists().filter { it.ref.startsWith("sppl:") }
+        val lists = core().myPlaylists().playlists.filter { it.ref.startsWith("sppl:") }
 
         assertEquals("sppl:likes", lists.first().ref)
         assertEquals("Любимые треки", lists.first().title)
@@ -264,7 +264,7 @@ class MusicCoreSpotifyTest {
 
     @Test
     fun myPlaylistsWithoutSpotifyHasNone() = runBlocking<Unit> {
-        assertTrue(core().myPlaylists().none { it.ref.startsWith("sppl:") })
+        assertTrue(core().myPlaylists().playlists.none { it.ref.startsWith("sppl:") })
         assertEquals(0, gqlHits())
     }
 

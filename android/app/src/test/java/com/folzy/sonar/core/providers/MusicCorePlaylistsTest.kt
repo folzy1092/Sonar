@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.providers
 
 import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.storage.InMemorySecretStore
@@ -85,17 +86,19 @@ class MusicCorePlaylistsTest {
 
     @Test
     fun noConnectedServicesMeansNoPlaylistsAndNoRequests() = runBlocking {
-        assertEquals(emptyList(), core().myPlaylists())
+        val snapshot = core().myPlaylists()
+        assertEquals(emptyList(), snapshot.playlists)
+        assertTrue(snapshot.failures.isEmpty())
         assertTrue(paths.isEmpty())
     }
 
     @Test
     fun soundCloudWithoutTokenOrUidGivesNothing() = runBlocking {
         seedSoundCloud(token = null)
-        assertEquals(emptyList(), core().myPlaylists())
+        assertEquals(emptyList(), core().myPlaylists().playlists)
         secrets.remove("service.soundcloud")
         seedSoundCloud(uid = null)
-        assertEquals(emptyList(), MusicCore(secrets, ioDispatcher = Dispatchers.Unconfined).myPlaylists())
+        assertEquals(emptyList(), MusicCore(secrets, ioDispatcher = Dispatchers.Unconfined).myPlaylists().playlists)
     }
 
     @Test
@@ -115,7 +118,7 @@ class MusicCorePlaylistsTest {
             }
         }
 
-        val list = core().myPlaylists()
+        val list = core().myPlaylists().playlists
 
         assertEquals(listOf("scpl:likes", "scpl:1", "scpl:4"), list.map { it.ref })
         assertEquals("Лайки SoundCloud", list[0].title)
@@ -143,7 +146,7 @@ class MusicCorePlaylistsTest {
             }
         }
 
-        val list = core().myPlaylists()
+        val list = core().myPlaylists().playlists
 
         assertEquals(listOf("ympl:likes", "ympl:7:1002"), list.map { it.ref })
         assertEquals(5, list[1].trackCount)
@@ -161,7 +164,23 @@ class MusicCorePlaylistsTest {
             }
         }
 
-        assertEquals(listOf("scpl:likes", "ympl:likes", "ympl:7:5"), core().myPlaylists().map { it.ref })
+        val snapshot = core().myPlaylists()
+        assertEquals(listOf("scpl:likes", "ympl:likes", "ympl:7:5"), snapshot.playlists.map { it.ref })
+        assertEquals(setOf(ServiceID.Sc), snapshot.failures.keys)
+        assertTrue(snapshot.failures.getValue(ServiceID.Sc).contains("500"))
+    }
+
+    @Test
+    fun successfulEmptyAccountLibraryHasOnlyLikesAndNoFailure() = runBlocking {
+        seedSoundCloud()
+        handler = { path ->
+            if (path == "/v2/users/42/playlists_without_albums") reply(200, """{"collection": []}""")
+            else reply(404, "{}")
+        }
+
+        val snapshot = core().myPlaylists()
+        assertEquals(listOf("scpl:likes"), snapshot.playlists.map { it.ref })
+        assertTrue(snapshot.failures.isEmpty())
     }
 
     @Test

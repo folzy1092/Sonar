@@ -293,10 +293,10 @@ class MusicCoreYouTubeTest {
     fun myPlaylistsStartWithLikesWhenSignedIn() = runBlocking<Unit> {
         handler = ::routes
         val core = core()
-        assertTrue(core.myPlaylists().isEmpty(), "без входа библиотеки нет")
+        assertTrue(core.myPlaylists().playlists.isEmpty(), "без входа библиотеки нет")
 
         core.connectYouTube(cookie)
-        val lists = core.myPlaylists()
+        val lists = core.myPlaylists().playlists
 
         assertEquals(YOUTUBE_LIKES_REF, lists.first().ref)
         assertEquals("ytpl:likes", lists.first().ref)
