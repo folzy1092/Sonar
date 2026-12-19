@@ -77,6 +77,11 @@
     void tick().then(() => el?.querySelector<HTMLButtonElement>(`[data-select="${group}"]`)?.focus())
   }
 
+  // Как у «Сведения» по ширине; длинный набор настроек прокручивается внутри окна.
+  const menuWidth = 340
+  const menuHeight = 380
+  const menuHeightRatio = 0.55
+
   $effect(() => {
     const node = el, point = at, anchor = opener
     if (!node) return
@@ -84,17 +89,18 @@
     function place() {
       if (!node) return
       const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0
-      const right = x + (viewport?.width ?? innerWidth), bottom = y + (viewport?.height ?? innerHeight)
+      const height = viewport?.height ?? innerHeight
+      const right = x + (viewport?.width ?? innerWidth), bottom = y + height
       const r = point ? null : anchor?.getBoundingClientRect()
       const upperEdge = Math.min(bottom - 8, (r?.top ?? point?.y ?? bottom) - 10)
       const lowerEdge = Math.max(y + 8, (r?.bottom ?? point?.y ?? bottom) + 10)
       const above = Math.max(0, upperEdge - y - 8), below = Math.max(0, bottom - lowerEdge - 8)
-      const wide = Math.max(0, Math.min(380, right - x - 16))
+      const wide = Math.max(0, Math.min(menuWidth, right - x - 16))
       const left = point?.x ?? (r?.right ?? right) + 8 - wide
       down = below > above
       node.style.width = wide + 'px'
       node.style.left = Math.max(x + 8, Math.min(left, right - wide - 8)) + 'px'
-      node.style.maxHeight = Math.max(above, below) + 'px'
+      node.style.maxHeight = Math.min(menuHeight, height * menuHeightRatio, Math.max(above, below)) + 'px'
       node.style.top = down ? lowerEdge + 'px' : 'auto'
       node.style.bottom = down ? 'auto' : innerHeight - upperEdge + 'px'
       node.style.visibility = 'visible'
@@ -219,7 +225,7 @@
 <style>
   .looks {
     position: fixed; z-index: 60; visibility: hidden; overflow: hidden;
-    display: flex; flex-direction: column; width: min(380px, calc(100vw - 16px));
+    display: flex; flex-direction: column;
     border: 1px solid var(--border-strong); border-radius: var(--radius-xl);
     background: color-mix(in srgb, var(--surface-1) 92%, var(--tint));
     color: var(--text); box-shadow: 0 22px 50px -12px rgba(0, 0, 0, 0.7);
