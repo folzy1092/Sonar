@@ -11,6 +11,7 @@
   import { audienceOf, buildPublicProfile, profileUrl, type Viewer } from '../lib/public-profile'
   import { indicator } from '../lib/indicator'
   import { settings } from '../lib/settings.svelte'
+  import { account } from '../lib/account.svelte'
   import { player } from '../player/player.svelte'
   import { settingsPanel } from './settings-section.svelte'
   import { colorHex, readLinks, readShowcase, visibleShowcase } from '../lib/profile-look'
@@ -31,7 +32,7 @@
     buildPublicProfile({
       name: settings.get('profile.name'),
       username,
-      avatar: settings.get('profile.avatar'),
+      avatar: settings.get('profile.avatar') || account.user?.avatar_url || '',
       favorites,
       playlists,
       stats,

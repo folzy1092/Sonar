@@ -57,6 +57,8 @@ export interface PublicPlaylist {
 export interface PublicArtist {
   name: string
   avatar_url: string | null
+  /** Запасная обложка трека, не фотография артиста. */
+  cover_url?: string | null
   ref: string | null
   plays: number
 }

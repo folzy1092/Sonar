@@ -19,9 +19,10 @@
   import { errorText } from '../../lib/api'
   import { friends } from '../../lib/friends.svelte'
   import { toast } from '../../lib/toast.svelte'
-  import { openRef, router } from '../../app/router.svelte'
+  import { router } from '../../app/router.svelte'
   import { player } from '../../player/player.svelte'
-  import { search } from '../../app/search.svelte'
+  import AvatarImage from '../../components/AvatarImage.svelte'
+  import ProfileArtist from './ProfileArtist.svelte'
   import { LikesPager } from './likes-pager.svelte'
   import DevBadge from '../../components/profile/DevBadge.svelte'
   import ProfileCard from '../../components/profile/ProfileCard.svelte'
@@ -75,12 +76,6 @@
     }
   }
 
-  /** У исполнителя нет ссылки на страницу — ищем по имени. */
-  function findArtist(name: string) {
-    search.query = name
-    router.go('search')
-  }
-
   const openPlaylist = (id: string) => profile.username && router.go('shared', `@${profile.username}/${id}`)
   const morePlaylists = $derived(profile.playlist_count - profile.playlists.length)
   const empty = $derived(!loading && !profile.stats && !likesCount && !profile.playlist_count && !profile.now_playing)
@@ -102,7 +97,7 @@
   {:else}
   <header class="hero">
     <span class="ava">
-      {#if profile.avatar_url}<img src={offline.src(profile.avatar_url)} alt="" draggable="false" class="fade-img" onload={loaded} />{:else}<span class="initial">{initial}</span>{/if}
+      <AvatarImage url={profile.avatar_url} size={148} lazy={false}><span class="initial">{initial}</span></AvatarImage>
     </span>
     <div class="who">
       <span class="kind">{t('Профиль Sonar')}</span>
@@ -146,7 +141,7 @@
         </button>
       {/if}
 
-      {#if taste}<TasteMatch {taste} />{/if}
+      {#if taste}<TasteMatch {taste} profileArtists={profile.top_artists} />{/if}
 
       {#if profile.stats}
         <section class="stats">
@@ -201,17 +196,7 @@
           <h2><Icon name="user" size={18} />{t('Чаще всего слушает')}</h2>
           <ul class="artists" use:cascade>
             {#each profile.top_artists as artist (artist.name)}
-              {@const ref = artist.ref}
-              <li>
-                <!-- есть `ref` — страница исполнителя, нет — поиск по имени -->
-                <button class="artist link" onclick={() => (ref ? openRef(ref) : findArtist(artist.name))}>
-                  <span class="art">
-                    {#if artist.avatar_url}<img src={offline.src(artist.avatar_url)} alt="" loading="lazy" draggable="false" class="fade-img" onload={loaded} />{:else}<Icon name="user" size={26} />{/if}
-                  </span>
-                  <b>{artist.name}</b>
-                  <small>{artist.plays} {tn(artist.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}</small>
-                </button>
-              </li>
+              <li><ProfileArtist {artist} showPlays /></li>
             {/each}
           </ul>
         </section>
@@ -246,11 +231,6 @@
     overflow: hidden;
     background: var(--surface-3);
     box-shadow: 0 10px 34px rgb(0 0 0 / 0.28);
-  }
-  .ava img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .initial {
     font-size: 60px;
@@ -405,8 +385,7 @@
   .meta b,
   .meta small,
   .card b,
-  .card small,
-  .artists b {
+  .card small {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -416,8 +395,7 @@
     font-weight: 600;
   }
   .meta small,
-  .card small,
-  .artists small {
+  .card small {
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
   }
@@ -485,41 +463,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 20px;
-  }
-  .artist {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    width: 116px;
-    text-align: center;
-    color: inherit;
-  }
-  .artist.link {
-    cursor: pointer;
-  }
-  .artist.link:hover .art {
-    transform: translateY(-2px);
-  }
-  .artists b {
-    max-width: 100%;
-    font-size: calc(13px * var(--fs, 1));
-  }
-  .art {
-    display: grid;
-    place-items: center;
-    width: 104px;
-    height: 104px;
-    margin-bottom: 4px;
-    border-radius: 50%;
-    overflow: hidden;
-    background: var(--surface-3);
-    color: var(--text-3);
-  }
-  .art img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .empty {
     display: flex;

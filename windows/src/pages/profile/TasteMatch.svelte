@@ -20,7 +20,10 @@
   // Объект — `GET /users/{username}/taste` (сервер считает так же, как `lib/taste-match.ts`).
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
-  import { openRef } from '../../app/router.svelte'
+  import AvatarImage from '../../components/AvatarImage.svelte'
+  import ProfileArtist from './ProfileArtist.svelte'
+  import { artistWithProfileEvidence } from './artist-card'
+  import type { PublicArtist } from '../../lib/public-profile'
   import { cascade } from '../../lib/cascade'
   import { durationText } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
@@ -29,12 +32,12 @@
   /** Сколько общих исполнителей видно. */
   const ARTISTS_SHOWN = 8
 
-  let { taste }: { taste: TasteBlock } = $props()
+  let { taste, profileArtists = [] }: { taste: TasteBlock; profileArtists?: readonly PublicArtist[] } = $props()
 
   const caption = $derived(
     taste.match.level === 'very' ? t('Очень похожие вкусы') : taste.match.level === 'similar' ? t('Похожие вкусы') : t('Разные вкусы'),
   )
-  const artists = $derived(taste.match.artists.slice(0, ARTISTS_SHOWN))
+  const artists = $derived(taste.match.artists.slice(0, ARTISTS_SHOWN).map((a) => artistWithProfileEvidence(a, profileArtists)))
   const initial = (p: TastePerson) => [...(p.name.trim() || 'S')][0].toUpperCase()
   const loaded = (e: Event) => (e.currentTarget as HTMLElement).classList.add('loaded')
   const play = (i: number) => void player.playList(taste.match.tracks, i, null, t('Общие треки'))
@@ -42,7 +45,7 @@
 
 {#snippet face(person: TastePerson)}
   <span class="face" title={person.name}>
-    {#if person.avatar_url}<img src={offline.src(person.avatar_url)} alt="" draggable="false" class="fade-img" onload={loaded} />{:else}<span>{initial(person)}</span>{/if}
+    <AvatarImage url={person.avatar_url} size={56}><span>{initial(person)}</span></AvatarImage>
   </span>
 {/snippet}
 
@@ -78,14 +81,7 @@
     {#if artists.length}
       <ul class="artists" use:cascade>
         {#each artists as artist (artist.name)}
-          <li>
-            <button class="artist" disabled={!artist.ref} onclick={() => artist.ref && openRef(artist.ref)}>
-              <span class="art">
-                {#if artist.avatar_url}<img src={offline.src(artist.avatar_url)} alt="" loading="lazy" draggable="false" class="fade-img" onload={loaded} />{:else}<Icon name="user" size={22} />{/if}
-              </span>
-              <b>{artist.name}</b>
-            </button>
-          </li>
+          <li><ProfileArtist {artist} small /></li>
         {/each}
       </ul>
     {:else}
@@ -160,11 +156,6 @@
   }
   .face + .face {
     margin-left: -12px;
-  }
-  .face img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .pct {
     font-size: calc(22px * var(--fs, 1));
@@ -244,8 +235,7 @@
     flex: 1;
   }
   .meta b,
-  .meta small,
-  .artist b {
+  .meta small {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -266,41 +256,6 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
     gap: 14px 10px;
-  }
-  .artist {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    min-width: 0;
-    text-align: center;
-  }
-  .artist:disabled {
-    cursor: default;
-  }
-  .art {
-    display: grid;
-    place-items: center;
-    width: 72px;
-    height: 72px;
-    border-radius: 50%;
-    overflow: hidden;
-    background: var(--surface-3);
-    color: var(--text-3);
-    transition: transform var(--normal) var(--ease);
-  }
-  .artist:not(:disabled):hover .art {
-    transform: translateY(-2px);
-  }
-  .art img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .artist b {
-    max-width: 100%;
-    font-size: calc(13px * var(--fs, 1));
   }
   .none {
     margin: 0;

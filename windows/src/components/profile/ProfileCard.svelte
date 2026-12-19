@@ -5,6 +5,7 @@
   // приходят готовыми (lib/profile-look.ts). Значки (решение владельца 2026-12-06): у большого имени — подписка
   // Sonar Deep (`deep`: тариф или «Deep»), справа от строки @ника — «Dev» разработчика (`subscriptionOf`).
   import Icon from '../Icon.svelte'
+  import AvatarImage from '../AvatarImage.svelte'
   import Nick from './Nick.svelte'
   import DevBadge from './DevBadge.svelte'
   import { subscriptionOf } from '../../lib/subscription'
@@ -46,7 +47,7 @@
   </div>
   <header class="head">
     <span class="ava">
-      {#if p.avatar}<img src={offline.src(p.avatar)} alt="" draggable="false" />{:else}<b>{initial}</b>{/if}
+      <AvatarImage url={p.avatar} size={96} lazy={false}><b>{initial}</b></AvatarImage>
       <i class="online" title={t('В сети')}></i>
     </span>
     <div class="who">
@@ -144,12 +145,6 @@
       width var(--normal) var(--ease),
       height var(--normal) var(--ease),
       box-shadow var(--normal) var(--ease);
-  }
-  .ava img {
-    width: 100%;
-    height: 100%;
-    border-radius: 50%;
-    object-fit: cover;
   }
   .ava b {
     font-size: calc(26px * var(--fs, 1));

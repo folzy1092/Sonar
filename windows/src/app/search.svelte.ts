@@ -8,6 +8,13 @@ export type SearchSource = Source | 'all'
 class SearchState {
   query = $state('')
   source = $state<SearchSource>('all')
+  artistQuery = $state<string | null>(null)
+
+  forArtist(name: string) {
+    this.artistQuery = name
+    this.source = 'all'
+    this.query = name
+  }
 }
 
 export const search = new SearchState()

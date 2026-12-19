@@ -4,6 +4,7 @@
   // «Принять заявку» / «В друзьях»; другу — «Схожесть» на настоящих данных (`GET /users/{u}/taste`).
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
+  import AvatarImage from '../components/AvatarImage.svelte'
   import ProfileView from './profile/ProfileView.svelte'
   import { friends } from '../lib/friends.svelte'
   import { fromServerProfile, relationButton, type RelationInfo } from '../lib/friends-core'
@@ -31,31 +32,40 @@
   let taste = $state<TasteBlock | null>(null)
   let failed = $state<string | null>(null)
   let busy = $state(false)
+  let loadId = 0
 
-  async function load(u: string) {
+  async function load(u: string, clear = false) {
+    const request = ++loadId
+    const viewer = account.user?.id
+    const current = () => request === loadId && username === u && account.signedIn && account.user?.id === viewer
+    if (clear) { profile = null; relation = null; taste = null }
     failed = null
     try {
       const [p, r] = await Promise.all([friends.profile(u), friends.relation(u)])
+      if (!current()) return
       profile = p
       relation = r
       taste = null
       if (r.relation === 'friend') {
         const m = await friends.taste(u).catch(() => null)
-        if (m)
+        if (m && current())
           taste = {
             match: m,
             owner: { name: p.display_name || p.username || u, avatar_url: p.avatar_url },
-            viewer: { name: account.user?.display_name || t('Я'), avatar_url: null },
+            viewer: { name: account.user?.display_name || t('Я'), avatar_url: account.user?.avatar_url ?? null },
           }
       }
     } catch (e) {
-      failed = errorText(e)
+      if (current()) failed = errorText(e)
     }
   }
 
   $effect(() => {
-    if (!account.signedIn) failed = t('Войди в аккаунт Sonar, чтобы открыть профиль')
-    else if (username) void load(username)
+    if (!account.signedIn) {
+      loadId++
+      profile = null; relation = null; taste = null
+      failed = t('Войди в аккаунт Sonar, чтобы открыть профиль')
+    } else if (username) void load(username, true)
   })
 
   const button = $derived(relationButton(relation))
@@ -179,8 +189,8 @@
         <h2>{t('Друзья')} <span>{profile.friends.count}</span></h2>
         <div class="faces">
           {#each profile.friends.users as f (f.username)}
-            <button class="face" title={f.display_name} onclick={() => router.go('user', f.username)}>
-              {#if f.avatar_url}<img src={offline.src(f.avatar_url, 48)} alt="" draggable="false" />{:else}<span>{(f.display_name || f.username)[0]?.toUpperCase()}</span>{/if}
+            <button class="face" title={f.display_name || f.username} aria-label={f.display_name || f.username} onclick={() => router.go('user', f.username)}>
+              <AvatarImage url={f.avatar_url} size={48}><span>{[...(f.display_name.trim() || f.username)][0]?.toUpperCase()}</span></AvatarImage>
             </button>
           {/each}
         </div>
@@ -266,11 +276,6 @@
     place-items: center;
     font-weight: 700;
     color: var(--text-2);
-  }
-  .face img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .none {
     color: var(--text-3);

@@ -35,6 +35,11 @@
   const OFFLINE_LIMIT = 100
   const tabs = ['Все', 'Треки', 'Артисты', 'Альбомы', 'Плейлисты'] as const
   let tab = $state<(typeof tabs)[number]>('Все')
+  const artistLookup = $derived(search.query === search.artistQuery)
+  $effect(() => {
+    if (artistLookup) tab = 'Артисты'
+    else if (search.artistQuery !== null) search.artistQuery = null
+  })
   /** Какая вкладка на деле: в офлайне вкладок нет — только треки целиком. */
   const view = $derived(offline.on ? 'Треки' : tab)
   const sourceName = $derived(search.source === 'all' ? t('подключённых сервисах') : t(byId(search.source)?.nameIn ?? 'Яндекс Музыке'))
@@ -70,7 +75,7 @@
   /** Вставили ссылку — вместо поиска карточка того, что за ней (SearchLink). */
   // в офлайне ссылку не открыть — ищем её текст среди своего, как обычный запрос
   // ссылка Sonar на плейлист / альбом — сразу на его страницу (один раз на код: «Назад» сюда не уводит снова)
-  const listCode = $derived(listShareCode(search.query))
+  const listCode = $derived(artistLookup ? null : listShareCode(search.query))
   $effect(() => {
     if (!listCode) {
       openedListCode = null
@@ -80,7 +85,7 @@
     openedListCode = listCode
     router.go('shared', listCode)
   })
-  const link = $derived(!offline.on && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
+  const link = $derived(!artistLookup && !offline.on && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
 
   // Поиск с задержкой 350 мс после ввода; устаревшие ответы отбрасываются.
   $effect(() => {
@@ -89,7 +94,7 @@
     const off = offline.on
     error = null
     unresponsive = []
-    if (!q || (!off && looksLikeLink(q))) {
+    if (!q || (!artistLookup && !off && looksLikeLink(q))) {
       results = []
       localHits = []
       more = { artists: [], albums: [], playlists: [] }
