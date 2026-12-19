@@ -396,3 +396,24 @@ def test_friends_now_respects_each_privacy(client, con, users):
     assert f["now_playing"] is None and f["presence"] is None and f["device"] is None
     # не друг — не видит вовсе
     assert client.get("/api/friends/now", headers=h(users["lev"][0])).json()["friends"] == []
+
+
+def test_taste_artist_card_does_not_cache_hidden_playlist_metadata(client, con, users):
+    for name in ('mira', 'kostya'):
+        _profile_setup(con, uid(con, name))
+    owner = uid(con, 'kostya')
+    befriend(client, users, 'mira', 'kostya')
+    put(con, owner, 'playlist', 'pl_visible', {'name': 'Треки'})
+    put(con, owner, 'playlist_item', 'entry', {'playlist_id': 'pl_visible', 'track': {'ref': 'sc:10', 'title': 'Трек',
+        'artists': [{'ref': 'sca:42', 'name': 'a', 'avatar_url': 'https://i1.sndcdn.com/art.jpg'}]}})
+    put(con, owner, 'setting', 'privacy.playlists', 'friends')
+    headers = h(users['mira'][0])
+
+    def artist():
+        return client.get('/api/users/kostya/taste', headers=headers).json()['artists'][0]
+
+    assert artist() == {'name': 'A', 'ref': 'sca:42', 'avatar_url': 'https://i1.sndcdn.com/art.jpg', 'plays': 1}
+    put(con, owner, 'setting', 'privacy.hidden_playlists', ['pl_visible'])
+    assert artist()['ref'] is None and artist()['avatar_url'] is None, 'старый кэш процента не раскрывает скрытый плейлист'
+    put(con, owner, 'setting', 'privacy.stats', 'nobody')
+    assert client.get('/api/users/kostya/taste', headers=headers).json()['artists'] == []

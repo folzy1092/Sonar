@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import unicodedata
 from collections import defaultdict
+from urllib.parse import urlsplit
 
 from . import profile_look
 from .api.integrations import now_json
+from .onboarding_artists import ARTIST_ID
 
 SECTIONS = ("now_playing", "stats", "likes", "playlists")
 # Раздел «Друзья» (до 8 аватаров, SITE_PROFILE §3) — своя аудитория `privacy.friends`, по умолчанию все.
@@ -148,7 +151,7 @@ def _open_cards(con: sqlite3.Connection, user_id: str, settings: dict):
     спрятанные. (запасной ref из ключа лайка, карточка)."""
     if _open(settings, "likes"):
         for key, v in _rows(con, user_id, "like"):
-            if isinstance(v.get("track"), dict):
+            if v.get("kind", "track") == "track" and isinstance(v.get("track"), dict):
                 yield key, v["track"]
     if _open(settings, "playlists"):
         hidden = hidden_playlists(con, user_id, settings)
@@ -169,21 +172,50 @@ def _covers(con: sqlite3.Connection, user_id: str, settings: dict) -> dict[str, 
     return out
 
 
-def _artist_refs(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, str]:
-    """Исполнитель → его ref (`artists[].ref` карточки трека) из открытых гостю карточек: по ним клиент открывает
-    страницу исполнителя. Нет карточки с ref — исполнителя в словаре нет, клиент ищет по имени."""
-    wanted = {n.casefold(): n for n in names}
-    out: dict[str, str] = {}
+def _artist_name(name: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", name).casefold().split())
+
+
+def _image_https(value) -> str | None:
+    url = _text(value)
+    if len(url) > 2048 or any(c.isspace() for c in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+        return url if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password else None
+    except ValueError:
+        return None
+
+
+def artist_cards(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, dict[str, str | None]]:
+    """Только точные кредиты `artists[]` уже видимых карточек и только однозначный ref. Обложка трека — отдельно."""
+    if not names or not _open(settings, "stats"):
+        return {}
+    wanted = {_artist_name(n) for n in names}
+    matches: dict[str, dict[str, str | None]] = defaultdict(dict)
     for _, card in _open_cards(con, user_id, settings):
-        artists = [a for a in card.get("artists") or [] if isinstance(a, dict) and _text(a.get("ref"))]
-        for a in artists:
-            name = wanted.get(_text(a.get("name")).casefold())
-            if name:
-                out.setdefault(name, _text(a["ref"]))
-        # у трека один исполнитель, и в `plays.artist` он записан строкой карточки
-        name = wanted.get(_text(card.get("artist")).casefold())
-        if name and len(artists) == 1:
-            out.setdefault(name, _text(artists[0]["ref"]))
+        credits = card.get("artists")
+        if not isinstance(credits, list):
+            continue
+        for a in credits:
+            if not isinstance(a, dict):
+                continue
+            name = _artist_name(_text(a.get("name")))
+            if not name or name not in wanted:
+                continue
+            ref = _text(a.get("ref"))
+            prefix, sep, suffix = ref.partition(":")
+            pattern = ARTIST_ID.get(prefix[:-1]) if prefix.endswith("a") else None
+            if not sep or pattern is None or not pattern.fullmatch(suffix):
+                continue
+            by_ref = matches[name]
+            by_ref[ref] = by_ref.get(ref) or _image_https(a.get("avatar_url"))
+    out = {}
+    for name in names:
+        cards = matches.get(_artist_name(name), {})
+        if len(cards) == 1:
+            ref, avatar = next(iter(cards.items()))
+            out[name] = {"ref": ref, "avatar_url": avatar}
     return out
 
 
@@ -230,10 +262,10 @@ def stats(con: sqlite3.Connection, user_id: str, now: int, settings: dict | None
         " ORDER BY n DESC, artist LIMIT ?", (user_id, TOP_ARTISTS))]
     names = [a["name"] for a in top]
     covers = _artist_covers(con, user_id, names, settings or {})
-    refs = _artist_refs(con, user_id, names, settings or {})
+    cards = artist_cards(con, user_id, names, settings or {})
     for a in top:
         a["cover_url"] = covers.get(a["name"])
-        a["ref"] = refs.get(a["name"])
+        a.update(cards.get(a["name"], {}))
     return ({"plays": r["n"], "total_ms": r["ms"], "tracks": r["tracks"], "artists": r["artists"],
              "streak_days": _streak(days, now // DAY_MS)}, top)
 

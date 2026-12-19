@@ -538,3 +538,22 @@ def test_public_playlist_truncated_flag(client, con, monkeypatch):
     monkeypatch.setattr(public_profile, "PLAYLIST_TRACKS_MAX", 2)
     pl = client.get("/api/public/users/longpl/playlists/pl_a").json()
     assert len(pl["tracks"]) == 2 and pl["track_count"] == 3 and pl["truncated"] is True
+
+
+def test_artist_catalog_uses_only_exact_visible_credit_and_does_not_pick_a_namesake(client, con):
+    uid = user_id(con, 'artcatalog')
+    fill_profile(con, uid)
+    art = {'ref': 'sca:42', 'name': 'Одиссея', 'avatar_url': 'https://i1.sndcdn.com/artist.jpg'}
+    put_row(con, uid, 'like', 'sc:7', {'kind': 'track', 'track': {**card('sc:7', 'Трек'), 'artists': [art]}})
+    put_row(con, uid, 'like', 'sc:8', {'kind': 'track', 'track': {**card('sc:8', 'Перезалив'), 'artist': 'ссш',
+        'artists': [{'ref': 'sca:66', 'name': 'Uploader', 'avatar_url': 'https://i1.sndcdn.com/uploader.jpg'}]}})
+
+    def entries():
+        return {a['name']: a for a in client.get('/api/public/users/artcatalog').json()['top_artists']}
+
+    assert entries()['одиссея']['ref'] == art['ref'] and entries()['одиссея']['avatar_url'] == art['avatar_url']
+    assert entries()['ссш']['ref'] is None, 'подпись трека не подтверждает личность загрузчика как исполнителя'
+    put_row(con, uid, 'like', 'sc:9', {'kind': 'track', 'track': {**card('sc:9', 'Тезка'), 'artists': [{**art, 'ref': 'sca:44'}]}})
+    assert entries()['одиссея']['ref'] is None and entries()['одиссея']['avatar_url'] is None
+    put_row(con, uid, 'setting', 'privacy.stats', 'nobody')
+    assert entries() == {}

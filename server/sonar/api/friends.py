@@ -166,4 +166,9 @@ async def taste(username: str, request: Request, s: Session = Depends(session)):
     result = taste_match.cached((s.user_id, owner["id"], stats_open, likes_open), compute)
     if result is None:
         return Response(status_code=204)
+    # Карточки не в часовом кэше схожести: скрытый прямо сейчас плейлист/лайк больше не источник фото и ссылки.
+    if stats_open and result["artists"]:
+        visible = public_profile.for_viewer(con, owner["id"], s.user_id, settings)
+        cards = public_profile.artist_cards(con, owner["id"], [a["name"] for a in result["artists"]], visible)
+        result = {**result, "artists": [{**a, **cards.get(a["name"], {})} for a in result["artists"]]}
     return {**result, "user": F.member(con, owner)}
