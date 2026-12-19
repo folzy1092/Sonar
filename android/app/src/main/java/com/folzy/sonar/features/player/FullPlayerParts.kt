@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -38,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.features.player.blend.BlendScreensLogic
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
@@ -273,35 +273,38 @@ internal fun PlayerUpNext(next: Track?, onClick: () -> Unit, modifier: Modifier 
     )
 }
 
-/** Нижний ряд: «Т» (текст песни) слева, «Звук» справа. */
+/** Текст, общая панель EQ / сведения и отдельно прежние скорость, тон и таймер. */
 @Composable
 internal fun PlayerBottomRow(
     lyricsOpen: Boolean,
     blendOn: Boolean,
-    /** Сведение отключено дистанционно: кнопка неактивна, подпись — почему. */
-    blendOff: Boolean = false,
     ratingWaiting: Boolean,
+    rate: Double,
     onLyrics: () -> Unit,
     onSound: () -> Unit,
-    onBlend: () -> Unit,
+    onSpeed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         PlayerIconButton(R.drawable.ic_letter_t, t("Текст песни"), onLyrics, iconSide = 22.dp, active = lyricsOpen, tint = Theme.textSecondary)
-        PlayerIconButton(R.drawable.ic_sliders, t("Звук"), onSound, iconSide = 22.dp, tint = Theme.textSecondary)
-        // сведение — правее «Звук» (как на iPhone); включено — значок акцентом, ждёт оценка прошлого перехода — точка
         Box {
             PlayerIconButton(
-                R.drawable.ic_crossfade,
-                if (blendOff) BlendScreensLogic.remoteOffNote() else t("Сведение"),
-                onBlend,
-                iconSide = 22.dp,
-                enabled = !blendOff,
+                R.drawable.ic_equalizer, t("Звук"), onSound, iconSide = 22.dp,
                 tint = if (blendOn) Theme.accent else Theme.textSecondary,
             )
             if (ratingWaiting) {
                 Box(Modifier.align(Alignment.TopEnd).padding(RatingDotInset).size(RatingDotSide).background(Theme.accent, CircleShape))
             }
+        }
+        val rateText = SoundSheetLogic.rateLabel(rate).replace(".0×", "×")
+        val speedDescription = "${t("Скорость")}, $rateText"
+        Box(
+            Modifier.widthIn(min = IconBoxSide).heightIn(min = IconBoxSide)
+                .clip(CircleShape).pressable(scale = 0.88f, onClick = onSpeed)
+                .semantics { contentDescription = speedDescription }.padding(horizontal = Sp.s1),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(rateText, style = TypeScale.body.style(FontWeight.SemiBold, mono = true), color = Theme.textSecondary)
         }
     }
 }

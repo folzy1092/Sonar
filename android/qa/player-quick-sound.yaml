@@ -1,0 +1,29 @@
+# Device smoke (RU/EN): start a local track and open its large cover before running.
+# maestro test android/qa/player-quick-sound.yaml   (debug install, Blend remote flag on)
+# No changes to EQ, Blend, account or playback are needed for this test.
+appId: com.folzy.sonar
+---
+- assertVisible: "Текст песни|Lyrics"
+- tapOn: "Звук|Sound"
+- assertVisible:
+    text: "Эквалайзер|Equalizer"
+    selected: true
+- assertVisible: "Сохранить текущий|Save current"
+- tapOn: "Сведение|Blend"
+- assertVisible:
+    text: "Сведение|Blend"
+    selected: true
+- assertNotVisible: "Сохранить текущий|Save current"
+- tapOn: "Эквалайзер|Equalizer"
+- assertVisible: "Сохранить текущий|Save current"
+- tapOn: "Сведение|Blend"
+- pressKey: Back
+- tapOn: "Звук|Sound"
+- assertVisible:
+    text: "Эквалайзер|Equalizer"
+    selected: true
+- pressKey: Back
+- tapOn: "(Скорость|Speed), .*×"
+- assertVisible: "1.25×"
+- pressKey: Back
+- assertVisible: "Звук|Sound"

@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -30,7 +31,6 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.blend.BlendScreensLogic
-import com.folzy.sonar.features.player.blend.BlendSheet
 import com.folzy.sonar.features.player.blend.rememberBlendRemoteOff
 import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.PlayerController
@@ -110,11 +110,14 @@ private fun LocalFullPlayerScreen(
     val lyrics = remember { LyricsOpenFlag(appContext) }
     val trackMenu = LocalTrackMenu.current
     var showQueue by remember { mutableStateOf(false) }
-    var showSound by remember { mutableStateOf(false) }
-    var showBlend by remember { mutableStateOf(false) }
+    var quickPanel by rememberSaveable { mutableStateOf(PlayerQuickPanel.Closed) }
+    val sound by player.sound.collectAsState()
+    val heardRate by player.heardRate.collectAsState()
     val blendRating by player.blendRating.collectAsState()
     val (blendPrefs, _) = rememberBlendPrefs()
     val blendOff = rememberBlendRemoteOff()
+    val visiblePanel = quickPanel.available(blendOff)
+    LaunchedEffect(blendOff) { if (blendOff) quickPanel = quickPanel.available(true) }
     val partyTitle by SonarApp.blendParty.title.collectAsState()
     val track = state.current
 
@@ -201,11 +204,11 @@ private fun LocalFullPlayerScreen(
                 PlayerBottomRow(
                     lyricsOpen = lyricsOpen,
                     blendOn = !blendOff && BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
-                    blendOff = blendOff,
+                    rate = SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heardRate),
                     ratingWaiting = blendRating.waiting,
                     onLyrics = { lyrics.set(!lyricsOpen) },
-                    onSound = { showSound = true },
-                    onBlend = { showBlend = true },
+                    onSound = { quickPanel = PlayerQuickPanel.openSound() },
+                    onSpeed = { quickPanel = PlayerQuickPanel.Speed },
                 )
             }
             Spacer(Modifier.height(BottomGap))
@@ -213,6 +216,15 @@ private fun LocalFullPlayerScreen(
     }
 
     if (showQueue) QueueSheet(player) { showQueue = false }
-    if (showSound) soundSheet { showSound = false }
-    if (showBlend && !blendOff) BlendSheet(player) { showBlend = false }
+    when (visiblePanel) {
+        PlayerQuickPanel.Closed -> Unit
+        PlayerQuickPanel.Speed -> soundSheet { quickPanel = PlayerQuickPanel.Closed }
+        PlayerQuickPanel.Equalizer, PlayerQuickPanel.Blend -> PlayerSoundPanel(
+            player = player,
+            section = visiblePanel,
+            blendOff = blendOff,
+            onSelect = { quickPanel = it.available(blendOff) },
+            onDismiss = { quickPanel = PlayerQuickPanel.Closed },
+        )
+    }
 }

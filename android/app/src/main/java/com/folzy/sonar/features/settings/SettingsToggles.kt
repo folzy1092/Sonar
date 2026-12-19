@@ -3,6 +3,8 @@ package com.folzy.sonar.features.settings
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -115,7 +118,8 @@ internal fun <T> Segments(
             .fillMaxWidth()
             .padding(horizontal = Sp.s3, vertical = Sp.s2)
             .clip(shape)
-            .background(Theme.raisedHigh, shape),
+            .background(Theme.raisedHigh, shape)
+            .selectableGroup(),
     ) {
         options.forEach { (value, title) ->
             val on = value == selected
@@ -127,7 +131,8 @@ internal fun <T> Segments(
                     .clip(shape)
                     .background(if (on) Theme.accent else Theme.raisedHigh, shape)
                     .alpha(if (blocked) DISABLED_SEGMENT_ALPHA else 1f)
-                    .clickable(enabled = !blocked) { onSelect(value) },
+                    .selectable(selected = on, enabled = !blocked, role = Role.Tab) { onSelect(value) }
+                    .padding(horizontal = Sp.s1, vertical = Sp.s1),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -135,7 +140,6 @@ internal fun <T> Segments(
                     style = TypeScale.small.style(FontWeight.SemiBold),
                     color = if (on) Theme.accentInk else Theme.textSecondary,
                     textAlign = TextAlign.Center,
-                    maxLines = 1,
                 )
             }
         }

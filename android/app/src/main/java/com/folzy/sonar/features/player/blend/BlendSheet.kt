@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -44,6 +42,7 @@ import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendView
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.features.player.PlayerAudioSheet
 import com.folzy.sonar.features.player.DrumRuler
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.RepeatMode
@@ -69,16 +68,15 @@ private const val CUT_MEDIUM = 5
 private const val CUT_MAJOR = 15
 private const val FLIP = -1f
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BlendSheet(player: PlayerController, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
+    PlayerAudioSheet(onDismiss) {
         BlendSheetContent(player)
     }
 }
 
 @Composable
-private fun BlendSheetContent(player: PlayerController) {
+internal fun BlendSheetContent(player: PlayerController) {
     val (prefs, editor) = rememberBlendPrefs()
     val playback by player.state.collectAsState()
     val party by SonarApp.blendParty.title.collectAsState()

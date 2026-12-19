@@ -86,6 +86,17 @@ private const val FILL_ALPHA = 0.7f
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EqualizerSheet(onDismiss: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Theme.background,
+    ) {
+        EqualizerContent()
+    }
+}
+
+@Composable
+internal fun EqualizerContent(embedded: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { SoundPrefs.of(context) }
     val presetStore = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
@@ -102,47 +113,45 @@ fun EqualizerSheet(onDismiss: () -> Unit) {
         EqualizerUserPresets.save(presetStore, list)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Theme.background,
+    // In the shorter player sheet even the presets/curve scroll away to make all 12 bands reachable.
+    val scroll = rememberScrollState()
+    Column(
+        Modifier.navigationBarsPadding().then(if (embedded) Modifier.verticalScroll(scroll) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(Sp.s4),
     ) {
-        Column(Modifier.navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(Sp.s4)) {
-            Header(
+        Header(
+            enabled = enabled,
+            canReset = enabled && !EqMath.isFlat(gains),
+            onToggle = prefs::setEqEnabled,
+            onReset = { prefs.setEqGains(EqMath.flat) },
+            modifier = Modifier.padding(horizontal = Sp.gutter),
+        )
+        EqualizerCurve(gains = gains, active = active, enabled = enabled, modifier = Modifier.padding(horizontal = Sp.gutter))
+        Presets(
+            mine = mine,
+            current = current,
+            enabled = enabled,
+            onApply = { prefs.setEqGains(it.gains) },
+            onSave = { naming = true },
+            onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
+        )
+        Column(
+            Modifier
+                .then(if (embedded) Modifier else Modifier.weight(1f, fill = false).verticalScroll(scroll))
+                .padding(horizontal = Sp.gutter)
+                .padding(bottom = Sp.s5)
+                .alpha(if (enabled) 1f else DISABLED_ALPHA),
+        ) {
+            Bands(
+                gains = gains,
+                active = active,
                 enabled = enabled,
-                canReset = enabled && !EqMath.isFlat(gains),
-                onToggle = prefs::setEqEnabled,
-                onReset = { prefs.setEqGains(EqMath.flat) },
-                modifier = Modifier.padding(horizontal = Sp.gutter),
+                onActive = { active = it },
+                onGain = { band, db ->
+                    val now = prefs.state.value.eqGains
+                    if (db != now[band]) prefs.setEqGains(EqualizerLogic.withGain(now, band, db))
+                },
             )
-            EqualizerCurve(gains = gains, active = active, enabled = enabled, modifier = Modifier.padding(horizontal = Sp.gutter))
-            Presets(
-                mine = mine,
-                current = current,
-                enabled = enabled,
-                onApply = { prefs.setEqGains(it.gains) },
-                onSave = { naming = true },
-                onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
-            )
-            Column(
-                Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = Sp.gutter)
-                    .padding(bottom = Sp.s5)
-                    .alpha(if (enabled) 1f else DISABLED_ALPHA),
-            ) {
-                Bands(
-                    gains = gains,
-                    active = active,
-                    enabled = enabled,
-                    onActive = { active = it },
-                    onGain = { band, db ->
-                        val now = prefs.state.value.eqGains
-                        if (db != now[band]) prefs.setEqGains(EqualizerLogic.withGain(now, band, db))
-                    },
-                )
-            }
         }
     }
     if (naming) {

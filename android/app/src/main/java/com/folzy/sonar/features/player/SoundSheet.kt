@@ -16,10 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -62,7 +60,6 @@ private val RowMinHeight = 56.dp
 private const val CHIP_ALPHA = 0.08f
 private const val CARD_ALPHA = 0.06f
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SoundSheet(player: PlayerController, onOpenEqualizer: () -> Unit, onDismiss: () -> Unit) {
     val sound by player.sound.collectAsState()
@@ -71,7 +68,7 @@ fun SoundSheet(player: PlayerController, onOpenEqualizer: () -> Unit, onDismiss:
     var rateDrag by remember { mutableStateOf<Double?>(null) }
     val shownRate = SoundSheetLogic.shownRate(sound, rateDrag, heard)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
+    PlayerAudioSheet(onDismiss) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = Sp.s4, end = Sp.s4, bottom = Sp.s5),
             verticalArrangement = Arrangement.spacedBy(Sp.s4),
