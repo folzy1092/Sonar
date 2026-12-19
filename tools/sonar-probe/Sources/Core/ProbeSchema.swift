@@ -23,6 +23,8 @@ struct ProbeAttempt: Codable, Identifiable, Equatable {
     var durationMs = 0.0
     var status: Int?
     var expectedBytes: Int?
+    var declaredContentLength: Int64?
+    var taskBytesReceived: Int64?
     var receivedBytes = 0
     var acceptedBytes = 0
     var outcome = "pending"
@@ -96,6 +98,13 @@ enum ProbePlan {
         guard (200..<300).contains(s) else { return "httpError" }
         if let n = a.expectedBytes, (a.receivedBytes != n || s != 200) { return "sizeMismatch" }
         return "ok"
+    }
+    // Protocol name is not a trace ID: retain the standard URLSession values "http/1.1", "h2", "h3".
+    static func protocolLabel(_ s: String?) -> String? {
+        guard let s, (1...24).contains(s.utf8.count),
+              s.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45,46,47].contains($0) })
+        else { return nil }
+        return s
     }
     static func milliseconds(_ start: Date?, _ end: Date?) -> Double? {
         guard let start, let end, end >= start else { return nil }; return end.timeIntervalSince(start) * 1000

@@ -25,6 +25,10 @@ final class ProbeCoreTests: XCTestCase {
             a.status = code; XCTAssertEqual(ProbePlan.httpResult(a,target: target), classification)
         }
     }
+    func testProtocolLabelsKeepHTTP11WithoutAcceptingArbitraryText() {
+        for s in ["http/1.1","h2","h3","h3-29"] { XCTAssertEqual(ProbePlan.protocolLabel(s),s) }
+        XCTAssertNil(ProbePlan.protocolLabel(nil)); XCTAssertNil(ProbePlan.protocolLabel("X secret: token"))
+    }
     func testBoundedBudgetCountsOnlyAcceptedData() {
         var b = ProbeByteBudget(limit: 100)
         XCTAssertEqual(b.take(32),32); XCTAssertEqual(b.take(90),68); XCTAssertTrue(b.exhausted)

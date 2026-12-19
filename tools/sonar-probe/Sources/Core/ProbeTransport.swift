@@ -24,9 +24,12 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var lookup: [ObjectIdentifier: UUID] = [:]
     private var reusable: URLSession?
     private let configuration: () -> URLSessionConfiguration
+    private let startTask: (ProbeTransport, URLSession, URLSessionDataTask) -> Void
     private var budget = ProbeByteBudget()
-    init(configuration: @escaping () -> URLSessionConfiguration = { .ephemeral }) {
+    init(configuration: @escaping () -> URLSessionConfiguration = { .ephemeral },
+         startTask: @escaping (ProbeTransport, URLSession, URLSessionDataTask) -> Void = { _, _, task in task.resume() }) {
         self.configuration = configuration
+        self.startTask = startTask
         super.init()
     }
     private(set) var stopped: String?
@@ -66,7 +69,7 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             req.httpMethod = "GET"; req.httpShouldHandleCookies = false
             let task = session.dataTask(with: req)
             lookup[ObjectIdentifier(task)] = id; e.http = task
-            task.resume()
+            startTask(self, session, task)
         }
     }
 
@@ -89,6 +92,10 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         guard let e = entries.removeValue(forKey: id) else { return }
         e.deadline?.cancel()
         if let task = e.http {
+            // CFNetwork can fail before delivering its buffered tail to the data delegate.
+            // Keep the system counter separate; never invent decoded bytes or firstByteMs.
+            let reported = task.countOfBytesReceived
+            if reported >= 0 { e.attempt.taskBytesReceived = reported }
             lookup.removeValue(forKey: ObjectIdentifier(task))
             if task.state != .completed { task.cancel() }
         }
@@ -116,6 +123,10 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let e = entry(dataTask), let h = response as? HTTPURLResponse else { completionHandler(.cancel); return }
         e.attempt.headersMs = e.ms; e.attempt.status = h.statusCode
+        // Header length can be compressed; never compare it with the decoded payload size.
+        if let s = h.value(forHTTPHeaderField: "Content-Length"), let n = Int64(s), n >= 0 {
+            e.attempt.declaredContentLength = n
+        }
         if let s = h.value(forHTTPHeaderField: "Retry-After") {
             if let seconds = Int(s), seconds >= 0 { e.attempt.retryAfter = String(seconds) }
             else {
@@ -158,7 +169,7 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             m.requestToResponseMs = ProbePlan.milliseconds(t.requestStartDate, t.responseStartDate)
             m.ttfbMs = ProbePlan.milliseconds(metrics.taskInterval.start, t.responseStartDate)
             m.downloadMs = ProbePlan.milliseconds(t.responseStartDate, t.responseEndDate)
-            m.protocolName = Self.identifier(t.networkProtocolName?.replacingOccurrences(of: "/", with: "-"))
+            m.protocolName = ProbePlan.protocolLabel(t.networkProtocolName)
             if let ip = t.remoteAddress, let family = Self.publicFamily(ip) {
                 m.remoteAddress = ip; m.remotePort = t.remotePort; m.family = family
             }
