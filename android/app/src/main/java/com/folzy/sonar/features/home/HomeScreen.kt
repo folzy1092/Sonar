@@ -479,8 +479,9 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
     val forYou by feed.forYou.collectAsState()
     val discoveries by feed.discoveries.collectAsState()
     val loading by feed.loading.collectAsState()
+    val sourceFailed by feed.sourceFailed.collectAsState()
     val starters = rememberStarterShelves()
-    val base = HomeLogic.mixes(capsule, forYou, discoveries, loading)
+    val base = HomeLogic.mixes(capsule, forYou, discoveries, loading, sourceFailed)
     val content = if (starters.isNotEmpty() && base !is MixesContent.Cards) MixesContent.Cards(emptyList()) else base
     when (content) {
         MixesContent.Loading -> Row(
@@ -490,6 +491,11 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
             MosaicPlaceholder()
             MosaicPlaceholder()
         }
+        MixesContent.Unavailable -> HintCard(
+            R.drawable.ic_refresh,
+            t("Сервисы не ответили — попробуй ещё раз"),
+            modifier.padding(horizontal = Sp.gutter),
+        )
         MixesContent.Hint -> HintCard(
             R.drawable.ic_heart_fill,
             t("Лайкни пару треков, и здесь появятся подборки «Для вас» и «Открытия»"),

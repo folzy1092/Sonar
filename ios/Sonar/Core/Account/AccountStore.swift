@@ -106,10 +106,11 @@ final class AccountStore {
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let device: (String) -> DeviceDescriptor
     @ObservationIgnored private let channelDefaults: UserDefaults
+    @ObservationIgnored private let importModel: ImportModel
 
     init(settings: SettingsStore? = nil, secrets: SecretStore? = nil, plistURL: String?? = nil,
          fetch: APIClient.Fetch? = nil, pollInterval: Duration = .seconds(2),
-         device: ((String) -> DeviceDescriptor)? = nil, channelDefaults: UserDefaults? = nil) {
+         device: ((String) -> DeviceDescriptor)? = nil, channelDefaults: UserDefaults? = nil, importModel: ImportModel? = nil) {
         self.settings = settings ?? .shared
         self.vault = SessionVault(secrets: secrets ?? Self.defaultSecrets())
         self.plistURL = plistURL ?? Self.plistURL
@@ -117,6 +118,7 @@ final class AccountStore {
         self.pollInterval = pollInterval
         self.device = device ?? { DeviceInfo.descriptor(id: $0) }
         self.channelDefaults = channelDefaults ?? .standard
+        self.importModel = importModel ?? .shared
         user = vault.token == nil ? nil : vault.user
         // без сессии кэш чужой (выход мог не дойти до конца) — не показываем
         cachedBuildChannels = vault.token == nil ? nil : BuildChannelsCache.load(self.channelDefaults)
@@ -243,6 +245,7 @@ final class AccountStore {
     }
 
     private func signedIn(_ result: AuthResult, at base: URL) {
+        importModel.accountChanged() // новый вход, даже под тем же id
         if user?.id != result.user.id { discardDiagnostics() }
         vault.save(result)
         bindSmartPlaylistScope(base: base, userID: result.user.id)
@@ -262,6 +265,7 @@ final class AccountStore {
 
     /// Сессия закончилась (выход, 401, завершили с другого устройства).
     func signedOut() {
+        importModel.accountChanged()
         discardDiagnostics()
         vault.clear()
         smartPlaylistScopeKey = nil
@@ -344,6 +348,7 @@ final class AccountStore {
         // Ответ старой сессии/адреса после переключения не меняет ни профиль, ни область списков.
         guard let token = request.client.token, token == vault.token, request.client.base == apiBaseURL else { return }
         let idChanged = user?.id != me.id
+        if idChanged { importModel.accountChanged() }
         user = me
         DeepAccess.shared.sync(me) // `/me` без `dev` или с неверной подписью — тест Free выключается
         vault.saveUser(me)

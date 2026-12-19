@@ -12,6 +12,12 @@ use tower::{Layer, Service};
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Ограничивает ожидание следующей порции, не длительность всей загрузки трека или обновления.
+const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(45);
+
+fn with_timeouts(builder: reqwest::ClientBuilder, read_timeout: Duration) -> reqwest::ClientBuilder {
+  builder.connect_timeout(CONNECT_TIMEOUT).read_timeout(read_timeout)
+}
 
 /// Клиент Sonar. `no_pool` — без keep-alive (клиент офлайна).
 pub fn client(no_pool: bool) -> reqwest::Client {
@@ -35,7 +41,7 @@ fn build_client(no_pool: bool, no_redirects: bool) -> reqwest::Client {
 
 fn build(no_pool: bool, redirect: Option<fn() -> reqwest::redirect::Policy>) -> reqwest::Client {
   let base = || {
-    let b = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).gzip(true).connector_layer(OfflineLayer);
+    let b = with_timeouts(reqwest::Client::builder(), IDLE_READ_TIMEOUT).gzip(true).connector_layer(OfflineLayer);
     let b = match redirect {
       Some(policy) => b.redirect(policy()),
       None => b,
@@ -164,6 +170,50 @@ mod tests {
   /// Как `Core::http()`: в офлайне — клиент без пула.
   fn pick<'a>(live: &'a reqwest::Client, dead: &'a reqwest::Client) -> &'a reqwest::Client {
     if crate::offline::is_on() { dead } else { live }
+  }
+
+  /// HTTP-сеанс уже установлен: зависание до заголовков и посреди тела не должно ждать вечно.
+  #[tokio::test]
+  async fn idle_read_expires_before_headers_and_in_the_body() {
+    for headers in [false, true] {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let url = format!("http://{}/", listener.local_addr().unwrap());
+      let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        socket.read(&mut buf).await.unwrap();
+        if headers {
+          socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na").await.unwrap();
+        }
+        std::future::pending::<()>().await;
+      });
+      let client = with_timeouts(reqwest::Client::builder().no_proxy(), Duration::from_millis(100)).build().unwrap();
+      let result = tokio::time::timeout(Duration::from_secs(4), async {
+        client.get(url).send().await?.bytes().await
+      }).await.expect("чтение должно прерваться само");
+      server.abort();
+      assert!(result.unwrap_err().is_timeout());
+    }
+  }
+
+  /// Пока приходят байты, весь ответ может занимать дольше одного окна таймаута.
+  #[tokio::test]
+  async fn active_stream_outlives_single_read_window() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut buf = [0u8; 1024];
+      socket.read(&mut buf).await.unwrap();
+      socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n").await.unwrap();
+      for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        socket.write_all(b"a").await.unwrap();
+      }
+    });
+    let client = with_timeouts(reqwest::Client::builder().no_proxy(), Duration::from_millis(400)).build().unwrap();
+    assert_eq!(client.get(url).send().await.unwrap().text().await.unwrap(), "aaaaaaaaaaaaaaaa");
+    server.await.unwrap();
   }
 
   #[tokio::test]

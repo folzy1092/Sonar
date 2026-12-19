@@ -26,6 +26,7 @@ sealed interface MixesContent {
 
     /** Данных нет и не ждём: подсказка «Лайкни пару треков…». */
     data object Hint : MixesContent
+    data object Unavailable : MixesContent
 
     data class Cards(val cards: List<MixCard>) : MixesContent
 }
@@ -61,11 +62,12 @@ object HomeLogic {
     ).filter { it.tracks.isNotEmpty() }
 
     /** Ничего нет: пока считаем — каркас, иначе подсказка; есть хоть что-то — карточки. */
-    fun mixes(capsule: List<Track>, forYou: List<Track>, discoveries: List<Track>, loading: Boolean): MixesContent {
+    fun mixes(capsule: List<Track>, forYou: List<Track>, discoveries: List<Track>, loading: Boolean, sourceFailed: Boolean = false): MixesContent {
         val cards = mixCards(capsule, forYou, discoveries)
         return when {
             cards.isNotEmpty() -> MixesContent.Cards(cards)
             loading -> MixesContent.Loading
+            sourceFailed -> MixesContent.Unavailable
             else -> MixesContent.Hint
         }
     }

@@ -199,7 +199,8 @@ final class RoomLive {
     private(set) var limit = RoomLimit.standard
     /// Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния.
     private(set) var tracks: [String: Track] = [:]
-    private(set) var loaded = false
+    private(set) var listLoad = SocialListLoad()
+    var loaded: Bool { listLoad.loaded }
     private(set) var busy = false
     private(set) var clock: ClockEstimate?
 
@@ -263,7 +264,9 @@ final class RoomLive {
         leaving = nil
         invites = []
         dismissed = []
-        loaded = false
+        limitLoaded = false
+        limit = .standard
+        listLoad.reset()
     }
 
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
@@ -321,13 +324,18 @@ final class RoomLive {
         while !Task.isCancelled {
             await deps.pause(Self.pollMs)
             if Task.isCancelled { return }
-            // сокет жив — всё приходит событиями; опрашиваем, только пока соединения нет
-            if !deps.connected() { await load() }
+            await pollListIfNeeded()
         }
+    }
+
+    func pollListIfNeeded() async {
+        resetIfOtherAccount()
+        if listLoad.needsPoll(connected: deps.connected()) { await load() }
     }
 
     /// Нет входа в аккаунт или включён офлайн — комнаты у нас нет, плеер отпускаем.
     func syncUsable() {
+        resetIfOtherAccount()
         if !usable { clear() }
     }
 
@@ -481,8 +489,12 @@ final class RoomLive {
     func load() async {
         guard usable else { return }
         resetIfOtherAccount()
-        await loadLimit()
-        guard let mine = try? await deps.list() else { return }
+        let account = owner
+        let ticket = listLoad.begin()
+        await loadLimit(ticket: ticket, account: account)
+        guard usable, account == me, !Task.isCancelled, listLoad.accepts(ticket) else { return }
+        let reply = try? await deps.list()
+        guard usable, account == me, !Task.isCancelled, listLoad.finish(ticket, success: reply != nil), let mine = reply else { return }
         invites = mine.invites.filter { !dismissed.contains($0.roomId) }
         // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
         if let leaving, !mine.rooms.contains(where: { $0.id == leaving }) { self.leaving = nil }
@@ -492,12 +504,12 @@ final class RoomLive {
         } else if let id = roomId, let fresh = mine.rooms.first(where: { $0.id == id }) {
             onState(fresh) // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
         }
-        loaded = true
         keepSocket()
     }
 
-    private func loadLimit() async {
-        guard !limitLoaded, let found = try? await deps.limits() else { return }
+    private func loadLimit(ticket: UInt64, account: String) async {
+        guard !limitLoaded, let found = try? await deps.limits(),
+              !Task.isCancelled, usable, me == account, listLoad.accepts(ticket) else { return }
         limitLoaded = true
         limit = found
     }

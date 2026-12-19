@@ -44,6 +44,7 @@ final class RoomLiveTests: XCTestCase {
         var saidActions: [[RoomToastAction]] = []
         var socketOn = false
         var listCalls = 0
+        var failList = false
         var keep: [Bool] = []
         var tracks: [String: Track] = [:]
         var created: Room?
@@ -65,6 +66,7 @@ final class RoomLiveTests: XCTestCase {
                 list: { [weak self] in
                     guard let self else { return RoomList(rooms: [], invites: []) }
                     self.listCalls += 1
+                    if self.failList { throw URLError(.notConnectedToInternet) }
                     return RoomList(rooms: self.rooms, invites: self.invites)
                 },
                 limits: { nil },
@@ -533,6 +535,23 @@ final class RoomLiveTests: XCTestCase {
         watcher.cancel()
         await watcher.value
         return rig.listCalls
+    }
+
+    func testOpenSocketRetriesMissingInitialSnapshotAndStopsAfterRecovery() async {
+        let rig = Rig()
+        rig.socketOn = true
+        rig.failList = true
+        await rig.live.load()
+        XCTAssertTrue(rig.live.listLoad.failed)
+        XCTAssertFalse(rig.live.loaded)
+        rig.failList = false
+        rig.invites = [RoomInvite(roomId: "r1", from: "lisa")]
+        await rig.live.pollListIfNeeded()
+        XCTAssertTrue(rig.live.loaded)
+        XCTAssertFalse(rig.live.listLoad.failed)
+        XCTAssertEqual(rig.live.invites.map(\.roomId), ["r1"])
+        await rig.live.pollListIfNeeded()
+        XCTAssertEqual(rig.listCalls, 2)
     }
 
     func testWatchPollsRestOnlyWithoutSocket() async {

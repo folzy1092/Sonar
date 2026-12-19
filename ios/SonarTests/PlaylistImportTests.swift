@@ -9,6 +9,7 @@ final class PlaylistImportTests: XCTestCase {
     final class Stub: ImportBackend, @unchecked Sendable {
         private let lock = NSLock()
         var searchOrder: [ServiceID] = []
+        var beforeRead: (@Sendable (String) async -> Void)?
         var playlists: [String: (head: ServicePlaylist, tracks: [Track])] = [:]
         var albums: [String: (album: Album, tracks: [Track])] = [:]
         var resolved: LinkItem?
@@ -27,6 +28,7 @@ final class PlaylistImportTests: XCTestCase {
         }
 
         func playlist(_ ref: String) async throws -> (head: ServicePlaylist, tracks: [Track]) {
+            await beforeRead?(ref)
             guard let page = playlists[ref] else { throw ServiceError(message: "Неизвестный плейлист \(ref)") }
             return page
         }
@@ -421,6 +423,49 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertNil(model.savedID)
         XCTAssertNil(model.capped)
         XCTAssertFalse(model.running)
+        XCTAssertFalse(model.hasLiveImport)
+    }
+
+    func testAccountChangeForgetsDraftAndIgnoresDelayedReadAfterRelogin() async throws {
+        let api = FakeAPI()
+        api.on("POST /auth/login", 200, #"{"session":"test","user":\#(userJSON)}"#)
+        api.on("GET /me", 200, userJSON)
+        let settings = SettingsStore(storage: UserDefaults(suiteName: "import-\(UUID())")!)
+        settings.set(AccountStore.enabledKey, true)
+        let stub = Stub(), model = ImportModel(backend: stub)
+        let account = AccountStore(settings: settings, secrets: MemorySecrets(), plistURL: "https://example.test/api",
+                                   fetch: api.fetch, importModel: model)
+        try await account.login("A", password: "example")
+        let before = model.accountEpoch
+        let (entered, signalEntered) = AsyncStream<Void>.makeStream()
+        let (release, unblock) = AsyncStream<Void>.makeStream()
+        let (finished, signalFinished) = AsyncStream<Void>.makeStream()
+        stub.beforeRead = { ref in
+            guard ref == "scpl:1" else { return }
+            signalEntered.yield(()); signalEntered.finish()
+            for await _ in release { break }
+            signalFinished.yield(()); signalFinished.finish()
+        }
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [makeTrack("sc:1", "Old")])
+        stub.playlists["scpl:2"] = (servicePlaylist("scpl:2", tracks: 1), [makeTrack("sc:2", "New")])
+        model.start("scpl:1")
+        for await _ in entered { break } // ответ провайдера ещё не пришёл
+        account.signedOut()
+        XCTAssertNotEqual(model.accountEpoch, before)
+        XCTAssertFalse(model.hasLiveImport)
+        XCTAssertEqual(model.link, "")
+        try await account.login("A", password: "example")
+        model.start("scpl:2")
+        unblock.yield(()); unblock.finish()
+        for await _ in finished { break } // прежний backend ответил, несмотря на отмену
+        while model.running { await Task.yield() }
+        XCTAssertEqual(model.state.tracks.map(\.ref), ["sc:2"])
+        let after = model.accountEpoch
+        try await account.refreshMe()
+        XCTAssertEqual(model.accountEpoch, after, "перечитывание того же профиля не бросает импорт")
+        account.signedOut()
+        XCTAssertNil(model.state.head)
+        XCTAssertNil(model.savedID)
         XCTAssertFalse(model.hasLiveImport)
     }
 

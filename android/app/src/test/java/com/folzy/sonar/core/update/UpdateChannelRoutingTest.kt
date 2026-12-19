@@ -87,7 +87,7 @@ class UpdateChannelRoutingTest {
         val status = assertIs<UpdateStatus.Available>(checker.status.value)
         assertEquals(artifact, status.release.manifest.github)
         assertEquals(listOf(entry), status.release.changes)
-        assertEquals(listOf(entry), checker.archive.value)
+        assertEquals(listOf(entry), checker.archive.value.entries)
         assertTrue(server.calls.isEmpty())
         assertEquals(1, dev.checks)
         assertEquals(0, dev.archives)

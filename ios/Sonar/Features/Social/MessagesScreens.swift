@@ -13,7 +13,7 @@ struct MessagesScreen: View {
                 if !store.available {
                     Text(t("Друзья живут на сервере: без входа их не увидеть.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 } else if !store.loaded {
-                    Text(t("Загружаю…")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    Text(store.listLoad.failed ? t("Нет связи с сервером Sonar") : t("Загружаю…")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 } else if store.threads.isEmpty {
                     Text(t("Открой профиль друга и нажми «Написать» — там же можно кинуть трек."))
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)

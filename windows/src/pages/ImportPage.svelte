@@ -45,14 +45,16 @@
   async function create() {
     if (!head || saving) return
     if (job.saved) return router.go('playlist', job.saved.id)
+    const epoch = job.revision
     saving = true
     try {
       const p = await job.create(name.trim() || head.title)
-      if (!p) return // предел бесплатного: причину показал тост
+      if (!p || job.revision !== epoch) return // предел бесплатного или черновик уже сменился
       await library.refreshPlaylists()
+      if (job.revision !== epoch) return
       toast.show(job.capped ?? t('Плейлист «{name}» теперь в медиатеке', { name: p.name }), job.capped ? 6000 : undefined)
     } catch (e) {
-      toast.show(errorText(e))
+      if (job.revision === epoch) toast.show(errorText(e))
     } finally {
       saving = false
     }

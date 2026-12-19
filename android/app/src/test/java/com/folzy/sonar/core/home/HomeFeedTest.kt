@@ -68,6 +68,7 @@ class HomeFeedTest {
         val albumsByArtist = HashMap<String, List<Album>>()
         var releases: List<Album> = emptyList()
         var failAll = false
+        var failTracks = false
         var similarCalls = 0
 
         private fun check() {
@@ -76,11 +77,13 @@ class HomeFeedTest {
 
         override suspend fun similar(ref: String, limit: Int): List<Track> {
             similarCalls++
+            if (failTracks) throw ServiceError("нет сети")
             check()
             return similarByRef[ref].orEmpty()
         }
 
         override suspend fun artistTop(ref: String, limit: Int): List<Track> {
+            if (failTracks) throw ServiceError("нет сети")
             check()
             return topByArtist[ref].orEmpty()
         }
@@ -336,6 +339,23 @@ class HomeFeedTest {
         feed.refresh()
         assertTrue(rig.source.similarCalls > 0, "версия правил не записана — освежаем без ожидания 6 часов")
         assertFalse(feed.forYou.value.any { it.ref == "sc:x" })
+    }
+
+    @Test
+    fun `cold failure is visible until retry succeeds`() = runBlocking {
+        val rig = Rig()
+        rig.liked.value = listOf(track("sc:liked", "Fav"))
+        rig.source.failAll = true
+        val feed = rig.feed()
+        feed.refresh()
+        assertTrue(feed.sourceFailed.value)
+        rig.source.failAll = false
+        rig.source.failTracks = true
+        feed.refresh()
+        assertTrue(feed.sourceFailed.value, "ответ альбомов не заменяет подборки треков")
+        rig.source.failTracks = false
+        feed.refresh()
+        assertFalse(feed.sourceFailed.value)
     }
 
     @Test

@@ -88,7 +88,7 @@ struct SocialPreviewView: View {
                 SystemButtonRow(icon: .plus, title: t("Создать комнату"), enabled: !live.busy) { createRoom() }
             }
         } else if !live.loaded {
-            Text(t("Загружаю…"))
+            Text(live.listLoad.failed ? t("Нет связи с сервером Sonar") : t("Загружаю…"))
                 .font(.system(size: 14)).foregroundStyle(Theme.textTertiary)
                 .frame(maxWidth: .infinity).padding(.vertical, 24)
         } else {

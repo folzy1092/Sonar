@@ -2,6 +2,7 @@
 // поиск, а «назад» возвращает к тому же импорту — с найденным, без нового чтения источника.
 // Новый импорт останавливает прежний (оставшиеся треки прежнего не ищутся).
 import { api, errorText, onImportProgress, type Playlist } from './api'
+import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
 import { EMPTY_IMPORT, applyProgress, fromResult, importTracks, newJobId, type ImportState } from './import'
 import { library } from './library.svelte'
@@ -19,6 +20,9 @@ class ImportJob {
   saved = $state<Playlist | null>(null)
   /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
   capped = $state<string | null>(null)
+  private draftEpoch = 0
+  get revision() { return this.draftEpoch }
+  private dispatched = false
   private job: string | null = null
   private off: (() => void) | null = null
 
@@ -26,6 +30,7 @@ class ImportJob {
   async start(link: string, force = false) {
     if (!force && link === this.link && !this.error) return
     this.stop()
+    this.draftEpoch++
     const job = newJobId()
     this.job = job
     this.link = link
@@ -35,11 +40,13 @@ class ImportJob {
     this.capped = null
     this.running = true
     const sub = onImportProgress((ev) => {
-      if (ev.job === this.job) this.state = applyProgress(this.state, ev)
+      if (ev.job === job && this.job === job) this.state = applyProgress(this.state, ev)
     })
     this.off = sub.off
     try {
       await sub.ready
+      if (this.job !== job || !this.running) return
+      this.dispatched = true
       const result = await api.importLink(link, job)
       if (this.job === job) this.state = fromResult(result)
     } catch (e) {
@@ -52,6 +59,7 @@ class ImportJob {
   /** Новый заход по ссылке (Медиатека, поиск, плейлист сервиса): прочитать источник заново, даже если
    *  ссылка та же, — плейлист мог измениться. «Назад» из поиска сюда не ходит и видит прежний импорт. */
   reset() {
+    this.draftEpoch++
     this.stop()
     this.job = null
     this.link = null
@@ -63,7 +71,7 @@ class ImportJob {
 
   /** Остановить подбор пар (новый импорт или «Остановить»). */
   stop() {
-    if (this.job && this.running) void api.importCancel(this.job).catch(() => {})
+    if (this.job && this.running && this.dispatched) void api.importCancel(this.job).catch(() => {})
     this.finish()
   }
 
@@ -75,13 +83,22 @@ class ImportJob {
     if (!library.roomForPlaylist()) return null
     const all = importTracks(this.state)
     const cap = importCap(all.length, mySubscription(), myQuotasOn())
-    const p = await api.importCreate(name, head.source, all.slice(0, cap))
+    const epoch = this.draftEpoch
+    let p: Playlist
+    try {
+      p = await api.importCreate(name, head.source, all.slice(0, cap))
+    } catch (e) {
+      if (epoch !== this.draftEpoch) return null
+      throw e
+    }
+    if (epoch !== this.draftEpoch) return null
     this.capped = cap < all.length ? cappedText(cap, all.length) : null
     this.saved = p
     return p
   }
 
   private finish() {
+    this.dispatched = false
     this.running = false
     this.off?.()
     this.off = null
@@ -95,6 +112,7 @@ function cappedText(n: number, total: number): string {
 }
 
 export const importJob = new ImportJob()
+bindImportScope(() => { importJob.reset(); router.forgetImports() })
 
 /** Открыть экран импорта по ссылке (или ref плейлиста / альбома сервиса) — всегда с новым чтением. */
 export function openImport(link: string) {

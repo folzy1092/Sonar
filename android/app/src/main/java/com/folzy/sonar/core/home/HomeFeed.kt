@@ -104,6 +104,8 @@ class HomeFeed(
     private val snapshot = MutableStateFlow(storage.read() ?: Snapshot())
     private val running = AtomicBoolean(false)
     private val loadingFlow = MutableStateFlow(false)
+    private val sourceFailedFlow = MutableStateFlow(false)
+    val sourceFailed: StateFlow<Boolean> = sourceFailedFlow.asStateFlow()
 
     /** «Для вас». */
     val forYou: StateFlow<List<Track>> = snapshot.derived(scope) { it.forYou }
@@ -160,6 +162,7 @@ class HomeFeed(
         if (!force && !outdated && at != null && now() - at < HomeMath.TTL_MS && !current.isEmpty) return
         val liked = liked()
         val recent = recent()
+        sourceFailedFlow.value = false
         if (liked.isEmpty() && recent.isEmpty()) {
             publish(Snapshot(at = now()))
             return
@@ -179,8 +182,10 @@ class HomeFeed(
         // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
         val similar = rawSimilar.map { list -> list?.let(HomeMath::cleanPool) }
 
-        val answered = (similar + tops).any { it != null } || albums.any { it != null }
-        if (!answered) return
+        val trackReads = similar + tops
+        val tracksFailed = trackReads.isNotEmpty() && trackReads.none { it != null }
+        sourceFailedFlow.value = tracksFailed
+        if (trackReads.none { it != null } && albums.none { it != null }) return
 
         val exclude = HashSet<String>()
         liked.mapTo(exclude) { it.ref }
@@ -208,7 +213,10 @@ class HomeFeed(
             }
             if (more != null) fresh = HomeMath.mergeReleases(fresh, more)
         }
-        publish(Snapshot(split.forYou, split.discoveries, fresh, split.reasons, now(), HomeMath.RULES_VERSION))
+        // Если ответили только альбомы, не затираем подборки пустыми и разрешаем повтор без 6-часового ожидания.
+        val next = if (tracksFailed) current.copy(releases = fresh, at = null)
+            else Snapshot(split.forYou, split.discoveries, fresh, split.reasons, now(), HomeMath.RULES_VERSION)
+        publish(next)
     }
 
     private fun publish(next: Snapshot) {

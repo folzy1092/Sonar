@@ -91,8 +91,11 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
     val release = (status as? UpdateStatus.Available)?.release
     val installerRow = UpdateUiLogic.stageRow(stage)
 
-    LaunchedEffect(Unit) {
-        if (checker.status.value == null) checker.check()
+    val effectiveChannel = UpdateChannels.channel(channelSetting, allowed)
+    var openedChannel by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(effectiveChannel, channelSetting) {
+        if (openedChannel != null || checker.status.value == null) checker.check()
+        openedChannel = effectiveChannel
         checker.loadArchive()
     }
     LazyColumn(
@@ -134,19 +137,22 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
                     onSelect = { channel ->
                         channelSetting = UpdateChannels.setting(channel)
                         prefs.setChannel(channelSetting)
-                        scope.launch {
-                            checker.check()
-                            checker.loadArchive()
-                        }
                     },
                 )
             }
         }
         item { Text(t("Что нового"), style = TypeScale.small.style(FontWeight.Medium), color = Theme.textSecondary, modifier = Modifier.padding(start = Sp.s1)) }
-        val entries = archive
+        val currentArchive = archive.takeIf { it.channel == effectiveChannel }
+        val entries = currentArchive?.entries
+        val problem = currentArchive?.problem
+        if (problem != null) item {
+            LinkRow(icon = R.drawable.ic_refresh, title = t(problem), value = t("Повторить"), onClick = {
+                scope.launch { checker.loadArchive() }
+            })
+        }
         when {
-            entries == null -> item { Loading() }
-            entries.isEmpty() -> item {
+            entries == null -> if (problem == null) item { Loading() } else Unit
+            entries.isEmpty() && problem == null -> item {
                 Text(t("Пока пусто: сборки появятся здесь, когда их объявят."), style = TypeScale.body.style(), color = Theme.textSecondary)
             }
             else -> items(entries, key = { it.build }) { entry -> ReleaseCard(entry, installed = entry.build == checker.installedBuild) }

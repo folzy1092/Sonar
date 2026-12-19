@@ -103,7 +103,8 @@ final class DMStore {
     private(set) var threads: [DMThread] = []
     private(set) var messages: [DMMessage] = []
     private(set) var names: [String: String] = [:]
-    private(set) var loaded = false
+    private(set) var listLoad = SocialListLoad()
+    var loaded: Bool { listLoad.loaded }
     /// Непрочитанные по треду с сервера (ленты остальных тредов мы не тянем — локально видно не больше одного).
     private(set) var serverUnread: [String: Int] = [:]
     /// Последняя ошибка отправки — экран показывает и сбрасывает.
@@ -115,6 +116,7 @@ final class DMStore {
     @ObservationIgnored private var leader: UUID?
     @ObservationIgnored private var runners = 0
     @ObservationIgnored private var owner = ""
+    @ObservationIgnored private var accountEpoch: UInt64 = 0
 
     private struct ThreadWire: Decodable {
         var id: String
@@ -165,12 +167,16 @@ final class DMStore {
     /// Другой аккаунт — ленты прошлого не показываем.
     private func resetIfOtherAccount() {
         guard owner != me else { return }
+        // При первом открытии прямо из профиля экран уже выбрал тред; сбрасываем только выбор прошлого владельца.
+        if !owner.isEmpty { openThread = nil }
+        lastError = nil
         owner = me
+        accountEpoch &+= 1
         threads = []
         messages = []
         names = [:]
         serverUnread = [:]
-        loaded = false
+        listLoad.reset()
     }
 
     func unread(_ th: DMThread) -> Int {
@@ -180,7 +186,11 @@ final class DMStore {
     /// Список тредов (с последним сообщением) и лента открытого — 2 запроса, а не 1 + N.
     func load() async {
         resetIfOtherAccount()
-        guard let client, let r = try? await client.send("GET", "dm/threads", as: ThreadsBody.self) else { return }
+        guard let client else { return }
+        let account = owner
+        let ticket = listLoad.begin()
+        let reply = try? await client.send("GET", "dm/threads", as: ThreadsBody.self)
+        guard !Task.isCancelled, available, me == account, listLoad.finish(ticket, success: reply != nil), let r = reply else { return }
         for th in r.threads { if let p = th.peer { names[p.username] = p.displayName.isEmpty ? p.username : p.displayName } }
         threads = r.threads.map { DMThread(id: $0.id, peer: $0.peer?.username, roomID: $0.roomID, peerReadAt: $0.peerReadAt, myReadAt: $0.myReadAt) }
         serverUnread = Dictionary(uniqueKeysWithValues: r.threads.map { ($0.id, $0.unread ?? 0) })
@@ -188,12 +198,16 @@ final class DMStore {
         for th in r.threads { if let last = th.last { all = DMWire.upsert(all, last.model) } }
         messages = all
         if let open = openThread { await loadThread(open) }
-        loaded = true
     }
 
     /// Лента одного треда (последняя страница).
     func loadThread(_ id: String) async {
-        guard let client, let page = try? await client.send("GET", "dm/threads/\(path(id))/messages", as: MessagesBody.self) else { return }
+        resetIfOtherAccount()
+        let account = owner
+        // Этот запрос отдельный от списка; смена аккаунта (в том числе A → B → A) его отменяет.
+        let epoch = accountEpoch
+        guard let client, let page = try? await client.send("GET", "dm/threads/\(path(id))/messages", as: MessagesBody.self),
+              !Task.isCancelled, available, account == me, epoch == accountEpoch else { return }
         var all = messages
         for m in page.messages { all = DMWire.upsert(all, m.model) }
         messages = all
@@ -274,6 +288,7 @@ final class DMStore {
 
     /// Вызывает `OfflineMode` при включении офлайна и аккаунт при выходе: «ни байта» — сразу, не через 15 с.
     func disconnect() {
+        resetIfOtherAccount()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         // вышли из аккаунта или включили офлайн — комната (она ездит тем же сокетом) забывается сразу
@@ -307,6 +322,9 @@ final class DMStore {
             connect()
             return
         }
+        resetIfOtherAccount()
+        if listLoad.needsPoll(connected: true) { await load() }
+        guard !Task.isCancelled, socket === task else { return }
         // мёртвый TCP (сменилась сеть) выглядит как `.running` — проверяем пингом
         task.sendPing { [weak self] error in
             guard error != nil else { return }

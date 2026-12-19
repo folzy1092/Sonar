@@ -6,6 +6,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
@@ -304,21 +306,55 @@ class UpdateCheckerTest {
     }
 
     @Test
-    fun `archive is loaded newest first, limited, and empty when it fails or offline`() = runTest {
+    fun `late release archive does not overwrite a new beta request`() = runTest {
+        val settings = FakeSettings()
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val src = object : UpdateSource {
+            override suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply? {
+                if (query.toMap()["channel"] == "release") {
+                    started.complete(Unit)
+                    resume.await()
+                    return null
+                }
+                return emptyHistory
+            }
+        }
+        val checker = checker(src, settings)
+        val old = launch { checker.loadArchive() }
+        started.await()
+        settings.channel = "beta"
+        checker.loadArchive()
+        resume.complete(Unit)
+        old.join()
+        assertEquals("beta", checker.archive.value.channel)
+        assertEquals(emptyList(), checker.archive.value.entries)
+        assertNull(checker.archive.value.problem)
+    }
+
+    @Test
+    fun `archive distinguishes empty response, failure and offline`() = runTest {
         val items = (1..30).joinToString(",") { """{"version":"0.1.$it","build":$it,"notes":"- п$it"}""" }
         val ok = checker(FakeSource { _, _ -> UpdateReply(200, """{"items":[$items]}""") })
         ok.loadArchive()
-        assertEquals(UpdateHistoryEntry.LIMIT, ok.archive.value?.size)
-        assertEquals(30, ok.archive.value?.first()?.build)
+        assertEquals(UpdateHistoryEntry.LIMIT, ok.archive.value.entries?.size)
+        assertEquals(30, ok.archive.value.entries?.first()?.build)
 
         val failing = checker(FakeSource { _, _ -> null })
         failing.loadArchive()
-        assertEquals(emptyList(), failing.archive.value)
+        assertNull(failing.archive.value.entries)
+        assertEquals("Не удалось проверить обновления", failing.archive.value.problem)
+
+        val empty = checker(FakeSource { _, _ -> emptyHistory })
+        empty.loadArchive()
+        assertEquals(emptyList(), empty.archive.value.entries)
+        assertNull(empty.archive.value.problem)
 
         val src = source()
         val offline = checker(src, offline = true)
         offline.loadArchive()
-        assertEquals(emptyList(), offline.archive.value)
+        assertNull(offline.archive.value.entries)
+        assertEquals("Офлайн-режим: проверка выключена", offline.archive.value.problem)
         assertTrue(src.calls.isEmpty())
     }
 }

@@ -69,6 +69,13 @@ class Router {
     this.route = { page, param }
   }
 
+  /** Ссылка импорта — черновик аккаунта, включая кнопки назад / вперёд. */
+  forgetImports() {
+    this.stack = this.stack.filter((r) => r.page !== 'import')
+    this.ahead = this.ahead.filter((r) => r.page !== 'import')
+    if (this.page === 'import') this.route = { page: 'library', param: null }
+  }
+
   back() {
     const prev = this.stack.pop()
     if (!prev) return

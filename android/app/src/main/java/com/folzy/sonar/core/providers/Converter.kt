@@ -16,7 +16,13 @@ import kotlin.coroutines.cancellation.CancellationException
 typealias TrackSearch = suspend (query: String, service: Service, limit: Int) -> List<Track>
 
 /** found — пары в порядке исходного списка, missing — что не нашлось. */
-data class ConvertResult(val found: List<Track>, val missing: List<Track>)
+data class ConvertResult(val found: List<Track>, val missing: List<Track>, val failed: List<Track> = emptyList())
+
+private sealed interface MatchOutcome {
+    data class Found(val track: Track) : MatchOutcome
+    data object Missing : MatchOutcome
+    data object Failed : MatchOutcome
+}
 
 object Converter {
     /** Сколько треков искать одновременно — не долбить сервис. */
@@ -28,18 +34,18 @@ object Converter {
         convert(tracks, to) { query, service, limit -> core.search(query, service, limit) }
 
     suspend fun convert(tracks: List<Track>, to: Service, search: TrackSearch): ConvertResult {
-        val matches = mutableListOf<Track?>()
+        val matches = mutableListOf<MatchOutcome>()
         for (chunk in tracks.chunked(PARALLEL)) {
-            // сбой поиска одного трека — «не нашлось» для него, остальные не страдают; отмена идёт наружу
+            // Сбой запроса не доказывает, что трека нет на сервисе; отмена идёт наружу.
             matches += coroutineScope {
                 chunk.map { track ->
                     async {
                         try {
-                            counterpart(track, to, search)
+                            counterpart(track, to, search)?.let { MatchOutcome.Found(it) } ?: MatchOutcome.Missing
                         } catch (cancel: CancellationException) {
                             throw cancel
                         } catch (_: Exception) {
-                            null
+                            MatchOutcome.Failed
                         }
                     }
                 }.awaitAll()
@@ -47,10 +53,15 @@ object Converter {
         }
         val found = mutableListOf<Track>()
         val missing = mutableListOf<Track>()
+        val failed = mutableListOf<Track>()
         for ((track, match) in tracks.zip(matches)) {
-            if (match != null) found += match else missing += track
+            when (match) {
+                is MatchOutcome.Found -> found += match.track
+                MatchOutcome.Missing -> missing += track
+                MatchOutcome.Failed -> failed += track
+            }
         }
-        return ConvertResult(found, missing)
+        return ConvertResult(found, missing, failed)
     }
 
     /** Тот же трек на [service] или null. */

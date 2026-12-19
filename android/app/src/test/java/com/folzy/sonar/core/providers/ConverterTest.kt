@@ -59,13 +59,18 @@ class ConverterTest {
     }
 
     @Test
-    fun searchFailureOfOneTrackMakesItMissingOnly() = runTest {
-        val tracks = listOf(source(1), source(2))
+    fun failedSearchIsDistinctFromMissingAndKeepsOtherMatches() = runTest {
+        val tracks = listOf(source(1), source(2), source(3))
         val result = Converter.convert(tracks, Service.Yandex) { query, _, _ ->
-            if (query.contains("Песня1")) throw IOException("нет сети") else listOf(twin(2))
+            when {
+                query.contains("Песня1") -> throw IOException("нет сети")
+                query.contains("Песня2") -> listOf(twin(2))
+                else -> emptyList()
+            }
         }
         assertEquals(listOf("ym:2"), result.found.map { it.ref })
-        assertEquals(listOf("sc:1"), result.missing.map { it.ref })
+        assertEquals(listOf("sc:3"), result.missing.map { it.ref })
+        assertEquals(listOf("sc:1"), result.failed.map { it.ref })
     }
 
     @Test

@@ -118,6 +118,13 @@ fun ConvertSheet(
             val done = result
             if (done != null) {
                 Summary(done, tracks.size, title, target, isLiked, onLike, onPlay, onSay, onDismiss)
+                if (done.failed.isNotEmpty()) {
+                    Text(t("{service} не ответил", mapOf("service" to t(target.title))), style = TypeScale.body.style(), color = Theme.textSecondary)
+                    for (track in done.failed) MissingRow(track)
+                    ListenCapsule(title = t("Повторить"), icon = R.drawable.ic_refresh, onClick = {
+                        if (!running) { result = null; run() }
+                    }, enabled = !running, modifier = Modifier.fillMaxWidth().padding(top = Sp.s3))
+                }
             } else {
                 ListenCapsule(
                     title = ConvertLogic.searchTitle(running, t(target.title)),

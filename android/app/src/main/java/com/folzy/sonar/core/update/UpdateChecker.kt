@@ -27,6 +27,14 @@ import kotlinx.serialization.json.jsonPrimitive
 /** Ответ сервера: код и тело. */
 class UpdateReply(val code: Int, val body: String)
 
+/** История выбранного канала: пустая успешная выдача, ошибка и ожидание — разные состояния. */
+data class ReleaseArchive(
+    val channel: String = "",
+    val language: String = "",
+    val entries: List<UpdateHistoryEntry>? = null,
+    val problem: String? = null,
+)
+
 /** Транспорт ленты. `null` — до сервера не дошли (нет сети, таймаут). */
 interface UpdateSource {
     suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply?
@@ -192,7 +200,8 @@ class UpdateChecker(
     private val statusFlow = MutableStateFlow<UpdateStatus?>(null)
     private val checkingFlow = MutableStateFlow(false)
     private val lastCheckedFlow = MutableStateFlow<Long?>(null)
-    private val archiveFlow = MutableStateFlow<List<UpdateHistoryEntry>?>(null)
+    private val archiveFlow = MutableStateFlow(ReleaseArchive())
+    private var archiveRequest = 0L
     private val popupFlow = MutableStateFlow<UpdateRelease?>(null)
     private val noticeFlow = MutableStateFlow<String?>(null)
     private var timer: Job? = null
@@ -204,8 +213,8 @@ class UpdateChecker(
     val isChecking: StateFlow<Boolean> = checkingFlow.asStateFlow()
     val lastChecked: StateFlow<Long?> = lastCheckedFlow.asStateFlow()
 
-    /** Последние выпуски канала (блок «Что нового» в «Обновлениях»); `null` — ещё не загружены. */
-    val archive: StateFlow<List<UpdateHistoryEntry>?> = archiveFlow.asStateFlow()
+    /** Последние выпуски и состояние запроса для блока «Что нового». */
+    val archive: StateFlow<ReleaseArchive> = archiveFlow.asStateFlow()
 
     /** Всплывашка «Доступно обновление». */
     val popup: StateFlow<UpdateRelease?> = popupFlow.asStateFlow()
@@ -369,18 +378,24 @@ class UpdateChecker(
         return (result as? UpdateStatus.Available)?.release?.takeIf { it.build == build }
     }
 
-    /** Последние выпуски канала для «Что нового»; не загрузились — пустой список, чтобы экран не крутил индикатор вечно. */
+    /** Оставляем старый снимок лишь для того же канала и языка. Запоздалый ответ другой попытки его не сменит. */
     suspend fun loadArchive() {
-        if (isOffline()) {
-            if (archiveFlow.value == null) archiveFlow.value = emptyList()
-            return
-        }
         val channel = channel()
-        val entries = if (channel == "dev") devArchive ?: dev?.archive() else loadHistory(channel, since = 0)
-        if (entries != null) {
-            archiveFlow.value = entries.take(UpdateHistoryEntry.LIMIT)
-        } else if (archiveFlow.value == null) {
-            archiveFlow.value = emptyList()
+        val language = lang()
+        val ticket = synchronized(archiveFlow) {
+            archiveRequest += 1
+            val old = archiveFlow.value
+            archiveFlow.value = if (old.channel == channel && old.language == language) old.copy(problem = null)
+                else ReleaseArchive(channel, language)
+            archiveRequest
+        }
+        val offline = isOffline()
+        val entries = if (offline) null else if (channel == "dev") devArchive ?: dev?.archive() else loadHistory(channel, since = 0)
+        synchronized(archiveFlow) {
+            if (archiveRequest != ticket || channel != channel() || lang() != language) return
+            val old = archiveFlow.value
+            archiveFlow.value = if (entries != null) old.copy(entries = entries.take(UpdateHistoryEntry.LIMIT), problem = null)
+                else old.copy(problem = if (offline) "Офлайн-режим: проверка выключена" else "Не удалось проверить обновления")
         }
     }
 

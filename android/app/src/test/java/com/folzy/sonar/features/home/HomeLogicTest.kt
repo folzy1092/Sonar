@@ -63,6 +63,12 @@ class HomeLogicTest {
     }
 
     @Test
+    fun `service outage is not an empty library hint and does not mask cached cards`() {
+        assertIs<MixesContent.Unavailable>(HomeLogic.mixes(emptyList(), emptyList(), emptyList(), loading = false, sourceFailed = true))
+        assertIs<MixesContent.Cards>(HomeLogic.mixes(emptyList(), tracks(1), emptyList(), loading = false, sourceFailed = true))
+    }
+
+    @Test
     fun `any data wins over loading`() {
         val content = HomeLogic.mixes(emptyList(), tracks(3), emptyList(), loading = true)
 

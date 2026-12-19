@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event'
 import { parseBan, sessionEnded, type Ban } from './account-ban'
 import { t } from './i18n.svelte'
 import { expiryDelay, type ServerSubscription } from './subscription'
+import { invalidateImportScope } from './import-scope'
 import { clearShareCodes } from './share'
 import { channelsToRemember } from './beta'
 import { freeTest } from './free-test.svelte'
@@ -121,6 +122,7 @@ class Account {
   async init() {
     if (!isTauri) return
     const st = await call<{ server: string; signed_in: boolean; user: AccountUser | null }>('account_status')
+    if (this.user?.id !== st.user?.id || this.server !== st.server) invalidateImportScope()
     this.server = st.server
     this.signedIn = st.signed_in
     this.user = st.user
@@ -152,6 +154,7 @@ class Account {
   }
 
   private dropLocal() {
+    invalidateImportScope()
     this.signedIn = false
     this.user = null
     freeTest.sync(null) // режим «Тестировать как бесплатный» — только для вошедшего Dev
@@ -187,7 +190,8 @@ class Account {
     if (wait !== null) this.expiryTimer = setTimeout(() => void this.refresh(), wait)
   }
 
-  private apply(user: AccountUser) {
+  private apply(user: AccountUser, newSession = false) {
+    if (newSession || this.user?.id !== user.id) invalidateImportScope()
     const fresh = !this.signedIn
     this.banned = null
     this.user = user
@@ -230,7 +234,7 @@ class Account {
   /** Вход или регистрация: заблокированному сервер отвечает `account_banned` — показываем срок и причину. */
   private async enter(run: () => Promise<AccountUser>) {
     try {
-      this.apply(await run())
+      this.apply(await run(), true)
     } catch (e) {
       const ban = parseBan(e)
       if (!ban) throw e

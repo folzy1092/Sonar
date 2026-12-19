@@ -9,6 +9,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class ImportModel {
+    private(set) var accountEpoch = UUID()
     private(set) var state = ImportState.empty
     private(set) var error: String?
     private(set) var running = false
@@ -74,6 +75,11 @@ final class ImportModel {
         capped = nil
     }
 
+    func accountChanged() {
+        accountEpoch = UUID()
+        reset()
+    }
+
     private func apply(_ event: ImportEvent) {
         state = state.applying(event)
         switch event {
@@ -109,8 +115,10 @@ final class ImportModel {
 }
 
 /// Запрос на экран импорта: `link` — готовая ссылка (поиск) или nil (Медиатека: спросить).
+@MainActor
 struct ImportRequest: Identifiable {
     let id = UUID()
+    let accountEpoch = ImportModel.shared.accountEpoch
     let link: String?
 }
 
@@ -118,7 +126,14 @@ extension View {
     /// Лист «Перенести по ссылке» — один для Медиатеки и поиска.
     func importSheet(_ request: Binding<ImportRequest?>) -> some View {
         sheet(item: request) { item in
-            ImportScreen(link: item.link)
+            Group {
+                if item.accountEpoch == ImportModel.shared.accountEpoch {
+                    ImportScreen(link: item.link, accountEpoch: item.accountEpoch)
+                }
+            }
+                .onChange(of: ImportModel.shared.accountEpoch, initial: true) { _, epoch in
+                    if item.accountEpoch != epoch, request.wrappedValue?.id == item.id { request.wrappedValue = nil }
+                }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
@@ -129,6 +144,7 @@ extension View {
 
 struct ImportScreen: View {
     let link: String?
+    let accountEpoch: UUID
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
@@ -168,6 +184,7 @@ struct ImportScreen: View {
         .animation(Motion.spring, value: model.state.head == nil)
         .animation(Motion.spring, value: model.running)
         .task {
+            guard accountEpoch == model.accountEpoch else { return }
             if let link {
                 model.start(link)
             } else if !model.hasLiveImport {
