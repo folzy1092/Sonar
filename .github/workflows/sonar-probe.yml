@@ -2,7 +2,7 @@ name: Sonar Probe · iPhone
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - "tools/sonar-probe/**"
       - ".github/workflows/sonar-probe.yml"
