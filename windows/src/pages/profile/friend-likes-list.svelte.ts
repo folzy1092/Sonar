@@ -34,7 +34,7 @@ export class FriendLikesList {
   }
 
   /** Загружает порцию или всю коллекцию для кнопок очереди. Закрытый раздел очищается даже на второй странице. */
-  async read(fetch: ReadPage, current: () => boolean, all = false): Promise<boolean> {
+  async read(readPage: ReadPage, current: () => boolean, all = false): Promise<boolean> {
     if (!current() || this.busy) return false
     if (this.next === null) return this.status === 'ready'
     this.busy = true
@@ -46,7 +46,7 @@ export class FriendLikesList {
     while (this.next !== null && live()) {
       try {
         const after: number = this.next
-        const page = await fetch(after)
+        const page = await readPage(after)
         if (!live()) return false
         if (!Number.isSafeInteger(page.count) || page.count < 0 ||
             (page.next !== null && (!Number.isSafeInteger(page.next) || page.next <= after || page.next >= page.count))) {
