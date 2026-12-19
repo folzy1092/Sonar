@@ -4,6 +4,7 @@
 // Подпись Tauri проверяется ключом из tauri.conf.json, установщик NSIS ставится поверх.
 // Проверка — при запуске и раз в 6 ч (`update.auto_check`), скачивание в фоне — `update.auto_download`. Найденное
 // обновление показывает app/UpdatePopup.svelte.
+import { untrack } from 'svelte'
 import { getVersion } from '@tauri-apps/api/app'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { isTauri } from './tauri'
@@ -34,7 +35,8 @@ class Updater {
   releaseVersion = $state('')
   get version() { return stripBuild(this.releaseVersion) }
   date = $state('')
-  notes = $state<string[]>([])
+  private cachedNotes = $state<string[]>([])
+  get notes() { return this.routeAllowed() ? this.cachedNotes : [] }
   got = $state(0)
   total = $state<number | null>(null)
   error = $state('')
@@ -52,7 +54,8 @@ class Updater {
     return this.historyAllowed && this.historyRequest?.key === this.historyKey
   }
   get historyEntries() {
-    return this.historyCacheKey === this.historyKey ? this.changelog ?? [] : []
+    const hiddenOffline = offline.on && selectedChannel() !== 'release'
+    return !hiddenOffline && this.historyCacheKey === this.historyKey ? this.changelog ?? [] : []
   }
   get detailSections() {
     return displayGroups(whatsNew(this.historyEntries, this.current, this.version, this.notes))
@@ -64,7 +67,7 @@ class Updater {
   /** Выбрана бета, а у аккаунта её нет: проверен релиз «Для всех», и интерфейс так и пишет. */
   notice = $state<'beta_denied' | null>(null)
   /** Откуда последняя проверка: скачивание и установка идут тем же путём и с тем же каналом. */
-  private route: Route | null = null
+  private route = $state.raw<Route | null>(null)
   /** Версия, которую пользователь отложил кнопкой «Позже» — всплывашка про неё больше не выскочит. */
   private snoozed = ''
   private failedAt: 'check' | 'download' | 'install' = 'check'
@@ -91,7 +94,7 @@ class Updater {
       let previous: string | null = null
       $effect(() => {
         const scope = JSON.stringify([account.signedIn && account.user?.id, reviewedAccount(), settings.get('update.channel')])
-        if (previous !== null && previous !== scope) this.clearChoice()
+        if ((previous !== null && previous !== scope) || !this.routeAllowed()) untrack(() => this.clearChoice())
         previous = scope
       })
     })
@@ -121,6 +124,8 @@ class Updater {
     const epoch = this.sourceEpoch
     const scope = reviewedAccount()
     const user = account.user?.id ?? null
+    this.route = null
+    this.cachedNotes = []
     this.phase = 'checking'
     this.error = ''
     this.notice = null
@@ -142,7 +147,7 @@ class Updater {
       this.hasUpdate = isTauri
       this.releaseVersion = u.version
       this.date = u.date
-      this.notes = u.notes
+      this.cachedNotes = u.notes
       this.mandatory = u.mandatory
       this.phase = 'available'
       if (settings.get('update.auto_download') || this.mandatory) await this.download()
@@ -228,12 +233,20 @@ class Updater {
     this.changelog = null
     this.historyCacheKey = ''
     this.historyRequest = null
-    this.notes = []
+    this.cachedNotes = []
     this.notice = null
     this.mandatory = false
   }
 
+  private routeAllowed() {
+    const route = this.route
+    if (!route || route.channel === 'release') return true
+    if (!account.signedIn) return false
+    return route.source === 'reviewed' ? reviewedAccount() !== null : selectedChannel() === route.channel
+  }
+
   private context() {
+    if (!this.routeAllowed()) throw new Error('update:scope: feed rights changed')
     const reviewed = reviewedAccount() !== null
     if (this.route && (this.route.source === 'reviewed') !== reviewed) throw new Error('update:scope: feed choice changed')
     return this.route ? { channel: this.route.channel, accountId: account.user?.id ?? null, reviewed } : updateContext()

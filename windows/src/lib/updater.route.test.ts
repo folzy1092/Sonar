@@ -226,10 +226,14 @@ describe('история обновлений не оставляет пусту
     account.user = { id: 'me', build_channels: ALL }
     if (mode === 'dev') store.set('update.channel', 'dev')
     if (mode === 'reviewed') store.set('update.reviewed_account', 'me')
-    offline.on = mode === 'offline'
     updater.current = '1.1.1'
-    updater.releaseVersion = '1.2.0+446'
-    updater.notes = ['Заметка проверочной сборки']
+    // First resolve a real offer, then open its notes under the restricted mode.
+    invoke.mockImplementation(async (command: string) => command === 'signed_update_reviewed_capability' ? true : {
+      ...DETAILS, version: '1.2.0+446', notes: 'Заметка проверочной сборки',
+    })
+    await updater.check()
+    invoke.mockClear()
+    offline.on = mode === 'offline'
     await updater.loadChangelog()
     expect(updater.historyAllowed).toBe(false)
     expect(updater.historyPending).toBe(false)
@@ -259,7 +263,13 @@ describe('история обновлений не оставляет пусту
     invoke.mockResolvedValueOnce({ items: [{ version: '1.2.1', notes: 'Закрытая заметка' }] })
     await updater.loadChangelog()
     expect(updater.historyEntries).toHaveLength(1)
+    account.reread.mockResolvedValueOnce(account.user)
+    invoke.mockResolvedValueOnce(DETAILS)
+    await updater.check()
+    expect(updater.notes).toEqual(['текст песни'])
     account.user = { id: 'me', build_channels: ['release'] }
+    expect(updater.notes).toEqual([])
+    expect(updater.detailSections.flatMap((section) => section.items)).not.toContain('текст песни')
     expect(updater.historyEntries).toEqual([])
     invoke.mockResolvedValueOnce({ items: [{ version: '1.2.1', notes: 'Публичная заметка' }] })
     await updater.loadChangelog()
