@@ -19,7 +19,7 @@ enum PlayTarget: String, CaseIterable, Sendable {
     }
 
     /// Подпись на кнопке виджета. Виджет живёт отдельно от приложения и словарей `t()`: эта русская строка —
-    /// ключ `SonarWidget/en.lproj` и `uk.lproj` (`PlayTarget.label` в `SonarWidget.swift`).
+    /// ключ таблиц `SonarWidget/*.lproj` (`PlayTarget.label` в `SonarWidget.swift`).
     var title: String {
         switch self {
         case .liked: "Любимые"

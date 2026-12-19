@@ -29,7 +29,7 @@ extension PlayTarget {
         }
     }
 
-    /// Подпись по языку системы: ключ — русский `title`, перевод — `en.lproj` / `uk.lproj` этого расширения
+    /// Подпись по языку системы: ключ — русский `title`, переводы лежат в ресурсах этого расширения
     /// (словари `t()` приложения виджету недоступны).
     var label: LocalizedStringKey {
         LocalizedStringKey(title)

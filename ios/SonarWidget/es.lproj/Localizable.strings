@@ -1,0 +1,18 @@
+/* SonarWidget: WidgetKit, Control Center and App Intents. */
+
+"Sonar Mix" = "Sonar Mix";
+"Любимые" = "Favoritos";
+"Капсула дня" = "Cápsula del día";
+"Быстрый плейлист" = "Lista rápida";
+
+"Любимые, Sonar Mix и быстрый плейлист — в одно касание." = "Reproduce tus favoritos, Sonar Mix o tu lista rápida con un toque.";
+
+"Что включать" = "Qué reproducir";
+"Кнопка Sonar" = "Botón de Sonar";
+"Sonar — кнопка" = "Sonar: botón";
+"Одно касание — и играет Sonar Mix, Любимые, быстрый плейлист или капсула дня." = "Con un toque puedes reproducir Sonar Mix, tus favoritos, tu lista rápida o la cápsula del día.";
+
+"Знак Sonar на экране блокировки: касание — и играет Sonar Mix." = "Toca el icono de Sonar en la pantalla de bloqueo para reproducir Sonar Mix.";
+
+"Открывает Sonar и включает Sonar Mix." = "Abre Sonar y reproduce Sonar Mix.";
+"Открыть Sonar Mix" = "Abrir Sonar Mix";
