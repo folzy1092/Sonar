@@ -36,7 +36,9 @@ class ClipSession {
     },
     readMemory: () => loadClipMemory(),
     writeMemory: (memory) => this.saveMemory(memory),
-    playing: () => player.playing,
+    // pause() меняет HTMLMediaElement.paused сразу, а реактивный player.playing обновится событием позже.
+    // Ошибка видео в этот промежуток всё равно должна вернуть прерванный трек.
+    playing: () => player.media ? !player.media.paused : player.playing,
     currentRef: () => player.current?.ref ?? null,
     pause: () => player.pause(),
     resume: () => { void player.play(false) },

@@ -39,7 +39,7 @@ export type ClipView =
   /** loading — плеер грузится, играет Sonar; held — ждём конца перехода; cued — ждём нажатия в кадре; playing — источник звука и времени видео
    *  (в том числе на ручной паузе); yielded — Sonar заиграл сам, видео уступило; blocked — окно не дало запустить
    *  видео без нажатия, играет Sonar, пока не нажмут «играть» в кадре. */
-  | { kind: 'video'; ref: string; video: ClipVideo; phase: 'loading' | 'held' | 'cued' | 'playing' | 'yielded' | 'blocked' }
+  | { kind: 'video'; ref: string; video: ClipVideo; instance: number; phase: 'loading' | 'held' | 'cued' | 'playing' | 'yielded' | 'blocked' }
   | { kind: 'failed'; ref: string; video: ClipVideo; failure: ClipFailure }
 
 export interface ClipHost {
@@ -85,6 +85,7 @@ export class ClipController {
   private track: ClipTrack | null = null
   private visible = false
   private seq = 0
+  private frameInstance = 0
   private results = new Map<string, ServerClip[]>()
   private skipped = new Set<string>()
   private positions = new Map<string, number>()
@@ -237,7 +238,7 @@ export class ClipController {
     if (!validId('yt', video.id)) return
     video = { ...video, startSec: this.positions.get(ref + '|' + video.id) ?? video.startSec }
     if (this.host.blending() && !this.confirmed) { this.set({ kind: 'confirm', ref, video }); return }
-    this.set({ kind: 'video', ref, video, phase: 'loading' })
+    this.set({ kind: 'video', ref, video, instance: ++this.frameInstance, phase: 'loading' })
   }
 
   /** «Смотреть клип вместо сведения» — согласие на этот включённый режим. */
@@ -245,7 +246,7 @@ export class ClipController {
     const v = this.view
     if (v.kind !== 'confirm') return
     this.confirmed = true
-    this.set({ kind: 'video', ref: v.ref, video: v.video, phase: 'loading' })
+    this.set({ kind: 'video', ref: v.ref, video: v.video, instance: ++this.frameInstance, phase: 'loading' })
   }
 
   private current(ref: string, id: string) {
@@ -406,8 +407,12 @@ export class ClipController {
 
   /** Ручная ссылка YouTube (`ManualClipLink`): тот же плеер, выбор запоминается для записи. */
   playManual(ref: string, id: string): boolean {
-    if (!validId('yt', id) || this.track?.ref !== ref) return false
-    this.host.writeMemory(rememberClip(this.memory(), ref, id, 'choose'))
+    if (!validId('yt', id) || this.track?.ref !== ref || this.host.currentRef() !== ref) return false
+    const memory = this.memory()
+    if (clipChoices(memory, ref).selected !== id) this.host.writeMemory(rememberClip(memory, ref, id, 'choose'))
+    // Уже показанный плеер второй onReady не пришлёт. Сохраняем его фазу, часы и владельца звука.
+    // После ошибки current() пуст: повторная попытка получит новый iframe, даже для того же адреса.
+    if (this.current(ref, id)) return true
     this.skipped.delete(ref)
     this.seq++
     this.leave()

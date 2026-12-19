@@ -349,6 +349,33 @@ describe('звук: одна дорожка за раз', () => {
     expect(kind(s)).toBe('video')
   })
 
+  it('повтор той же ссылки сохраняет кадр, позицию, фазу и паузу музыки; после ошибки создаётся новый кадр', async () => {
+    const s = setup()
+    await playing(s)
+    const id = 'clipAAAAAA1'
+    s.ctl.videoReady(A.ref, id)
+    const cued = s.ctl.view
+    expect(s.ctl.playManual(A.ref, id)).toBe(true)
+    expect(s.ctl.view).toBe(cued)
+    s.ctl.videoState(A.ref, id, YT_PLAYING)
+    s.ctl.videoTime(A.ref, id, 23)
+    const active = s.ctl.view
+    s.ctl.playManual(A.ref, id)
+    expect(s.ctl.view).toBe(active)
+    expect(s.state.pauses).toBe(1)
+    expect(s.state.resumes).toBe(0)
+    s.ctl.videoError(A.ref, id, 'timeout')
+    expect(s.ctl.view.kind).toBe('failed')
+    expect(s.state.resumes).toBe(1)
+    expect(s.ctl.playManual(A.ref, id)).toBe(true)
+    const retry = s.ctl.view
+    expect(retry).toMatchObject({ kind: 'video', phase: 'loading' })
+    if (active.kind === 'video' && retry.kind === 'video') expect(retry.instance).not.toBe(active.instance)
+    s.ctl.videoReady(A.ref, id)
+    expect(s.ctl.view).toMatchObject({ phase: 'cued' })
+    expect(s.state.pauses).toBe(1)
+  })
+
   it('ручная ссылка — тот же плеер, выбор запоминается; чужой трек — отказ', async () => {
     const s = setup()
     s.ctl.setVisible(true)

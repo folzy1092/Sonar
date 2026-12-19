@@ -61,18 +61,46 @@ with sync_playwright() as pw:
     frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{videoLoadedFraction:0.41}}), '*')")
     expect(page.get_by_text('Буфер видео: 41%', exact=True)).to_be_visible()
     assert page.evaluate('fixture.player.playing && !rate.audio.paused'), 'buffering stole music'
+    assert page.evaluate('clips.ctl.playManual("sc:42","abcdefghijk") && clips.ctl.view.phase === "cued"')
     frame.click()
     page.wait_for_function('clips.driving && rate.audio.paused')
+    assert page.evaluate('clips.ctl.playManual("sc:42","abcdefghijk") && clips.driving')
     page.wait_for_timeout(600)
     assert page.evaluate('clips.driving && rate.audio.paused && !!document.querySelector("iframe")'), 'lost active iframe'
     assert len(loads) == 1, loads
     assert page.evaluate("soundButtons.every((btn, i) => btn === document.querySelectorAll('.sound-wrap button')[i])"), 'sound controls remounted'
+    page.evaluate('''() => {
+        let endedCalls = 0;
+        const next = fixture.player.next, cut = fixture.player.cutShortAtEnd;
+        fixture.player.next = () => { endedCalls++; };
+        fixture.player.cutShortAtEnd = () => { endedCalls++; return false; };
+        Object.defineProperty(rate.audio, 'ended', {configurable:true, value:true});
+        try { rate.audio.dispatchEvent(new Event('ended')); }
+        finally { delete rate.audio.ended; fixture.player.next = next; fixture.player.cutShortAtEnd = cut; }
+        if (endedCalls) throw Error('queued audio ended advanced the clip');
+    }''')
     page.get_by_title('Вернуться к треку', exact=True).click()
     page.wait_for_function('fixture.player.playing && !rate.audio.paused && !clips.driving && !document.querySelector("iframe")')
     page.evaluate('fixture.player.next()')
     page.wait_for_function('clips.video.key === "sc:44|lmnopqrstuv" && clips.video.ready', timeout=5000)
     assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving')
     assert len(loads) == 2, loads
+    # Retry even in the same rendering tick as failure: an identical URL must get a fresh handshake.
+    page.evaluate('''() => {
+        clips.ctl.videoError('sc:44','lmnopqrstuv','timeout');
+        if (!clips.ctl.playManual('sc:44','lmnopqrstuv')) throw Error('retry failed');
+    }''')
+    page.wait_for_function('clips.video.ready && clips.ctl.view.phase === "cued"', timeout=5000)
+    assert len(loads) == 3, loads
+    assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving')
+    # Simulate rapid consecutive player messages in one task: actual media.paused changes
+    # immediately, even while the Sonar store is still waiting for its queued pause event.
+    page.evaluate('''() => {
+        clips.ctl.videoState('sc:44','lmnopqrstuv',1);
+        if (!rate.audio.paused || !fixture.player.playing) throw Error('fixture missed native pause race');
+        clips.ctl.videoError('sc:44','lmnopqrstuv',5);
+    }''')
+    page.wait_for_function('fixture.player.playing && !rate.audio.paused && !clips.driving', timeout=5000)
     assert not errors, errors
     browser.close()
     print('PASS: automatically found clip; music advances through preload and ready; explicit video activation pauses audio; one stable iframe per track; return restores music and next clip is found automatically')

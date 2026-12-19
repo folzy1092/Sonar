@@ -1377,6 +1377,9 @@ class Player {
   }
 
   private onEnded() {
+    // Конец старого декодера может уже стоять в очереди событий при передаче клипу (или смене src).
+    // Очередь продвигает только настоящий конец текущего источника.
+    if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
     if (this.cutShortAtEnd()) return
     void this.next(false)
   }

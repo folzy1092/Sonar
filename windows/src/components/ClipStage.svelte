@@ -25,12 +25,9 @@
   let showManual = $state(false)
 
   const video = $derived(view.kind === 'video' ? view : null)
-  // плеер пересоздаётся только при смене записи или видео, а не при смене фазы или раскладки (иначе сбивался бы просмотр)
+  // Кадр живёт всю попытку, независимо от фазы и раскладки. Повтор после ошибки монтирует новый кадр.
   const playKey = $derived(video ? `${video.ref}|${video.video.id}` : null)
-  const src = $derived.by(() => {
-    if (!playKey) return undefined
-    return untrack(() => video ? embedUrl(video.video.id, location.origin, video.video.startSec) : undefined)
-  })
+  const src = $derived(video ? embedUrl(video.video.id, location.origin, video.video.startSec) : undefined)
 
   function noneText(reason: ClipNone): string {
     switch (reason) {
@@ -131,7 +128,7 @@
 <div class="stage" role="region" aria-label={t('Клип')}>
   {#if view.kind === 'video' && src}
     <div class="screen" class:hidden={covered}>
-      {#key src}
+      {#key video?.instance}
         <iframe bind:this={frame} {src} title={t('Клип на YouTube')}
           sandbox="allow-scripts allow-same-origin allow-presentation"
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen
