@@ -51,6 +51,11 @@ class FakeGitHub(GitHub):
     async def inbox_on_main(self, tag):
         return tag in self.by_tag
 
+    async def _inbox_releases(self, page, *, limit):
+        rows = list(self.by_tag.values())
+        start = (page - 1) * limit
+        return rows[start:start + limit]
+
     async def inbox_page(self, page):
         rows = list(self.by_tag.values())
         start = (page - 1) * 16

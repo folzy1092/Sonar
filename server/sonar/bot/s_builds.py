@@ -255,7 +255,8 @@ def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None =
         nav.append(Btn("Старее", "versions", f"bld:in:{platform}:{page + 1}"))
     if nav:
         kb.append(nav)
-    kb.extend([[Btn("Обновить", "refresh", f"bld:in:{platform}:{page}")],
+    refresh_action = "ir" if platform == "windows" else "in"
+    kb.extend([[Btn("Обновить", "refresh", f"bld:{refresh_action}:{platform}:{page}")],
                [Btn("Ранее выбранные", "versions", f"bld:br:{platform}:dev:0")],
                [Btn("Назад", "back", f"bld:list:{platform}")]])
     return Screen(html=f"{e('versions')} <b>{name} · Только мне</b>\n" + quote(body, f"Входящие GitHub Releases · {page}")

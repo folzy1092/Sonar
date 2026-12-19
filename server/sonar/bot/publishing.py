@@ -43,7 +43,7 @@ def _managed(ctx):
     return [b for b in builds.listing(ctx.accounts.con) if not (b.channel == "dev" and b.published_by == "ci")]
 
 
-async def _inbox(ctx, platform: str, page: int):
+async def _inbox(ctx, platform: str, page: int, *, refresh: bool = False):
     con = ctx.accounts.con
     chosen = _summary_latest(ctx, _managed(ctx), platform, "dev")
     if ctx.github is None:
@@ -51,7 +51,10 @@ async def _inbox(ctx, platform: str, page: int):
     async def release_page():
         try:
             async with asyncio.timeout(10):
-                items, more = await ctx.github.inbox_page(page)
+                if platform == "windows":
+                    items, more = await ctx.github.windows_inbox_page(page, refresh=refresh)
+                else:
+                    items, more = await ctx.github.inbox_page(page)
             return items, more, None
         except (TimeoutError, builds.BuildError):
             return [], False, "Не удалось получить сборки с GitHub Releases. Попробуй обновить."
@@ -70,7 +73,11 @@ async def _inbox(ctx, platform: str, page: int):
     rows = []
     for rel in releases:
         tag = rel.get("tag_name", "")
-        if not builds.inbox_eligible(rel, tag) or builds.platform_of(tag) != platform:
+        if not builds.inbox_eligible(rel, tag):
+            if platform == "windows":
+                rows.append((tag, "недоступна"))
+            continue
+        if builds.platform_of(tag) != platform:
             continue
         b = builds.pinned(con, platform, "dev", tag, any_state=True)
         if b and (b.revoked or builds.is_paused(con, b.id)):
@@ -446,10 +453,10 @@ async def bld_button(q: CallbackQuery, ctx):
         return await edit(_review_beta(ctx, arg))
     if act == "accept":
         return await edit(_accept_review(ctx, q, arg))
-    if act == "in":
+    if act in ("in", "ir"):
         platform, _, page = arg.partition(":")
         if platform in PLATFORMS and page.isascii() and page.isdigit() and len(page) <= 7 and int(page) > 0:
-            return await edit(await _inbox(ctx, platform, int(page)))
+            return await edit(await _inbox(ctx, platform, int(page), refresh=act == "ir"))
         return
     if act == "self" and builds.TAG_RE.fullmatch(arg):
         return await edit(await _choose(ctx, q, arg))

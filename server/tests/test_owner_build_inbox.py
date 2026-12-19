@@ -5,7 +5,7 @@ import pytest
 
 from sonar import builds
 from sonar.bot import publishing
-from test_builds import NOTES, ios_release
+from test_builds import NOTES, ios_release, win_release
 from test_publishing import OWNER, STRANGER, buttons, ctx, press, query, private, release, reviewed  # noqa: F401
 
 
@@ -316,3 +316,31 @@ def test_publish_confirms_the_beta_package_even_after_another_personal_pick(ctx,
     assert builds.pinned(con, "ios", "release", first).sha256 == beta.sha256
     assert builds.pinned(con, "ios", "release", newer) is None
     assert builds.selected_id(con, "ios", "dev") == builds.pinned(con, "ios", "dev", newer).id
+
+
+
+def test_windows_catalog_orders_all_pages_by_build_number(ctx):
+    windows = [win_release(f"windows-v1.2.0+{i}") for i in range(430, 442)]
+    empty = [{"tag_name": f"site-{i}"} for i in range(100)]
+    unordered = windows + empty + [win_release("windows-v1.2.0+460")]
+    ctx.github.by_tag = {r["tag_name"]: r for r in unordered}
+    press(ctx, "bld:in:windows:1")
+    screen = ctx.shower.shown[-1]
+    picks = [cb for cb in buttons(screen) if cb.startswith("bld:self:")]
+    assert picks[0] == "bld:self:windows-v1.2.0+460"
+    assert picks[1] == "bld:self:windows-v1.2.0+441"
+    assert len(picks) == 8
+    assert "bld:in:windows:2" in buttons(screen)
+    press(ctx, "bld:in:windows:2")
+    remaining = [cb for cb in buttons(ctx.shower.shown[-1]) if cb.startswith("bld:self:")]
+    assert len(set(picks + remaining)) == 13
+    assert remaining[-1] == "bld:self:windows-v1.2.0+430"
+    assert "bld:in:windows:3" not in buttons(ctx.shower.shown[-1])
+
+    ctx.github.by_tag["windows-v1.2.0+461"] = win_release("windows-v1.2.0+461")
+    ctx.github.by_tag["windows-v1.2.0+462"] = {"tag_name": "windows-v1.2.0+462", "assets": []}
+    press(ctx, "bld:ir:windows:1")
+    screen = ctx.shower.shown[-1]
+    assert "1.2.0 (462)</code> · недоступна" in screen.html
+    assert "bld:self:windows-v1.2.0+462" not in buttons(screen)
+    assert next(cb for cb in buttons(screen) if cb.startswith("bld:self:")) == "bld:self:windows-v1.2.0+461"

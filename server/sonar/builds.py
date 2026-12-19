@@ -9,6 +9,7 @@ CI собирает релизы `windows-v*`, `ios-build-*` и `android-build-*
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import json
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
@@ -349,11 +351,23 @@ def check_inbox_artifact(con, b: Build) -> None:
     raise BuildError("invalid_artifact_signature")
 
 
+def _windows_inbox_order(release: dict) -> tuple:
+    tag = release["tag_name"]
+    version, build = windows_display_parts(tag.removeprefix("windows-v"))
+    if build is None:
+        match = re.search(r"\(сборка (\d{1,9})\)$", release.get("name") or "")
+        build = int(match[1]) if match else 0
+    product = tuple(map(int, re.match(r"\d+\.\d+\.\d+", version)[0].split(".")))
+    return (build, product, release.get("published_at") or "", tag)
+
+
 class GitHub:
     """Релизы репо Sonar. Токен необязателен (репо публичное), нужен для приватного репо и лимита 5000/ч."""
 
     def __init__(self, token: str | None = None):
         self.token = (token or "").strip() or None
+        self._windows_inbox: tuple[float, list[dict]] = (0, [])
+        self._windows_inbox_lock = asyncio.Lock()
 
     def _headers(self, url: str, accept: str = "application/vnd.github+json") -> dict[str, str]:
         headers = {"Accept": accept, "User-Agent": "sonar-server", "X-GitHub-Api-Version": "2022-11-28"}
@@ -409,11 +423,38 @@ class GitHub:
     async def inbox_page(self, page: int) -> tuple[list[dict], bool]:
         """One bounded page of official release candidates, no download or publication."""
         limit = 16
+        data = await self._inbox_releases(page, limit=limit)
+        # Count before filtering: a page of site releases must not hide older app builds.
+        return [r for r in data if isinstance(r, dict)], len(data) == limit
+
+    async def windows_inbox_page(self, page: int, *, refresh: bool = False) -> tuple[list[dict], bool]:
+        """Сначала собрать каталог Windows целиком, затем отсортировать и разложить по страницам."""
+        async with self._windows_inbox_lock:
+            expires, rows = self._windows_inbox
+            if refresh or expires <= monotonic():
+                rows_by_tag = {}
+                index = 1
+                while True:
+                    data = await self._inbox_releases(index, limit=100)
+                    for release in data:
+                        if not isinstance(release, dict):
+                            continue
+                        tag = release.get("tag_name")
+                        if isinstance(tag, str) and tag.startswith("windows-v") and TAG_RE.fullmatch(tag) and not release.get("draft"):
+                            rows_by_tag[tag] = release
+                    if len(data) < 100:
+                        break
+                    index += 1
+                rows = sorted(rows_by_tag.values(), key=_windows_inbox_order, reverse=True)
+                self._windows_inbox = (monotonic() + 60, rows)
+        start = (page - 1) * 8
+        return rows[start:start + 8], len(rows) > start + 8
+
+    async def _inbox_releases(self, page: int, *, limit: int) -> list:
         data = await self._json(f"{API}/releases?per_page={limit}&page={page}")
         if not isinstance(data, list):
             raise BuildError("github")
-        # Count before filtering: a page of site releases must not hide older app builds.
-        return [r for r in data if isinstance(r, dict)], len(data) == limit
+        return data
 
     async def inbox_actions_page(self, platform: str, page: int):
         """Отдельная read-only инвентаризация архивов; это никогда не источник builds.publish."""
