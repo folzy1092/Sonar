@@ -6,6 +6,7 @@ const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class { onmessage = vi.fn() } }))
 vi.mock('./settings.svelte', () => ({ settings: { get: () => false, load: async () => {} } }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
+vi.mock('./tauri', () => ({ isTauri: true }))
 vi.mock('./account.svelte', () => ({ account: { user: null } }))
 
 const { updater } = await import('./updater.svelte')
@@ -15,9 +16,11 @@ describe('скачивание обновления', () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_000_000)
     const notes = ['Раз', 'Два']
-    updater.releaseVersion = '1.0.1+417'
-    updater.notes = [...notes]
-    updater.phase = 'available'
+    invoke.mockResolvedValueOnce({
+      version: '1.0.1+417', date: '', notes: notes.map((note) => '- ' + note).join('\n'), mandatory: false, pinned: false,
+    })
+    await updater.check()
+    expect(updater.phase).toBe('available')
     const seen: number[] = []
     const during: [string, string, string[]][] = []
     const state = updater as unknown as { hasUpdate: boolean }
