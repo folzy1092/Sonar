@@ -128,10 +128,13 @@
     side: clipSide,
   }))
   function clipPhaseText(phase: string): string {
+    if (clips.buffering && (phase === 'cued' || phase === 'playing')) return clips.bufferedPercent === null
+      ? t('Буферизация видео…') : t('Буфер видео: {n}%', { n: clips.bufferedPercent })
     switch (phase) {
-      case 'loading': return t('Загружаю видео… Sonar пока играет')
+      case 'loading': return t('Подключаю плеер YouTube…')
       case 'held': return t('Жду конца перехода')
       case 'yielded': return t('Играет Sonar — видео на паузе')
+      case 'cued':
       case 'blocked': return t('Нажми ▶ в кадре, чтобы запустить клип')
       default: return ''
     }
@@ -589,15 +592,11 @@
         <Icon name="lyrics" size={18} />
       </button>
     {:else if b === 'sound'}
-      {#if driving}
-        <!-- звук клипа — YouTube: сведение и скорость Sonar к нему не применяются -->
-        <span class="na" title={t('Сведение и скорость не действуют на звук клипа YouTube')}>
-          <span class="sr">{t('Сведение и скорость не действуют на звук клипа YouTube')}</span>
-          <span class="na-in" inert><BlendButton /><SpeedButton bind:this={speed} /></span>
-        </span>
-      {:else}
-        <BlendButton /><SpeedButton bind:this={speed} />
-      {/if}
+      <!-- Смена источника меняет доступность, но не пересоздаёт сами кнопки и их панели. -->
+      <span class:na={driving} class="sound-wrap" title={driving ? t('Сведение и скорость не действуют на звук клипа YouTube') : undefined}>
+        {#if driving}<span class="sr">{t('Сведение и скорость не действуют на звук клипа YouTube')}</span>{/if}
+        <span class="na-in" inert={driving}><BlendButton /><SpeedButton bind:this={speed} /></span>
+      </span>
     {/if}
   {/snippet}
 
@@ -953,9 +952,8 @@
     min-height: 0;
   }
   /* сведение и скорость, пока звучит клип: видны, но не нажимаются — причина в подсказке */
+  .sound-wrap { display: inline-flex; position: relative; }
   .na {
-    position: relative;
-    display: inline-flex;
     opacity: 0.35;
     cursor: not-allowed;
   }

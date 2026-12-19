@@ -1,0 +1,78 @@
+"""Mount FullPlayer with real audio and a deterministic cross-origin iframe; never contact YouTube."""
+import base64
+import io
+import os
+import wave
+from playwright.sync_api import sync_playwright, expect
+
+audio = io.BytesIO()
+with wave.open(audio, 'wb') as wav:
+    wav.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+    wav.writeframes(bytes(30 * 8000 * 2))
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'), args=['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-webgl'])
+    page = browser.new_page(locale='ru-RU', viewport={'width': 1322, 'height': 761})
+    errors, loads = [], []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    def serve_player(route):
+        loads.append(route.request.url)
+        return route.fulfill(content_type='text/html', body="""<button id="native">Play video</button><script>
+          const send = (o) => parent.postMessage(JSON.stringify(o), '*')
+          let knocks = 0; window.commands = [];
+          window.addEventListener('message', e => {
+            const m = JSON.parse(e.data)
+            if (m.event === 'listening') {
+              // An incidental message is not a handshake. Only the second knock makes the player ready.
+              if (++knocks === 1) send({event:'initialDelivery',info:{duration:30}})
+              if (knocks === 2) send({event:'onReady'})
+            }
+            if (m.func) window.commands.push(m.func)
+          })
+          native.onclick = () => send({event:'onStateChange',info:1})
+        </script>""")
+    page.route('https://www.youtube-nocookie.com/embed/**', serve_player)
+    page.goto(os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5139/tests/clip-entry/smoke.html'))
+    page.wait_for_function('!!window.rateFixture')
+    page.evaluate('''async (encoded) => {
+        const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
+        window.rate = rateFixture(URL.createObjectURL(new Blob([bytes], {type:'audio/wav'})))
+        const {api} = await import('/src/lib/api.ts')
+        api.clipSearch = async label => ({items:[{id:label==='sc:42'?'abcdefghijk':'lmnopqrstuv', title:'Fixture - '+label+' (Official Video)',channel:'FixtureVEVO', duration_s:80,category:'10',embeddable:true,syndicated:true}]})
+        await fixture.player.playList(rate.fixtures,0,null)
+        const {clips} = await import('/src/lib/clips/session.svelte.ts')
+        window.clips = clips
+    }''', base64.b64encode(audio.getvalue()).decode('ascii'))
+    page.wait_for_function('fixture.player.playing && !rate.audio.paused')
+    page.locator('button[title="Клипы"]').click()
+    iframe = page.frame_locator('iframe')
+    expect(iframe.locator('#native')).to_be_visible(timeout=5000)
+    page.wait_for_function('clips.video.ready', timeout=5000)
+    page.evaluate("""window.soundButtons = [...document.querySelectorAll('.sound-wrap button')]
+      if (!soundButtons.length) throw Error('missing sound controls')""")
+    start = page.evaluate('rate.audio.currentTime')
+    page.wait_for_timeout(650)
+    assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving'), "iframe ready stopped Sonar"
+    assert page.evaluate('rate.audio.currentTime') > start + .4, 'audio clock froze'
+    assert len(loads) == 1, loads
+    frame = iframe.locator('#native')
+    frame.evaluate("() => parent.postMessage(JSON.stringify({event:'onStateChange',info:3}), '*')")
+    expect(page.get_by_text('Буферизация видео…', exact=True)).to_be_visible()
+    frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{videoLoadedFraction:0.41}}), '*')")
+    expect(page.get_by_text('Буфер видео: 41%', exact=True)).to_be_visible()
+    assert page.evaluate('fixture.player.playing && !rate.audio.paused'), 'buffering stole music'
+    frame.click()
+    page.wait_for_function('clips.driving && rate.audio.paused')
+    page.wait_for_timeout(600)
+    assert page.evaluate('clips.driving && rate.audio.paused && !!document.querySelector("iframe")'), 'lost active iframe'
+    assert len(loads) == 1, loads
+    assert page.evaluate("soundButtons.every((btn, i) => btn === document.querySelectorAll('.sound-wrap button')[i])"), 'sound controls remounted'
+    page.get_by_title('Вернуться к треку', exact=True).click()
+    page.wait_for_function('fixture.player.playing && !rate.audio.paused && !clips.driving && !document.querySelector("iframe")')
+    page.evaluate('fixture.player.next()')
+    page.wait_for_function('clips.video.key === "sc:44|lmnopqrstuv" && clips.video.ready', timeout=5000)
+    assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving')
+    assert len(loads) == 2, loads
+    assert not errors, errors
+    browser.close()
+    print('PASS: automatically found clip; music advances through preload and ready; explicit video activation pauses audio; one stable iframe per track; return restores music and next clip is found automatically')

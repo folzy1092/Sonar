@@ -6,7 +6,7 @@
 // - на каждый новый ref, пока режим включён и экран открыт: свой локальный файл → сохранённый выбор → поиск;
 //   повторный рендер, повтор того же трека и возврат из меню заново не ищут (результат поиска — в памяти сессии);
 // - один активный поиск: ответы прошлой записи, выключенного режима и старого запроса отбрасываются по номеру запроса;
-// - музыка Sonar играет, пока видео не готово, и при любой ошибке; Sonar ставится на паузу перед стартом видео и
+// - музыка Sonar играет, пока видео не готово, и при любой ошибке; Sonar ставится на паузу только при реальном старте видео и
 //   возобновляется, только если паузу поставил клип и пользователь с тех пор ничего не менял;
 // - пока видео — источник (фаза `playing`), его пауза — пауза видео, а не возврат к музыке; после ручной паузы
 //   музыка сама не запускается. Позиция музыки на момент входа в клип возвращается при выходе.
@@ -36,10 +36,10 @@ export type ClipView =
   | { kind: 'none'; ref: string; reason: ClipNone; options: ClipOption[] }
   | { kind: 'skipped'; ref: string }
   | { kind: 'confirm'; ref: string; video: ClipVideo }
-  /** loading — плеер грузится, играет Sonar; held — ждём конца перехода; playing — источник звука и времени видео
+  /** loading — плеер грузится, играет Sonar; held — ждём конца перехода; cued — ждём нажатия в кадре; playing — источник звука и времени видео
    *  (в том числе на ручной паузе); yielded — Sonar заиграл сам, видео уступило; blocked — окно не дало запустить
    *  видео без нажатия, играет Sonar, пока не нажмут «играть» в кадре. */
-  | { kind: 'video'; ref: string; video: ClipVideo; phase: 'loading' | 'held' | 'playing' | 'yielded' | 'blocked' }
+  | { kind: 'video'; ref: string; video: ClipVideo; phase: 'loading' | 'held' | 'cued' | 'playing' | 'yielded' | 'blocked' }
   | { kind: 'failed'; ref: string; video: ClipVideo; failure: ClipFailure }
 
 export interface ClipHost {
@@ -250,10 +250,12 @@ export class ClipController {
 
   private current(ref: string, id: string) {
     const v = this.view
-    return v.kind === 'video' && v.ref === ref && v.video.id === id && this.enabled && this.visible && this.track?.ref === ref ? v : null
+    // Очередь плеера меняется синхронно, а setTrack от Svelte может прийти уже после сообщения кадра.
+    if (!this.enabled || !this.visible || this.track?.ref !== ref || this.host.currentRef() !== ref) return null
+    return v.kind === 'video' && v.ref === ref && v.video.id === id ? v : null
   }
 
-  /** Плеер YouTube готов: Sonar на паузу (запомнив, что паузу поставил клип), потом старт видео. */
+  /** Готова лишь оболочка YouTube (не воспроизведение). Трек не останавливаем и не отправляем playVideo. */
   videoReady(ref: string, id: string) {
     const v = this.current(ref, id)
     if (!v || v.phase !== 'loading' && v.phase !== 'held') return
@@ -263,8 +265,7 @@ export class ClipController {
       this.cancelHold = this.host.later(() => { this.cancelHold = null; this.videoReady(ref, id) }, HOLD_MS)
       return
     }
-    this.takeOver(ref)
-    this.set({ ...v, phase: 'playing' })
+    this.set({ ...v, phase: 'cued' })
   }
 
   private takeOver(ref: string) {
@@ -294,8 +295,13 @@ export class ClipController {
       this.userPaused = false
       this.set({ kind: 'skipped', ref })
       if (this.host.currentRef() === ref) this.host.next()
-    } else if (state === YT_PLAYING && (v.phase === 'yielded' || v.phase === 'blocked')) {
-      // пользователь сам нажал «играть» в плеере YouTube — звук Sonar снова уступает
+    } else if (state === YT_PLAYING && (v.phase === 'cued' || v.phase === 'yielded' || v.phase === 'blocked')) {
+      // Пользователь нажал ▶ в видимой встройке (autoplay=0). Загрузка или буферизация сюда не попадают.
+      if (this.host.transitioning()) {
+        this.set({ ...v, phase: 'held' })
+        this.videoReady(ref, id)
+        return
+      }
       this.takeOver(ref)
       this.set({ ...v, phase: 'playing' })
     }

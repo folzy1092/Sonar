@@ -44,7 +44,11 @@ async function drive(ref = 'sc:101', id = ID_A) {
   clips.ctl.videoReady(ref, id)
   const key = `${ref}|${id}`
   clips.video.onReady(key)
+  expect(player.playing).toBe(true)
+  expect(clips.driving).toBe(false)
+
   clips.video.onState(key, YT_PLAYING)
+  clips.ctl.videoState(ref, id, YT_PLAYING)
   return key
 }
 

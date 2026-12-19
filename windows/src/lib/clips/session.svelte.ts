@@ -1,7 +1,7 @@
 // Режим «Клипы» в окне: автомат `controller.ts` с настоящими зависимостями — сервер Sonar (`clip_search`, только
 // название, исполнители и длительность), офлайн-режим, плеер, локальный видеофон и память выбора на этом устройстве.
 // Флаг режима — только на эту сессию окна: в настройки не пишется и при новом запуске не включается сам.
-import { untrack } from 'svelte'
+import { onMount, untrack } from 'svelte'
 import { api, type Track } from '../api'
 import { offline } from '../offline.svelte'
 import { player } from '../../player/player.svelte'
@@ -54,6 +54,8 @@ class ClipSession {
   videoPlaying = $state(false)
   videoWant = $state(true)
   videoDurationMs = $state(0)
+  buffering = $state(false)
+  bufferedPercent = $state<number | null>(null)
   /** С какой секунды ролика начинается песня — для текущей пары «запись + ролик». */
   introSec = $state(0)
   private intro = readIntroSafe()
@@ -85,6 +87,8 @@ class ClipSession {
     })
     this.video.subscribe(() => {
       this.videoPlaying = this.video.playing
+      this.buffering = this.video.buffering
+      this.bufferedPercent = this.video.bufferedFraction === null ? null : Math.floor(this.video.bufferedFraction * 100)
       const want = this.video.want
       if (this.videoWant !== want && this.driving) { this.videoWant = want; player.refreshMedia() }
       else this.videoWant = want
@@ -174,7 +178,9 @@ export function useClipScreen(record: () => ClipTrack | null) {
     const r = record()
     untrack(() => ctl.setTrack(r))
   })
-  $effect(() => {
+  // Один слушатель на открытие экрана. setVisible синхронно уведомляет подписчиков, которые читают
+  // driving и данные плеера: в реактивном effect это подписывало cleanup на сам переход к видео.
+  onMount(() => {
     const changed = () => ctl.setVisible(document.visibilityState === 'visible')
     changed()
     document.addEventListener('visibilitychange', changed)

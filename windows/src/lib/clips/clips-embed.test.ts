@@ -82,6 +82,11 @@ describe('встройка YouTube', () => {
     expect(parseYtMessage({ event: 'infoDelivery', info: { currentTime: 3, duration: 214.2 } }))
       .toEqual([{ type: 'time', sec: 3 }, { type: 'duration', sec: 214.2 }])
     expect(parseYtMessage({ event: 'initialDelivery', info: { duration: 0 } })).toEqual([])
+    for (const event of ['initialDelivery', 'infoDelivery']) {
+      expect(parseYtMessage({ event, info: { videoLoadedFraction: 0.41 } })).toEqual([{ type: 'buffered', fraction: 0.41 }])
+      for (const bad of [null, '0.5', NaN, -1, 1.1])
+        expect(parseYtMessage({ event, info: { videoLoadedFraction: bad } })).toEqual([])
+    }
     expect(JSON.parse(commandMessage(2, 'seekTo', [61.5, true]))).toMatchObject({ func: 'seekTo', args: [61.5, true], id: 2 })
     expect(JSON.parse(commandMessage(2, 'setVolume', [36]))).toMatchObject({ func: 'setVolume', args: [36] })
   })

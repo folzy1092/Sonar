@@ -23,6 +23,7 @@ export type YtEvent =
   | { type: 'error'; code: number }
   | { type: 'time'; sec: number }
   | { type: 'duration'; sec: number }
+  | { type: 'buffered'; fraction: number }
 
 /** Сообщение iframe → события. Чужие форматы и мусор — пустой список. */
 export function parseYtMessage(data: unknown): YtEvent[] {
@@ -47,6 +48,8 @@ export function parseYtMessage(data: unknown): YtEvent[] {
       const d = num((info as { duration?: unknown }).duration)
       // из сводок берём только конец видео: «играет» оттуда может прийти с опозданием, уже после нашей паузы,
       // и снова забрал бы звук у Sonar; переходы «играет/пауза» приходят событием onStateChange
+      const b = num((info as { videoLoadedFraction?: unknown }).videoLoadedFraction)
+      if (b !== undefined && b >= 0 && b <= 1) out.push({ type: 'buffered', fraction: b })
       if (s === 0) out.push({ type: 'state', state: s })
       if (t !== undefined && t >= 0) out.push({ type: 'time', sec: t })
       if (d !== undefined && d > 0) out.push({ type: 'duration', sec: d })

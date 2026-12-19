@@ -35,10 +35,10 @@ describe('видео — источник: команды Sonar уходят в 
     const s = setup()
     s.tv.bind(K)
     s.tv.onReady(K)
-    expect(s.funcs()).toEqual(['pauseVideo'])
+    expect(s.funcs()).toEqual([])
     s.tv.setActive(true)
     s.tv.setActive(true)
-    expect(s.funcs()).toEqual(['pauseVideo', 'playVideo'])
+    expect(s.funcs()).toEqual(['playVideo'])
   })
 
   it('«пауза» Sonar — pauseVideo, видео остаётся источником, без ложного «не запустилось»', () => {
@@ -121,7 +121,11 @@ describe('видео — источник: команды Sonar уходят в 
     t.tv.onReady(K)
     t.tv.onState(K, YT_BUFFERING)
     t.fire()
-    expect(t.blocked).toEqual([])
+    expect(t.blocked).toEqual([K]) // buffering without playback must not cancel the timeout
+    const u = setup()
+    u.playing()
+    u.fire()
+    expect(u.blocked).toEqual([])
   })
 
   it('перемотка Sonar — seekTo в пределах длительности, часы сразу на новом месте', () => {
@@ -137,6 +141,25 @@ describe('видео — источник: команды Sonar уходят в 
     expect(s.sent.at(-1)).toEqual(['seekTo', [200, true]])
     s.tv.seek(-5)
     expect(s.sent.at(-1)).toEqual(['seekTo', [0, true]])
+  })
+
+  it('доля буфера только от текущего кадра, без выдуманного процента при загрузке или смене трека', () => {
+    const s = setup()
+    s.tv.bind(K)
+    s.tv.onReady(K)
+    s.tv.onState(K, YT_BUFFERING)
+    expect(s.tv.buffering).toBe(true)
+    expect(s.tv.bufferedFraction).toBeNull()
+    for (const bad of [-1, 1.1, NaN]) s.tv.onBuffered(K, bad)
+    expect(s.tv.bufferedFraction).toBeNull()
+    s.tv.onBuffered(K, .41)
+    expect(s.tv.bufferedFraction).toBe(.41)
+    s.tv.onState(K, YT_PLAYING)
+    expect(s.tv.buffering).toBe(false)
+    s.tv.bind(K2)
+    s.tv.onBuffered(K, 1)
+    expect(s.tv.bufferedFraction).toBeNull()
+    expect(s.funcs()).toEqual([])
   })
 
   it('время плеера: плавно вперёд, назад — только при явной перемотке в YouTube', () => {

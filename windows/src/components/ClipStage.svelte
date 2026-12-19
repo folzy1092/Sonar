@@ -7,7 +7,7 @@
   // iframe и только с youtube-nocookie. Команды плееру (играть, пауза, перемотка, громкость) шлёт `clips.video`.
   import { clips } from '../lib/clips/session.svelte'
   import type { ClipNone, ClipOption } from '../lib/clips/controller'
-  import { commandMessage, embedUrl, listeningMessage, parseYtMessage, YT_ORIGIN, type ClipFailure } from '../lib/clips/yt-embed'
+  import { commandMessage, embedUrl, listeningMessage, parseYtMessage, YT_ORIGIN, YT_PLAYING, type ClipFailure } from '../lib/clips/yt-embed'
   import { watchUrl } from '../lib/clips/manual-url'
   import { t } from '../lib/i18n.svelte'
   import { api } from '../lib/api'
@@ -59,38 +59,47 @@
   const duration = (sec?: number) => sec ? `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}` : ''
   function external(id: string) { const url = watchUrl(id); if (url && !offline.on) void api.openUrl(url).catch(() => undefined) }
 
-  function post(message: string) { frame?.contentWindow?.postMessage(message, YT_ORIGIN) }
-
   // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie;
   // события прошлого ролика не доходят — у каждого ролика свой обработчик и свой ключ в `clips.video`
   $effect(() => {
     const key = playKey, node = frame
-    if (!key || !node) return
+    const target = node?.contentWindow
+    if (!key || !target) return
     const cut = key.lastIndexOf('|')
     const ref = key.slice(0, cut), id = key.slice(cut + 1)
     const tv = clips.video
     ready = false
-    let heard = false
+    // Прослушиваем и останавливаем именно этот iframe, даже если bind:this уже указывает на следующий.
+    const post = (message: string) => target.postMessage(message, YT_ORIGIN)
     clips.connect((func, args) => post(commandMessage(BRIDGE, func, args)))
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== node.contentWindow || e.origin !== YT_ORIGIN) return
-      heard = true
+      if (e.source !== target || e.origin !== YT_ORIGIN) return
       for (const ev of parseYtMessage(e.data)) {
         if (ev.type === 'ready') {
           if (ready) continue
           ready = true
+          clearInterval(knock)
+          clearTimeout(giveUp)
           post(commandMessage(BRIDGE, 'addEventListener', ['onStateChange']))
           post(commandMessage(BRIDGE, 'addEventListener', ['onError']))
           ctl.videoReady(ref, id)
           tv.onReady(key)
-        } else if (ev.type === 'state') { tv.onState(key, ev.state); ctl.videoState(ref, id, ev.state) }
-        else if (ev.type === 'error') ctl.videoError(ref, id, ev.code)
+        } else if (ev.type === 'state') {
+          if (ev.state === YT_PLAYING && (covered || document.visibilityState !== 'visible' || player.current?.ref !== ref)) {
+            post(commandMessage(BRIDGE, 'pauseVideo'))
+            continue
+          }
+          tv.onState(key, ev.state)
+          ctl.videoState(ref, id, ev.state)
+          if (ev.state === YT_PLAYING && !ctl.driving) post(commandMessage(BRIDGE, 'pauseVideo'))
+        } else if (ev.type === 'error') ctl.videoError(ref, id, ev.code)
+        else if (ev.type === 'buffered') tv.onBuffered(key, ev.fraction)
         else if (ev.type === 'duration') tv.onDuration(key, ev.sec)
         else { tv.onTime(key, ev.sec); ctl.videoTime(ref, id, ev.sec) }
       }
     }
     window.addEventListener('message', onMessage)
-    const knock = setInterval(() => { if (!heard) post(listeningMessage(BRIDGE)) }, 250)
+    const knock = setInterval(() => { if (!ready) post(listeningMessage(BRIDGE)) }, 250)
     const giveUp = setTimeout(() => { if (!ready) ctl.videoError(ref, id, 'timeout') }, READY_TIMEOUT_MS)
     return () => {
       window.removeEventListener('message', onMessage)
@@ -101,7 +110,7 @@
     }
   })
   // одна дорожка за раз: видео играет, только когда оно источник, его ничто не закрывает и пользователь не на паузе
-  $effect(() => { clips.video.setCovered(covered) })
+  $effect(() => { const hidden = covered; untrack(() => clips.video.setCovered(hidden)) })
   // громкость Sonar — и для видео (та же кривая, что у музыки)
   $effect(() => {
     const v = player.volume
@@ -132,7 +141,7 @@
     </div>
   {:else if view.kind === 'searching'}
     <div class="screen note">
-      <p role="status" class="busy">{t('Ищу клип…')}</p>
+      <p role="status">{t('Ищу клип…')}</p>
       <small>{t('Пока играет Sonar')}</small>
       <div class="actions"><button type="button" onclick={() => ctl.skip()}>{t('Пропустить клип')}</button></div>
     </div>
@@ -210,8 +219,5 @@
   .actions button.main { background: #fff; color: #000; }
   .actions button:disabled { opacity: 0.45; cursor: default; }
   .manual { display: grid; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--radius-s); background: rgba(255, 255, 255, 0.06); }
-  .busy { animation: breathe 1.4s ease-in-out infinite; }
-  @keyframes breathe { 50% { opacity: 0.55; } }
-  @media (prefers-reduced-motion: reduce) { .busy { animation: none; } }
-  :global(.no-motion) .busy { animation: none; }
+
 </style>

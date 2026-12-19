@@ -215,11 +215,17 @@ describe('звук: одна дорожка за раз', () => {
     await flush()
   }
 
-  it('музыка играет, пока видео не готово; готово — пауза Sonar; «Вернуться к треку» снимает паузу', async () => {
+  it('автопоиск и готовность не забирают звук; клик в плеере передаёт управление; возврат снимает паузу', async () => {
     const s = setup()
     await playing(s)
     expect(s.state.pauses).toBe(0)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    expect(s.ctl.view).toMatchObject({ phase: 'cued' })
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', 3) // buffering
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
+    expect(s.state.pauses).toBe(0)
+    expect(s.state.nexts).toBe(0)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     expect(s.state.pauses).toBe(1)
     expect(s.ctl.view).toMatchObject({ kind: 'video', phase: 'playing' })
     s.ctl.skip()
@@ -235,12 +241,14 @@ describe('звук: одна дорожка за раз', () => {
     s.state.playing = false
     await playing(s)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     s.ctl.skip()
     expect(s.state.resumes).toBe(0)
 
     const t = setup()
     await playing(t)
     t.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    t.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     t.state.playing = true
     t.ctl.sonarStarted()
     expect(t.ctl.view).toMatchObject({ kind: 'video', phase: 'yielded' })
@@ -252,6 +260,7 @@ describe('звук: одна дорожка за раз', () => {
     const s = setup()
     await playing(s)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     s.state.playing = true
     s.ctl.sonarStarted()
     s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PAUSED)
@@ -265,6 +274,7 @@ describe('звук: одна дорожка за раз', () => {
     const s = setup()
     await playing(s)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
     s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
     expect(s.state.nexts).toBe(1)
@@ -275,6 +285,7 @@ describe('звук: одна дорожка за раз', () => {
     const s = setup()
     await playing(s)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     s.ctl.videoError(A.ref, 'clipAAAAAA1', 150)
     expect(s.ctl.view).toMatchObject({ kind: 'failed', failure: 'not_embeddable' })
     expect(s.state.resumes).toBe(1)
@@ -284,22 +295,43 @@ describe('звук: одна дорожка за раз', () => {
     expect(s.ctl.view).toMatchObject({ failure: 'not_embeddable' })
   })
 
+  it('поздний PLAYING старого кадра между сменой очереди и setTrack не делает клип источником', async () => {
+    const s = setup()
+    await playing(s)
+    s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.state.current = B.ref
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
+    expect(s.ctl.driving).toBe(false)
+    expect(s.state.playing).toBe(true)
+    expect(s.state.pauses).toBe(0)
+    await s.play(B)
+    s.ctl.videoPaused(A.ref, 'clipAAAAAA1', true)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
+    expect(s.state.resumes).toBe(0)
+    expect(s.state.nexts).toBe(0)
+  })
+
   it('событие старого видео после смены трека игнорируется', async () => {
     const s = setup()
     await playing(s)
     await s.play(B)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     expect(s.state.pauses).toBe(0)
   })
 
-  it('не входит в клип посреди перехода: ждёт и затем стартует', async () => {
+  it('не входит в клип посреди перехода; после него снова ждёт нажатия в кадре', async () => {
     const s = setup({ transitioning: true })
     await playing(s)
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     expect(s.ctl.view).toMatchObject({ phase: 'held' })
     expect(s.state.pauses).toBe(0)
     s.state.transitioning = false
     s.timers.shift()!()
+    expect(s.ctl.view).toMatchObject({ phase: 'cued' })
+    expect(s.state.pauses).toBe(0)
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
     expect(s.ctl.view).toMatchObject({ phase: 'playing' })
     expect(s.state.pauses).toBe(1)
   })
@@ -337,6 +369,7 @@ describe('клип — единственный источник: пауза, в
     s.calls[0].resolve({ items: [ok(A, 'clipAAAAAA1')] })
     await flush()
     s.ctl.videoReady(A.ref, 'clipAAAAAA1')
+    s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_PLAYING)
   }
 
   it('пока клип играет — driving; пауза клипа не переключает источник и не включает музыку', async () => {

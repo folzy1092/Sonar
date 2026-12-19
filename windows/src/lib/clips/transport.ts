@@ -34,6 +34,8 @@ export class VideoTransport {
   active = false
   /** Кадр закрыт меню: видео стоит, но желание пользователя не меняется. */
   covered = false
+  buffering = false
+  bufferedFraction: number | null = null
   durationSec = 0
   private clock = new Clock()
   private sent: 'playVideo' | 'pauseVideo' | null = null
@@ -53,6 +55,8 @@ export class VideoTransport {
     this.ready = false
     this.playing = false
     this.want = true
+    this.buffering = false
+    this.bufferedFraction = null
     this.durationSec = 0
     this.sent = null
     this.clock = new Clock()
@@ -79,6 +83,7 @@ export class VideoTransport {
   onState(key: string, state: number) {
     if (!this.mine(key)) return
     const ts = this.host.now()
+    this.buffering = state === YT_BUFFERING
     if (state === YT_PLAYING) {
       this.stopWaiting()
       this.playing = true
@@ -92,7 +97,7 @@ export class VideoTransport {
       // запустили внутри YouTube, а кадр закрыт меню — снова стоп
       if (!this.desired && this.active) this.post('pauseVideo')
     } else if (state === YT_BUFFERING) {
-      this.stopWaiting()
+      this.playing = false
       this.clock.hold(this.clock.now(ts))
     } else if (state === YT_PAUSED || state === YT_ENDED) {
       this.playing = false
@@ -116,6 +121,12 @@ export class VideoTransport {
       if (this.playing) this.clock.play(sec, ts)
     } else if (this.playing) this.clock.sample(sec, ts)
     else this.clock.hold(sec)
+    this.changed()
+  }
+
+  onBuffered(key: string, fraction: number) {
+    if (!this.mine(key) || !Number.isFinite(fraction) || fraction < 0 || fraction > 1 || fraction === this.bufferedFraction) return
+    this.bufferedFraction = fraction
     this.changed()
   }
 
@@ -167,7 +178,11 @@ export class VideoTransport {
   private sync() {
     if (!this.ready || !this.key) return
     const func = this.desired ? 'playVideo' : 'pauseVideo'
+    // autoplay=0: готовая, но не запущенная встройка не требует команды pauseVideo.
+    if (!this.desired && !this.sent && !this.playing) return
     if (func === this.sent) return
+    // При нажатии родной кнопки YouTube PLAYING приходит до передачи управления. Не перезапускаем ролик.
+    if (func === 'playVideo' && this.playing && this.sent === null) { this.sent = func; return }
     this.stopWaiting()
     this.post(func)
     if (func === 'playVideo' && !this.playing) {
