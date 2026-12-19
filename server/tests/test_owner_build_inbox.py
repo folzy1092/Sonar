@@ -6,7 +6,7 @@ import pytest
 from sonar import builds
 from sonar.bot import publishing
 from test_builds import NOTES, ios_release
-from test_publishing import OWNER, STRANGER, buttons, ctx, press, query, private, reviewed  # noqa: F401
+from test_publishing import OWNER, STRANGER, buttons, ctx, press, query, private, release, reviewed  # noqa: F401
 
 
 @pytest.mark.parametrize("platform,tag", [
@@ -24,6 +24,7 @@ def test_github_inbox_to_private_to_beta_to_public(ctx, con, platform, tag):
     mine = builds.pinned(con, platform, "dev", tag)
     assert mine and mine.published_by == f"telegram:{OWNER}"
     assert builds.selected_id(con, platform, "dev") == mine.id
+    assert f"bld:b2:{tag}" in buttons(ctx.shower.shown[-1])
     assert builds.current(con, platform, "beta") is None
     assert builds.site_builds(con, platform) == []
     press(ctx, f"bld:prom:{mine.id}")  # old notification is not consent to skip beta
@@ -35,14 +36,16 @@ def test_github_inbox_to_private_to_beta_to_public(ctx, con, platform, tag):
     assert beta and beta.sha256 == mine.sha256 and builds.site_builds(con, platform) == []
     press(ctx, f"bld:br:{platform}:beta:0")
     assert f"bld:review:{beta.tag}" in buttons(ctx.shower.shown[-1])
-    assert f"bld:r2:{beta.tag}" not in buttons(ctx.shower.shown[-1])
-    press(ctx, f"bld:r2:{beta.tag}")
-    assert builds.site_builds(con, platform) == []
-    reviewed(ctx, tag)
-    assert builds.site_builds(con, platform) == []
-    press(ctx, f"bld:br:{platform}:beta:0")
     assert f"bld:r2:{beta.tag}" in buttons(ctx.shower.shown[-1])
     press(ctx, f"bld:r2:{beta.tag}")
+    assert builds.site_builds(con, platform) == []
+    confirm = _confirmation(ctx, "publish2")
+    assert press(ctx, confirm, STRANGER).answers == ["Только для владельца"]
+    press(ctx, f"bld:br:{platform}:beta:0")
+    press(ctx, confirm)
+    assert builds.site_builds(con, platform) == []
+    release(ctx, tag)
+    assert not publishing.subscriber_beta.is_published(con, beta)
     assert builds.current(con, platform, "release").sha256 == mine.sha256
     assert [b.tag for b, _ in builds.site_builds(con, platform)] == [tag]
     assert not con.execute("SELECT 1 FROM admin_audit WHERE action = 'broadcast'").fetchone()
@@ -179,15 +182,14 @@ def test_stale_broadcast_confirmation_does_not_send_to_changed_recipients(ctx, c
     tag = "ios-build-776"
     press(ctx, "bld:self:" + tag)
     private(ctx, tag)
-    reviewed(ctx, tag)
-    press(ctx, "bld:r2:" + tag)
-    release = builds.current(con, "ios", "release")
-    press(ctx, f"bld:cast:{release.id}")
+    release(ctx, tag)
+    released = builds.current(con, "ios", "release")
+    press(ctx, f"bld:cast:{released.id}")
     confirm = next(x for x in buttons(ctx.shower.shown[-1]) if x.startswith("bld:send2:"))
     tg(con, "new_listener", 504)
     press(ctx, confirm)
     assert not sent and "изменились" in ctx.shower.shown[-1].html
-    press(ctx, f"bld:castok:{release.id}")  # old keyboard now previews again
+    press(ctx, f"bld:castok:{released.id}")  # old keyboard now previews again
     assert not sent
 
 
@@ -293,3 +295,24 @@ def test_private_test_churn_does_not_prune_current_reviewed_subscriber_package(c
     builds.prune(con, ctx.settings.data_dir, "ios", "beta", keep=1)
     assert subscriber_beta.newest(con, "ios").tag == "ios-build-780"
     assert builds.pinned(con, "ios", "beta", first) is None
+
+
+def test_publish_confirms_the_beta_package_even_after_another_personal_pick(ctx, con):
+    first, newer = "ios-build-776", "ios-build-790"
+    ctx.github.by_tag[newer] = ios_release(newer)
+    press(ctx, f"bld:self:{first}")
+    private(ctx, first)
+    press(ctx, f"bld:self:{newer}")
+    beta = builds.pinned(con, "ios", "beta", first)
+
+    press(ctx, f"bld:r2:{first}")
+    confirm = _confirmation(ctx, "publish2")
+    con.execute("UPDATE builds SET sha256 = ? WHERE id = ?", ("a" * 64, beta.id))
+    press(ctx, confirm)
+    assert builds.site_builds(con, "ios") == []
+    con.execute("UPDATE builds SET sha256 = ? WHERE id = ?", (beta.sha256, beta.id))
+
+    release(ctx, first)
+    assert builds.pinned(con, "ios", "release", first).sha256 == beta.sha256
+    assert builds.pinned(con, "ios", "release", newer) is None
+    assert builds.selected_id(con, "ios", "dev") == builds.pinned(con, "ios", "dev", newer).id

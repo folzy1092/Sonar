@@ -9,7 +9,7 @@ from sonar.bot import publishing as P
 from sonar.bot import screens as S
 from test_build_channels import login
 from test_builds import NOTES
-from test_publishing import OWNER, STRANGER, buttons, ctx, press, private, reviewed  # noqa: F401  (фикстура ctx)
+from test_publishing import OWNER, STRANGER, buttons, ctx, press, private, release, reviewed  # noqa: F401  (фикстура ctx)
 
 
 def dev(ctx, con, tag="windows-v0.3.0"):
@@ -98,7 +98,7 @@ def test_to_beta_then_to_everyone_with_audit(ctx, con):
     press(ctx, "bld:br:windows:dev:0")
     assert not any(c.startswith("bld:b2:") for c in buttons(ctx.shower.shown[-1]))      # в бете уже есть
     reviewed(ctx, b.tag)
-    press(ctx, f"bld:r2:{b.tag}")
+    release(ctx, b.tag)
     done = ctx.shower.shown[-1]
     assert "Канал: Для всех" in done.html and builds.current(con, "windows", "release").tag == b.tag
     rows = con.execute("SELECT admin, action, detail FROM admin_audit WHERE action = 'promote_build' ORDER BY id").fetchall()
@@ -121,7 +121,7 @@ def test_announce_needs_confirmation_and_goes_only_on_button(ctx, con, monkeypat
     sent = []
     monkeypatch.setattr(people, "broadcast", lambda c, html, ids: sent.append((html, ids)) or 3)
     b = beta(ctx, con)
-    press(ctx, f"bld:r2:{b.tag}")
+    release(ctx, b.tag)
     assert sent == []                                              # выпуск сам ничего не рассылает
     released = builds.pinned(con, "windows", "release", b.tag)
     press(ctx, f"bld:cast:{released.id}")
@@ -240,7 +240,7 @@ def test_cast_of_partial_build_goes_only_to_its_people_not_everyone(ctx, con, mo
     b = beta(ctx, con)
     lev = tg(con, "lev", 501)
     tg(con, "mira", 502)
-    press(ctx, f"bld:r2:{b.tag}")
+    release(ctx, b.tag)
     rel = builds.pinned(con, "windows", "release", b.tag)
     builds.configure(con, rel.id, [lev], "")                                   # людям: только lev
     press(ctx, f"bld:cast:{rel.id}")
@@ -256,7 +256,7 @@ def test_cast_for_everyone_and_only_deep(ctx, con, monkeypatch):
     gold = deep_user(con, "gold")
     con.execute("UPDATE users SET tg_id = 601 WHERE id = ?", (gold,))
     tg(con, "mira", 602)
-    press(ctx, f"bld:r2:{b.tag}")
+    release(ctx, b.tag)
     rel = builds.pinned(con, "windows", "release", b.tag)
     press(ctx, f"bld:cast:{rel.id}")
     assert "кому: всем" in ctx.shower.shown[-1].html and "получателей: 2" in ctx.shower.shown[-1].html
@@ -322,7 +322,7 @@ def test_deep_cast_of_partial_build_is_limited_to_people_who_see_it(ctx, con, mo
     b = beta(ctx, con)
     gold, silver = deep_user(con, "gold"), deep_user(con, "silver")
     lev = tg(con, "lev", 701)
-    press(ctx, f"bld:r2:{b.tag}")
+    release(ctx, b.tag)
     rel = builds.pinned(con, "windows", "release", b.tag)
     builds.configure(con, rel.id, [gold, lev], "")                                  # людям: gold и lev; silver — Deep, но не из списка
     press(ctx, f"bld:castd:{rel.id}")
@@ -332,6 +332,6 @@ def test_deep_cast_of_partial_build_is_limited_to_people_who_see_it(ctx, con, mo
 
 def test_promote_deep_of_public_release_is_explained(ctx, con):
     b = beta(ctx, con)
-    press(ctx, f"bld:r2:{b.tag}")
+    release(ctx, b.tag)
     press(ctx, f"bld:d2:{b.tag}")
     assert f"bld:d2:{b.tag}" not in buttons(ctx.shower.shown[-1]) and builds.pinned(con, "windows", "release", b.tag).deep is False

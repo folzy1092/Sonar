@@ -45,8 +45,9 @@ def _managed(ctx):
 
 async def _inbox(ctx, platform: str, page: int):
     con = ctx.accounts.con
+    chosen = _summary_latest(ctx, _managed(ctx), platform, "dev")
     if ctx.github is None:
-        return S.builds_inbox(platform, page, [], False, "GitHub недоступен. Выбранные сборки остаются в соседнем списке.")
+        return S.builds_inbox(platform, page, [], False, "GitHub недоступен.", chosen=chosen)
     async def release_page():
         try:
             async with asyncio.timeout(10):
@@ -80,7 +81,7 @@ async def _inbox(ctx, platform: str, page: int):
             label = "готова к выбору"
         rows.append((tag, label))
     return S.builds_inbox(platform, page, rows, releases_more or actions_more, release_error,
-                          archives=archives, actions_error=actions_error)
+                          archives=archives, actions_error=actions_error, chosen=chosen)
 
 
 async def _choose(ctx, q, tag: str):
@@ -128,9 +129,17 @@ async def _choose(ctx, q, tag: str):
         return S.build_failed("GitHub не ответил вовремя. Выбранная сборка не менялась.")
     except builds.BuildError as err:
         return S.build_failed(MESSAGES.get(err.code, err.code))
-    return S.Screen(html=f"{e('ok')} <b>Только мне</b> · <code>{h(tag)}</code>\nВерсия выбрана. В бете и на сайте ничего не изменилось.",
-                    kb=[[S.Btn("К бете", "versions", f"bld:br:{platform}:beta:0")],
-                        [S.Btn("Входящие", "back", f"bld:in:{platform}:1")]])
+    return _personal(ctx, platform)
+
+
+def _personal(ctx, platform):
+    con = ctx.accounts.con
+    b = _summary_latest(ctx, _managed(ctx), platform, "dev")
+    if not b:
+        return S.build_failed("Выбери сборку для себя во входящих GitHub.")
+    beta = builds.pinned(con, platform, "beta", b.tag, any_state=True)
+    public = builds.pinned(con, platform, "release", b.tag, any_state=True)
+    return S.personal_build(b, beta, public, beta_paused=bool(beta and builds.is_paused(con, beta.id)))
 
 
 def _summary_latest(ctx, rows, platform, channel):
@@ -196,10 +205,6 @@ def _db_screen(ctx, act: str, arg: str) -> S.Screen | None:
     return None
 
 
-async def _promote(ctx, q, build_id: int, target: str) -> S.Screen:
-    return _promote_checked(ctx, q, build_id, target)
-
-
 def _promote_checked(ctx, q, build_id, target, *, testers=None):
     """«Выдать в бету» / «Выпустить всем»: те же файлы выше по каналам, запись в журнал админки."""
     who = f"telegram:{q.from_user.id}"
@@ -210,8 +215,6 @@ def _promote_checked(ctx, q, build_id, target, *, testers=None):
         if source and ((target == "release" and source.channel != "beta")
                        or (target == "beta" and (source.channel != "dev" or source.published_by == "ci"))):
             return S.build_failed("Сначала выбери сборку для себя, потом выдай в бету. Выпуск для всех доступен из беты.")
-        if source and target == "release" and not subscriber_beta.is_published(ctx.accounts.con, source):
-            return S.build_failed("Сначала завершите проверку со вторым разработчиком и откройте эту бету подписчикам.")
         if target == "beta" and not testers:
             return S.build_failed("Нужен подтверждённый непустой список тестеров.")
         existing = builds.pinned(ctx.accounts.con, source.platform, target, source.tag, any_state=True) if source else None
@@ -224,6 +227,31 @@ def _promote_checked(ctx, q, build_id, target, *, testers=None):
     extra = {"tester_count": len(testers)} if testers else {}
     admin_users.audit(ctx.accounts.con, who, "promote_build", b.tag, channel=b.channel, to=target, version=b.version, via="bot", **extra)
     return S.build_published(b)
+
+
+def _confirm_release(ctx, b: builds.Build) -> S.Screen:
+    con = ctx.accounts.con
+    if b.revoked or b.removed or builds.is_paused(con, b.id):
+        return S.build_failed("Эта сборка недоступна в бете.")
+    if builds.pinned(con, b.platform, "release", b.tag, any_state=True):
+        return S.build_failed("Эта сборка уже есть в канале «Для всех». Открой её карточку.")
+    token = secrets.token_urlsafe(12)
+    ctx.public_release_preview = (token, monotonic() + 300, b.id, b.tag, b.sha256)
+    return S.build_release_confirm(b, token)
+
+
+def _release_confirmed(ctx, q, token: str) -> S.Screen:
+    preview = getattr(ctx, "public_release_preview", None)
+    if not preview or preview[0] != token or preview[1] < monotonic():
+        return S.build_failed("Подтверждение устарело. Открой карточку беты ещё раз.")
+    ctx.public_release_preview = None
+    _, _, build_id, tag, digest = preview
+    con = ctx.accounts.con
+    with tx(con):
+        b = builds.pinned(con, builds.platform_of(tag), "beta", tag)
+        if not b or (b.id, b.sha256) != (build_id, digest):
+            return S.build_failed("Сборка изменилась. Открой карточку беты ещё раз.")
+        return _promote_checked(ctx, q, build_id, "release")
 
 
 def _open(ctx, q, build_id: int) -> S.Screen:
@@ -406,6 +434,12 @@ async def bld_button(q: CallbackQuery, ctx):
         ctx.private_beta_preview = None
     if act != "accept":
         ctx.subscriber_beta_preview = None
+    if act != "publish2":
+        ctx.public_release_preview = None
+    if act == "publish2":
+        return await edit(_release_confirmed(ctx, q, arg))
+    if act == "mine" and arg in PLATFORMS:
+        return await edit(_personal(ctx, arg))
     if act == "private":
         return await edit(_grant_testers(ctx, q, arg))
     if act == "review" and builds.TAG_RE.fullmatch(arg):
@@ -440,7 +474,7 @@ async def bld_button(q: CallbackQuery, ctx):
             return await edit(_open(ctx, q, source.id))
         if act == "b2":
             return await edit(_confirm_testers(ctx, source))
-        return await edit(await _promote(ctx, q, source.id, "release"))
+        return await edit(_confirm_release(ctx, source))
     if act in ("cast", "castd"):
         return await edit(_cast_confirm(ctx, arg, only_deep=act == "castd"))
     if act in ("castok", "castdok"):

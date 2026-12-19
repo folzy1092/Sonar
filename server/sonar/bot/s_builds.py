@@ -23,6 +23,35 @@ CHANNEL_NOTE = {
 }
 
 
+def personal_build(b, beta, public, *, beta_paused: bool) -> Screen:
+    platform, _ = BUILD_PLATFORMS[b.platform]
+    kb = []
+    if public and not (public.revoked or public.removed):
+        status = "Сборка уже в канале «Для всех»."
+    elif public:
+        status = "Сборка ранее была в канале «Для всех»."
+    elif beta is None:
+        status = "Сборка доступна тебе в канале «Только мне»."
+        kb.append([Btn("Выдать бета-тестерам", "versions", f"bld:b2:{b.tag}")])
+    elif beta.revoked or beta.removed or beta_paused:
+        status = "Сборка сейчас недоступна в закрытой бете."
+    else:
+        status = "Сборка уже выдана бета-тестерам."
+        kb.append([Btn("Выпустить всем", "download", f"bld:r2:{b.tag}")])
+    kb += [[Btn("К бете", "versions", f"bld:br:{b.platform}:beta:0")],
+           [Btn("Входящие", "back", f"bld:in:{b.platform}:1")]]
+    return Screen(html=f"{e('ok')} <b>{platform} · Только мне</b>\n" + quote(f"<b>{_ver(b)}</b> · <code>{h(b.tag)}</code>\n{status}"), kb=kb)
+
+
+def build_release_confirm(b, token: str) -> Screen:
+    platform, _ = BUILD_PLATFORMS[b.platform]
+    return Screen(html=f"{e('warning')} <b>Выпустить всем?</b>\n" + quote(
+        f"{platform} <b>{_ver(b)}</b> · <code>{h(b.tag)}</code>\n"
+        "После подтверждения сборка появится на сайте и в обновлениях для всех."),
+        kb=[[Btn("Выпустить всем", "success", f"bld:publish2:{token}", style="success")],
+            [Btn("Отмена", "back", f"bld:br:{b.platform}:beta:0")]])
+
+
 def _only_part(b) -> bool:
     """Сборка в релизе, но не для всех: подписчики Deep, люди или процент."""
     return b.channel == "release" and bool(b.deep or b.audience or b.rollout is not None)
@@ -47,8 +76,12 @@ def build_published(b) -> Screen:
         else:
             kb += [[Btn("Разослать всем", "sent", f"bld:cast:{b.id}")], [Btn("Разослать только Deep", "sent", f"bld:castd:{b.id}")]]
         kb.append([Btn("Пост в канал", "sent", "post:new")])
+    if b.channel == "beta":
+        kb += [[Btn("Выпустить всем", "download", f"bld:r2:{b.tag}")],
+               [Btn("К закрытой бете", "versions", f"bld:br:{b.platform}:beta:0")]]
     kb.append([Btn("К сборкам", "back", f"bld:list:{b.platform}")])
-    return Screen(html=f"{e('success')} <b>Выпущено</b>\n" + quote(
+    title = "Выдано тестерам" if b.channel == "beta" else "Выпущено"
+    return Screen(html=f"{e('success')} <b>{title}</b>\n" + quote(
         f"{name} <b>{_ver(b)}</b> · {size}\n"
         f"Канал: {channel}. {note}"), kb=kb)
 
@@ -102,7 +135,7 @@ def builds_home(latest: dict) -> Screen:
           [Btn("Бета-тестеры", "key", "bld:tst")],
           [Btn("Назад", "back", "adm:menu")]]
     return Screen(html=f"{e('versions')} <b>Сборки</b>\n" + quote("\n".join(lines), "Последние в каналах")
-                  + quote("«Только мне» показывает входящие сборки GitHub. Выбери сборку для себя, затем для тестеров. После совместной проверки можно открыть бету подписчикам, а позже отдельно выпустить всем."), kb=kb)
+                  + quote("Выбери сборку в «Только мне» и выдай её бета-тестерам. Когда решишь выпускать, открой эту сборку в «Бете» и нажми «Выпустить всем»."), kb=kb)
 
 
 def builds_channels(platform: str, counts: dict[str, int], latest: dict) -> Screen:
@@ -138,7 +171,7 @@ def _build_buttons(b, channel: str, also: list[str], reviewed: bool = False) -> 
         rows.append([Btn(f"Выдать тестерам · {_action_version(b)}", "download", f"bld:b2:{b.tag}")])
     if channel == "beta" and "release" not in also and not reviewed:
         rows.append([Btn(f"Одобрить для подписчиков · {_action_version(b)}", "versions", f"bld:review:{b.tag}")])
-    if channel == "beta" and "release" not in also and reviewed:
+    if channel == "beta" and "release" not in also:
         rows.append([Btn(f"Выпустить всем · {_action_version(b)}", "download", f"bld:r2:{b.tag}")])
     if channel == "release" and _only_part(b):
         rows.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:o2:{b.tag}")])
@@ -162,8 +195,6 @@ def builds_branch(platform: str, channel: str, branch: dict | None, others: int,
                      ((" · бета для подписчиков" if b.id in reviewed_ids else " · только назначенные тестеры")
                       if channel == "beta" else "") for b in shown)
     kb: list[list[Btn]] = []
-    if fresh is not None and fresh.id not in paused and fresh.id in reviewed_ids and channel == "beta" and "release" not in branch["released_in"][fresh.tag]:
-        kb.append([Btn(f"Выпустить свежую · {_action_version(fresh)}", "download", f"bld:r2:{fresh.tag}", style="success")])
     for b in shown:
         if channel == "dev" and b.id != chosen_id and not b.revoked and b.id not in paused:
             kb.append([Btn(f"Показать мне · {_action_version(b)}", "download", f"bld:self:{b.tag}")])
@@ -199,9 +230,11 @@ def beta_testers(logins: list[str], notice: str | None = None) -> Screen:
 
 
 def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None = None, *,
-                 archives=(), actions_error: str | None = None) -> Screen:
+                 archives=(), actions_error: str | None = None, chosen=None) -> Screen:
     name = BUILD_PLATFORMS[platform][0]
     lines, kb = [], []
+    if chosen:
+        kb.append([Btn(f"Моя сборка · {_ver(chosen)}", "versions", f"bld:mine:{platform}")])
     for tag, state in rows:
         lines.append(f"<code>{h(_tag_label(tag))}</code> · {h(state)}")
         if state not in ("выбрана", "недоступна"):
@@ -223,7 +256,7 @@ def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None =
     if nav:
         kb.append(nav)
     kb.extend([[Btn("Обновить", "refresh", f"bld:in:{platform}:{page}")],
-               [Btn("Выбранные · выдать в бету", "versions", f"bld:br:{platform}:dev:0")],
+               [Btn("Ранее выбранные", "versions", f"bld:br:{platform}:dev:0")],
                [Btn("Назад", "back", f"bld:list:{platform}")]])
     return Screen(html=f"{e('versions')} <b>{name} · Только мне</b>\n" + quote(body, f"Входящие GitHub Releases · {page}")
                   + quote(actions_body, f"Архивы GitHub Actions · {page}")

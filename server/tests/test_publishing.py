@@ -69,11 +69,16 @@ def reviewed(ctx, tag):
     press(ctx, cb)
 
 
+def release(ctx, tag):
+    press(ctx, "bld:r2:" + tag)
+    confirm = next(x for x in buttons(ctx.shower.shown[-1]) if x.startswith("bld:publish2:"))
+    press(ctx, confirm)
+
+
 def publish_public(ctx, tag):
     press(ctx, "bld:self:" + tag)
     private(ctx, tag)
-    reviewed(ctx, tag)
-    press(ctx, "bld:r2:" + tag)
+    release(ctx, tag)
 
 
 def test_platforms_never_mix_github_inbox_rows(ctx):
