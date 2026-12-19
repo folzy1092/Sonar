@@ -20,7 +20,7 @@ class ReleaseGateTests(unittest.TestCase):
         return deepcopy(self.workflows)
 
     def test_exact_ref_event_path_matrix(self):
-        self.assertEqual(check(self.workflows), 225)
+        self.assertEqual(check(self.workflows), 900)
 
     def test_shared_settings_profile_triggers_windows_and_site_without_widening_branches(self):
         triggers = POLICY["_triggers"]
@@ -82,14 +82,71 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "credentials must not persist"):
             check(cfg)
 
-    def test_main_writer_cannot_run_elsewhere_and_android_stays_push_only(self):
-        for label, job in (("site", "build"), ("ios", "release"), ("windows", "build"), ("android", "release")):
+    def test_main_writer_cannot_run_elsewhere_or_without_explicit_client_opt_in(self):
+        for label, job in POLICY["WRITERS"].items():
+            for guard in ("github.ref != 'refs/heads/main'", POLICY["MAIN_ONLY"]):
+                if label == "site" and guard == POLICY["MAIN_ONLY"]:
+                    continue
+                with self.subTest(workflow=label, guard=guard):
+                    cfg = self.mutated()
+                    cfg[label]["jobs"][job]["if"] = guard
+                    with self.assertRaisesRegex(GateError, "main writer guard"):
+                        check(cfg)
+
+    def test_push_to_main_never_publishes_any_client(self):
+        eligible = POLICY["_eligible"]
+        main = POLICY["MAIN"]
+        for label in POLICY["CLIENTS"]:
             with self.subTest(workflow=label):
+                writer = POLICY["WRITERS"][label]
+                job = self.workflows[label]["jobs"][writer]
+                for publish in (False, True):
+                    self.assertFalse(eligible(job, "push", main, publish))
+                self.assertFalse(eligible(job, "workflow_dispatch", POLICY["DEV"], True))
+                self.assertTrue(eligible(job, "workflow_dispatch", main, True))
+
                 cfg = self.mutated()
-                cfg[label]["jobs"][job]["if"] = ("github.ref == 'refs/heads/main'"
-                                                  if label == "android" else "github.ref != 'refs/heads/main'")
+                cfg[label]["jobs"][writer]["if"] = f"github.event_name == 'push' && {POLICY['MAIN_ONLY']}"
                 with self.assertRaisesRegex(GateError, "main writer guard"):
                     check(cfg)
+
+        preview = self.workflows["windows"]["jobs"]["preview"]
+        self.assertTrue(eligible(preview, "push", main))
+        self.assertTrue(eligible(preview, "workflow_dispatch", main, False))
+        self.assertFalse(eligible(preview, "workflow_dispatch", main, True))
+
+    def test_announce_without_publish_is_never_eligible(self):
+        eligible = POLICY["_announcement_eligible"]
+        main = POLICY["MAIN"]
+        for label in POLICY["CLIENTS"]:
+            with self.subTest(workflow=label):
+                job = self.workflows[label]["jobs"][POLICY["WRITERS"][label]]
+                post = POLICY["_client_announcement"](label, job)
+                self.assertFalse(eligible(label, job, post, "workflow_dispatch", main, False, True, True))
+                self.assertFalse(eligible(label, job, post, "push", main, True, True, True))
+                self.assertFalse(eligible(label, job, post, "workflow_dispatch", main, True, False, True))
+                self.assertTrue(eligible(label, job, post, "workflow_dispatch", main, True, True, True))
+                self.assertEqual(eligible(label, job, post, "workflow_dispatch", main, True, True, False),
+                                 label == "ios")
+
+    def test_announce_step_cannot_drop_its_own_opt_in(self):
+        for label in POLICY["CLIENTS"]:
+            with self.subTest(workflow=label):
+                cfg = self.mutated()
+                job = cfg[label]["jobs"][POLICY["WRITERS"][label]]
+                post = POLICY["_client_announcement"](label, job)
+                post["if"] = post["if"].replace(" && inputs.announce == true", "").replace("inputs.announce == true", "true")
+                with self.assertRaisesRegex(GateError, "server announcement must require explicit announce"):
+                    check(cfg)
+
+    def test_manual_client_inputs_cannot_default_to_true(self):
+        for label in POLICY["CLIENTS"]:
+            for key in ("publish", "announce"):
+                with self.subTest(workflow=label, input=key):
+                    cfg = self.mutated()
+                    cfg[label]["on"]["workflow_dispatch"]["inputs"][key]["default"] = "true"
+                    with self.assertRaisesRegex(GateError, f"{label}: {key} must be a boolean defaulting to false"):
+                        check(cfg)
 
     def test_preview_keeps_tests_and_unsigned_windows_packaging(self):
         cfg = self.mutated()

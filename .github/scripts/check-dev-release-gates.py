@@ -1,7 +1,7 @@
 """Read-only check of the Sonar preview/release split. Requires PyYAML.
 
-Checks the known workflows and representative event/ref/path cases. It does not evaluate arbitrary
-Actions expressions, verify repository/environment settings, or run GitHub Actions.
+Checks the known workflows and representative event/ref/path/input cases. It does not evaluate
+arbitrary Actions expressions, verify repository/environment settings, or run GitHub Actions.
 """
 from __future__ import annotations
 
@@ -23,7 +23,16 @@ PULL = "refs/pull/42/merge"
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
 PREVIEW_ONLY = "github.ref != 'refs/heads/main'"
 SITE_GROUP = "${{ github.ref == 'refs/heads/main' && 'site' || format('site-{0}', github.ref) }}"
-ANDROID_RELEASE = f"github.event_name == 'push' && {MAIN_ONLY}"
+CLIENTS = ("ios", "android", "windows")
+MANUAL_PUBLISH = f"github.event_name == 'workflow_dispatch' && {MAIN_ONLY} && inputs.publish == true"
+CLIENT_RELEASE = "${{ " + MANUAL_PUBLISH + " }}"
+WINDOWS_PREVIEW = "${{ !(" + MANUAL_PUBLISH + ") }}"
+ALLOW_ANNOUNCE = "inputs.announce == true"
+ANNOUNCE_GUARDS = {
+    "ios": ALLOW_ANNOUNCE,
+    "android": f"env.HAS_KEY == 'true' && {ALLOW_ANNOUNCE}",
+    "windows": f"steps.ver.outputs.release == 'true' && {ALLOW_ANNOUNCE}",
+}
 READ = {"contents": "read"}
 WRITE = {"contents": "write"}
 
@@ -41,7 +50,9 @@ PREVIEWS = {"ios": ("test", "build"), "android": ("scripts", "build"),
 WRITERS = {"ios": "release", "android": "release", "windows": "build", "site": "build"}
 SAMPLES = {"ios": "ios/Sonar/App.swift", "android": "android/app/build.gradle.kts",
            "windows": "windows/src/index.ts", "site": "site/src/index.astro", "server": "server/sonar/web.py"}
-PUBLISH = re.compile(r"\bgh\s+release\s+(create|upload|edit|delete)\b|/api/updates/ci\b|deploy-pages")
+RELEASE = re.compile(r"\bgh\s+release\s+(create|upload|edit|delete)\b")
+ANNOUNCE = re.compile(r"/api/updates/ci\b")
+PUBLISH = re.compile(f"{RELEASE.pattern}|{ANNOUNCE.pattern}|deploy-pages")
 SECRET = re.compile(r"\bsecrets\s*[.\[]|\bsecrets\s*:")
 
 
@@ -101,6 +112,28 @@ def _windows(workflow: dict) -> None:
             "Windows GitHub release and server announcement must retain the release output gate")
 
 
+def _client_announcement(label: str, job: dict) -> dict:
+    steps = job["steps"]
+    posts = [i for i, step in enumerate(steps) if ANNOUNCE.search(step.get("run", ""))]
+    require(len(posts) == 1, f"{label}: expected exactly one server announcement step")
+    post = posts[0]
+    require(any(RELEASE.search(step.get("run", "")) for step in steps[:post]),
+            f"{label}: GitHub publication must precede server announcement")
+    require(steps[post].get("if") == ANNOUNCE_GUARDS[label],
+            f"{label}: server announcement must require explicit announce and existing release prerequisites")
+    return steps[post]
+
+
+def _inputs(workflow: dict, label: str) -> None:
+    dispatch = workflow["on"]["workflow_dispatch"]
+    inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    require(isinstance(inputs, dict) and set(inputs) == {"publish", "announce"},
+            f"{label}: expected publish and announce inputs")
+    for key, spec in inputs.items():
+        require(isinstance(spec, dict) and spec.get("type") == "boolean" and spec.get("default") == "false",
+                f"{label}: {key} must be a boolean defaulting to false")
+
+
 def _triggers(workflow: dict, event: str, ref: str, path: str) -> bool:
     settings = workflow["on"]
     if event not in settings:
@@ -114,7 +147,7 @@ def _triggers(workflow: dict, event: str, ref: str, path: str) -> bool:
     return any(fnmatchcase(path, pattern) for pattern in event_settings["paths"])
 
 
-def _eligible(job: dict, event: str, ref: str) -> bool:
+def _eligible(job: dict, event: str, ref: str, publish: bool = False) -> bool:
     condition = job.get("if")
     if condition is None:
         return True
@@ -122,12 +155,23 @@ def _eligible(job: dict, event: str, ref: str) -> bool:
         return ref == MAIN
     if condition == PREVIEW_ONLY:
         return ref != MAIN
-    if condition == ANDROID_RELEASE:
-        return event == "push" and ref == MAIN
+    if condition in (CLIENT_RELEASE, WINDOWS_PREVIEW):
+        manual_release = event == "workflow_dispatch" and ref == MAIN and publish
+        return manual_release if condition == CLIENT_RELEASE else not manual_release
     raise GateError(f"unrecognized job guard: {condition}")
 
 
+def _announcement_eligible(
+    label: str, job: dict, step: dict, event: str, ref: str,
+    publish: bool, announce: bool, release_ready: bool,
+) -> bool:
+    condition = step.get("if")
+    require(condition == ANNOUNCE_GUARDS[label], f"{label}: unrecognized announcement guard: {condition}")
+    return _eligible(job, event, ref, publish) and announce and (condition == ALLOW_ANNOUNCE or release_ready)
+
+
 def check(workflows: dict[str, dict]) -> int:
+    client_posts = {}
     for label, workflow in workflows.items():
         events = {"push"}
         if label != "server":
@@ -142,12 +186,8 @@ def check(workflows: dict[str, dict]) -> int:
         if label in PR_PATHS:
             require(workflow["on"]["pull_request"] == {"paths": list(PR_PATHS[label])},
                     f"{label}: pull-request paths changed")
-        if label == "ios":
-            manual = workflow["on"]["workflow_dispatch"]
-            require(set(manual.get("inputs", {})) == {"announce"}
-                    and manual["inputs"]["announce"].get("type") == "boolean"
-                    and manual["inputs"]["announce"].get("default") == "false",
-                    "iOS manual server announcement must remain opt-in")
+        if label in CLIENTS:
+            _inputs(workflow, label)
 
         require(workflow.get("permissions") == READ and "env" not in workflow,
                 f"{label}: workflow defaults must not provide write permissions or shared environment")
@@ -157,16 +197,18 @@ def check(workflows: dict[str, dict]) -> int:
         require(set(jobs) == set(previews) | ({writer} if writer else set()), f"{label}: unexpected job")
         for job_name in previews:
             job = jobs[job_name]
-            need = PREVIEW_ONLY if label in ("windows", "site") else None
+            need = {"windows": WINDOWS_PREVIEW, "site": PREVIEW_ONLY}.get(label)
             require(job.get("if") == need, f"{label}/{job_name}: preview job guard changed")
             _checks_only(f"{label}/{job_name}", workflow, job)
         if writer:
             job = jobs[writer]
-            need = ANDROID_RELEASE if label == "android" else MAIN_ONLY
+            need = CLIENT_RELEASE if label in CLIENTS else MAIN_ONLY
             require(job.get("if") == need and job.get("permissions") == WRITE, f"{label}: main writer guard/permission")
             require(any(PUBLISH.search(s.get("run", "")) for s in job["steps"]), f"{label}: old main publish path absent")
             require(job.get("environment") == (None if label == "site" else "default"),
                     f"{label}: main release environment changed")
+            if label in CLIENTS:
+                client_posts[label] = _client_announcement(label, job)
 
     _windows(workflows["windows"])
     require(workflows["site"].get("concurrency") == {"group": SITE_GROUP, "cancel-in-progress": "false"},
@@ -176,23 +218,38 @@ def check(workflows: dict[str, dict]) -> int:
     preview_site = copy.deepcopy(site["preview"]["steps"])
     preview_site[0].pop("with")
     require(site["build"]["steps"][:main_site] == preview_site, "Site preview tests/build must match main")
-    ios = workflows["ios"]["jobs"]["release"]["steps"]
-    ios_post = next(step for step in ios if "/api/updates/ci" in step.get("run", ""))
-    require(ios_post["if"] == f"{MAIN_ONLY} && (github.event_name == 'push' || inputs.announce)",
-            "iOS main server announcement conditions changed")
 
     checked = 0
     for label, workflow in workflows.items():
-        for event, ref, path in product(("push", "pull_request", "workflow_dispatch"), (MAIN, DEV, WORK, TAG, PULL),
-                                        (SAMPLES[label], f".github/workflows/{label}.yml", "docs/UNRELATED.md")):
+        jobs = workflow["jobs"]
+        for event, ref, path, publish, announce in product(
+            ("push", "pull_request", "workflow_dispatch"), (MAIN, DEV, WORK, TAG, PULL),
+            (SAMPLES[label], f".github/workflows/{label}.yml", "docs/UNRELATED.md"), (False, True), (False, True),
+        ):
             started = _triggers(workflow, event, ref, path)
-            eligible = {name for name, job in workflow["jobs"].items() if started and _eligible(job, event, ref)}
-            expected_writer = started and label in WRITERS and ref == MAIN and (
-                event == "push" or (event == "workflow_dispatch" and label != "android")
+            eligible = {name for name, job in jobs.items() if started and _eligible(job, event, ref, publish)}
+            case = f"{label}/{event}/{ref}/{path}/publish={publish}/announce={announce}"
+            expected_writer = started and ref == MAIN and (
+                (label == "site" and event in ("push", "workflow_dispatch"))
+                or (label in CLIENTS and event == "workflow_dispatch" and publish)
             )
-            require((WRITERS.get(label) in eligible) == expected_writer, f"unexpected main/preview matrix entry: {label}/{event}/{ref}/{path}")
-            if started and (label not in ("windows", "site") or ref != MAIN):
-                require(set(PREVIEWS[label]) <= eligible, f"missing preview checks: {label}/{event}/{ref}/{path}")
+            require((WRITERS.get(label) in eligible) == expected_writer, f"unexpected writer: {case}")
+            if label == "windows":
+                expected_preview = started and not expected_writer
+            elif label == "site":
+                expected_preview = started and ref != MAIN
+            else:
+                expected_preview = started
+            previews = set(PREVIEWS[label])
+            require(previews & eligible == (previews if expected_preview else set()),
+                    f"unexpected preview checks: {case}")
+            if label in CLIENTS:
+                for release_ready in (False, True):
+                    actual = started and _announcement_eligible(
+                        label, jobs[WRITERS[label]], client_posts[label], event, ref, publish, announce, release_ready,
+                    )
+                    expected = expected_writer and announce and (label == "ios" or release_ready)
+                    require(actual == expected, f"unexpected server announcement: {case}/release_ready={release_ready}")
             checked += 1
     return checked
 
@@ -205,4 +262,4 @@ if __name__ == "__main__":
         cases = check(load(root))
     except GateError as error:
         raise SystemExit(str(error)) from error
-    print(f"Preview permissions and release guards OK ({cases} event/ref/path cases).")
+    print(f"Preview permissions and release guards OK ({cases} event/ref/path/input cases).")
