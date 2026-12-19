@@ -2,6 +2,10 @@
 //! docs/API.md §5 (`GET /stats`) плюс поля экрана «Статистика»: на сервере считается так же.
 
 use super::{now_ms, Store, LOCAL_USER};
+use crate::providers::{
+  registry::{parse_ref, RefKind},
+  ArtistRef,
+};
 use anyhow::Result;
 use rusqlite::params;
 use serde::Serialize;
@@ -281,22 +285,39 @@ impl Store {
     })
   }
 
-  /// ref и аватар артиста по имени — из кэша треков (artists_json).
+  /// ref и аватар артиста по точному кредиту из кэша треков (artists_json).
   pub(super) fn artist_face(&self, name: &str) -> Result<(Option<String>, Option<String>)> {
-    let mut st = self.db.prepare("SELECT artists_json FROM tracks WHERE artist = ?1 COLLATE NOCASE AND artists_json IS NOT NULL LIMIT 20")?;
+    let mut st = self.db.prepare("SELECT DISTINCT artists_json FROM tracks WHERE artist = ?1 COLLATE NOCASE AND artists_json IS NOT NULL")?;
     let rows = st.query_map([name], |r| r.get::<_, String>(0))?;
-    let mut found: (Option<String>, Option<String>) = (None, None);
-    for json in rows.flatten() {
-      let Ok(list) = serde_json::from_str::<Vec<crate::providers::ArtistRef>>(&json) else { continue };
-      if let Some(a) = list.iter().find(|a| a.name.eq_ignore_ascii_case(name)).or(list.first()) {
-        found.0.get_or_insert_with(|| a.ref_.clone());
-        if a.avatar_url.is_some() {
-          return Ok((found.0, a.avatar_url.clone()));
-        }
-      }
-    }
-    Ok(found)
+    Ok(exact_artist_face(name, rows.flatten().filter_map(|json| serde_json::from_str::<Vec<ArtistRef>>(&json).ok()).flatten()))
   }
+}
+
+fn exact_artist_face(name: &str, credits: impl IntoIterator<Item = ArtistRef>) -> (Option<String>, Option<String>) {
+  fn key(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+  }
+  let wanted = key(name);
+  if wanted.is_empty() {
+    return (None, None);
+  }
+  let mut found = (None, None);
+  for artist in credits {
+    if key(&artist.name) != wanted
+      || !matches!(parse_ref(&artist.ref_), Some((service, RefKind::Artist)) if service.implemented)
+      || !artist.ref_.split_once(':').is_some_and(|(_, id)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    {
+      continue;
+    }
+    if found.0.as_ref().is_some_and(|id| id != &artist.ref_) {
+      return (None, None);
+    }
+    found.0 = Some(artist.ref_);
+    if found.1.is_none() {
+      found.1 = artist.avatar_url.filter(|url| !url.is_empty());
+    }
+  }
+  found
 }
 
 #[cfg(test)]
@@ -318,6 +339,40 @@ mod tests {
     assert_eq!(streak(&days, 10), 3);
     assert_eq!(streak(&days, 11), 3);
     assert_eq!(streak(&days, 12), 0);
+  }
+
+  fn credit(ref_: &str, name: &str, avatar: Option<&str>) -> ArtistRef {
+    ArtistRef { ref_: ref_.into(), name: name.into(), avatar_url: avatar.map(str::to_owned) }
+  }
+
+  #[test]
+  fn artist_face_uses_same_exact_credited_identity_for_link_and_avatar() {
+    let credits = [credit("sca:99", "Перезаливщик", Some("cover-uploader")), credit("sca:42", " Артист  Имя ", None),
+      credit("sca:42", "АРТИСТ ИМЯ", Some("cover-artist"))];
+    assert_eq!(exact_artist_face("артист имя", credits), (Some("sca:42".into()), Some("cover-artist".into())));
+    assert_eq!(exact_artist_face("артист имя", [credit("sca:99", "Перезаливщик", Some("cover-uploader"))]), (None, None));
+  }
+
+  #[test]
+  fn artist_face_rejects_namesakes_and_non_artist_refs() {
+    assert_eq!(exact_artist_face("Artist", [credit("sca:1", "Artist", None), credit("sca:2", "artist", Some("other"))]), (None, None));
+    assert_eq!(exact_artist_face("Artist", [credit("sc:1", "Artist", Some("track")), credit("sca:", "Artist", Some("invalid"))]), (None, None));
+  }
+
+  #[test]
+  fn artist_face_checks_all_cached_credits_without_mixing_ids() {
+    let store = Store::memory().unwrap();
+    let insert = |track: &str, artist: &str, credits: &[ArtistRef]| {
+      store.db.execute(
+        "INSERT INTO tracks (ref, title, artist, artists_json, duration_ms, fetched_at) VALUES (?1, 'Трек', ?2, ?3, 0, 0)",
+        params![track, artist, serde_json::to_string(credits).unwrap()],
+      ).unwrap();
+    };
+    insert("sc:1", "Artist", &[credit("sca:99", "Uploader", Some("other")), credit("sca:42", "ARTIST", None)]);
+    insert("sc:2", "artist", &[credit("sca:42", "Artist", Some("artist-avatar"))]);
+    assert_eq!(store.artist_face("Artist").unwrap(), (Some("sca:42".into()), Some("artist-avatar".into())));
+    insert("sc:3", "Artist", &[credit("sca:55", "Artist", Some("namesake-avatar"))]);
+    assert_eq!(store.artist_face("Artist").unwrap(), (None, None));
   }
 
   #[test]
