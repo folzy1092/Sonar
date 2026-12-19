@@ -70,6 +70,7 @@ enum WaveRepeats {
     static func keys(reference: String, artist: String, artists: [String], title: String) -> Keys {
         var names = artists.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if names.isEmpty { names.append(artist) }
+        else { names.append(contentsOf: featName.split(artist).dropFirst()) }
         names += featBracket.captures(title)
         if let tail = featTail.firstCapture(title) { names.append(tail.value) }
         // перезалив SoundCloud / YouTube: настоящий артист из «АРТИСТ - ТРЕК» — по правилам показа и поиска текста

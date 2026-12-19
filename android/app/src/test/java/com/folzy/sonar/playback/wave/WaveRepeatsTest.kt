@@ -111,8 +111,9 @@ class WaveRepeatsTest {
         on: Boolean = true,
         taste: Taste = Taste(),
         seed: Track? = null,
+        mode: WaveMode = WaveMode.Own,
     ): Run {
-        var session = WaveSession(seed = seed)
+        var session = WaveSession(seed = seed, mode = mode)
         val seq = mutableListOf<Track>()
         var stats = WaveRepeats.Stats()
         repeat(portions) {
@@ -144,6 +145,25 @@ class WaveRepeatsTest {
             assertEquals(10, after.seq.size, name)
             assertTrue(xPerWindow(after.seq) <= 2, "$name: после — не больше двух на окно")
             assertEquals(WaveRepeats.Stats(), after.stats, "$name: альтернатив хватает — без ослаблений")
+        }
+    }
+
+    @Test
+    fun partialProviderCreditsDoNotHideTheGuestInOwnOrPopular() {
+        val hits = (1..7).map { n ->
+            tr("sp:duet$n", "Main $n ft. Guest", listOf("Main $n"), "Hit $n").copy(plays = 1_000_000)
+        }
+        val pool = hits + others("other", 30)
+        val hitRefs = hits.mapTo(HashSet()) { it.ref } // independent of the key extractor under test
+        val origin = originFor(pool, 7)
+        for (mode in listOf(WaveMode.Own, WaveMode.Popular)) for ((_, filter) in filters) {
+            val seq = simulate(pool, origin, filter, 3, mode = mode)
+            assertEquals(30, seq.seq.size)
+            val appearances = seq.seq.indices.filter { seq.seq[it].ref in hitRefs }
+            assertTrue(appearances.isNotEmpty())
+            assertTrue(appearances.zipWithNext().all { (a, b) -> b - a >= 4 })
+            assertTrue(seq.seq.windowed(10).all { w -> w.count { it.ref in hitRefs } <= 2 })
+            assertEquals(WaveRepeats.Stats(), seq.stats)
         }
     }
 

@@ -63,6 +63,9 @@ pub fn keys(reference: &str, artist: &str, artists: &[ArtistRef], title: &str) -
   let mut names: Vec<String> = artists.iter().map(|a| a.name.clone()).filter(|n| !n.trim().is_empty()).collect();
   if names.is_empty() {
     names.push(artist.to_string());
+  } else {
+    // Provider credits can omit the guest named in the display byline. Do not trust its unmarked head.
+    names.extend(FEAT_NAME.split(artist).skip(1).map(str::to_owned));
   }
   for c in FEAT_BRACKET.captures_iter(title) {
     names.push(c[1].to_string());

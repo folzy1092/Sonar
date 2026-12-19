@@ -75,7 +75,7 @@ object WaveRepeats {
 
     fun keys(reference: String, artist: String, artists: List<String>, title: String): Keys {
         val names = artists.filter { it.isNotBlank() }.toMutableList()
-        if (names.isEmpty()) names += artist
+        if (names.isEmpty()) names += artist else names += featName.split(artist).drop(1)
         featBracket.findAll(title).forEach { m -> m.groups[1]?.value?.let(names::add) }
         featTail.find(title)?.groups?.get(1)?.value?.let(names::add)
         // перезалив SoundCloud / YouTube: настоящий артист из «АРТИСТ - ТРЕК» — по правилам показа и поиска текста
