@@ -4,6 +4,7 @@ import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -26,12 +27,15 @@ import com.folzy.sonar.core.blend.BlendTrace
 import com.folzy.sonar.core.account.AccountSwitch
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.history.ListeningRecorder
+import com.folzy.sonar.core.library.ArtistLevel
+import com.folzy.sonar.core.library.ArtistPrefs
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.GVideo
+import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomRules
 import com.folzy.sonar.core.blend.BlendPhase
@@ -49,6 +53,7 @@ import com.folzy.sonar.playback.wave.WaveStore
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -268,8 +273,18 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-    private data class FixedTempo(val scope: String, val title: String, val target: BlendFixedTempoTarget)
+    private data class FixedTempo(
+        val scope: String, val title: String, val target: BlendFixedTempoTarget,
+        val owner: String, val refill: FixedTempoRefill,
+    )
+    private var tempoRefillJob: Job? = null
     private var fixedTempo: FixedTempo? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            tempoRefillJob?.cancel()
+            tempoRefillJob = null
+        }
     private var restoreUserTempoOnRelease = false
 
     private val scopedFixedTempo: FixedTempo? get() = fixedTempo?.takeIf { it.scope == context && !inRoom }
@@ -466,7 +481,7 @@ class PlaybackService : MediaLibraryService() {
             (if (rateReturn.active) heardSound().exactRate else exo.playbackParameters.speed.toDouble()) else 1.0
 
     /** Candidate analysis belongs to the Wave caller; the service rechecks it before altering the queue. */
-    internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String): Boolean {
+    internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String, refill: FixedTempoRefill): Boolean {
         if (loading || inRoom || recap.isActive || OfflineFlag.isOn || decks.holdingRate || decks.blend.isActive ||
             PlaybackCommands.forwarder?.isActive == true || !seed.available) return false
         val a = SonarApp.blend.peek(seed.ref) ?: return false
@@ -475,7 +490,7 @@ class PlaybackService : MediaLibraryService() {
         val seen = hashSetOf(seed.ref)
         val upcoming = candidates.filter { it.available && seen.add(it.ref) && SonarApp.blend.peek(it.ref)?.let(target::rate) != null }
         if (upcoming.isEmpty()) return false
-        val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, target)
+        val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, target, accountKey(), refill)
         fixedTempo = tempo
         shuffle = false
         touched()
@@ -490,6 +505,47 @@ class PlaybackService : MediaLibraryService() {
         applySound()
         resyncPreloaded()
         return true
+    }
+
+    private fun maybeRefillFixedTempo(tempo: FixedTempo) {
+        val hub = SonarApp.blend
+        fun stillCurrent() = scopedFixedTempo === tempo && tempo.owner == accountKey() &&
+            !recap.isActive && SonarApp.buildPlaybackAllowed() && hub.canPrepareTempo() &&
+            PlaybackCommands.forwarder?.isActive != true
+        if (!stillCurrent() || !isWantingToPlay() || repeat == RepeatMode.One || sleep.isEndOfTrack) return
+
+        fun eligible(track: Track): Boolean = track.available && tracks.none { it.ref == track.ref } &&
+            track.ref !in SonarApp.library.disliked.value &&
+            ArtistPrefs.level(SonarApp.artistPrefs.prefs.value, track) != ArtistLevel.Never
+
+        val left = order.size - pos - 1
+        // editQueue сообщает декам об изменениях. Готовая порция подождёт, пока текущий переход отпустит деки.
+        if (!decks.holdingRate && !decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) {
+            val ready = tempo.refill.takeReady(left) { eligible(it) && hub.peek(it.ref)?.let(tempo.target::rate) != null }
+            if (ready.isNotEmpty()) {
+                editQueue { it.appended(ready) }
+                return
+            }
+        }
+
+        val now = SystemClock::elapsedRealtime
+        if (tempoRefillJob?.isActive == true || !tempo.refill.canSearch(left, now())) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            tempo.refill.search(tempo.refill.missing(left), now, ::stillCurrent, ::eligible) { track ->
+                val analysis = hub.prepareTempo(track)
+                if (analysis == null || tempo.target.rate(analysis) == null || !stillCurrent()) return@search false
+                try {
+                    SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
+                    true
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        tempoRefillJob = job
+        job.start()
     }
 
     internal fun endFixedTempo() {
@@ -959,7 +1015,10 @@ class PlaybackService : MediaLibraryService() {
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
         // в комнате очередь общая: Волна и «похожие» к ней не дописываются
-        if (!recap.isActive && !inRoom) waveDriver.topUpIfNeeded()
+        if (!recap.isActive && !inRoom) {
+            val tempo = scopedFixedTempo
+            if (tempo != null) maybeRefillFixedTempo(tempo) else waveDriver.topUpIfNeeded()
+        }
         // «до конца трека»: следующий не подгружаем — после этого трека плеер должен остановиться
         if (loading || exo.mediaItemCount != 1 || sleep.isEndOfTrack) return
         // с кроссфейдом или сведением следующий ждёт во втором деке (`ServiceDecks`), а не в плейлисте этого плеера

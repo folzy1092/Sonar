@@ -133,8 +133,11 @@ class PlayerController internal constructor(
             if (!valid()) return stopped()
             val wave = MyWave(SonarWaveSource(), SonarWaveInputs())
             val pool = wave.start(seed, WaveStore.storedMode(context))
+                .filter { it.available && it.ref != seed.ref }.distinctBy { it.ref }
             val ready = mutableListOf<Track>()
-            for (candidate in pool.asSequence().filter { it.available && it.ref != seed.ref }.distinctBy { it.ref }.take(12)) {
+            var inspected = 0
+            for (candidate in pool.take(12)) {
+                inspected += 1
                 if (!valid()) return stopped()
                 if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
                 if (candidate.ref in SonarApp.library.disliked.value) continue
@@ -152,8 +155,9 @@ class PlayerController internal constructor(
             if (!valid()) return stopped()
             connect()
             askNotificationsOnce()
+            val refill = FixedTempoRefill(pool.drop(inspected), wave::more)
             val started = suspendCancellableCoroutine<Boolean> { result ->
-                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, { result.isActive && valid() }) {
+                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, refill, { result.isActive && valid() }) {
                     if (result.isActive) result.resume(it)
                 }
             }

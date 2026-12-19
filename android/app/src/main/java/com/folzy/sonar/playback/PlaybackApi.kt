@@ -128,10 +128,11 @@ object PlaybackCommands {
         checkedCandidates: List<Track>,
         title: String,
         ticket: PlaybackModeStart.Ticket,
+        refill: FixedTempoRefill,
         stillCurrent: () -> Boolean,
         done: (Boolean) -> Unit,
     ) {
-        post { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title)) }
+        post { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title, refill)) }
     }
 
     internal fun tempoSeedRate(ref: String): Double =
