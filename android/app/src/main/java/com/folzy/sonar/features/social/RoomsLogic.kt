@@ -153,13 +153,29 @@ object RoomsLogic {
 
         /** Звать некого. */
         data object Nobody : InviteState
-        data class Friends(val list: List<FriendMember>) : InviteState
+
+        /** Ранее загруженных друзей оставляем доступными, даже если очередное чтение не удалось. */
+        data class Friends(val list: List<FriendMember>, val notice: InviteNotice? = null) : InviteState
     }
 
-    fun inviteState(room: Room, capacity: Int, friends: List<FriendMember>?): InviteState {
+    enum class InviteNotice : InviteState { Loading, Failed }
+
+    fun inviteState(
+        room: Room,
+        capacity: Int,
+        friends: List<FriendMember>?,
+        loading: Boolean,
+        failed: Boolean,
+    ): InviteState {
         if (room.members.size >= capacity) return InviteState.Full
+        val notice = when {
+            loading -> InviteNotice.Loading
+            failed -> InviteNotice.Failed
+            friends == null -> InviteNotice.Loading
+            else -> null
+        }
         val list = invitable(room, friends)
-        return if (list.isEmpty()) InviteState.Nobody else InviteState.Friends(list)
+        return if (list.isEmpty()) notice ?: InviteState.Nobody else InviteState.Friends(list, notice)
     }
 
     // --- очередь и предложения

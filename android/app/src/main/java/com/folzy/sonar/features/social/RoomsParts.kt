@@ -43,7 +43,6 @@ import com.folzy.sonar.core.rooms.RoomLive
 import com.folzy.sonar.core.rooms.RoomMember
 import com.folzy.sonar.core.rooms.RoomOp
 import com.folzy.sonar.core.rooms.RoomSuggestion
-import com.folzy.sonar.core.social.FriendMember
 import com.folzy.sonar.features.friends.FriendAvatar
 import com.folzy.sonar.features.settings.RowDivider
 import com.folzy.sonar.features.settings.SettingsSection
@@ -358,31 +357,50 @@ private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
 // --- «Позвать друга»
 
 @Composable
-internal fun InviteFriendsCard(room: Room, capacity: Int, friends: List<FriendMember>?, live: RoomLive) {
+internal fun InviteFriendsCard(state: RoomsLogic.InviteState, live: RoomLive, onRetry: () -> Unit) {
     SettingsSection(title = t("Позвать друга")) {
-        when (val state = RoomsLogic.inviteState(room, capacity, friends)) {
+        when (state) {
             RoomsLogic.InviteState.Full -> RoomInfoRow(t("В комнате нет мест"))
             RoomsLogic.InviteState.Nobody -> RoomInfoRow(t("Позвать некого: все друзья уже здесь или список пуст"))
-            is RoomsLogic.InviteState.Friends -> state.list.forEachIndexed { index, friend ->
-                if (index > 0) RowDivider()
-                val name = RoomsLogic.friendName(friend)
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Sp.s3),
-                ) {
-                    FriendAvatar(RoomsLogic.avatarOf(name, friend.username), Ctl.m)
-                    Text(
-                        name,
-                        style = TypeScale.body.style(FontWeight.Medium),
-                        color = Theme.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RoomChip(t("Позвать"), on = false, onClick = { live.inviteFriend(friend.username, name) })
+            is RoomsLogic.InviteNotice -> InviteLoadNotice(state, onRetry)
+            is RoomsLogic.InviteState.Friends -> {
+                state.notice?.let {
+                    InviteLoadNotice(it, onRetry)
+                    RowDivider()
+                }
+                state.list.forEachIndexed { index, friend ->
+                    if (index > 0) RowDivider()
+                    val name = RoomsLogic.friendName(friend)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+                    ) {
+                        FriendAvatar(RoomsLogic.avatarOf(name, friend.username), Ctl.m)
+                        Text(
+                            name,
+                            style = TypeScale.body.style(FontWeight.Medium),
+                            color = Theme.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RoomChip(t("Позвать"), on = false, onClick = { live.inviteFriend(friend.username, name) })
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InviteLoadNotice(notice: RoomsLogic.InviteNotice, onRetry: () -> Unit) {
+    when (notice) {
+        RoomsLogic.InviteNotice.Loading -> RoomInfoRow(t("Загружаю…"))
+        RoomsLogic.InviteNotice.Failed -> {
+            RoomInfoRow(t("Не удалось загрузить друзей"))
+            RowDivider()
+            RoomActionRow(R.drawable.ic_refresh, t("Повторить"), onClick = onRetry)
         }
     }
 }

@@ -92,12 +92,34 @@ class RoomsLogicTest {
     }
 
     @Test
-    fun `invite state is full first, then nobody, then friends`() {
+    fun `full room wins and only the successful empty list means nobody`() {
         val friends = listOf(FriendMember("dan"))
-        assertEquals(RoomsLogic.InviteState.Full, RoomsLogic.inviteState(room(), capacity = 3, friends = friends))
-        assertEquals(RoomsLogic.InviteState.Nobody, RoomsLogic.inviteState(room(), capacity = 4, friends = emptyList()))
-        assertEquals(RoomsLogic.InviteState.Nobody, RoomsLogic.inviteState(room(), capacity = 4, friends = listOf(FriendMember("bob"))))
-        assertEquals(RoomsLogic.InviteState.Friends(friends), RoomsLogic.inviteState(room(), capacity = 4, friends = friends))
+        assertEquals(RoomsLogic.InviteState.Full, RoomsLogic.inviteState(room(), 3, null, loading = false, failed = true))
+        assertEquals(RoomsLogic.InviteState.Nobody, RoomsLogic.inviteState(room(), 4, emptyList(), loading = false, failed = false))
+        assertEquals(RoomsLogic.InviteState.Nobody, RoomsLogic.inviteState(room(), 4, listOf(FriendMember("bob")), loading = false, failed = false))
+        assertEquals(RoomsLogic.InviteState.Friends(friends), RoomsLogic.inviteState(room(), 4, friends, loading = false, failed = false))
+    }
+
+    @Test
+    fun `first load, failure and retry are distinct`() {
+        assertEquals(RoomsLogic.InviteNotice.Loading, RoomsLogic.inviteState(room(), 4, null, loading = false, failed = false))
+        assertEquals(RoomsLogic.InviteNotice.Failed, RoomsLogic.inviteState(room(), 4, null, loading = false, failed = true))
+        assertEquals(RoomsLogic.InviteNotice.Loading, RoomsLogic.inviteState(room(), 4, null, loading = true, failed = true))
+        assertEquals(RoomsLogic.InviteNotice.Failed, RoomsLogic.inviteState(room(), 4, emptyList(), loading = false, failed = true))
+    }
+
+    @Test
+    fun `cached invitees stay available alongside a refresh error`() {
+        val guest = FriendMember("dan")
+        val cached = listOf(FriendMember("bob"), guest)
+        assertEquals(
+            RoomsLogic.InviteState.Friends(listOf(guest), RoomsLogic.InviteNotice.Failed),
+            RoomsLogic.inviteState(room(), 4, cached, loading = false, failed = true),
+        )
+        assertEquals(
+            RoomsLogic.InviteState.Friends(listOf(guest), RoomsLogic.InviteNotice.Loading),
+            RoomsLogic.inviteState(room(), 4, cached, loading = true, failed = true),
+        )
     }
 
     @Test

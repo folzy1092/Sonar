@@ -154,6 +154,28 @@ class FriendsStoreTest {
     }
 
     @Test
+    fun roomListRetryDoesNotWaitForRequestsOrDiscardCachedFriends() = runBlocking<Unit> {
+        val api = FakeApi()
+        val store = FriendsStore(api, isOffline = { false }, hasSession = { true })
+        store.refreshList()
+        assertEquals(listOf("friends"), api.calls)
+        assertEquals(api.friendList, store.list.value)
+        assertTrue(store.incoming.value.isEmpty())
+
+        api.failing = true
+        store.refreshList()
+        assertTrue(store.listFailed.value)
+        assertEquals(api.friendList, store.list.value)
+
+        api.failing = false
+        api.friendList = emptyList()
+        store.refreshList()
+        assertFalse(store.listFailed.value)
+        assertEquals(emptyList(), store.list.value)
+        assertEquals(listOf("friends", "friends", "friends"), api.calls)
+    }
+
+    @Test
     fun resetClearsListFailed() = runBlocking<Unit> {
         api.failing = true
         store.refresh()

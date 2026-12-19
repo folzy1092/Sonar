@@ -116,16 +116,24 @@ class FriendsStore(
     suspend fun refresh() {
         if (!available) return
         val n = seq.get()
-        val friends = quiet { api.friends() }
-        if (n == seq.get()) {
-            if (friends != null) listFlow.value = friends
-            listFailedFlow.value = friends == null
-        }
+        readList(n)
         quiet { api.requests() }?.let {
             if (n != seq.get()) return
             incomingFlow.value = it.incoming
             outgoingFlow.value = it.outgoing
         }
+    }
+
+    /** Комнате нужен только список: итог загрузки не зависит от отдельного запроса заявок. */
+    suspend fun refreshList() {
+        if (available) readList(seq.get())
+    }
+
+    private suspend fun readList(n: Int) {
+        val friends = quiet { api.friends() }
+        if (n != seq.get()) return
+        if (friends != null) listFlow.value = friends
+        listFailedFlow.value = friends == null
     }
 
     suspend fun loadNow() {

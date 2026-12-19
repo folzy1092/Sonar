@@ -10,12 +10,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
+import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.features.settings.SettingsSection
@@ -42,10 +46,15 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
     val tracks by live.tracks.collectAsState()
     val suggestions by live.suggestions.collectAsState()
     val limit by live.limit.collectAsState()
-    val friends by SonarApp.friends.list.collectAsState()
+    val friendsStore = SonarApp.friends
+    val friends by friendsStore.list.collectAsState()
+    val friendsFailed by friendsStore.listFailed.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
     val account by SonarApp.account.state.collectAsState()
     val usable = remember(offline, account) { live.usable }
+    val sessionId = (account as? AccountState.SignedIn)?.user?.id
+    var friendsLoading by remember(usable, sessionId) { mutableStateOf(usable) }
+    var friendsAttempt by remember(usable, sessionId) { mutableIntStateOf(0) }
     val playingRef by remember { PlaybackService.state.map { it.current?.ref }.distinctUntilChanged() }
         .collectAsState(PlaybackService.state.value.current?.ref)
     val listState = rememberLazyListState()
@@ -53,7 +62,15 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
 
     // пока экран открыт: сокет и опрос комнат (`watch` ведёт счётчик экранов сама, отмена закрывает), друзья для «Позвать»
     LaunchedEffect(Unit) { live.watch() }
-    LaunchedEffect(Unit) { SonarApp.friends.refresh() }
+    LaunchedEffect(usable, sessionId, friendsAttempt) {
+        if (!usable) return@LaunchedEffect
+        friendsLoading = true
+        try {
+            friendsStore.refreshList()
+        } finally {
+            friendsLoading = false
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -78,7 +95,18 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
                 val capacity = RoomsLogic.capacity(limit, current, live.me, SonarDeep.mine(SonarApp.account.user).deep)
                 item("now") { NowPlayingCard(current, RoomsLogic.currentTrack(current, tracks), live) }
                 item("members") { MembersCard(current, capacity, live) }
-                item("invite") { InviteFriendsCard(current, capacity, friends, live) }
+                item("invite") {
+                    InviteFriendsCard(
+                        RoomsLogic.inviteState(current, capacity, friends, friendsLoading, friendsFailed),
+                        live,
+                        onRetry = {
+                            if (!friendsLoading) {
+                                friendsLoading = true
+                                friendsAttempt++
+                            }
+                        },
+                    )
+                }
                 item("queue") { QueueCard(current, suggestions, tracks, playingRef, live) }
             }
             RoomsLogic.Content.Closed -> item("closed") { ClosedRoomCard(live, busy) }
