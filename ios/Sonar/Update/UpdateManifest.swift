@@ -204,7 +204,7 @@ struct UpdateManifest: Equatable, Sendable {
 }
 
 /// Запись `updates/changelog.json` — общий файл с Windows: массив записей, новые сверху. Сборкам iPhone
-/// нужны `platform: "ios"` и `build`; `new` / `fixed` — типизированные пункты (метки НОВОЕ / ИСПРАВЛЕНО),
+/// нужны `platform: "ios"` и `build`; `new` / `fixed` / `removed` — типизированные пункты,
 /// `changes` — просто список.
 struct ChangelogEntry: Equatable, Sendable, Identifiable {
     var build: Int
@@ -238,7 +238,8 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
             let items = strings(entry["changes"]) + strings(entry["items"])
             let newItems = strings(entry["new"])
             let fixedItems = strings(entry["fixed"])
-            if items.isEmpty, newItems.isEmpty, fixedItems.isEmpty { continue }
+            let removedItems = strings(entry["removed"])
+            if items.isEmpty, newItems.isEmpty, fixedItems.isEmpty, removedItems.isEmpty { continue }
             result.append(ChangelogEntry(
                 build: build,
                 date: (entry["date"] as? String) ?? "",
@@ -247,6 +248,7 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
                 items: items,
                 newItems: newItems,
                 fixedItems: fixedItems,
+                removedItems: removedItems,
                 ipaURL: httpsURL(entry["ipa_url"])
             ))
         }

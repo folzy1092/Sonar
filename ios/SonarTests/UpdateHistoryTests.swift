@@ -67,6 +67,18 @@ final class UpdateHistoryTests: XCTestCase {
         XCTAssertEqual(release.whatsNew, [MergedChanges(kind: .removed, items: ["Старое"])])
     }
 
+    func testGitHubFallbackPreservesRemovedOnlyAndFiltersOtherPlatforms() throws {
+        let json = [
+            ["build": 63, "platform": "windows", "removed": ["Только на ПК"]],
+            ["build": 62, "platform": "ios", "removed": ["Старое меню"]],
+            ["build": 61, "items": ["Общее изменение"]],
+        ]
+        let entries = ChangelogEntry.parse(try body(json))
+        XCTAssertEqual(entries.map(\.build), [62, 61])
+        XCTAssertEqual(entries.first?.groups, [MergedChanges(kind: .removed, items: ["Старое меню"])])
+        XCTAssertEqual(entries.last?.items, ["Общее изменение"])
+    }
+
     /// Нет `sections` — `notes` CI: без инструкции установки, по типу коммита.
     func testNotesWithoutSectionsAreSplitByCommitType() throws {
         let notes = "Sonar 0.4.0 (1197) для iPhone. Ставится через ESign / Feather своей парой.\nдальше Sonar обновляется сам (Профиль → Автообновление)\n\n- fix(ios): a\n- feat: b\n- docs: c"
