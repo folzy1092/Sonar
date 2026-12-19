@@ -347,11 +347,11 @@ export function sizeText(got: number, total: number | null): string {
  *  `beta_unreachable` ставит само окно: права на бету не проверить, сервер Sonar не ответил. */
 export type UpdateErrorCode =
   | 'mismatch' | 'expired' | 'replaced' | 'network' | 'scope' | 'not_ready'
-  | 'offline' | 'github_unavailable' | 'rate_limited' | 'no_builds' | 'verification_failed' | 'timeout' | 'beta_unreachable'
+  | 'offline' | 'github_unavailable' | 'rate_limited' | 'no_builds' | 'verification_failed' | 'timeout' | 'beta_unreachable' | 'reviewed_denied'
 
 const UPDATE_ERROR_CODES: readonly string[] = [
   'mismatch', 'expired', 'replaced', 'network', 'scope', 'not_ready',
-  'offline', 'github_unavailable', 'rate_limited', 'no_builds', 'verification_failed', 'timeout', 'beta_unreachable',
+  'offline', 'github_unavailable', 'rate_limited', 'no_builds', 'verification_failed', 'timeout', 'beta_unreachable', 'reviewed_denied',
 ]
 
 /** Через сколько минут повторить после лимита GitHub (`update:rate_limited:<минуты>:`), не меньше минуты. */
@@ -391,6 +391,7 @@ export function humanUpdateError(error: unknown): string {
     case 'no_builds': return t('На GitHub нет подходящих сборок')
     case 'verification_failed': return t('Сборка не прошла проверку — файл не установлен')
     case 'timeout': return t('GitHub не ответил вовремя')
+    case 'reviewed_denied': return t('Бета недоступна для этого аккаунта')
     case 'beta_unreachable': return t('Не удалось проверить доступ к бете: сервер Sonar не отвечает')
     default:
   }

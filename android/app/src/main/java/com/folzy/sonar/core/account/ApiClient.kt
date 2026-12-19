@@ -226,6 +226,13 @@ class ApiClient(
         catch (_: IllegalArgumentException) { throw ApiError.badResponse }
     }
 
+    /** Runtime decision: the guest request must not pick up a login which happened after dispatch. */
+    internal suspend fun installedBuildAccess(number: Int, expectedSession: String?): com.folzy.sonar.core.update.BuildAccessReply {
+        val bytes = execute("GET", "updates/access/android/$number", authorized = expectedSession != null,
+                            expectedSession = expectedSession)
+        return SonarJson.decodeFromString(com.folzy.sonar.core.update.BuildAccessReply.serializer(), bytes.decodeToString())
+    }
+
     /** Запрос с ответом как есть — разбирает вызывающий (большие ответы, свои конверты). */
     suspend fun data(
         method: String,

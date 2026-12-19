@@ -58,6 +58,10 @@ enum DeepLink: Equatable {
     @MainActor
     static func handle(_ url: URL, router: Router, chrome: ChromeState) {
         guard let link = DeepLink(url) else { return }
+        if !InstalledBuildAccess.shared.permitsUse {
+            if case let .auth(code) = link { AccountStore.shared.handleAuthLink(code) }
+            return
+        }
         let previous = opening
         previous?.cancel()
         switch link {

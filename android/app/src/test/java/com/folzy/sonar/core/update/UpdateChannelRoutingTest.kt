@@ -187,7 +187,8 @@ class UpdateChannelRoutingTest {
 
         override fun canInstall(): Boolean = true
 
-        override fun commit(apk: File) {
+        override suspend fun commit(apk: File, beforeCommit: suspend () -> Unit) {
+            beforeCommit()
             committed += apk
         }
     }

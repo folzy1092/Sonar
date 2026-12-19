@@ -84,6 +84,43 @@ enum UpdateFeed {
     static let tagPrefix = "ios-build-"
     static let server = "https://try-sonar.ru"
 
+    static let capabilitiesURL = URL(string: "\(server)/api/updates/capabilities")!
+
+    // Не отправляем сессию другого сервера даже по штатному адресу Sonar.
+    static func reviewedScope(base: URL?, account: String?, hasSession: Bool) -> String? {
+        guard hasSession, let account, !account.isEmpty, let base,
+              let parts = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "https", parts.host?.lowercased() == "try-sonar.ru",
+              (parts.port ?? 443) == 443, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, ["/api", "/api/"].contains(parts.percentEncodedPath)
+        else { return nil }
+        return account
+    }
+
+    static func optedInAccount(_ optIn: String?, current scope: String?) -> String? {
+        guard let scope, optIn == scope else { return nil }
+        return scope
+    }
+
+    static func acceptsSourceMode(channel: String, reviewed: Bool, pinned: Bool) -> Bool {
+        reviewed ? channel == "beta" && !pinned : channel != "dev" || pinned
+    }
+
+    static func capability(_ data: Data, status: Int) -> UpdateBetaAccess {
+        struct Capabilities: Decodable { let reviewed_beta: Bool }
+        if status == 401 || status == 403 { return .denied }
+        guard status == 200, data.count <= 4096,
+              let item = try? JSONDecoder().decode(Capabilities.self, from: data) else { return .serverDown }
+        return item.reviewed_beta ? .allowed : .denied
+    }
+
+    /// Не запрашивать с устаревшей сессией и не принимать ответ после смены аккаунта/ухода в офлайн.
+    @MainActor static func loadReviewedCapability(isCurrent: () -> Bool,
+        fetch: () async -> (Data, Int)?) async -> UpdateBetaAccess {
+        guard isCurrent(), let reply = await fetch(), isCurrent() else { return .serverDown }
+        return capability(reply.0, status: reply.1)
+    }
+
     /// Объявленная в админке сборка канала: dev / beta / release, любое другое значение → release.
     static func serverURL(channel: String, lang: String, installed: Int? = nil) -> URL {
         let name = channelOrder.contains(channel) ? channel : "release"
@@ -93,10 +130,10 @@ enum UpdateFeed {
         return components.url!
     }
 
-    static func signedURL(channel: String, lang: String, installed: Int) -> URL {
+    static func signedURL(channel: String, lang: String, installed: Int, reviewed: Bool = false) -> URL {
         var components = URLComponents(url: serverURL(channel: channel, lang: lang, installed: installed),
                                        resolvingAgainstBaseURL: false)!
-        components.path = components.path.replacingOccurrences(of: "/updates/ios/", with: channel == "dev" ? "/updates/selected/ios/" : "/updates/signed/ios/")
+        components.path = components.path.replacingOccurrences(of: "/updates/ios/", with: channel == "dev" ? "/updates/selected/ios/" : reviewed && channel == "beta" ? "/updates/reviewed/ios/" : "/updates/signed/ios/")
         return components.url!
     }
 
@@ -501,6 +538,8 @@ struct UpdateRelease: Equatable, Sendable {
     var github: GitHubBuild? = nil
     /// Канал, из которого пришла сборка: dev / beta / release (бета без доступа проверяется как релиз).
     var channel = "release"
+    /// Личный opt-in на этом устройстве, отдельно от подписанного канала beta и права тестера.
+    var reviewedAccountID: String? = nil
 
     /// «Что нового» с установленной сборки до этой: изменения всех пропущенных сборок слиты в три раздела. Записи
     /// объявленной сборки в истории нет (сборка ещё не попала в changelog.json) — вместо неё её заметки с сервера.

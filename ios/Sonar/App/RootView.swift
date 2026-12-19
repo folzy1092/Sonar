@@ -18,6 +18,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showUpdate = false
     @State private var account = AccountStore.shared
+    @State private var buildAccess = InstalledBuildAccess.shared
     /// Нижний системный отступ (полоска «домой»): панели во всю ширину заходят под него.
     @State private var bottomInset: CGFloat = 0
 
@@ -26,22 +27,60 @@ struct RootView: View {
         // первым запуском — шаг 1 «аккаунт» (прежние ворота входа), шаг 2 «первый сервис» (`onboardingFlow()`, docs/ONBOARDING.md).
         // Сервер лёг или включён офлайн-режим — потока нет. Заблокированному шаг 1 показывает срок и причину.
         // Какой шаг и есть ли он, решает `OnboardingStore.step` (аккаунт, сервер и офлайн-режим ядро читает само).
-        app
-            .onboardingTips(blocked: tipsBlocked, lift: chromeHeight)
-            .onboardingFlow()
-            .onChange(of: account.user?.id) { _, _ in SettingsProfileInbox.shared.clear() }
-            .onChange(of: offline.isOn) { _, on in
-                // выключили офлайн — заново спросить сервер: может, пора показать вход
-                if !on { Task { await account.checkServer() } }
+        Group {
+            if buildAccess.permitsUse {
+                app.onboardingTips(blocked: tipsBlocked, lift: chromeHeight).onboardingFlow()
+            } else if account.signedIn {
+                blockedBuild
+            } else {
+                blockedBuild.onboardingFlow()
             }
-            .onChange(of: scenePhase) { _, phase in
-                guard phase == .active, !offline.isOn else { return }
-                Task {
-                    await account.checkServer()
-                    // вернулся с сайта после оплаты или срок Deep кончился — подписка и замки с сервера
-                    if account.signedIn, account.reachable { try? await account.refreshMe() }
-                }
+        }
+        .onChange(of: buildAccess.session, initial: true) { _, _ in
+            buildAccess.refresh()
+            SelfUpdater.shared.invalidateRestrictedPayload()
+        }
+        .onChange(of: UpdateChecker.currentChannel) { _, _ in SelfUpdater.shared.invalidateRestrictedPayload() }
+        .onChange(of: UpdateChecker.reviewedAccountID) { _, _ in SelfUpdater.shared.invalidateRestrictedPayload() }
+        .onChange(of: account.user?.id) { _, _ in SettingsProfileInbox.shared.clear() }
+        .onChange(of: offline.isOn) { _, on in
+            buildAccess.refresh()
+            SelfUpdater.shared.invalidateRestrictedPayload()
+            if !on { Task { await account.checkServer() } }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            buildAccess.refresh()
+            guard !offline.isOn else { return }
+            Task {
+                await account.checkServer()
+                if account.signedIn, account.reachable { try? await account.refreshMe() }
             }
+        }
+    }
+
+    private var blockedBuild: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "lock.shield").font(.largeTitle).accessibilityHidden(true)
+            if buildAccess.checking { ProgressView() }
+            Text(t(buildAccess.checking ? "Проверяю доступ к версии"
+                   : buildAccess.unreachable ? "Не удалось проверить доступ к версии" : "У вас нет доступа к этой версии"))
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            if offline.isOn {
+                Button(t("Выключить офлайн-режим")) { offline.set(false) }
+            } else {
+                Button(t("Повторить")) { buildAccess.refresh() }.disabled(buildAccess.checking)
+            }
+            Link(t("Скачать обычную версию"), destination: InstalledBuildAccess.publicDownload)
+            if account.signedIn {
+                Button(t("Выйти из аккаунта")) { Task { await account.logout() } }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+        .background { AppBackdrop().ignoresSafeArea() }
     }
 
     // цепочка модификаторов разбита на части: одной длинной компилятор не успевает вывести тип

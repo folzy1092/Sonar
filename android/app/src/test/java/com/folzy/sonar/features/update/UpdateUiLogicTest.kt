@@ -63,7 +63,7 @@ class UpdateUiLogicTest {
         assertEquals(listOf("release", "beta", "dev"), UpdateUiLogic.channelTiles(listOf("dev", "beta", "release")))
         assertEquals(listOf("release"), UpdateUiLogic.channelTiles(null))
         assertEquals("Для всех", UpdateUiLogic.channelLook("release").title)
-        assertEquals("Бета", UpdateUiLogic.channelLook("beta").title)
+        assertEquals("Бета для тестеров", UpdateUiLogic.channelLook("beta").title)
         assertEquals("Только мне", UpdateUiLogic.channelLook("dev").title)
     }
 

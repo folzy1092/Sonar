@@ -372,6 +372,7 @@ export const DEFAULTS = {
   /** `build_channels` из последнего успешного `/me` (docs/UPDATE_CHANNELS.md): по нему «Только мне» видно и без
    *  сервера Sonar. Только это устройство (`update.*` в синк не идёт), выход из аккаунта стирает. */
   'update.known_channels': [] as string[],
+  'update.reviewed_account': '', // strictly local: exact account choosing the reviewed feed
 }
 export type SettingKey = keyof typeof DEFAULTS
 type Value<K extends SettingKey> = (typeof DEFAULTS)[K]
@@ -421,6 +422,12 @@ class Settings {
   get<K extends SettingKey>(key: K): Value<K> {
     const v = this.values[key]
     return (v === undefined || v === null ? DEFAULTS[key] : v) as Value<K>
+  }
+
+  async saveReviewedAccount(id: string) {
+    await this.load()
+    await api.setSetting('update.reviewed_account', id)
+    this.values = { ...this.values, 'update.reviewed_account': id }
   }
 
   set<K extends SettingKey>(key: K, value: Value<K>) {

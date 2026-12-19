@@ -249,6 +249,11 @@ class PlaybackService : MediaLibraryService() {
             .setMediaButtonPreferences(listOf(likeButton(liked = false, enabled = false)))
             .build()
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().also { it.setSmallIcon(R.drawable.ic_headphone_fill) })
+        if (com.folzy.sonar.BuildConfig.SONAR_INSTALLED_BUILD_GATE) scope.launch {
+            (application as SonarApp).installedBuild.state.collect {
+                if (!SonarApp.buildPlaybackAllowed()) pauseForBuildAccess()
+            }
+        }
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
         // команды, ждавшие запуска сервиса, выполняются только после восстановления очереди: иначе первое действие человека
         // обгоняет снимок, и тот молча пропускается
@@ -372,7 +377,7 @@ class PlaybackService : MediaLibraryService() {
         applySound()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session?.takeIf { SonarApp.buildPlaybackAllowed() }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         snapshots.flush()
@@ -437,6 +442,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null) {
+        if (!SonarApp.buildPlaybackAllowed()) return
         if (prepared == null) touched() else fromSnapshot = false
         Actions.note(Action.PLAY)
         if (index !in newTracks.indices) return
@@ -497,6 +503,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun toggle() {
+        if (!SonarApp.buildPlaybackAllowed()) return
         touched()
         if (currentTrack == null) return
         if (loading) {
@@ -525,6 +532,13 @@ class PlaybackService : MediaLibraryService() {
             exo.playWhenReady -> exo.pause()
             else -> exo.play()
         }
+    }
+
+    /** Stop both decks and prevent an in-flight resolution from starting audio. No data/prefs removal. */
+    private fun pauseForBuildAccess() {
+        wantPlay = false
+        decks.onLoadCurrent()
+        exo.pause()
     }
 
     internal fun pause() {
@@ -854,7 +868,7 @@ class PlaybackService : MediaLibraryService() {
             exo.prepare()
             if (gen != loadGen) return@launch // a synchronous decoder error may have rolled the queue back
             applySound()
-            exo.playWhenReady = wantPlay
+            exo.playWhenReady = wantPlay && SonarApp.buildPlaybackAllowed()
             loading = false
             // дальше звук держит сам ExoPlayer (`WAKE_MODE_NETWORK`)
             loadLock.release()
@@ -1077,6 +1091,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady && !SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return }
             if (loading) return
             room.onPlayWanted(playWhenReady, inRoom)
             if (playWhenReady) decks.onResume() else decks.onPause()
@@ -1104,6 +1119,7 @@ class PlaybackService : MediaLibraryService() {
         ticker = scope.launch {
             var sinceSlowMs = 0L
             while (isActive) {
+                if (!SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return@launch }
                 val fast = decksNeedFastTick()
                 val stepMs = if (fast) FAST_TICK_MS else POSITION_TICK_MS
                 delay(stepMs)

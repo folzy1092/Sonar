@@ -91,7 +91,17 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
     val release = (status as? UpdateStatus.Available)?.release
     val installerRow = UpdateUiLogic.stageRow(stage)
 
-    val effectiveChannel = UpdateChannels.channel(channelSetting, allowed)
+    val reviewed = channelSetting == UpdateChannels.REVIEWED
+    var offeredReviewed by remember(accountState) { mutableStateOf(false) }
+    val offline by com.folzy.sonar.core.net.OfflineFlag.state.collectAsState()
+    LaunchedEffect(accountState, offline) { offeredReviewed = !offline && checker.reviewedCapability() == true }
+    fun select(setting: String) {
+        if (setting == channelSetting) return
+        prefs.setChannel(setting)
+        channelSetting = setting
+        checker.invalidateSource()
+    }
+    val effectiveChannel = if (reviewed) UpdateChannels.REVIEWED else UpdateChannels.channel(channelSetting, allowed)
     var openedChannel by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(effectiveChannel, channelSetting) {
         if (openedChannel != null || checker.status.value == null) checker.check()
@@ -133,12 +143,16 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
             item {
                 ChannelPicker(
                     allowed = allowed,
-                    current = UpdateChannels.channel(channelSetting, allowed),
-                    onSelect = { channel ->
-                        channelSetting = UpdateChannels.setting(channel)
-                        prefs.setChannel(channelSetting)
-                    },
+                    current = effectiveChannel,
+                    onSelect = { channel -> select(UpdateChannels.setting(channel)) },
                 )
+            }
+        }
+        if (offeredReviewed || reviewed) item {
+            SettingsSection(title = t("Бета для подписчиков")) {
+                ToggleRow(icon = R.drawable.ic_sparkles, title = t("Получать проверенные бета-версии"),
+                    subtitle = t("Только на этом устройстве. Именные тестовые сборки сюда не попадают."),
+                    checked = reviewed, onChange = { on -> select(if (on) UpdateChannels.REVIEWED else "stable") })
             }
         }
         item { Text(t("Что нового"), style = TypeScale.small.style(FontWeight.Medium), color = Theme.textSecondary, modifier = Modifier.padding(start = Sp.s1)) }
@@ -206,7 +220,7 @@ private fun ChannelPicker(allowed: List<String>?, current: String, onSelect: (St
                 ChannelTile(channel, selected = channel == current, onClick = { onSelect(channel) }, modifier = Modifier.weight(1f))
             }
         }
-        Text(UpdateUiLogic.sourceLine(current), style = TypeScale.meta.style(), color = Theme.textSecondary, modifier = Modifier.padding(start = Sp.s1))
+        if (current != UpdateChannels.REVIEWED) Text(UpdateUiLogic.sourceLine(current), style = TypeScale.meta.style(), color = Theme.textSecondary, modifier = Modifier.padding(start = Sp.s1))
     }
 }
 

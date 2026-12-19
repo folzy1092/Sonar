@@ -19,13 +19,14 @@ struct UpdatesSettingsView: View {
 
     /// Плитка канала: «Для всех» (release), «Бета», «Только мне» (dev). Выбранной считается понижённая до прав.
     private func channelTile(_ channel: String) -> some View {
-        let current = selectedChannel
+        let current = UpdateChecker.reviewedAccountID == nil ? selectedChannel : "reviewed"
         let look: (icon: String, title: String, subtitle: String) = switch channel {
-        case "dev": ("hammer", t("Только мне"), t("Свежие сборки CI"))
+        case "dev": ("hammer", t("Только мне"), t("Сборка, выбранная владельцем на сервере Sonar"))
         case "beta": ("flask", t("Бета"), t("Раньше всех, могут быть сырыми"))
         default: ("checkmark.shield", t("Для всех"), t("Выпущенные сборки"))
         }
         return OptionTile(icon: look.icon, title: look.title, subtitle: look.subtitle, selected: current == channel) {
+            checker.selectReviewed(false)
             settings.set("update.channel", .string(UpdateFeed.setting(forChannel: channel)))
         }
     }
@@ -115,13 +116,22 @@ struct UpdatesSettingsView: View {
                         }
                     }
                     // откуда придёт обновление выбранного канала
-                    Text(t(UpdateFeed.sourceLine(channel: selectedChannel)))
+                    Text(t(UpdateChecker.reviewedAccountID != nil ? "Бета для подписчиков" : UpdateFeed.sourceLine(channel: selectedChannel)))
                         .sonarFont(.meta)
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 4)
                 }
                 .cascade(2)
+            }
+
+            if checker.offersReviewedBeta || UpdateChecker.reviewedAccountID != nil {
+                SettingsSection(title: t("Бета для подписчиков")) {
+                    SettingsToggle(title: t("Получать проверенные бета-версии"),
+                                   subtitle: t("Только на этом iPhone. Доступ к закрытым тестам не меняется."),
+                                   isOn: Binding(get: { UpdateChecker.reviewedAccountID != nil },
+                                                 set: { checker.selectReviewed($0) }))
+                }
             }
 
             SettingsSection(title: "Установка", footer: "Сертификат нужен, чтобы Sonar сам ставил обновления, без ESign. Без него «Обновить» откроет ссылку на IPA.") {
@@ -144,6 +154,7 @@ struct UpdatesSettingsView: View {
             signing.reload()
             if signing.isConfigured, signing.check == .idle { signing.recheck() }
         }
+        .task(id: account.sessionToken) { await checker.refreshReviewedCapability() }
         .task {
             if checker.status == nil { await checker.check() }
         }

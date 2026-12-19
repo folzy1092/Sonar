@@ -416,5 +416,14 @@
  "сборка {n}": "build {n}",
  "Не удалось сохранить плейлист. Попробуй ещё раз.": "Could not save the playlist. Try again.",
  "Включено": "On",
- "Связь тона со скоростью может изменить высоту звука.": "Linking pitch and speed can change the pitch of the audio."
+ "Связь тона со скоростью может изменить высоту звука.": "Linking pitch and speed can change the pitch of the audio.",
+ "Проверяем доступ к этой версии…": "Checking access to this version…",
+ "Не удалось подтвердить доступ к этой версии. Проверь подключение.": "Could not verify access to this version. Check your connection.",
+ "У тебя нет доступа к этой версии Sonar.": "You don’t have access to this version of Sonar.",
+ "Сменить аккаунт": "Switch account",
+ "Скачать обычную версию": "Download the public release",
+ "Бета для подписчиков": "Subscriber beta",
+ "Получать проверенные бета-версии": "Get reviewed beta releases",
+ "Только на этом устройстве. Именные тестовые сборки сюда не попадают.": "Only on this device. Private tester builds are not included.",
+ "Бета для тестеров": "Private tester beta"
 }

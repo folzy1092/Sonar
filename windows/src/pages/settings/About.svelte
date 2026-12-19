@@ -7,13 +7,15 @@
   // (менять в обоих местах: iPhone — `AboutSection.swift`). «Показать подсказки снова» — подсказки первого запуска
   // (docs/ONBOARDING.md, `onboarding.showTipsAgain`).
   import Icon from '../../components/Icon.svelte'
+  import Switch from '../../components/settings/Switch.svelte'
+  import { account } from '../../lib/account.svelte'
   import Card from '../../components/settings/Card.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import logo from '../../assets/logo-mark.svg'
   import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
   import { toast } from '../../lib/toast.svelte'
-  import { channelRights, selectedChannel, updater } from '../../lib/updater.svelte'
+  import { channelRights, selectedChannel, reviewedAccount, offersReviewedBeta, setReviewedBeta, updater } from '../../lib/updater.svelte'
   import { stripBuild } from '../../lib/update-core'
   import { settingsPanel } from '../settings-section.svelte'
   import { t } from '../../lib/i18n.svelte'
@@ -60,8 +62,33 @@
     dev: t('Сборка, выбранная владельцем на сервере Sonar'),
   }
 
-  function pickChannel(c: Channel) {
-    if (c === channel) return
+  let eligible = $state(false)
+  let changing = $state(false)
+  const reviewed = $derived(reviewedAccount() !== null)
+  $effect(() => {
+    const id = account.user?.id
+    const online = !offline.on
+    let alive = true
+    eligible = false
+    if (id && online) void offersReviewedBeta().then(value => {
+      if (alive && id === account.user?.id) eligible = value
+    }).catch(() => {})
+    return () => { alive = false }
+  })
+
+  async function pickReviewed(on: boolean) {
+    if (changing || (on && updater.busy)) return
+    changing = true
+    try {
+      if (await setReviewedBeta(on)) await updater.check()
+      else toast.show(t('Бета недоступна для этого аккаунта'))
+    } catch { toast.show(t('Не удалось проверить доступ к бете: сервер Sonar не отвечает')) }
+    finally { changing = false }
+  }
+
+  async function pickChannel(c: Channel) {
+    if (changing || updater.busy || (c === channel && !reviewed)) return
+    if (reviewed && !(await setReviewedBeta(false))) return
     settings.set('update.channel', channelSetting(c))
     void updater.check()
   }
@@ -197,15 +224,22 @@
       title={t('Канал обновлений')}
       hint={t('Для всех, бета или сборки только для тебя')}
       wide
-      value={channel}
+      value={reviewed ? '' : channel}
       options={channels.map((id) => ({ id, label: CHANNEL_LABELS[id] }))}
-      onchange={pickChannel}
+      onchange={(id) => { if (id) void pickChannel(id) }}
     />
     <small class="source" class:warn={updater.notice === 'beta_denied'}>
       {updater.notice === 'beta_denied'
         ? t('Бета недоступна для этого аккаунта — показан релиз «Для всех»')
-        : CHANNEL_SOURCES[channel]}
+        : reviewed ? t('Бета для подписчиков') : CHANNEL_SOURCES[channel]}
     </small>
+  </Card>
+{/if}
+
+{#if eligible || reviewed}
+  <Card>
+    <Switch title={t('Бета для подписчиков')} hint={t('Получать только проверенные бета-версии на этом компьютере. Закрытые тесты — отдельно.')}
+      on={reviewed} disabled={changing || (updater.busy && !reviewed)} onchange={pickReviewed} />
   </Card>
 {/if}
 

@@ -233,14 +233,14 @@ interface SystemInstaller {
     fun canInstall(): Boolean
 
     /** Отдать APK установщику. Блокирующий: вызывается не с главного потока. */
-    fun commit(apk: File)
+    suspend fun commit(apk: File, beforeCommit: suspend () -> Unit)
 }
 
 /** `PackageInstaller`: сессия на весь APK, ответ — в [UpdateInstallReceiver]. */
 class PackageSessionInstaller(private val context: Context) : SystemInstaller {
     override fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
 
-    override fun commit(apk: File) {
+    override suspend fun commit(apk: File, beforeCommit: suspend () -> Unit) {
         val installer = context.packageManager.packageInstaller
         installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -256,6 +256,9 @@ class PackageSessionInstaller(private val context: Context) : SystemInstaller {
                         session.fsync(out)
                     }
                 }
+                // Copy and fsync can outlive a session or publication. This is the last cancellable boundary.
+                beforeCommit()
+                coroutineContext.ensureActive()
                 session.commit(resultIntent().intentSender)
             }
         } catch (error: Exception) {
@@ -292,6 +295,9 @@ class ApkInstaller(
     private val signedOnly: Boolean = false,
     private val acceptDecision: (VerifiedSignedUpdate) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    private val sessionToken: () -> String? = { null },
+    private val currentOrigin: () -> UpdateOrigin? = { null },
+    private val refreshBound: (suspend (Int, UpdateOrigin) -> UpdateRelease?)? = null,
     /** Скачивание сборок «Только мне» с GitHub ([GithubApkDownloader]); `null` — такие сборки не ставятся. */
     private val devDownloader: ApkDownloading? = null,
     /** Сертификат APK с GitHub против установленного; `null` — проверить нечем, сборка не ставится. */
@@ -320,6 +326,10 @@ class ApkInstaller(
     fun start(release: UpdateRelease) {
         if (isRunning || isHandedOver) return
         val dev = release.manifest.github
+        if (release.manifest.origin?.let { it != currentOrigin() } == true) {
+            stageFlow.value = InstallStage.Failed(UpdateChecker.DECISION_REPLACED)
+            return
+        }
         if (dev != null && (dev.build != release.build || release.build <= installedBuild)) {
             // откатов нет: с GitHub ставится только сборка новее установленной
             stageFlow.value = InstallStage.Failed(GithubDevErrors.NO_BUILDS)
@@ -345,10 +355,11 @@ class ApkInstaller(
         }
         stageFlow.value = InstallStage.Downloading(0, release.manifest.size ?: 0)
         // «Отменить» → «Обновить»: прежняя задача ещё сворачивается и удаляет свой `.part`; новая ждёт её конца
+        val expectedSession = if (release.manifest.signed != null) sessionToken() else null
         val previous = job
         val next = scope.launch(start = CoroutineStart.LAZY) {
             previous?.cancelAndJoin()
-            run(url, release, coroutineContext.job)
+            run(url, release, coroutineContext.job, expectedSession)
         }
         job = next
         next.start()
@@ -361,7 +372,7 @@ class ApkInstaller(
         if (isCurrent(self)) stageFlow.value = stage
     }
 
-    private suspend fun run(url: String, release: UpdateRelease, self: Job) {
+    private suspend fun run(url: String, release: UpdateRelease, self: Job, expectedSession: String?) {
         try {
             val dev = release.manifest.github
             val signed = if (signedOnly && dev == null) freshDecision(release) else null
@@ -374,10 +385,25 @@ class ApkInstaller(
             } else {
                 download(url, release) { received, total -> publish(self, InstallStage.Downloading(received, total)) }
             }
-            if (signed != null) confirmDownloaded(signed, file)
+            if (signed != null) verifyDownloaded(signed, file)
             publish(self, InstallStage.Confirming)
             try {
-                withContext(io) { system.commit(file) }
+                withContext(io) {
+                    system.commit(file) {
+                        self.ensureActive()
+                        if (signed != null) {
+                            fun stillSameSession() {
+                                if (release.manifest.origin?.let { it != currentOrigin() } == true ||
+                                    sessionToken() != expectedSession || (signed.channel != "release" && expectedSession == null))
+                                    throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
+                            }
+                            stillSameSession()
+                            confirmHandoff(signed, file, release.manifest.origin, ::stillSameSession)
+                        }
+                    }
+                }
+            } catch (error: ApkDownloadException) {
+                throw error // authorization/expiry is not a PackageInstaller I/O failure
             } catch (error: IOException) {
                 // запись сессии установщика, а не сеть: «Нет связи» тут было бы враньём
                 publish(self, InstallStage.Failed(HANDOVER_FAILED))
@@ -402,21 +428,12 @@ class ApkInstaller(
      * «Подпись не сошлась» — только если не сошлось содержимое. Офлайн и сбой сети файл не трогают: он уже проверен
      * по хешу, повтор возьмёт его с диска. Свежего решения нет или оно про другой файл — файл удаляется.
      */
-    private suspend fun confirmDownloaded(decision: VerifiedSignedUpdate, file: File) {
+    private suspend fun verifyDownloaded(decision: VerifiedSignedUpdate, file: File) {
         try {
             withContext(io) { decision.verifyApk(file) }
         } catch (_: IllegalArgumentException) {
             withContext(io) { file.delete() }
             throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
-        }
-        var current = decision
-        if (decision.channel == "dev" || SignedDecisionRules.isExpired(decision, now())) {
-            // `refreshRelease` сам бросит `ApkDownloadException` при сбое сети или ленты — файл остаётся
-            val fresh = refreshRelease(decision.build)?.manifest?.signed
-            current = SignedDecisionRules.renewed(decision, fresh) ?: run {
-                withContext(io) { file.delete() }
-                throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
-            }
         }
         if (decision.channel == "dev") {
             val same = withContext(io) { runCatching { signerCheck?.sameSignerAsInstalled(file) }.getOrNull() == true }
@@ -425,9 +442,26 @@ class ApkInstaller(
                 throw ApkDownloadException(GithubDevErrors.SIGNER_MISMATCH)
             }
         }
+    }
+
+    /** Recheck the exact selected/reviewed server publication and local session immediately before OS handoff. */
+    private suspend fun confirmHandoff(decision: VerifiedSignedUpdate, file: File, origin: UpdateOrigin?, sameSession: () -> Unit) {
+        var current = decision
+        if (decision.channel != "release" || SignedDecisionRules.isExpired(decision, now())) {
+            // `refreshRelease` сам бросит `ApkDownloadException` при сбое сети или ленты — файл остаётся
+            val fresh = sameSourceRelease(decision.build, origin)?.manifest?.signed?.takeIf {
+                it.build == decision.build && it.channel == decision.channel && it.audience == decision.audience
+            }
+            current = SignedDecisionRules.renewed(decision, fresh) ?: run {
+                withContext(io) { file.delete() }
+                throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
+            }
+        }
         if (OfflineFlag.isOn) throw ApkDownloadException(UpdateChecker.OFFLINE)
+        sameSession()
         try {
             acceptDecision(current)
+            sameSession()
         } catch (_: IllegalArgumentException) {
             // ревизия старее принятой или область другая: решение заменено, а не подпись подделана
             withContext(io) { file.delete() }
@@ -456,10 +490,17 @@ class ApkInstaller(
         return file
     }
 
+    private suspend fun sameSourceRelease(build: Int, expected: UpdateOrigin?): UpdateRelease? {
+        if (expected != null && expected != currentOrigin()) throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
+        val fresh = if (expected != null && refreshBound != null) refreshBound.invoke(build, expected) else refreshRelease(build)
+        return fresh?.takeIf { it.manifest.origin == expected && (expected == null || expected == currentOrigin()) }
+    }
+
     private suspend fun freshDecision(release: UpdateRelease): VerifiedSignedUpdate {
         val original = release.manifest.signed ?: throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
-        val current = refreshRelease(release.build)?.manifest?.signed
-        if (current == null || current.sha256 != original.sha256 || current.audience != original.audience) {
+        val current = sameSourceRelease(release.build, release.manifest.origin)?.manifest?.signed
+        if (current == null || !SignedDecisionRules.sameArtifact(original, current) || current.channel != original.channel ||
+            current.build != original.build || current.audience != original.audience) {
             // в ленте уже другая сборка или решение снято: файл ещё не качали, подпись тут ни при чём
             throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
         }

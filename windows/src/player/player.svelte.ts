@@ -190,6 +190,7 @@ class Player {
   /** Для какого следующего трека уже заранее запрошен поток. */
   private warmedFor: string | null = null
   private hls: Hls | null = null
+  private installedBuildBlocked = false
   private loadToken = 0
   /** Загрузка, для которой обрезку потока уже лечили (тот же трек из резерва с места обрыва): второй раз — дальше. */
   private truncatedTried = -1
@@ -368,6 +369,7 @@ class Player {
     // состояние дека для журнала переходов — у обоих деков, не только у активного
     a.addEventListener('waiting', () => this.waitReason.set(a, 'waiting'))
     a.addEventListener('stalled', () => this.waitReason.set(a, 'stalled'))
+    a.addEventListener('play', () => { if (this.installedBuildBlocked) a.pause() })
     for (const type of ['playing', 'pause', 'emptied']) a.addEventListener(type, () => this.waitReason.delete(a))
 
     addEventListener('play', () => this.setPlaying(true))
@@ -814,16 +816,31 @@ class Player {
   }
 
   async play(user = true) {
+    if (this.installedBuildBlocked) return
     action('play')
     if (!this.audio || !this.current) return
     if (user) this.touch()
     if (!this.audio.src) return this.load(true, this.positionMs)
     try {
       await playEl(this.audio)
-      this.blend.resume()
+      if (!this.installedBuildBlocked) this.blend.resume()
     } catch (e) {
       this.onError(errorText(e))
     }
+  }
+
+  /** Revocation stops sound without clearing the queue, position, or account data. */
+  setInstalledBuildBlocked(blocked: boolean) {
+    if (this.installedBuildBlocked === blocked) return
+    this.installedBuildBlocked = blocked
+    if (!blocked || !this.audio) return
+    this.loadToken++
+    this.loading = false
+    this.loadProgress = null
+    this.commandHook?.('pause')
+    this.blend.abort()
+    this.pause()
+    for (const deck of this.decks) deck.pause()
   }
 
   pause() {
@@ -850,6 +867,7 @@ class Player {
 
   /** Команда пользователя «извне» панели плеера: сначала режим клипа, потом сам плеер. */
   command(cmd: PlayerCommand): void | Promise<void> {
+    if (this.installedBuildBlocked && cmd !== 'pause') return
     if (this.commandHook?.(cmd)) return
     switch (cmd) {
       case 'play': return this.play()
@@ -1048,6 +1066,7 @@ class Player {
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
   private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }) {
+    if (this.installedBuildBlocked) return
     if (!crossfade) {
       this.blend.abort()
       this.endFade()

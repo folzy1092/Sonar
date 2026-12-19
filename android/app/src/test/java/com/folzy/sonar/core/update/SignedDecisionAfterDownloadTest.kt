@@ -38,8 +38,9 @@ class SignedDecisionAfterDownloadTest {
         expiresAt: Long = 1_000,
         revision: Long = 1,
         artifactId: String = "android-build-40",
+        channel: String = "release",
     ) = VerifiedSignedUpdate(
-        40, artifactId, 1L, size, sha256, false, false, "release", "audience", revision, expiresAt,
+        40, artifactId, 1L, size, sha256, false, false, channel, "audience", revision, expiresAt,
         "https://try-sonar.ru/downloads/release/$artifactId/Sonar.apk",
     )
 
@@ -60,10 +61,12 @@ class SignedDecisionAfterDownloadTest {
         }
     }
 
-    private class RecordingSystem : SystemInstaller {
+    private class RecordingSystem(val afterCopy: () -> Unit = {}) : SystemInstaller {
         val committed = mutableListOf<File>()
         override fun canInstall() = true
-        override fun commit(apk: File) {
+        override suspend fun commit(apk: File, beforeCommit: suspend () -> Unit) {
+            afterCopy()
+            beforeCommit()
             committed += apk
         }
     }
@@ -75,12 +78,14 @@ class SignedDecisionAfterDownloadTest {
         first: VerifiedSignedUpdate,
         later: suspend () -> VerifiedSignedUpdate?,
         body: ByteArray = content,
+        session: () -> String? = { null },
+        afterCopy: () -> Unit = {},
     ): Setup {
         val file = folder.newFile("Sonar-40.apk").apply { writeBytes(body) }
         var clock = 100L
         var asked = 0
         val accepted = mutableListOf<VerifiedSignedUpdate>()
-        val system = RecordingSystem()
+        val system = RecordingSystem(afterCopy)
         val installer = ApkInstaller(
             downloader = Downloaded(file) { clock = 5_000 },
             system = system,
@@ -90,9 +95,34 @@ class SignedDecisionAfterDownloadTest {
             refreshRelease = { _ -> if (asked++ == 0) release(first) else later()?.let(::release) },
             signedOnly = true,
             acceptDecision = { accepted += it },
+            sessionToken = session,
             now = { clock },
         )
         return Setup(installer, system, file, accepted)
+    }
+
+    @Test
+    fun `account change during PackageInstaller copy cancels before handoff`() = runTest {
+        var token = "first-test-session"
+        val first = decision(expiresAt = 900_000, channel = "beta")
+        val s = setup(first, { first }, session = { token }, afterCopy = { token = "next-test-session" })
+        s.installer.start(release(first))
+        advanceUntilIdle()
+        assertTrue(s.system.committed.isEmpty())
+        assertTrue(s.accepted.isEmpty())
+        assertEquals(InstallStage.Failed(UpdateChecker.DECISION_REPLACED), s.installer.stage.value)
+    }
+
+    @Test
+    fun `private beta withdrawn during copy is rechecked after fsync`() = runTest {
+        var published = true
+        val first = decision(expiresAt = 900_000, channel = "beta")
+        val s = setup(first, { if (published) first else null }, session = { "test-session" }, afterCopy = { published = false })
+        s.installer.start(release(first))
+        advanceUntilIdle()
+        assertTrue(s.system.committed.isEmpty())
+        assertTrue(s.accepted.isEmpty())
+        assertEquals(InstallStage.Failed(UpdateChecker.DECISION_REPLACED), s.installer.stage.value)
     }
 
     @Test

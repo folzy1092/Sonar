@@ -27,6 +27,7 @@ struct SonarApp: App {
     @State private var router = Router()
     @State private var releases = ReleaseNotifier.shared
     @State private var offline = OfflineMode.shared
+    @State private var waitingForBuildAccess: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
 
     /// Приглашение в комнату — тост роутера и переход на экран комнат: хуки нужны с запуска, а не с открытого экрана.
@@ -41,6 +42,28 @@ struct SonarApp: App {
             guard let router, let chrome else { return }
             router.push(.rooms, on: .home, chrome: chrome)
         }
+    }
+
+    /// Держим только последнюю ссылку до первого ответа и только в её исходной сессии.
+    private func receive(_ url: URL) {
+        waitingForBuildAccess?.cancel()
+        let access = InstalledBuildAccess.shared
+        if access.permitsUse {
+            openAuthorized(url)
+        } else if case .some(.auth(_)) = DeepLink(url) {
+            DeepLink.handle(url, router: router, chrome: chrome)
+        } else {
+            let scope = access.session
+            waitingForBuildAccess = Task {
+                guard await access.awaitInitialAuthorization(in: scope), !Task.isCancelled else { return }
+                openAuthorized(url)
+            }
+        }
+    }
+
+    private func openAuthorized(_ url: URL) {
+        if SettingsProfileInbox.shared.handle(url, router: router) { return }
+        DeepLink.handle(url, router: router, chrome: chrome)
     }
 
     var body: some Scene {
@@ -114,7 +137,7 @@ struct SonarApp: App {
                 .onChange(of: releases.pendingURL, initial: true) { _, url in
                     guard let url else { return }
                     releases.pendingURL = nil
-                    DeepLink.handle(url, router: router, chrome: chrome)
+                    receive(url)
                 }
                 // «выйди на рабочий стол» — в своём окне поверх всего (Update/HomeHintWindow.swift)
                 .onChange(of: updater.stage, initial: true) { _, stage in
@@ -125,8 +148,7 @@ struct SonarApp: App {
                 }
                 .onOpenURL { url in
                     // sonar://play/<liked|wave|quick> (виджет), sonar://auth/<code>, album и track (новинки)
-                    if SettingsProfileInbox.shared.handle(url, router: router) { return }
-                    DeepLink.handle(url, router: router, chrome: chrome)
+                    receive(url)
                 }
         }
         // фоновое обновление iOS: новинки исполнителей, пока Sonar закрыт (ReleaseNotifier)

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -41,10 +42,12 @@ interface UpdateSource {
 }
 
 /** Лента через общий клиент сервера: `Authorization: Bearer` и сторож офлайна уже внутри. */
-class ApiUpdateSource(private val api: () -> ApiClient, private val signedApi: () -> ApiClient = api) : UpdateSource {
+class ApiUpdateSource(private val api: () -> ApiClient, private val signedApi: () -> ApiClient = api,
+                      private val restrictedApi: () -> ApiClient = signedApi) : UpdateSource {
     override suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply? = try {
-        val signed = path.startsWith("updates/signed/") || path.startsWith("updates/selected/")
-        val body = (if (signed) signedApi() else api()).data("GET", path, query).decodeToString()
+        val restricted = path.startsWith("updates/selected/") || path.startsWith("updates/reviewed/") || path == "updates/capabilities"
+        val signed = restricted || path.startsWith("updates/signed/")
+        val body = (if (restricted) restrictedApi() else if (signed) signedApi() else api()).data("GET", path, query).decodeToString()
         UpdateReply(if (signed && body.isEmpty()) 204 else OK, body)
     } catch (error: ApiError) {
         when (error.kind) {
@@ -192,6 +195,7 @@ class UpdateChecker(
     private val accountId: () -> String? = { null },
     private val acceptDecision: (VerifiedSignedUpdate, String?, String, Int) -> Unit = { _, _, _, _ -> },
     private val sessionToken: () -> String? = { null },
+    private val sessionEpoch: () -> Long = { 0 },
     /** Свежие права перед проверкой беты; `null` — берутся из [allowedChannels] (как в юнит-тестах ленты). */
     private val betaRights: (suspend () -> BetaRights)? = null,
 ) {
@@ -224,7 +228,32 @@ class UpdateChecker(
     val notice: StateFlow<String?> = noticeFlow.asStateFlow()
 
     /** Канал запроса: выбранный в настройках, но не выше разрешённого аккаунту. */
-    fun channel(): String = UpdateChannels.channel(settings.channel, allowedChannels())
+    fun mode(): String = if (settings.channel == UpdateChannels.REVIEWED) UpdateChannels.REVIEWED
+        else UpdateChannels.channel(settings.channel, allowedChannels())
+
+    fun channel(): String = if (mode() == UpdateChannels.REVIEWED) "beta" else mode()
+    fun origin(): UpdateOrigin = UpdateOrigin(mode(), sessionEpoch())
+
+    fun invalidateSource() {
+        statusFlow.value = null
+        popupFlow.value = null
+        synchronized(archiveFlow) { archiveRequest++; archiveFlow.value = ReleaseArchive() }
+        lastCheckedFlow.value = null
+    }
+
+    /** null = offline/unreachable/malformed, false = definitely not eligible. No subscription inference from UI roles. */
+    suspend fun reviewedCapability(): Boolean? {
+        val viewer = accountId() ?: return false
+        val token = sessionToken() ?: return false
+        val epoch = sessionEpoch()
+        if (isOffline()) return null
+        val response = source.get("updates/capabilities", emptyList()) ?: return null
+        if (epoch != sessionEpoch() || viewer != accountId() || token != sessionToken() || isOffline()) return null
+        if (response.code == 401 || response.code == 403) return false
+        if (response.code != 200 || response.body.length > 4096) return null
+        return runCatching { kotlinx.serialization.json.Json.parseToJsonElement(response.body).jsonObject["reviewed_beta"]
+            ?.jsonPrimitive?.takeUnless { it.isString }?.booleanOrNull }.getOrNull()
+    }
 
     /** Автопроверка: сразу и дальше раз в 6 часов, пока приложение живо. */
     fun startAutomatic(scope: CoroutineScope) {
@@ -251,10 +280,16 @@ class UpdateChecker(
         if (isOffline() || !checking.compareAndSet(false, true)) return
         checkingFlow.value = true
         try {
-            val result = fetchStatus()
-            statusFlow.value = result
-            lastCheckedFlow.value = now()
-            if (silent && result is UpdateStatus.Available) showPopup(result.release)
+            // Source/account can change while a request is running. Discard its result and service the new choice.
+            while (!isOffline()) {
+                val requested = settings.channel to sessionEpoch()
+                val result = fetchStatus()
+                if (requested != (settings.channel to sessionEpoch())) continue
+                statusFlow.value = result
+                lastCheckedFlow.value = now()
+                if (silent && result is UpdateStatus.Available) showPopup(result.release)
+                break
+            }
         } finally {
             checking.set(false)
             checkingFlow.value = false
@@ -262,8 +297,20 @@ class UpdateChecker(
     }
 
     /** `withHistory = false` — только сама сборка, без запроса истории («что изменилось» не заполняется). */
-    private suspend fun fetchStatus(withHistory: Boolean = true): UpdateStatus {
+    private suspend fun fetchStatus(withHistory: Boolean = true, expected: UpdateOrigin? = null): UpdateStatus {
         val setting = settings.channel
+        if (expected != null && (expected != origin() ||
+                (setting == UpdateChannels.REVIEWED) != (expected.mode == UpdateChannels.REVIEWED))) return UpdateStatus.Failed(DECISION_REPLACED)
+        if (setting == UpdateChannels.REVIEWED) {
+            val bound = origin()
+            if (bound.mode != UpdateChannels.REVIEWED) return UpdateStatus.Failed(DECISION_REPLACED)
+            noticeFlow.value = null
+            return when (reviewedCapability()) {
+                true -> if (bound == origin()) fetchServer("beta", withHistory, reviewed = true) else UpdateStatus.Failed(DECISION_REPLACED)
+                false -> UpdateStatus.Failed(BETA_DENIED, standalone = true)
+                null -> UpdateStatus.Failed(BETA_UNREACHABLE, standalone = true)
+            }
+        }
         var channel = channel()
         var notice: String? = null
         // бета (и «Только мне» без права на него, понижённый до беты) — права заново с сервера при каждой проверке
@@ -284,25 +331,28 @@ class UpdateChecker(
     }
 
     /** Закрытый канал читает только явный выбор владельца из отдельной подписанной ленты. */
-    private suspend fun fetchServer(channel: String, withHistory: Boolean): UpdateStatus {
+    private suspend fun fetchServer(channel: String, withHistory: Boolean, reviewed: Boolean = false): UpdateStatus {
         val scope = accountId()
         val selected = channel == "dev"
-        val session = if (selected) sessionToken() else null
-        if (selected && (scope == null || session == null)) return UpdateStatus.Failed(DECISION_REPLACED)
+        val closed = selected || reviewed
+        val bound = origin()
+        val session = if (closed) sessionToken() else null
+        if (closed && (scope == null || session == null)) return UpdateStatus.Failed(DECISION_REPLACED)
         val trust = try {
             verifier()
         } catch (_: IllegalArgumentException) {
             return UpdateStatus.Failed(SIGNATURE_FAILED)
         }
-        if (selected && trust == null) return UpdateStatus.Failed(SIGNATURE_FAILED)
+        if (closed && trust == null) return UpdateStatus.Failed(SIGNATURE_FAILED)
         val prefix = when {
+            reviewed -> "updates/reviewed/android"
             selected -> "updates/selected/android"
             trust == null -> "updates/android"
             else -> "updates/signed/android"
         }
         val reply = source.get("$prefix/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
             ?: return UpdateStatus.Failed("Нет связи с сервером обновлений")
-        if (selected && (session != sessionToken() || scope != accountId() || channel != channel() || isOffline())) {
+        if (closed && (session != sessionToken() || bound != origin() || scope != accountId() || channel != channel() || isOffline())) {
             return UpdateStatus.Failed(DECISION_REPLACED)
         }
         if (trust != null && reply.code == 204) return UpdateStatus.UpToDate(null)
@@ -314,10 +364,10 @@ class UpdateChecker(
             UpdateManifest.parse(reply.body) ?: return UpdateStatus.Failed("Сервер ответил непонятно")
         } else {
             try {
-                require(!isOffline() && scope == accountId() && channel == channel() && reply.body.length <= 64 * 1024)
+                require(!isOffline() && bound == origin() && scope == accountId() && channel == channel() && reply.body.length <= 64 * 1024)
                 val metadata = kotlinx.serialization.json.Json.parseToJsonElement(reply.body).jsonObject
                 val verified = trust.verify(reply.body, scope, channel, installedBuild)
-                require(!selected || verified.pinned)
+                require((!selected || verified.pinned) && (!reviewed || !verified.pinned))
                 acceptDecision(verified, scope, channel, installedBuild)
                 UpdateManifest(
                     enabled = true, build = verified.build, version = metadata["version"]?.jsonPrimitive?.content,
@@ -325,13 +375,14 @@ class UpdateChecker(
                     pageUrl = UpdateManifest.DEFAULT_PAGE_URL, apkUrl = verified.downloadUrl,
                     minimumBuild = 0, size = verified.size, sections = null,
                     publishedAt = verified.publishedAt, pinned = verified.pinned, signed = verified,
+                    origin = bound.takeIf { channel != UpdateChannels.RELEASE },
                 )
             } catch (_: IllegalArgumentException) {
                 return UpdateStatus.Failed(SIGNATURE_FAILED)
             }
         }
         val release = UpdateRules.release(manifest, installedBuild) ?: return UpdateStatus.UpToDate(manifest.takeIf { it.enabled })
-        if (!withHistory || selected) return UpdateStatus.Available(release)
+        if (!withHistory || closed) return UpdateStatus.Available(release)
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
         val entries = loadHistory(channel, since = installedBuild) ?: return UpdateStatus.Available(release)
         return UpdateStatus.Available(release.withChanges(UpdateHistoryEntry.between(installedBuild, release.build, entries)))
@@ -354,13 +405,19 @@ class UpdateChecker(
      * с новой ссылкой; `null` — лента отвечает, но этой сборки в ней уже нет (вышла новее или снята). Не спросилось —
      * [ApkDownloadException] с причиной. Итог попадает и в [status].
      */
-    suspend fun freshRelease(build: Int): UpdateRelease? {
+    suspend fun freshRelease(build: Int): UpdateRelease? = freshBoundRelease(build, null)
+
+    suspend fun freshBoundRelease(build: Int, expected: UpdateOrigin?): UpdateRelease? {
         if (isOffline()) throw ApkDownloadException("Офлайн-режим: проверка выключена")
-        val fetched = fetchStatus(withHistory = false)
+        val wanted = origin()
+        if (expected != null && expected != wanted) throw ApkDownloadException(DECISION_REPLACED)
+        val fetched = fetchStatus(withHistory = false, expected = expected)
+        if (wanted != origin()) throw ApkDownloadException(DECISION_REPLACED)
         if (fetched is UpdateStatus.Failed) throw ApkDownloadException(fetched.reason, fetched.params)
         // истории в этом ответе нет: у той же сборки оставляем уже загруженную, чтобы «Что нового» не опустело
         val known = (statusFlow.value as? UpdateStatus.Available)?.release
-        val result = if (fetched is UpdateStatus.Available && known != null && known.build == fetched.release.build) {
+        val result = if (fetched is UpdateStatus.Available && known != null && known.build == fetched.release.build &&
+            known.manifest.origin == fetched.release.manifest.origin) {
             UpdateStatus.Available(fetched.release.withChanges(known.changes))
         } else {
             fetched
@@ -371,7 +428,7 @@ class UpdateChecker(
 
     /** Оставляем старый снимок лишь для того же канала и языка. Запоздалый ответ другой попытки его не сменит. */
     suspend fun loadArchive() {
-        val channel = channel()
+        val channel = mode()
         val language = lang()
         val ticket = synchronized(archiveFlow) {
             archiveRequest += 1
@@ -381,9 +438,9 @@ class UpdateChecker(
             archiveRequest
         }
         val offline = isOffline()
-        val entries = if (offline) null else if (channel == "dev") emptyList() else loadHistory(channel, since = 0)
+        val entries = if (offline) null else if (channel == "dev" || channel == UpdateChannels.REVIEWED) emptyList() else loadHistory(channel, since = 0)
         synchronized(archiveFlow) {
-            if (archiveRequest != ticket || channel != channel() || lang() != language) return
+            if (archiveRequest != ticket || channel != mode() || lang() != language) return
             val old = archiveFlow.value
             archiveFlow.value = if (entries != null) old.copy(entries = entries.take(UpdateHistoryEntry.LIMIT), problem = null)
                 else old.copy(problem = if (offline) "Офлайн-режим: проверка выключена" else "Не удалось проверить обновления")

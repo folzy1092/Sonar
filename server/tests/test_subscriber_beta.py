@@ -110,3 +110,26 @@ def test_subscription_and_personal_test_invitation_are_independent_after_revocat
     assert not client.get(path, headers=subscriber).json()["allowed"]
     con.execute("UPDATE users SET beta=0 WHERE id='u_both'")
     assert not client.get(path, headers=both).json()["allowed"]
+
+
+def test_private_and_reviewed_same_file_share_monotone_wire_revision(client, con, tmp_path, gh, signed_releases):
+    both = login(con, "both", "bt", beta=1)
+    subs.grant(con, "u_both", "ping", 1)
+    add, ci_keys, server_keys = signed_releases
+    now = now_ms()
+    add("ios-build-751", now-1000, file=IPA, platform="ios")
+    b = builds.configure(con, pub(con, tmp_path, gh, "ios-build-751", "beta").id, ["u_both"], None)
+    approve(con, b)
+    known_build(con, "ios", "ios-build-600", now-2100, "0.1.0", 600)
+    def read(prefix):
+        r = client.get(f"/api/updates/{prefix}/ios/beta.json?installed=600", headers=both)
+        assert r.status_code == 200
+        data = r.json()
+        _, verdict = update_signing.verify_manifest(
+            {k: data[k] for k in ("artifact", "decision")}, ci_keys, server_keys, now_ms=now_ms(),
+            expected_platform="ios", expected_channel="beta", expected_audience=_update_scope("ios", "beta", "u_both", "600"),
+            download_origin=client.app.state.settings.site_url)
+        return verdict["revision"]
+    a, b_rev, a2 = read("signed"), read("reviewed"), read("signed")
+    assert a < b_rev < a2
+    assert read("signed") == a2

@@ -52,19 +52,20 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
 
     override fun hasNextMediaItem(): Boolean = host.hasNext
 
-    override fun seekToNext() = host.next()
+    override fun seekToNext() { if (com.folzy.sonar.SonarApp.buildPlaybackAllowed()) host.next() }
 
-    override fun seekToNextMediaItem() = host.next()
+    override fun seekToNextMediaItem() = seekToNext()
 
-    override fun seekToPrevious() = host.previous()
+    override fun seekToPrevious() { if (com.folzy.sonar.SonarApp.buildPlaybackAllowed()) host.previous() }
 
-    override fun seekToPreviousMediaItem() = host.previous()
+    override fun seekToPreviousMediaItem() = seekToPrevious()
 
     override fun play() = setPlayWhenReady(true)
 
     override fun pause() = setPlayWhenReady(false)
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         when {
             host.isLoading -> host.setWantPlay(playWhenReady)
             host.isStopped && playWhenReady -> host.reloadCurrent()
@@ -88,6 +89,7 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
 
     override fun prepare() {
+        if (!com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         when {
             host.isLoading -> Unit
             host.isStopped -> host.reloadCurrent()

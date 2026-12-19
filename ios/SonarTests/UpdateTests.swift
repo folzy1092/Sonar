@@ -5,6 +5,55 @@ import XCTest
 final class UpdateManifestTests: XCTestCase {
     private func json(_ text: String) -> Data { Data(text.utf8) }
 
+    func testReviewedOptInIsPerAccountAndOnlyAtOfficialOrigin() {
+        let official = URL(string: "https://try-sonar.ru/api")!
+        XCTAssertEqual(UpdateFeed.reviewedScope(base: official, account: "A", hasSession: true), "A")
+        XCTAssertNil(UpdateFeed.reviewedScope(base: official, account: "A", hasSession: false))
+        for url in ["https://test.example/api", "https://try-sonar.ru:8443/api", "http://try-sonar.ru/api",
+                    "https://try-sonar.ru/other", "https://user@try-sonar.ru/api"] {
+            XCTAssertNil(UpdateFeed.reviewedScope(base: URL(string: url), account: "A", hasSession: true))
+        }
+        XCTAssertEqual(UpdateFeed.optedInAccount("A", current: "A"), "A")
+        XCTAssertNil(UpdateFeed.optedInAccount("A", current: "B"))
+        XCTAssertNil(UpdateFeed.optedInAccount(nil, current: "A"))
+        XCTAssertNil(UpdateFeed.optedInAccount("A", current: nil))
+    }
+
+    func testReviewedAndPrivateBetaUseDifferentFeedsAndCapabilityFailsClosed() {
+        XCTAssertFalse(UpdateFeed.acceptsSourceMode(channel: "beta", reviewed: true, pinned: true))
+        XCTAssertTrue(UpdateFeed.acceptsSourceMode(channel: "beta", reviewed: true, pinned: false))
+        XCTAssertTrue(UpdateFeed.acceptsSourceMode(channel: "beta", reviewed: false, pinned: true))
+        XCTAssertFalse(UpdateFeed.acceptsSourceMode(channel: "dev", reviewed: false, pinned: false))
+        XCTAssertEqual(UpdateFeed.capabilitiesURL.path, "/api/updates/capabilities")
+        XCTAssertEqual(UpdateFeed.signedURL(channel: "beta", lang: "ru", installed: 43, reviewed: true).path,
+                       "/api/updates/reviewed/ios/beta.json")
+        XCTAssertEqual(UpdateFeed.signedURL(channel: "beta", lang: "ru", installed: 43).path,
+                       "/api/updates/signed/ios/beta.json")
+        XCTAssertEqual(UpdateFeed.capability(json(#"{"reviewed_beta":true}"#), status: 200), .allowed)
+        XCTAssertEqual(UpdateFeed.capability(json(#"{"reviewed_beta":false}"#), status: 200), .denied)
+        XCTAssertEqual(UpdateFeed.capability(json(#"{"reviewed_beta":"true"}"#), status: 200), .serverDown)
+        XCTAssertEqual(UpdateFeed.capability(json(#"{"reviewed_beta":true}"#), status: 503), .serverDown)
+        XCTAssertEqual(UpdateFeed.capability(Data(), status: 403), .denied)
+    }
+
+    @MainActor func testLateCapabilityCannotAuthorizeNewSession() async {
+        let yes = json(#"{"reviewed_beta":true}"#)
+        var scope = "A"
+        var calls = 0
+        let late = await UpdateFeed.loadReviewedCapability(isCurrent: { scope == "A" }) {
+            calls += 1
+            scope = "B"  // вышли/переключили аккаунт во время HTTP-запроса
+            return (yes, 200)
+        }
+        XCTAssertEqual(late, .serverDown)
+        let stale = await UpdateFeed.loadReviewedCapability(isCurrent: { scope == "A" }) {
+            calls += 1
+            return (yes, 200)
+        }
+        XCTAssertEqual(stale, .serverDown)
+        XCTAssertEqual(calls, 1)
+    }
+
     func testManifestDefaultsToReleaseLinks() throws {
         let manifest = try XCTUnwrap(UpdateManifest.parse(json(#"{"enabled": true, "build": 123, "version": "0.1.0"}"#)))
         XCTAssertTrue(manifest.enabled)

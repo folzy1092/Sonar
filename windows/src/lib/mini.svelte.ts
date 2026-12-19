@@ -31,6 +31,7 @@ class Mini {
   overlayOpen = $state(false)
   /** Оверлей открыл сам Sonar («Появляться само») — сам и закроет, когда окно вернётся. */
   private overlayAuto = false
+  private buildBlocked = false
   private started = false
   /** Все `overlay_window` — через одну очередь (lib/overlay.ts), чтобы окно не строилось дважды. */
   private requests = new OverlayRequests((args) => invoke<boolean>('overlay_window', args))
@@ -47,11 +48,20 @@ class Mini {
     return { mode: g('overlay.mode'), shape: g('overlay.shape'), opacity: g('overlay.opacity'), scale: g('overlay.scale') }
   }
 
+  setInstalledBuildBlocked(blocked: boolean) {
+    if (this.buildBlocked === blocked) return
+    this.buildBlocked = blocked
+    if (!blocked || !this.started) return
+    if (this.open) void this.toggle()
+    void this.overlay(false)
+  }
+
   /** Горячая клавиша и «Показать сейчас»: открыть / закрыть оверлей. В режиме «Отключен» не открывается. */
   async overlay(show = !this.overlayOpen, auto = false) {
-    if (!isTauri || (show && settings.get('overlay.mode') === 'off')) return
+    if (!isTauri || (show && (this.buildBlocked || settings.get('overlay.mode') === 'off'))) return
     try {
       this.overlayOpen = await this.requests.set(show, this.layout())
+      if (this.overlayOpen && this.buildBlocked) return void this.overlay(false)
       this.overlayAuto = this.overlayOpen && auto
       if (this.overlayOpen) this.push()
     } catch {
@@ -62,9 +72,10 @@ class Mini {
 
   /** Кнопка в плеере: открыть / закрыть. */
   async toggle() {
-    if (!isTauri) return
+    if (!isTauri || (this.buildBlocked && !this.open)) return
     try {
       this.open = await invoke<boolean>('mini_window', { show: !this.open })
+      if (this.open && this.buildBlocked) return void this.toggle()
       if (this.open) this.push()
     } catch {
       this.open = false
@@ -91,7 +102,7 @@ class Mini {
   /** «Появляться само»: окно Sonar свернули или спрятали в трей — открыть, вернули — закрыть. */
   private async autoCheck() {
     const g = settings.get.bind(settings)
-    if (this.checking || (!g('overlay.auto') && !this.overlayAuto)) return
+    if (this.buildBlocked || this.checking || (!g('overlay.auto') && !this.overlayAuto)) return
     this.checking = true
     try {
       await this.autoStepNow()

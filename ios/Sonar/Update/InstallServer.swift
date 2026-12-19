@@ -29,10 +29,16 @@ final class InstallServer: @unchecked Sendable {
     private var payloadSent = IndexSet()
     private var didReportPayload = false
     private var didReportFinished = false
+    private let payloadLock = NSLock()
+    private var payloadRevoked = false
+    private var maySendPayload: Bool { payloadLock.withLock { !payloadRevoked } }
+
     private var startCompletion: (@Sendable (Result<UInt16, Error>) -> Void)?
 
     // Ставятся до `start()`, вызываются на очереди сервера.
     var onActivity: (@Sendable (InstallActivity) -> Void)?
+    /// Перед фактическим запросом системного установщика, а не только перед открытием Safari.
+    var authorizePayload: (@Sendable () async -> Bool)?
     var onPayloadRequested: (@Sendable () -> Void)?
     var onPayloadProgress: (@Sendable (Int64, Int64) -> Void)?
     var onPayloadFinished: (@Sendable () -> Void)?
@@ -58,6 +64,7 @@ final class InstallServer: @unchecked Sendable {
     }
 
     func stop() {
+        payloadLock.withLock { payloadRevoked = true }
         queue.async {
             self.listener?.cancel()
             self.listener = nil
@@ -225,16 +232,38 @@ final class InstallServer: @unchecked Sendable {
                  headers: ["Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"],
                  body: Data(InstallLinks.installPage(itms: target).utf8), isHead: isHead)
         case InstallLinks.payloadPath:
-            activity.payloadRequested = true
-            onActivity?(activity)
-            if !didReportPayload {
-                didReportPayload = true
-                onPayloadRequested?()
+            let range = headers["range"]
+            if let authorizePayload {
+                Task { [weak self] in
+                    let allowed = await authorizePayload()
+                    guard let self else { connection.cancel(); return }
+                    queue.async {
+                        guard self.connections[ObjectIdentifier(connection)] != nil else { return }
+                        guard allowed, self.maySendPayload else {
+                            self.send(connection, status: "403 Forbidden", headers: ["Cache-Control": "no-store"],
+                                      body: Data(), isHead: isHead)
+                            return
+                        }
+                        self.beginPayload(connection, range: range, isHead: isHead)
+                    }
+                }
+            } else {
+                beginPayload(connection, range: range, isHead: isHead)
             }
-            sendPayload(connection, range: headers["range"], isHead: isHead)
         default:
             send(connection, status: "404 Not Found", headers: [:], body: Data(), isHead: isHead)
         }
+    }
+
+    private func beginPayload(_ connection: NWConnection, range: String?, isHead: Bool) {
+        guard maySendPayload else { connection.cancel(); return }
+        activity.payloadRequested = true
+        onActivity?(activity)
+        if !didReportPayload {
+            didReportPayload = true
+            onPayloadRequested?()
+        }
+        sendPayload(connection, range: range, isHead: isHead)
     }
 
     private func send(_ connection: NWConnection, status: String, headers: [String: String], body: Data, isHead: Bool) {
@@ -261,6 +290,7 @@ final class InstallServer: @unchecked Sendable {
         let span = range ?? (0 ... size - 1)
         var response = range == nil ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 206 Partial Content\r\n"
         response += "Content-Type: application/octet-stream\r\n"
+        response += "Cache-Control: no-store\r\n"
         response += "Accept-Ranges: bytes\r\n"
         response += "Content-Length: \(span.upperBound - span.lowerBound + 1)\r\n"
         if range != nil {
@@ -278,6 +308,7 @@ final class InstallServer: @unchecked Sendable {
     }
 
     private func sendChunk(_ connection: NWConnection, file: PayloadFile, offset: Int64, end: Int64) {
+        guard maySendPayload else { file.close(); connection.cancel(); return }
         let length = min(512 * 1024, end - offset + 1)
         let data = file.read(Int(length))
         if data.isEmpty {

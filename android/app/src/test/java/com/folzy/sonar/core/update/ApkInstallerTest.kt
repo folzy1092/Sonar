@@ -203,7 +203,8 @@ class ApkInstallerTest {
 
         override fun canInstall() = allowed
 
-        override fun commit(apk: File) {
+        override suspend fun commit(apk: File, beforeCommit: suspend () -> Unit) {
+            beforeCommit()
             failure?.let { throw it }
             committed += apk
         }

@@ -104,6 +104,7 @@ const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, 
 class Account {
   user = $state<AccountUser | null>(null)
   signedIn = $state(false)
+  sessionGeneration = $state(0)
   /** Сервер ответил на `/health` при последней проверке. */
   reachable = $state(false)
   checked = $state(false)
@@ -154,6 +155,7 @@ class Account {
   }
 
   private dropLocal() {
+    this.sessionGeneration++
     invalidateImportScope()
     this.signedIn = false
     this.user = null
@@ -191,7 +193,10 @@ class Account {
   }
 
   private apply(user: AccountUser, newSession = false) {
-    if (newSession || this.user?.id !== user.id) invalidateImportScope()
+    if (newSession || this.user?.id !== user.id) {
+      this.sessionGeneration++
+      invalidateImportScope()
+    }
     const fresh = !this.signedIn
     this.banned = null
     this.user = user

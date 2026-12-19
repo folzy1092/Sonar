@@ -79,6 +79,7 @@ object PlaybackCommands {
     /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). Пульт включён — играет ПК. */
     fun play(tracks: List<Track>, index: Int = 0, context: String? = null) {
         // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
+        if (!SonarApp.buildPlaybackAllowed()) return
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
         post { it.startQueue(tracks, index, context) }
     }
@@ -128,7 +129,7 @@ object PlaybackCommands {
      */
     internal fun startNow(tracks: List<Track>, index: Int, context: String?): Boolean {
         val target = service ?: return false
-        if (!onMain()) return false
+        if (!onMain() || !SonarApp.buildPlaybackAllowed()) return false
         target.startQueue(tracks, index, context)
         return true
     }
@@ -139,8 +140,10 @@ object PlaybackCommands {
      * после нового). Выкинутый переполнением очереди — комната пришлёт снова на следующем шаге.
      */
     internal fun playRoom(track: Track, context: String) {
+        if (!SonarApp.buildPlaybackAllowed()) return
         val key = context to track.ref
         poster {
+            if (!SonarApp.buildPlaybackAllowed()) return@poster
             val target = service
             when {
                 target != null -> target.startQueue(listOf(track), 0, context)
@@ -204,6 +207,7 @@ object PlaybackCommands {
 
     fun appendTracks(tracks: List<Track>) {
         if (tracks.isEmpty()) return
+        if (!SonarApp.buildPlaybackAllowed()) return
         val batch = tracks.toList()
         if (forwarder?.forwardAppend(batch) == true) return
         // Один слот ожидания даже до подключения сервиса: MAX_WAITING меньше размера капсулы.
@@ -211,6 +215,7 @@ object PlaybackCommands {
     }
 
     private fun enqueue(track: Track, next: Boolean) {
+        if (!SonarApp.buildPlaybackAllowed()) return
         if (forwarder?.forwardEnqueue(track, next) == true) return
         post { it.enqueue(track, next) }
     }
@@ -227,6 +232,7 @@ object PlaybackCommands {
      * (`WaveDriver.start`), как в iOS `startWave`.
      */
     fun startWave(seed: Track?, mode: WaveMode) {
+        if (!SonarApp.buildPlaybackAllowed()) return
         if (seed == null && forwarder?.forwardWave() == true) return
         post { it.startWave(seed, mode) }
     }
@@ -290,7 +296,9 @@ object PlaybackCommands {
     fun refreshLike() = post { it.refreshLikeButton() }
 
     private fun post(action: (PlaybackService) -> Unit) {
+        if (!SonarApp.buildPlaybackAllowed()) return
         poster {
+            if (!SonarApp.buildPlaybackAllowed()) return@poster
             val target = service
             if (target != null) {
                 action(target)
@@ -314,6 +322,7 @@ object PlaybackCommands {
 
     internal fun attach(target: PlaybackService) {
         service = target
+        if (!SonarApp.buildPlaybackAllowed()) waiting.clear()
         while (waiting.isNotEmpty()) waiting.removeFirst().run(target)
     }
 

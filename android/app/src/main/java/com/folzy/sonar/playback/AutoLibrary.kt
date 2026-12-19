@@ -64,7 +64,8 @@ internal class AutoLibraryCallback(
         controller: MediaSession.ControllerInfo,
         customCommand: SessionCommand,
         args: Bundle,
-    ): ListenableFuture<SessionResult> = events.onCustomCommand(session, controller, customCommand, args)
+    ): ListenableFuture<SessionResult> = if (SonarApp.buildPlaybackAllowed()) events.onCustomCommand(session, controller, customCommand, args)
+        else Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
 
     override fun onGetLibraryRoot(
         session: MediaLibrarySession,
@@ -72,7 +73,7 @@ internal class AutoLibraryCallback(
         params: LibraryParams?,
     ): ListenableFuture<LibraryResult<MediaItem>> {
         // «Недавнее» для карточки в шторке — это `onPlaybackResumption`, которого нет: честный отказ вместо мёртвой карточки
-        if (params?.isRecent == true) return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED))
+        if (!SonarApp.buildPlaybackAllowed() || params?.isRecent == true) return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED))
         return Futures.immediateFuture(LibraryResult.ofItem(tree.root.toMediaItem(), params))
     }
 
@@ -81,6 +82,7 @@ internal class AutoLibraryCallback(
         browser: MediaSession.ControllerInfo,
         mediaId: String,
     ): ListenableFuture<LibraryResult<MediaItem>> = offMain {
+        if (!SonarApp.buildPlaybackAllowed()) return@offMain LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED)
         tree.node(mediaId)?.let { LibraryResult.ofItem(it.toMediaItem(), null) } ?: LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
     }
 
@@ -92,6 +94,7 @@ internal class AutoLibraryCallback(
         pageSize: Int,
         params: LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = offMain {
+        if (!SonarApp.buildPlaybackAllowed()) return@offMain LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED)
         val parent = tree.node(parentId)
         if (parent == null || parent.isPlayable) return@offMain LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
         LibraryResult.ofItemList(tree.children(parentId, page, pageSize).map { it.toMediaItem() }, params)
@@ -136,6 +139,7 @@ internal class AutoLibraryCallback(
      * false — не запустилось (волна отказала сразу: офлайн), сессия `play()` не зовёт.
      */
     private fun startFromCar(request: AutoPlay): Boolean {
+        if (!SonarApp.buildPlaybackAllowed()) return false
         service.endListening(manualSkip = false, toWave = false)
         when (request) {
             is AutoPlay.Queue -> service.startQueue(request.tracks, request.index, request.context)

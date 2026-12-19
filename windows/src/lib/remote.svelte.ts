@@ -19,6 +19,10 @@ import { applyQueueControl, buildState, likeNeedsToggle, parseCommand, queueInde
 const TICK_MS = 1000
 
 class Remote {
+  private buildBlocked = $state(false)
+  private enablePolicy: Promise<void> = Promise.resolve()
+
+  setInstalledBuildBlocked(blocked: boolean) { this.buildBlocked = blocked }
   status = $state<RemoteStatus | null>(null)
   private started = false
   private sent: RemoteState | null = null
@@ -51,8 +55,8 @@ class Remote {
     $effect.root(() => {
       $effect(() => {
         if (!settings.loaded) return
-        const on = settings.get('remote.enabled')
-        untrack(() => void this.apply(on))
+        const on = !this.buildBlocked && settings.get('remote.enabled')
+        untrack(() => { this.enablePolicy = this.enablePolicy.then(() => this.apply(on && !this.buildBlocked)) })
       })
       // Смена прав может застать уже открытый код. Ограничение действует в нативном обработчике,
       // независимо от того, открыт ли экран настроек. Последняя политика не обгоняет предыдущую.
@@ -119,7 +123,7 @@ class Remote {
   }
 
   private push(next: RemoteState) {
-    if (!settings.get('remote.enabled') || !shouldSend(next, this.sent, next.position_at)) return
+    if (this.buildBlocked || !settings.get('remote.enabled') || !shouldSend(next, this.sent, next.position_at)) return
     this.sent = next
     void api.remoteState(next).catch(() => {})
   }
@@ -134,6 +138,7 @@ class Remote {
   }
 
   async run(cmd: RemoteCommand) {
+    if (this.buildBlocked) return
     switch (cmd.type) {
       case 'toggle':
         return void (await player.command('toggle'))
@@ -150,17 +155,19 @@ class Remote {
         return player.setVolume(cmd.value)
       case 'like': {
         const target = cmd.ref ? await this.resolve(cmd.ref) : player.current
-        if (target && likeNeedsToggle(library.isLiked(target.ref), cmd.value)) await library.toggleLike(target)
+        if (!this.buildBlocked && target && likeNeedsToggle(library.isLiked(target.ref), cmd.value)) await library.toggleLike(target)
         return
       }
       case 'play': {
         if (cmd.wave) return void (await wave.start())
         const track = await this.resolve(cmd.ref, cmd.track)
+        if (this.buildBlocked) return
         if (!track) return toast.show(t('Пульт: трек не найден'))
         return void (await player.playList([track], 0, 'remote'))
       }
       case 'queue_add': {
         const track = await this.resolve(cmd.ref, cmd.track)
+        if (this.buildBlocked) return
         if (!track) return toast.show(t('Пульт: трек не найден'))
         return void (await player.addToQueue([track], cmd.next))
       }

@@ -420,7 +420,13 @@ def _signed_response(request: Request, platform: str, channel: str, installed: s
             return Response(status_code=503 if exact_owner or reviewed else 204, headers=SIGNED_CACHE)
 
         selected = not reviewed and _selected(request, b, chan)
-        target = json.dumps([b.channel, b.tag, b.sha256, selected, b.minimum], separators=(",", ":"))
+        # Native v1 clients key replay protection by account/platform/wire channel. Keep one monotonically
+        # increasing ledger across private/reviewed beta (not two revision sequences with the same audience).
+        # Even if the file is identical, a reviewed decision uses a different purpose-bound download URL.
+        revision_target = [b.channel, b.tag, b.sha256, selected, b.minimum]
+        if reviewed:
+            revision_target.append("reviewed-subscriber")
+        target = json.dumps(revision_target, separators=(",", ":"))
         revision = _signed_revision(st.con, scope, target)
         if b.tag == tag or (platform == "android" and int(installed) >= b.build):
             return Response(status_code=204, headers=SIGNED_CACHE)

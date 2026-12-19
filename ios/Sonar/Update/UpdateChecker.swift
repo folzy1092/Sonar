@@ -50,13 +50,59 @@ final class UpdateChecker {
     static let shared = UpdateChecker()
     static let interval: TimeInterval = 6 * 60 * 60
 
-    private(set) var status: UpdateStatus?
+    private var lastStatus: UpdateStatus?
+    private var displayAccount: String?
+    private var displayToken: String?
+    private var displayReviewed: String?
+    private var matchesDisplayScope: Bool {
+        displayAccount == AccountStore.shared.user?.id && displayToken == AccountStore.shared.sessionToken
+            && displayReviewed == Self.reviewedAccountID
+    }
+    var status: UpdateStatus? { matchesDisplayScope ? lastStatus : nil }
+    private var shownPopup: UpdateRelease?
+    private(set) var reviewedOptIn = UserDefaults.standard.string(forKey: "sonar.update.reviewed_account.v1")
+    private var capabilityAccount: String?
+    private var capabilityToken: String?
+    var offersReviewedBeta: Bool {
+        guard let account = Self.reviewScope else { return false }
+        return account == capabilityAccount && capabilityToken == AccountStore.shared.sessionToken
+    }
+    private static var reviewScope: String? {
+        let account = AccountStore.shared
+        return UpdateFeed.reviewedScope(base: account.apiBaseURL, account: account.user?.id,
+                                        hasSession: account.sessionToken != nil)
+    }
+    static var reviewedAccountID: String? {
+        UpdateFeed.optedInAccount(shared.reviewedOptIn, current: reviewScope)
+    }
+    func selectReviewed(_ on: Bool) {
+        if on && !offersReviewedBeta { return }
+        guard let scope = Self.reviewScope else { return }
+        if !on && reviewedOptIn != scope { return }
+        reviewedOptIn = on ? scope : nil
+        defaults.set(reviewedOptIn, forKey: "sonar.update.reviewed_account.v1")
+        lastStatus = nil; shownPopup = nil; archive = nil; lastChecked = nil; channelNotice = nil
+    }
+    func refreshReviewedCapability() async {
+        capabilityAccount = nil; capabilityToken = nil
+        guard let scope = Self.reviewScope, let token = AccountStore.shared.sessionToken else { return }
+        let access = await Self.reviewedAccess(scope, token: token)
+        guard !Task.isCancelled, Self.reviewScope == scope, AccountStore.shared.sessionToken == token else { return }
+        if access == .allowed { capabilityAccount = scope; capabilityToken = token }
+    }
+    private static func reviewedAccess(_ scope: String, token: String) async -> UpdateBetaAccess {
+        await UpdateFeed.loadReviewedCapability(isCurrent: {
+            !OfflineFlag.isOn && scope == reviewScope && AccountStore.shared.sessionToken == token
+        }, fetch: {
+            await Self.fetch(UpdateFeed.capabilitiesURL, token: token, signed: true)
+        })
+    }
     private(set) var isChecking = false
     private(set) var lastChecked: Date?
     /// «Архив версий» — сборки iPhone с сервера (запасной путь — changelog.json на GitHub); nil — ещё не загружен.
     private(set) var archive: [ChangelogEntry]?
     /// Всплывашка «Доступно обновление».
-    var popup: UpdateRelease?
+    var popup: UpdateRelease? { matchesDisplayScope ? shownPopup : nil }
     /// Пояснение к последней проверке (ключ для `t()`): «Бета недоступна для этого аккаунта» — проверен релиз.
     private(set) var channelNotice: String?
     /// Канал, который проверила последняя проверка: dev / beta / release.
@@ -100,7 +146,7 @@ final class UpdateChecker {
     /// Вернулись в приложение — проверить, если прошлая проверка старше интервала.
     func checkIfStale(settings: SettingsStore) {
         guard settings.bool("update.auto_check") else { return }
-        if let lastChecked, Date().timeIntervalSince(lastChecked) < Self.interval { return }
+        if status != nil, let lastChecked, Date().timeIntervalSince(lastChecked) < Self.interval { return }
         Task { await check(silent: true) }
     }
 
@@ -116,9 +162,12 @@ final class UpdateChecker {
         // Какой канал доступен, решает сервер (`build_channels` из /me, кэш последнего ответа — `AccountStore`):
         // выбранный в настройках понижается до разрешённого. dev запрашивает только подписанный выбор владельца.
         let account = AccountStore.shared
+        let startID = account.user?.id
+        let startToken = account.sessionToken
+        let reviewedScope = Self.reviewedAccountID
         let setting = SettingsStore.shared.string("update.channel")
         let route = UpdateFeed.route(setting: setting, allowed: UpdateFeed.allowedChannels(account.buildChannels))
-        if route == .beta {
+        if reviewedScope == nil && route == .beta {
             // право на бету — по свежему /me при каждой проверке; без ответа сервера — честная ошибка, не релиз
             switch await Self.betaAccess(account) {
             case .allowed:
@@ -132,8 +181,10 @@ final class UpdateChecker {
             }
         }
         // после свежего /me (или с кэшем): бета без права здесь уже "release"
-        let channel = route == .selected ? "dev" : (notice == nil ? Self.currentChannel : "release")
-        if channel == "dev" || Self.requiresSignedUpdates {
+        guard account.user?.id == startID, account.sessionToken == startToken, Self.reviewedAccountID == reviewedScope,
+              SettingsStore.shared.string("update.channel") == setting else { return }
+        let channel = reviewedScope != nil ? "beta" : route == .selected ? "dev" : (notice == nil ? Self.currentChannel : "release")
+        if reviewedScope != nil || channel == "dev" || Self.requiresSignedUpdates {
             do {
                 if let release = try await Self.signedRelease() {
                     result = .available(release)
@@ -144,7 +195,11 @@ final class UpdateChecker {
                 let failure = SelfUpdateError.fromDecision(error, conflict: .badSignature)
                 // фоновая проверка про сеть и офлайн молчит: прошлый статус остаётся, повтор — при следующей проверке
                 if silent, failure.isTransient { return }
-                result = .failed(t(failure.localizedDescription))
+                if reviewedScope != nil && failure == .serverStatus(403) {
+                    result = .failed(t(UpdateBetaAccess.deniedMessage))
+                } else {
+                    result = .failed(t(failure.localizedDescription))
+                }
             }
         } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: account.sessionToken) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
@@ -161,22 +216,28 @@ final class UpdateChecker {
         if case var .available(release) = result {
             release.channel = channel
             // Закрытая сборка показывает описание из выбранной записи, не историю входящих сборок.
-            if channel != "dev", let entries = await loadChangelog() {
+            if reviewedScope == nil, channel != "dev", let entries = await loadChangelog() {
                 release.changelog = ChangelogEntry.changes(installedBuild: installed, announcedBuild: release.build, entries: entries)
             }
             result = .available(release)
         }
+        guard account.user?.id == startID, account.sessionToken == startToken, Self.reviewedAccountID == reviewedScope,
+              SettingsStore.shared.string("update.channel") == setting, !OfflineFlag.isOn else { return }
         finish(result, channel: channel, notice: notice, silent: silent)
     }
 
     private func finish(_ result: UpdateStatus, channel: String, notice: String?, silent: Bool) {
-        status = result
+        displayAccount = AccountStore.shared.user?.id
+        displayToken = AccountStore.shared.sessionToken
+        displayReviewed = Self.reviewedAccountID
+        lastStatus = result
+        shownPopup = nil
         checkedChannel = channel
         channelNotice = notice
         lastChecked = Date()
         if case let .available(release) = result, silent,
            UpdatePopupRules.shouldShow(release, dismissedBuild: defaults.integer(forKey: Self.dismissedKey)) {
-            popup = release
+            shownPopup = release
         }
     }
 
@@ -205,14 +266,25 @@ final class UpdateChecker {
               let installed = installedBuild, installed > 0 else { throw SelfUpdateError.badSignature }
         let account = AccountStore.shared
         let accountID = account.user?.id
+        let reviewedScope = reviewedAccountID
         let channel = currentChannel
         let token = account.sessionToken
+        if let scope = reviewedScope {
+            guard let token else { throw SelfUpdateError.replaced }
+            let access = await reviewedAccess(scope, token: token)
+            guard account.sessionToken == token, reviewedAccountID == scope else { throw SelfUpdateError.replaced }
+            switch access {
+            case .allowed: break
+            case .denied: throw SelfUpdateError.serverStatus(403)
+            case .serverDown: throw SelfUpdateError.network
+            }
+        }
         if channel == "dev", accountID == nil || token == nil { throw SelfUpdateError.replaced }
-        let url = UpdateFeed.signedURL(channel: channel, lang: currentLang().rawValue, installed: installed)
+        let url = UpdateFeed.signedURL(channel: channel, lang: currentLang().rawValue, installed: installed, reviewed: reviewedScope != nil)
         let reply = await fetch(url, token: token, signed: true)
         guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
         // пока шёл запрос, сменили аккаунт, сессию или канал: ответ про другую область, подпись тут ни при чём
-        guard account.user?.id == accountID, account.sessionToken == token, currentChannel == channel else {
+        guard account.user?.id == accountID, account.sessionToken == token, currentChannel == channel, reviewedAccountID == reviewedScope else {
             throw SelfUpdateError.replaced
         }
         switch SignedFeedReply.classify(statusCode: reply?.1) {
@@ -227,29 +299,31 @@ final class UpdateChecker {
         }
         let envelope = try JSONSerialization.data(withJSONObject: ["artifact": artifact, "decision": decision])
         let verified = try verifier.verify(envelope, accountID: accountID, channel: channel, installedBuild: installed)
-        if channel == "dev", !verified.pinned { throw SelfUpdateError.badSignature }
+        guard UpdateFeed.acceptsSourceMode(channel: channel, reviewed: reviewedScope != nil, pinned: verified.pinned)
+        else { throw SelfUpdateError.replaced }
         try SignedUpdateReplayStore.shared.accept(verified, accountID: accountID, channel: channel, installedBuild: installed)
         guard verified.build != installed else { return nil }
         let stamp = Bundle.main.object(forInfoDictionaryKey: "SonarReleaseAt") as? String
         if !verified.pinned, let own = stamp.flatMap(Int.init), verified.publishedAt <= own * 1000 { return nil }
         return UpdateRelease(build: verified.build, version: body["version"] as? String, title: nil,
                              pageURL: url, notes: body["notes"] as? String ?? "", downloadURL: verified.downloadURL,
-                             isRequired: verified.mandatory, signed: verified)
+                             isRequired: verified.mandatory, signed: verified, channel: channel, reviewedAccountID: reviewedScope)
     }
 
     static var currentChannel: String {
-        UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
+        if reviewedAccountID != nil { return "beta" }
+        return UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
                            allowed: UpdateFeed.allowedChannels(AccountStore.shared.buildChannels))
     }
 
     /// «Позже» — больше не показывать всплывашку для этой сборки (бейдж остаётся). Обязательную сборку не запоминаем.
     func dismissPopup() {
         if let popup, UpdatePopupRules.remembersOnDismiss(popup) { defaults.set(popup.build, forKey: Self.dismissedKey) }
-        popup = nil
+        shownPopup = nil
     }
 
     func loadArchive() async {
-        if Self.currentChannel == "dev" { archive = []; return }
+        if Self.reviewedAccountID != nil || Self.currentChannel == "dev" { archive = []; return }
         if let entries = await loadChangelog() { archive = entries }
         else if archive == nil { archive = [] }
     }
@@ -273,7 +347,8 @@ final class UpdateChecker {
         guard !OfflineFlag.isOn, let base = URL(string: "\(UpdateFeed.server)/api") else { return nil }
         let account = AccountStore.shared
         let channel = Self.currentChannel
-        let client = APIClient(base: base, token: account.sessionToken)
+        let token = Self.reviewScope == nil ? nil : account.sessionToken
+        let client = APIClient(base: base, token: token)
         let query = [("channel", channel), ("lang", currentLang().rawValue)]
         guard let data = try? await client.data("GET", "updates/ios/history", query: query) else { return nil }
         return ChangelogEntry.parseServerHistory(data)
@@ -288,8 +363,9 @@ final class UpdateChecker {
         components?.queryItems = items
         var request = URLRequest(url: components?.url ?? url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let token, url.host == "try-sonar.ru" { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let session = signed ? URLSession(configuration: Net.configuration(), delegate: SignedUpdateRedirectPolicy(), delegateQueue: nil) : .shared
+        if let token, UpdateFeed.reviewedScope(base: AccountStore.shared.apiBaseURL, account: AccountStore.shared.user?.id, hasSession: true) != nil,
+           url.scheme == "https", url.host == "try-sonar.ru", (url.port ?? 443) == 443 { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let session = signed ? URLSession(configuration: Net.configuration(.ephemeral), delegate: SignedUpdateRedirectPolicy(), delegateQueue: nil) : .shared
         defer { if signed { session.finishTasksAndInvalidate() } }
         guard let (data, response) = try? await session.data(for: request) else { return nil }
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)

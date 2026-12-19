@@ -5,7 +5,14 @@ import Foundation
 
 extension I18n {
     static let updateEN: [String: String] = [
+        "Проверяю доступ к версии": "Checking access to this version",
+        "Не удалось проверить доступ к версии": "Could not check access to this version",
+        "У вас нет доступа к этой версии": "You don’t have access to this version",
+        "Скачать обычную версию": "Download the public version",
         "Релиз с сервера Sonar": "Release from the Sonar server",
+        "Бета для подписчиков": "Subscriber beta",
+        "Получать проверенные бета-версии": "Get reviewed beta builds",
+        "Только на этом iPhone. Доступ к закрытым тестам не меняется.": "Only on this iPhone. Your access to private testing is unchanged.",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Owner's beta builds; needs access and the Sonar server",
         "Сборка, выбранная владельцем на сервере Sonar": "A build selected by the owner on the Sonar server",
         "Бета недоступна для этого аккаунта": "Beta isn't available for this account",
@@ -31,7 +38,14 @@ extension I18n {
     ]
 
     static let updateUK: [String: String] = [
+        "Проверяю доступ к версии": "Перевіряю доступ до версії",
+        "Не удалось проверить доступ к версии": "Не вдалося перевірити доступ до версії",
+        "У вас нет доступа к этой версии": "У вас немає доступу до цієї версії",
+        "Скачать обычную версию": "Завантажити звичайну версію",
         "Релиз с сервера Sonar": "Реліз із сервера Sonar",
+        "Бета для подписчиков": "Бета для передплатників",
+        "Получать проверенные бета-версии": "Отримувати перевірені бета-версії",
+        "Только на этом iPhone. Доступ к закрытым тестам не меняется.": "Лише на цьому iPhone. Доступ до закритих тестів не змінюється.",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Бета-збірки власника, потрібні доступ і сервер Sonar",
         "Сборка, выбранная владельцем на сервере Sonar": "Збірка, яку власник вибрав на сервері Sonar",
         "Бета недоступна для этого аккаунта": "Бета недоступна для цього акаунта",
@@ -57,7 +71,14 @@ extension I18n {
     ]
 
     static let updateES: [String: String] = [
+        "Проверяю доступ к версии": "Comprobando el acceso a esta versión",
+        "Не удалось проверить доступ к версии": "No se pudo comprobar el acceso a esta versión",
+        "У вас нет доступа к этой версии": "No tienes acceso a esta versión",
+        "Скачать обычную версию": "Descargar la versión pública",
         "Релиз с сервера Sonar": "Versión estable del servidor de Sonar",
+        "Бета для подписчиков": "Beta para suscriptores",
+        "Получать проверенные бета-версии": "Recibir versiones beta revisadas",
+        "Только на этом iPhone. Доступ к закрытым тестам не меняется.": "Solo en este iPhone. El acceso a las pruebas privadas no cambia.",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Versiones beta del propietario; requiere acceso y el servidor de Sonar",
         "Сборка, выбранная владельцем на сервере Sonar": "Versión seleccionada por el propietario en el servidor Sonar",
         "Бета недоступна для этого аккаунта": "La beta no está disponible para esta cuenta",
@@ -83,7 +104,14 @@ extension I18n {
     ]
 
     static let updateDE: [String: String] = [
+        "Проверяю доступ к версии": "Zugriff auf diese Version wird geprüft",
+        "Не удалось проверить доступ к версии": "Der Zugriff auf diese Version konnte nicht geprüft werden",
+        "У вас нет доступа к этой версии": "Du hast keinen Zugriff auf diese Version",
+        "Скачать обычную версию": "Öffentliche Version herunterladen",
         "Релиз с сервера Sonar": "Release vom Sonar-Server",
+        "Бета для подписчиков": "Beta für Abonnenten",
+        "Получать проверенные бета-версии": "Geprüfte Betaversionen erhalten",
+        "Только на этом iPhone. Доступ к закрытым тестам не меняется.": "Nur auf diesem iPhone. Der Zugang zu privaten Tests bleibt unverändert.",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Beta-Builds des Inhabers; Zugriff und Sonar-Server nötig",
         "Сборка, выбранная владельцем на сервере Sonar": "Vom Eigentümer auf dem Sonar-Server ausgewählter Build",
         "Бета недоступна для этого аккаунта": "Die Beta ist für dieses Konto nicht verfügbar",
@@ -109,7 +137,14 @@ extension I18n {
     ]
 
     static let updatePL: [String: String] = [
+        "Проверяю доступ к версии": "Sprawdzam dostęp do tej wersji",
+        "Не удалось проверить доступ к версии": "Nie udało się sprawdzić dostępu do tej wersji",
+        "У вас нет доступа к этой версии": "Nie masz dostępu do tej wersji",
+        "Скачать обычную версию": "Pobierz wersję publiczną",
         "Релиз с сервера Sonar": "Wydanie z serwera Sonar",
+        "Бета для подписчиков": "Beta dla subskrybentów",
+        "Получать проверенные бета-версии": "Otrzymuj sprawdzone wersje beta",
+        "Только на этом iPhone. Доступ к закрытым тестам не меняется.": "Tylko na tym iPhonie. Dostęp do zamkniętych testów się nie zmienia.",
         "Бета-сборки владельца, нужен доступ и сервер Sonar": "Kompilacje beta właściciela; wymaga dostępu i serwera Sonar",
         "Сборка, выбранная владельцем на сервере Sonar": "Kompilacja wybrana przez właściciela na serwerze Sonar",
         "Бета недоступна для этого аккаунта": "Beta nie jest dostępna dla tego konta",

@@ -61,6 +61,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SonarReleaseAt: "$(SONAR_RELEASE_AT)"
+        SonarEnforceBuildAccess: "$(SONAR_ENFORCE_BUILD_ACCESS)"
         SonarUpdateCIPublicKeys: "$(SONAR_UPDATE_CI_PUBLIC_KEYS)"
         SonarUpdateDecisionPublicKeys: "$(SONAR_UPDATE_DECISION_PUBLIC_KEYS)"
         LSRequiresIPhoneOS: true

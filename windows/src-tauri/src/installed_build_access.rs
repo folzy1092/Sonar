@@ -1,0 +1,131 @@
+//! Installed capability gate. Per-build opt-in is compiled into managed binaries, not a setting.
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+
+use crate::commands::Db;
+
+const ORIGIN: &str = "https://try-sonar.ru";
+const MAX_LEASE_MS: u64 = 5 * 60_000;
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Access {
+  kind: &'static str,
+  reason: Option<&'static str>,
+  valid_for_ms: Option<u64>,
+  valid_until_ms: Option<u64>,
+}
+
+impl Access {
+  fn state(kind: &'static str) -> Self {
+    Self { kind, reason: None, valid_for_ms: None, valid_until_ms: None }
+  }
+
+  fn denied(reason: &'static str) -> Self {
+    Self { reason: Some(reason), ..Self::state("denied") }
+  }
+}
+
+#[derive(Deserialize)]
+struct Decision {
+  platform: String,
+  build: u64,
+  tag: String,
+  allowed: bool,
+  reason: String,
+  channel: Option<String>,
+  valid_until_ms: Option<u64>,
+  fallback_channel: String,
+}
+
+fn interpret(d: Decision, build: u64, tag: &str, authenticated: bool, now: u64) -> Access {
+  if d.platform != "windows" || d.build != build || d.tag != tag || d.fallback_channel != "release" {
+    return Access::state("unavailable");
+  }
+  match (d.allowed, d.reason.as_str(), d.channel.as_deref(), d.valid_until_ms) {
+    (true, "public", Some("release"), None) => Access::state("public"),
+    (true, "entitled", Some("dev" | "beta" | "release"), Some(until)) if authenticated && until > now => {
+      Access { valid_for_ms: Some((until - now).min(MAX_LEASE_MS)), valid_until_ms: Some(until), ..Access::state("restricted") }
+    }
+    (false, "sign_in_required", None, None) => Access::denied("sign_in_required"),
+    (false, "access_denied", None, None) => Access::denied("access_denied"),
+    (false, "unpublished" | "unavailable", None, None) => Access::denied("unpublished"),
+    _ => Access::state("unavailable"),
+  }
+}
+
+fn public_cached(path: &Path, tag: &str) -> bool {
+  std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == tag.len() as u64)
+    && std::fs::read_to_string(path).is_ok_and(|cached| cached == tag)
+}
+
+/// The renderer cannot pick an identity or origin. No token, private grant, or borrowed custom sync URL is stored.
+#[tauri::command]
+pub(crate) async fn installed_build_access(app: AppHandle, db: State<'_, Db>) -> Access {
+  if option_env!("SONAR_ENFORCE_BUILD_ACCESS") != Some("1") {
+    return Access::state("disabled");
+  }
+  let version = &app.package_info().version;
+  let Some(build) = crate::build_info::build_number().filter(|n| (1..=999_999_999).contains(n)) else {
+    return Access::denied("unpublished");
+  };
+  if version.build.as_str() != build.to_string() { return Access::denied("unpublished"); }
+  let tag = format!("windows-v{version}");
+  let path = app.path().app_data_dir().ok().map(|dir| dir.join("public-installed-build-v1").join(&tag));
+  // Public promotion is durable on the server. Cache only the exact current public build, never a private lease.
+  if path.as_deref().is_some_and(|p| public_cached(p, &tag)) { return Access::state("public"); }
+  if crate::offline::guard().is_err() { return Access::state("unavailable"); }
+
+  // Never send a token belonging to a configured custom account server to the official origin.
+  let official_session = || (crate::account::base(&db.0) == crate::account::DEFAULT_API).then(crate::account::token).flatten();
+  let session = official_session();
+  let request = crate::net::update_client().get(format!("{ORIGIN}/api/updates/access/windows/{build}"))
+    .query(&[("tag", &tag)]).timeout(Duration::from_secs(8));
+  let request = if let Some(token) = session.as_deref() { request.bearer_auth(token) } else { request };
+  let Ok(mut response) = request.send().await else { return Access::state("unavailable"); };
+  if response.status() != reqwest::StatusCode::OK { return Access::state("unavailable"); }
+  let mut body = Vec::new();
+  while let Ok(chunk) = response.chunk().await {
+    let Some(chunk) = chunk else {
+      if crate::offline::guard().is_err() || session != official_session() { return Access::state("unavailable"); }
+      let Ok(d) = serde_json::from_slice::<Decision>(&body) else { break; };
+      let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else { return Access::state("unavailable"); };
+      let now = clock.as_millis() as u64;
+      let accepted = interpret(d, build, &tag, session.is_some(), now);
+      if accepted.kind == "public" {
+        if let Some(path) = path {
+          if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+          let _ = std::fs::write(path, &tag);
+        }
+      }
+      return accepted;
+    };
+    if body.len() + chunk.len() > 4096 { break; }
+    body.extend_from_slice(&chunk);
+  }
+  Access::state("unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn pending() -> Decision {
+    Decision { platform: "windows".into(), build: 42, tag: "windows-v1.2.0+42".into(),
+      allowed: true, reason: "entitled".into(), channel: Some("beta".into()), valid_until_ms: Some(1700),
+      fallback_channel: "release".into() }
+  }
+
+  #[test]
+  fn only_exact_public_or_current_authenticated_lease_is_allowed() {
+    assert_eq!(interpret(pending(), 42, "windows-v1.2.0+42", true, 1500).valid_for_ms, Some(200));
+    assert_eq!(interpret(pending(), 42, "windows-v1.2.0+42", true, 1700).kind, "unavailable");
+    assert_eq!(interpret(pending(), 42, "windows-v1.2.0+42", false, 1500).kind, "unavailable");
+    assert_eq!(interpret(pending(), 42, "windows-v9.2.0+42", true, 1500).kind, "unavailable");
+    let public = Decision { reason: "public".into(), channel: Some("release".into()), valid_until_ms: None, ..pending() };
+    assert_eq!(interpret(public, 42, "windows-v1.2.0+42", false, 1500).kind, "public");
+  }
+}

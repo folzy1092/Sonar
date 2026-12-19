@@ -78,6 +78,22 @@ final class SelfUpdater {
     @ObservationIgnored private let keepAwake = KeepAwake()
     @ObservationIgnored private var installItem: InstallServer.Item?
     @ObservationIgnored private var installDecision: VerifiedSignedUpdate?
+    @ObservationIgnored private var installReviewedAccountID: String?
+    @ObservationIgnored private var payloadSession: PayloadSession?
+    @ObservationIgnored private var payloadAuthorization: Task<Bool, Never>?
+
+    private struct PayloadSession: Equatable, Sendable {
+        let accountID: String
+        let token: String
+        let channel: String
+        let reviewedAccountID: String?
+
+        @MainActor static var current: Self? {
+            guard let id = AccountStore.shared.user?.id, let token = AccountStore.shared.sessionToken else { return nil }
+            return Self(accountID: id, token: token, channel: UpdateChecker.currentChannel,
+                        reviewedAccountID: UpdateChecker.reviewedAccountID)
+        }
+    }
     @ObservationIgnored private var installLink: URL?
     @ObservationIgnored private var installPageURL: URL?
     /// Ссылку в этом запуске уже показали: уход в неактивное — значит, пришло окно iOS.
@@ -103,7 +119,12 @@ final class SelfUpdater {
     func start(_ release: UpdateRelease) {
         guard !isRunning, !OfflineFlag.isOn, release.downloadURL != nil else { return }
         // Клиент больше не ставит входящие сборки GitHub напрямую.
-        let strict = release.channel == "dev" || UpdateChecker.requiresSignedUpdates
+        let reviewed = release.reviewedAccountID
+        guard reviewed == UpdateChecker.reviewedAccountID else {
+            fail(SelfUpdateError.replaced)
+            return
+        }
+        let strict = reviewed != nil || release.channel == "dev" || UpdateChecker.requiresSignedUpdates
         guard release.github == nil, !strict || release.signed != nil else {
             fail(SelfUpdateError.badSignature)
             return
@@ -137,7 +158,7 @@ final class SelfUpdater {
                     // файла ещё нет: в ленте уже другая сборка или решение снято — это замена, а не подпись
                     guard let announced = release.signed,
                           let fresh = try await Self.freshSignedRelease(),
-                          let renewed = fresh.signed,
+                          let renewed = fresh.signed, fresh.reviewedAccountID == reviewed,
                           SignedDecisionRules.sameArtifact(announced, renewed),
                           renewed.audience == announced.audience else {
                         throw SelfUpdateError.replaced
@@ -165,7 +186,7 @@ final class SelfUpdater {
                 }.value
                 guard self.runId == run else { return }
                 // срок решения мог кончиться, пока качался большой файл
-                let afterDownload = try await Self.confirmDecision(signed)
+                let afterDownload = try await Self.confirmDecision(signed, reviewed: reviewed)
                 guard self.runId == run else { return }
                 let progress: @Sendable (SelfUpdateStage) -> Void = { [weak self] stage in
                     Task { @MainActor in
@@ -179,10 +200,11 @@ final class SelfUpdater {
                                             progress: progress)
                 }.value
                 guard self.runId == run else { return }
-                let confirmed = try await Self.confirmDecision(afterDownload)
+                let confirmed = try await Self.confirmDecision(afterDownload, reviewed: reviewed)
                 guard self.runId == run else { return }
                 self.signedIPA = prepared.ipa
                 self.installDecision = confirmed
+                self.installReviewedAccountID = reviewed
                 await self.beginInstall(InstallServer.Item(ipaURL: prepared.ipa, bundleId: target,
                                                            bundleVersion: prepared.bundleVersion, title: title), run: run)
             } catch {
@@ -204,11 +226,13 @@ final class SelfUpdater {
     /// свежее решение тем же путём, что первичная проверка, и если оно про тот же файл, продолжаем с ним.
     /// Решения нет или оно про другой файл — `.replaced`; сеть и офлайн — `.network` / `.offline`, файл не считается
     /// подменённым. `.badSignature` — только если не сошлось содержимое или подпись.
-    private static func confirmDecision(_ decision: VerifiedSignedUpdate?) async throws -> VerifiedSignedUpdate? {
+    private static func confirmDecision(_ decision: VerifiedSignedUpdate?, reviewed: String?,
+                                        forceRefresh: Bool = false) async throws -> VerifiedSignedUpdate? {
+        guard reviewed == UpdateChecker.reviewedAccountID else { throw SelfUpdateError.replaced }
         guard let decision else { return nil }
         guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
         do {
-            if decision.channel != "dev", !SignedDecisionRules.isExpired(decision, nowMS: SignedUpdateVerifier.nowMS()) {
+            if !forceRefresh, reviewed == nil, decision.channel != "dev", !SignedDecisionRules.isExpired(decision, nowMS: SignedUpdateVerifier.nowMS()) {
                 do {
                     try acceptDecision(decision)
                     return decision
@@ -217,7 +241,8 @@ final class SelfUpdater {
                 }
             }
             let fresh = try await freshSignedRelease()
-            guard let renewed = SignedDecisionRules.renewed(decision, fresh: fresh?.signed) else {
+            guard reviewed == UpdateChecker.reviewedAccountID, fresh?.reviewedAccountID == reviewed,
+                  let renewed = SignedDecisionRules.renewed(decision, fresh: fresh?.signed) else {
                 throw SelfUpdateError.replaced
             }
             guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
@@ -324,9 +349,9 @@ final class SelfUpdater {
 
     /// Решение ещё годится перед шагом установки (срок мог кончиться, пока ждали). false — шаг не продолжать:
     /// ошибка уже показана или запуск больше не текущий.
-    private func confirmInstallDecision(run: Int) async -> Bool {
+    private func confirmInstallDecision(run: Int, forceRefresh: Bool = false) async -> Bool {
         let confirmed: VerifiedSignedUpdate?
-        do { confirmed = try await Self.confirmDecision(installDecision) }
+        do { confirmed = try await Self.confirmDecision(installDecision, reviewed: installReviewedAccountID, forceRefresh: forceRefresh) }
         catch {
             guard runId == run else { return false }
             failInstall(error)
@@ -351,6 +376,16 @@ final class SelfUpdater {
         guard installItem != nil, await confirmInstallDecision(run: run), let item = installItem else { return }
         hintTask?.cancel()
         server?.stop()
+        payloadAuthorization?.cancel()
+        payloadAuthorization = nil
+        payloadSession = nil
+        if let decision = installDecision, decision.channel != "release" {
+            guard let scope = PayloadSession.current, scope.channel == decision.channel else {
+                failInstall(SelfUpdateError.replaced)
+                return
+            }
+            payloadSession = scope
+        }
         let server = InstallServer(item: item)
         self.server = server
         installLink = nil
@@ -368,6 +403,12 @@ final class SelfUpdater {
             Task { @MainActor in
                 guard let self, let server, self.isCurrent(server, run: run) else { return }
                 self.diagnostics?.server = activity
+            }
+        }
+        if let scope = payloadSession {
+            server.authorizePayload = { [weak self, weak server] in
+                guard let self, let server else { return false }
+                return await self.authorizePayload(server: server, run: run, scope: scope)
             }
         }
         server.onPayloadRequested = { [weak self, weak server] in
@@ -405,6 +446,37 @@ final class SelfUpdater {
                 self.fail(error)
             }
         }
+    }
+
+    /// Обрываем уже открытый локальный порт при смене учётки или ленты, даже если iOS повторит запрос с прежней страницы.
+    func invalidateRestrictedPayload() {
+        guard let scope = payloadSession, OfflineFlag.isOn || PayloadSession.current != scope else { return }
+        failInstall(OfflineFlag.isOn ? SelfUpdateError.offline : SelfUpdateError.replaced)
+    }
+
+    private func authorizePayload(server: InstallServer, run: Int, scope: PayloadSession) async -> Bool {
+        guard isCurrent(server, run: run), payloadSession == scope else { return false }
+        guard !OfflineFlag.isOn, PayloadSession.current == scope else {
+            invalidateRestrictedPayload()
+            return false
+        }
+        // HEAD/Range могут прийти одновременно. Общий запрос только пока он выполняется, не кешируем разрешение.
+        if let pending = payloadAuthorization {
+            let allowed = await pending.value
+            return allowed && isCurrent(server, run: run) && PayloadSession.current == scope && !OfflineFlag.isOn
+        }
+        let pending = Task { [weak self, weak server] in
+            guard let self, let server, self.isCurrent(server, run: run), !Task.isCancelled else { return false }
+            let allowed = await self.confirmInstallDecision(run: run, forceRefresh: true)
+            guard allowed, self.isCurrent(server, run: run), !Task.isCancelled,
+                  PayloadSession.current == scope, !OfflineFlag.isOn else { return false }
+            return true
+        }
+        payloadAuthorization = pending
+        let allowed = await pending.value
+        guard isCurrent(server, run: run) else { return false }
+        payloadAuthorization = nil
+        return allowed && PayloadSession.current == scope && !OfflineFlag.isOn
     }
 
     private func isCurrent(_ server: InstallServer, run: Int) -> Bool {
@@ -568,6 +640,9 @@ final class SelfUpdater {
             text = t(error is SignedUpdateError ? "Подпись обновления не сошлась — файл не установлен" : error.localizedDescription)
         }
         finish(.failed(text))
+        payloadAuthorization?.cancel()
+        payloadAuthorization = nil
+        payloadSession = nil
         server?.stop()
         server = nil
         InstallPage.shared.hide()
@@ -582,6 +657,9 @@ final class SelfUpdater {
     }
 
     private func cleanUp() {
+        payloadAuthorization?.cancel()
+        payloadAuthorization = nil
+        payloadSession = nil
         download?.cancel()
         download = nil
         server?.stop()
@@ -589,6 +667,7 @@ final class SelfUpdater {
         InstallPage.shared.hide()
         installItem = nil
         installDecision = nil
+        installReviewedAccountID = nil
         installLink = nil
         installPageURL = nil
         didOpen = false

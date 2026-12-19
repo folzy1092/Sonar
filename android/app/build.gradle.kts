@@ -27,6 +27,8 @@ android {
         buildConfigField("long", "RELEASE_AT", System.currentTimeMillis().toString() + "L")
         buildConfigField("String", "SONAR_UPDATE_CI_PUBLIC_KEYS", updatePublicKeys("SONAR_UPDATE_CI_PUBLIC_KEYS"))
         buildConfigField("String", "SONAR_UPDATE_DECISION_PUBLIC_KEYS", updatePublicKeys("SONAR_UPDATE_DECISION_PUBLIC_KEYS"))
+        // Enable only after the access registry/API is deployed. Old/public recovery builds stay usable offline.
+        buildConfigField("boolean", "SONAR_INSTALLED_BUILD_GATE", (System.getenv("SONAR_ENFORCE_BUILD_ACCESS") == "1").toString())
         versionCode = System.getenv("SONAR_BUILD")?.toIntOrNull() ?: 1
         versionName = "1.2.0"
     }

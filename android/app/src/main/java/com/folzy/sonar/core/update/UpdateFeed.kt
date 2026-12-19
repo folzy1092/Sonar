@@ -32,6 +32,8 @@ object UpdateChannels {
     val order = listOf("dev", "beta", "release")
 
     const val RELEASE = "release"
+    // A device-only explicit opt-in (update.* is excluded by SyncPolicy). Both beta feeds sign channel "beta".
+    const val REVIEWED = "reviewed_beta"
 
     /** Каналы аккаунта (`build_channels`), без повторов и мусора; нет поля, пусто — только релиз. */
     fun allowed(raw: List<String>?): List<String> {
@@ -70,6 +72,9 @@ data class UpdateSections(
     val isEmpty: Boolean get() = added.isEmpty() && changed.isEmpty() && fixed.isEmpty() && removed.isEmpty()
 }
 
+/** In-memory binding for a restricted manifest: never persist an account token in a release or display model. */
+data class UpdateOrigin(val mode: String, val sessionEpoch: Long)
+
 /** Объявленная сборка канала. Выключенная (`enabled = false`) разбирается тоже: «ничего не объявлено». */
 data class UpdateManifest(
     val enabled: Boolean,
@@ -90,6 +95,7 @@ data class UpdateManifest(
     val signed: VerifiedSignedUpdate? = null,
     /** Сборка канала «Только мне» с GitHub (`GithubDevUpdate.kt`): сервер Sonar её не объявлял. */
     val github: GithubDevArtifact? = null,
+    val origin: UpdateOrigin? = null,
 ) {
     companion object {
         const val DEFAULT_PAGE_URL = "https://try-sonar.ru/#download"

@@ -43,6 +43,8 @@ final class AccountStore {
     // MARK: состояние
 
     private(set) var user: AccountUser?
+    /// Инвалидирует допуск установленной сборки без чтения Keychain из аудиотаймера.
+    private(set) var buildAccessSessionEpoch = 0
     /// `build_channels` последнего удачного /me (UserDefaults): каналы обновлений видны и без связи с сервером.
     /// Стирается при выходе. nil — ещё не было ни одного /me с этим полем.
     private(set) var cachedBuildChannels: [String]?
@@ -248,6 +250,7 @@ final class AccountStore {
         importModel.accountChanged() // новый вход, даже под тем же id
         if user?.id != result.user.id { discardDiagnostics() }
         vault.save(result)
+        buildAccessSessionEpoch &+= 1
         bindSmartPlaylistScope(base: base, userID: result.user.id)
         banned = nil
         user = result.user
@@ -268,6 +271,7 @@ final class AccountStore {
         importModel.accountChanged()
         discardDiagnostics()
         vault.clear()
+        buildAccessSessionEpoch &+= 1
         smartPlaylistScopeKey = nil
         user = nil
         DeepAccess.shared.sync(nil) // тест Free — только для вошедшего Dev
@@ -348,7 +352,10 @@ final class AccountStore {
         // Ответ старой сессии/адреса после переключения не меняет ни профиль, ни область списков.
         guard let token = request.client.token, token == vault.token, request.client.base == apiBaseURL else { return }
         let idChanged = user?.id != me.id
-        if idChanged { importModel.accountChanged() }
+        if idChanged {
+            importModel.accountChanged()
+            buildAccessSessionEpoch &+= 1
+        }
         user = me
         DeepAccess.shared.sync(me) // `/me` без `dev` или с неверной подписью — тест Free выключается
         vault.saveUser(me)

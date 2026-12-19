@@ -29,8 +29,8 @@ object UpdateUiLogic {
     data class ChannelLook(val title: String, val subtitle: String)
 
     fun channelLook(channel: String): ChannelLook = when (channel) {
-        "dev" -> ChannelLook(t("Только мне"), t("Свежие сборки CI"))
-        "beta" -> ChannelLook(t("Бета"), t("Раньше всех, могут быть сырыми"))
+        "dev" -> ChannelLook(t("Только мне"), t("Сборка, выбранная владельцем на сервере Sonar"))
+        "beta" -> ChannelLook(t("Бета для тестеров"), t("Раньше всех, могут быть сырыми"))
         else -> ChannelLook(t("Для всех"), t("Выпущенные сборки"))
     }
 

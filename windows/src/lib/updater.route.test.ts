@@ -173,3 +173,49 @@ describe('«Для всех»', () => {
     expect(SERVER_COMMANDS).toContain(called()[0])
   })
 })
+
+describe('reviewed subscriber beta is a separate opt-in', () => {
+  it('sends reviewed scope through check, download and install without tester rights', async () => {
+    account.user = { id: 'A', build_channels: ['release'] }
+    store.set('update.reviewed_account', 'A')
+    invoke.mockImplementation(async (op: string) => op === 'signed_update_reviewed_capability' ? true : op === 'signed_update_check' ? DETAILS : undefined)
+    await updater.check()
+    await updater.download()
+    await updater.install()
+    expect(called()).toEqual(['signed_update_reviewed_capability', 'signed_update_check', 'signed_update_download', 'signed_update_install'])
+    for (const [, args] of invoke.mock.calls.slice(1)) expect(args).toMatchObject({ reviewed: true, accountId: 'A', channel: 'beta' })
+    expect(account.reread).not.toHaveBeenCalled()
+  })
+
+  it('does not request the tester or stable feed when subscriber grant disappears', async () => {
+    account.user = { id: 'A', build_channels: ['beta', 'release'] }
+    store.set('update.reviewed_account', 'A')
+    invoke.mockResolvedValue(false)
+    await updater.check()
+    expect(called()).toEqual(['signed_update_reviewed_capability'])
+    expect(updater.phase).toBe('error')
+  })
+
+  it('rejects a late capability after switching to another account, and does not inherit opt-in', async () => {
+    account.user = { id: 'A', build_channels: ['release'] }
+    store.set('update.reviewed_account', 'A')
+    invoke.mockImplementationOnce(async () => { account.user = { id: 'B', build_channels: ['release'] }; return true })
+    await updater.check()
+    expect(called()).toEqual(['signed_update_reviewed_capability'])
+    invoke.mockResolvedValueOnce(null)
+    await updater.check()
+    expect(invoke.mock.calls.at(-1)).toEqual(['signed_update_check', expect.objectContaining({ reviewed: false, channel: 'release', accountId: 'B' })])
+  })
+
+  it('clearing opt-in after checking refuses an old reviewed download even for a tester', async () => {
+    account.user = { id: 'A', build_channels: ['beta', 'release'] }
+    store.set('update.channel', 'beta')
+    store.set('update.reviewed_account', 'A')
+    invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(DETAILS)
+    await updater.check()
+    store.delete('update.reviewed_account')
+    await updater.download()
+    expect(called()).not.toContain('signed_update_download')
+    expect(updater.phase).toBe('error')
+  })
+})

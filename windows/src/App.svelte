@@ -7,7 +7,7 @@
   import TitleBar from './app/TitleBar.svelte'
   import NavCorner from './app/NavCorner.svelte'
   import LogoMark from './components/LogoMark.svelte'
-  import { t } from './lib/i18n.svelte'
+  import { lang, t } from './lib/i18n.svelte'
   import WindowControls from './app/WindowControls.svelte'
   import SearchBar from './app/SearchBar.svelte'
   import MiniPlayer from './app/MiniPlayer.svelte'
@@ -48,6 +48,11 @@
   import { account } from './lib/account.svelte'
   import { updater } from './lib/updater.svelte'
   import { listen } from '@tauri-apps/api/event'
+  import { invoke } from '@tauri-apps/api/core'
+  import { api } from './lib/api'
+  import SignIn from './components/account/SignIn.svelte'
+  import { admitsInstalledBuild, InstalledBuildGate, type InstalledAccess, type InstalledAccessView } from './lib/installed-build-access'
+  import { installedBuildText } from './lib/installed-build-text'
   import { action } from './lib/actions'
   import { watchSettingsProfiles } from './lib/settings-profile-live'
   import { watchSharedTracks } from './lib/track-link-live'
@@ -123,9 +128,35 @@
   let notchEl: HTMLElement | undefined = $state()
   let islandW = $state(0)
 
+  let accessView = $state<InstalledAccessView>(isTauri ? { kind: 'checking' } : { kind: 'disabled' })
+  const hasBuildAccess = $derived(admitsInstalledBuild(accessView))
+  const accessText = $derived(installedBuildText[lang()])
+  let accessStarted = $state(false)
+  let startWorkspace: (() => void) | undefined
+  const accessScope = () => `${account.sessionGeneration}:${account.signedIn ? account.user?.id ?? '?' : 'guest'}`
+  const buildGate = new InstalledBuildGate(
+    () => invoke<InstalledAccess>('installed_build_access'),
+    (next) => {
+      const allowed = admitsInstalledBuild(next)
+      player.setInstalledBuildBlocked(!allowed)
+      mini.setInstalledBuildBlocked(!allowed)
+      remote.setInstalledBuildBlocked(!allowed)
+      accessView = next
+      if (allowed) startWorkspace?.()
+    },
+  )
+  const checkBuild = () => { if (isTauri && accessStarted) buildGate.refresh(accessScope()) }
+  $effect(() => {
+    if (!isTauri || !accessStarted) return
+    const scope = accessScope()
+    // reconnect/explicit offline change; network gates remain enforced in the native command
+    void offline.on
+    untrack(() => buildGate.refresh(scope))
+  })
+
   // ЛС и входящие от друзей: вошли / вышли из офлайна — свежие треды, счётчик и предложения (dm-live, inbox)
   $effect(() => {
-    if (account.signedIn && !offline.on) untrack(() => {
+    if (hasBuildAccess && account.signedIn && !offline.on) untrack(() => {
       void dmLive.load()
       void inbox.load()
       void groups.load()
@@ -135,7 +166,23 @@
   onMount(() => {
     void settings.load()
     offline.init()
-    const accountReady = account.init()
+    const accountReady = account.init().catch(() => {})
+    let started = false
+    startWorkspace = () => {
+      if (started) return
+      started = true
+      startAllowedWorkspace(accountReady)
+    }
+    if (isTauri) {
+      player.setInstalledBuildBlocked(true)
+      mini.setInstalledBuildBlocked(true)
+      remote.setInstalledBuildBlocked(true)
+    } else startWorkspace()
+    accessStarted = true
+    return () => buildGate.dispose()
+  })
+
+  function startAllowedWorkspace(accountReady: Promise<void>) {
     sharedLive.init()
     void dmLive.listenGlobal()
     void groups.listenGlobal()
@@ -175,7 +222,7 @@
     setTimeout(() => void startThumbbar(), 1500)
     // плашка OBS: строка караоке и акцент обложки
     startObsFeed()
-  })
+  }
 
   /** Боковые кнопки мыши: «назад» (button 3) и «вперёд» (button 4). В полноэкранном
    *  плеере «назад» сворачивает его. mousedown гасим, чтобы WebView не трогал свою историю. */
@@ -297,6 +344,10 @@
   const paneOn = $derived(sidePane.open && !!player.current && router.page !== 'player')
 </script>
 
+<svelte:window onmousedown={(e) => hasBuildAccess && mouseNav(e)} onmouseup={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
+<svelte:document onvisibilitychange={() => { hidden = document.hidden; if (!hidden) checkBuild() }} />
+
+{#if hasBuildAccess}
 <SettingsPanel />
 
 <div class="stage">
@@ -374,8 +425,6 @@
 {#if lyrics.fullscreen}
   <FullPlayer />
 {/if}
-<svelte:window onmousedown={mouseNav} onmouseup={mouseNav} onkeydowncapture={(e) => hotkeys.handleSpace(e)} onkeydown={onKey} onkeyup={(e) => hotkeys.handleKeyUp(e)} onfocus={() => (focused = true)} onblur={() => (focused = false)} />
-<svelte:document onvisibilitychange={() => (hidden = document.hidden)} />
 
 <TrackMenu />
 <PlaylistMenu />
@@ -391,8 +440,55 @@
 <Toast />
 <BlendDebug />
 <Tooltip />
+{:else}
+  <main class="build-gate">
+    <header class="build-gate-controls" data-tauri-drag-region><WindowControls /></header>
+    <section class="build-gate-panel" aria-labelledby="build-access-title">
+      <LogoMark size={36} />
+      {#if accessView.kind === 'checking'}
+        <h1 id="build-access-title" role="status">{accessText.checking}</h1>
+      {:else}
+        <h1 id="build-access-title" role="status">{accessView.kind === 'unavailable' ? accessText.offline : accessText.denied}</h1>
+        {#if !account.signedIn && accessView.kind === 'denied' && accessView.reason === 'sign_in_required'}
+          <p>{accessText.signIn}</p>
+          <SignIn />
+        {/if}
+        <div class="build-gate-actions">
+          <button onclick={checkBuild}>{accessText.retry}</button>
+          {#if offline.on}<button onclick={() => offline.set(false)}>{t('Выключить офлайн-режим')}</button>{/if}
+          {#if account.signedIn && accessView.kind === 'denied'}
+            <button onclick={() => void account.logout()}>{accessText.switchAccount}</button>
+          {/if}
+          <button onclick={() => void api.openUrl('https://try-sonar.ru/downloads/release/Sonar-setup.exe').catch(() => {})}>{accessText.recovery}</button>
+        </div>
+      {/if}
+    </section>
+  </main>
+{/if}
 
 <style>
+  .build-gate {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    min-height: 100dvh;
+    background: var(--bg);
+  }
+  .build-gate-controls { display: flex; justify-content: flex-end; min-height: 40px; }
+  .build-gate-panel {
+    place-self: center;
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-3);
+    max-width: 430px;
+    padding: var(--sp-5);
+    text-align: center;
+  }
+  .build-gate-panel h1 { font-size: var(--fs-sub); margin: 0; }
+  .build-gate-panel p { margin: 0; color: var(--text-3); }
+  .build-gate-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: var(--sp-2); }
+  .build-gate-actions button { padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-l); background: var(--plate); }
+  .build-gate-actions button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
   /* Открытие настроек (PLATFORMS.md, pc/Screenshot_30..32): окно уезжает вправо на ширину панели
      и поворачивается вглубь на ~15° (левый край дальше), затемняется; панель слева — плоская.
      Панель — почти во всё окно (NEXT_PROMPT «Этап 0» п. 6): от окна остаётся полоска, за неё

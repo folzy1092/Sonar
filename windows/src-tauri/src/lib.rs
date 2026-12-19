@@ -27,6 +27,7 @@ mod glass;
 mod gvideo;
 mod hotkeys;
 mod import_link;
+mod installed_build_access;
 mod launch_marker;
 mod track_cache;
 mod mini;
@@ -284,6 +285,8 @@ pub fn run() {
       remote_flags::remote_flags_state,
       remote_flags::remote_flags_refresh,
       update_commands::signed_update_enabled,
+      update_commands::signed_update_reviewed_capability,
+      installed_build_access::installed_build_access,
       update_commands::signed_update_check,
       update_commands::signed_update_download,
       update_commands::signed_update_install,

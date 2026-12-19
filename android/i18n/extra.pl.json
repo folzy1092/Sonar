@@ -416,5 +416,14 @@
  "сборка {n}": "kompilacja {n}",
  "Не удалось сохранить плейлист. Попробуй ещё раз.": "Nie udało się zapisać playlisty. Spróbuj ponownie.",
  "Включено": "Włączone",
- "Связь тона со скоростью может изменить высоту звука.": "Powiązanie tonu z prędkością może zmienić wysokość dźwięku."
+ "Связь тона со скоростью может изменить высоту звука.": "Powiązanie tonu z prędkością może zmienić wysokość dźwięku.",
+ "Проверяем доступ к этой версии…": "Sprawdzanie dostępu do tej wersji…",
+ "Не удалось подтвердить доступ к этой версии. Проверь подключение.": "Nie udało się potwierdzić dostępu do tej wersji. Sprawdź połączenie.",
+ "У тебя нет доступа к этой версии Sonar.": "Nie masz dostępu do tej wersji Sonar.",
+ "Сменить аккаунт": "Zmień konto",
+ "Скачать обычную версию": "Pobierz wersję publiczną",
+ "Бета для подписчиков": "Beta dla subskrybentów",
+ "Получать проверенные бета-версии": "Otrzymuj sprawdzone wersje beta",
+ "Только на этом устройстве. Именные тестовые сборки сюда не попадают.": "Tylko na tym urządzeniu. Nie obejmuje prywatnych wersji testowych.",
+ "Бета для тестеров": "Beta dla testerów"
 }

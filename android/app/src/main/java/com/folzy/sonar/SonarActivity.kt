@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import com.folzy.sonar.core.update.PendingSessionAction
+import com.folzy.sonar.features.account.InstalledBuildGateHost
 import androidx.lifecycle.lifecycleScope
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.app.root.RootScreen
@@ -60,24 +62,43 @@ class SonarActivity : ComponentActivity() {
         WidgetUpdater.connect(this)
         setContent {
             SonarTheme {
-                Box(Modifier.fillMaxSize()) {
+                InstalledBuildGateHost(application as SonarApp) {
+                  Box(Modifier.fillMaxSize()) {
                     RootScreen(rememberPlayer())
                     SoundCloudReloginHost()
                     ApproveLoginHost()
                     com.folzy.sonar.features.settings.SettingsProfileHost()
                     com.folzy.sonar.features.settings.PreviousCrash()
+                  }
                 }
             }
         }
         // ссылка, которой открыли приложение; при пересоздании (язык системы) то же намерение второй раз не разбираем
-        if (savedInstanceState == null) handleLink(intent)
+        if (BuildConfig.SONAR_INSTALLED_BUILD_GATE) lifecycleScope.launch {
+            (application as SonarApp).installedBuild.state.collect { state ->
+                if (SonarApp.buildPlaybackAllowed()) pendingBuildLink?.let { pending ->
+                    pendingBuildLink = null
+                    pending.forSession((application as SonarApp).accountEpoch.get())?.let(::handleLink)
+                }
+                else if (state !is com.folzy.sonar.core.update.BuildAccessState.Checking) pendingBuildLink = null
+            }
+        }
+        if (savedInstanceState == null) offerLink(intent)
     }
 
     // приложение уже открыто, ссылку открыли поверх (`launchMode="singleTask"`)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleLink(intent)
+        offerLink(intent)
+    }
+
+    private var pendingBuildLink: PendingSessionAction<Intent>? = null
+    private fun offerLink(link: Intent?) {
+        if (SonarApp.buildPlaybackAllowed()) handleLink(link)
+        // Keep a cold-start intent only while determining initial release eligibility. Never replay a denied intent.
+        else if ((application as SonarApp).installedBuild.state.value is com.folzy.sonar.core.update.BuildAccessState.Checking)
+            pendingBuildLink = link?.let { PendingSessionAction((application as SonarApp).accountEpoch.get(), it) }
     }
 
     /**
@@ -115,6 +136,7 @@ class SonarActivity : ComponentActivity() {
     // «Sonar на экране» для тихого входа: скрытое окно можно открыть, только пока активити видно
     override fun onStart() {
         super.onStart()
+        (application as SonarApp).checkInstalledBuild()
         Actions.note(Action.FOREGROUND)
         SoundCloudRelogin.attach(this)
         ReleaseNotifier.requestPermission = { notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }

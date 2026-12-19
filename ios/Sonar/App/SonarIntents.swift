@@ -18,6 +18,10 @@ struct SonarIntentError: Error, CustomLocalizedStringResourceConvertible {
 
 @MainActor
 private func runQuick(_ target: PlayTarget) async throws {
+    let access = InstalledBuildAccess.shared
+    guard await access.awaitInitialAuthorization(in: access.session) else {
+        throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
+    }
     do {
         try await QuickPlay.play(target)
         try await QuickPlay.waitUntilPlaying()
@@ -71,6 +75,10 @@ struct ResumePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        let access = InstalledBuildAccess.shared
+        guard await access.awaitInitialAuthorization(in: access.session) else {
+            throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
+        }
         let engine = PlaybackEngine.shared
         guard engine.current != nil else {
             // очереди нет (первый запуск) — Sonar Mix, как кнопка на Главной
@@ -87,6 +95,10 @@ struct NextTrackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        let access = InstalledBuildAccess.shared
+        guard await access.awaitInitialAuthorization(in: access.session) else {
+            throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
+        }
         let engine = PlaybackEngine.shared
         guard engine.current != nil else { throw SonarIntentError(message: t("Сейчас ничего не играет")) }
         engine.next()

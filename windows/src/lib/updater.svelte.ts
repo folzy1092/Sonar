@@ -54,6 +54,7 @@ class Updater {
   private hasUpdate = false
   private timer: ReturnType<typeof setInterval> | null = null
   private started = false
+  private sourceEpoch = 0
   /** Сколько байт реально пришло; в `got` (его читает интерфейс) попадает не чаще раза в `PROGRESS_EVERY`. */
   private received = 0
   private shownAt = 0
@@ -69,6 +70,14 @@ class Updater {
   init() {
     if (this.started) return
     this.started = true
+    $effect.root(() => {
+      let previous: string | null = null
+      $effect(() => {
+        const scope = JSON.stringify([account.signedIn && account.user?.id, reviewedAccount(), settings.get('update.channel')])
+        if (previous !== null && previous !== scope) this.clearChoice()
+        previous = scope
+      })
+    })
     if (isTauri) void getVersion().then((v) => (this.current = stripBuild(v))).catch(() => {})
     setTimeout(() => void this.auto(), FIRST_DELAY)
     this.timer = setInterval(() => void this.auto(), EVERY)
@@ -92,14 +101,21 @@ class Updater {
       }
       return
     }
+    const epoch = this.sourceEpoch
+    const scope = reviewedAccount()
+    const user = account.user?.id ?? null
     this.phase = 'checking'
     this.error = ''
     this.notice = null
     try {
       const r = isTauri ? await route() : null
+      if (epoch !== this.sourceEpoch) return
+      if (scope !== reviewedAccount() || user !== (account.user?.id ?? null)) { this.clearChoice(); return }
       this.route = r
       this.notice = r?.notice ?? null
       const u = await find(r)
+      if (epoch !== this.sourceEpoch) return
+      if (scope !== reviewedAccount() || user !== (account.user?.id ?? null)) { this.clearChoice(); return }
       this.checkedAt = Date.now()
       if (!u) {
         this.hasUpdate = false
@@ -113,9 +129,11 @@ class Updater {
       this.mandatory = u.mandatory
       this.phase = 'available'
       if (settings.get('update.auto_download') || this.mandatory) await this.download()
+      if (epoch !== this.sourceEpoch) return
       const shown = this.mandatory || (silent && this.releaseVersion !== this.snoozed)
       if (shown && (this.phase === 'available' || this.phase === 'ready')) this.popup = true
     } catch (e) {
+      if (epoch !== this.sourceEpoch) return
       this.phase = silent ? 'idle' : 'error'
       this.failedAt = 'check'
       this.error = humanUpdateError(e)
@@ -126,6 +144,7 @@ class Updater {
     if (this.phase !== 'available' && this.phase !== 'error') return
     if (offline.on) return void this.check()
     if (!this.hasUpdate && isTauri) return void this.check()
+    const epoch = this.sourceEpoch
     this.phase = 'downloading'
     this.got = 0
     this.received = 0
@@ -135,14 +154,17 @@ class Updater {
       if (this.hasUpdate) {
         const onProgress = new Channel<DownloadProgress>()
         onProgress.onmessage = (e) => {
+          if (epoch !== this.sourceEpoch) return
           if (e.event === 'Started') this.total = e.data.contentLength ?? null
           else if (e.event === 'Progress') this.onProgress(e.data.chunkLength)
         }
         await invoke('signed_update_download', { ...this.context(), onProgress })
         this.got = this.received
       } else await fakeDownload(this)
+      if (epoch !== this.sourceEpoch) return
       this.phase = 'ready'
     } catch (e) {
+      if (epoch !== this.sourceEpoch) return
       this.phase = 'error'
       this.failedAt = needsNewDecision(e) ? 'check' : 'download'
       this.error = humanUpdateError(e)
@@ -164,11 +186,13 @@ class Updater {
     if (this.phase !== 'ready') return
     // нечего ставить (превью в браузере, скачивание было «ненастоящим») — остаёмся в «скачано», а не вечное «Устанавливаю…»
     if (!this.hasUpdate) return
+    const epoch = this.sourceEpoch
     this.phase = 'installing'
     try {
       await invoke('signed_update_install', this.context())
-      await relaunch()
+      if (epoch === this.sourceEpoch) await relaunch()
     } catch (e) {
+      if (epoch !== this.sourceEpoch) return
       // установщик не запустился — скачанный файл уже не годится, качаем заново
       this.phase = 'error'
       this.failedAt = needsNewDecision(e) ? 'check' : 'download'
@@ -177,8 +201,23 @@ class Updater {
   }
 
   /** Канал и аккаунт для сервера: те, с которыми проверяли (до первой проверки — из настроек). */
+  clearChoice() {
+    this.sourceEpoch++
+    this.route = null
+    this.popup = false
+    this.hasUpdate = false
+    this.phase = 'idle'
+    this.releaseVersion = ''
+    this.changelog = null
+    this.notes = []
+    this.notice = null
+    this.mandatory = false
+  }
+
   private context() {
-    return this.route ? { channel: this.route.channel, accountId: account.user?.id ?? null } : updateContext()
+    const reviewed = reviewedAccount() !== null
+    if (this.route && (this.route.source === 'reviewed') !== reviewed) throw new Error('update:scope: feed choice changed')
+    return this.route ? { channel: this.route.channel, accountId: account.user?.id ?? null, reviewed } : updateContext()
   }
 
   /** После ошибки: сорвалось скачивание — качаем заново, иначе проверяем ещё раз. */
@@ -193,7 +232,7 @@ class Updater {
   }
 
   async loadChangelog() {
-    if (this.changelog || offline.on || selectedChannel() === 'dev') return
+    if (this.changelog || offline.on || reviewedAccount() || selectedChannel() === 'dev') return
     try {
       // сначала наш сервер (репо закроют — GitHub пропадёт); не ответил или записей нет — прежний путь через GitHub.
       const fromServer = await serverHistory()
@@ -236,9 +275,31 @@ type Details = { version: string; date: string; notes: string | null; mandatory:
 
 /** Серверная лента выбранного канала; dev выбирается только владельцем. */
 export interface Route {
-  source: 'selected' | 'server'
+  source: 'selected' | 'server' | 'reviewed'
   channel: BuildChannel
   notice: 'beta_denied' | null
+}
+
+/** Local preference is not a tester right; only the same signed-in account on this computer can use it. */
+export function reviewedAccount(): string | null {
+  const id = account.signedIn ? account.user?.id : null
+  return id && settings.get('update.reviewed_account') === id ? id : null
+}
+
+export async function offersReviewedBeta(): Promise<boolean> {
+  const id = account.user?.id
+  if (!isTauri || !id || !account.signedIn || offline.on) return false
+  const allowed = await withTimeout(invoke<boolean>('signed_update_reviewed_capability'), ME_TIMEOUT, BETA_UNREACHABLE)
+  return allowed === true && account.user?.id === id && account.signedIn && !offline.on
+}
+
+export async function setReviewedBeta(on: boolean) {
+  const id = account.user?.id
+  if (!id || !account.signedIn || (on && !(await offersReviewedBeta()))) return false
+  if (account.user?.id !== id) return false
+  await settings.saveReviewedAccount(on ? id : '')
+  updater.clearChoice()
+  return true
 }
 
 /** Права на каналы: последний `/me`, а без него — сохранённый на устройстве список (docs/UPDATE_CHANNELS.md). */
@@ -254,6 +315,12 @@ export function selectedChannel(): BuildChannel {
 /** Путь проверки. Право на выбранную сборку dev сервер проверяет в отдельной подписанной ленте. Бета — свежий `/me`: нет беты —
  *  релиз «Для всех» с пометкой, сервер не ответил — ошибка (никакого тихого перехода на другой источник). */
 export async function route(): Promise<Route> {
+  const scoped = reviewedAccount()
+  if (scoped) {
+    if (!(await offersReviewedBeta())) throw new Error('update:reviewed_denied: no subscriber access')
+    if (reviewedAccount() !== scoped) throw new Error('update:scope: reviewed access changed')
+    return { source: 'reviewed', channel: 'beta', notice: null }
+  }
   const setting = settings.get('update.channel')
   const channel = selectedChannel()
   if (channel === 'dev' && account.signedIn) return { source: channelSource(channel), channel, notice: null }
@@ -280,14 +347,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 
 function updateContext() {
   return {
-    channel: selectedChannel(),
-    accountId: account.user?.id ?? null,
+    channel: reviewedAccount() ? 'beta' : selectedChannel(),
+    accountId: account.user?.id ?? null, reviewed: reviewedAccount() !== null,
   }
 }
 
 async function find(r: Route | null): Promise<Found | null> {
   if (isTauri) {
-    const context = { channel: r?.channel ?? 'release', accountId: account.user?.id ?? null }
+    const context = { channel: r?.channel ?? 'release', accountId: account.user?.id ?? null, reviewed: r?.source === 'reviewed' }
     const u = await withTimeout(
       invoke<Details | null>('signed_update_check', { ...context, lang: lang() }),
       SERVER_CHECK_TIMEOUT,

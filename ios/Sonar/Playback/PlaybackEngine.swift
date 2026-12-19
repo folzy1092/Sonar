@@ -59,6 +59,7 @@ final class PlaybackEngine {
     /// Идёт установка обновления (`SelfUpdateStage.blocksAudio`): звук не стартует — ни автозапуск после load(),
     /// ни «Играть» с экрана блокировки.
     var holdForUpdate = false
+    var playbackBlocked: Bool { holdForUpdate || !InstalledBuildAccess.shared.permitsUse }
     /// Последняя ошибка — для тоста.
     var message: String?
     /// Последний текст всплывашки резерва: её держат 4 с, а не как обычный тост (`FallbackNotice.seconds`).
@@ -424,7 +425,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var provisionalItem: AVPlayerItem?
 
     func playShared(_ track: Track, prepared: SharedItem, context: String) async -> Bool {
-        guard !sharedSessionProtected, prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
+        guard !playbackBlocked, !sharedSessionProtected, prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
         let owner = AccountStore.shared.user?.id, before = currentSnapshot(), wasPlaying = isPlaying
         provisionalItem = prepared.item
         defer { if provisionalItem === prepared.item { provisionalItem = nil } }
@@ -461,7 +462,7 @@ final class PlaybackEngine {
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
     func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false, prepared: SharedItem? = nil) {
         Journal.shared.action(.play)
-        guard list.indices.contains(index) else { return }
+        guard !playbackBlocked, list.indices.contains(index) else { return }
         // человек выбрал другой список: идущий старт волны / Sonar Mix не должен его перебить через секунду
         cancelWaveStart()
         if prepared == nil { touch() } else { restoredUntouched = false }
@@ -638,7 +639,7 @@ final class PlaybackEngine {
 
     func resume() {
         Journal.shared.action(.play)
-        guard current != nil, !holdForUpdate else { return }
+        guard current != nil, !playbackBlocked else { return }
         touch()
         pausedOutsideRoom = false
         loadIntent = .play
@@ -667,7 +668,16 @@ final class PlaybackEngine {
         rateReturn.settle()
     }
 
+    /// Вызывается контроллером доступа даже в фоне, без события SwiftUI.
+    func suspendForBuildAccess() {
+        pause()
+        cancelWaveStart()
+        blend.abort()
+        decks.forEach { $0.pause() }
+    }
+
     func next() {
+        guard InstalledBuildAccess.shared.permitsUse else { return }
         Journal.shared.action(.next)
         // идёт сведение — «Следующий» сразу переводит на B
         if blend.isActive && blend.finishNow() { return }
@@ -679,6 +689,7 @@ final class PlaybackEngine {
 
     /// Назад: после 3 секунд или на первой позиции — в начало трека, иначе — предыдущий.
     func previous() {
+        guard InstalledBuildAccess.shared.permitsUse else { return }
         if position > 3 {
             seek(to: 0)
             return
@@ -1246,7 +1257,7 @@ final class PlaybackEngine {
                 RemovedTracks.shared.mark(track.ref, false)
                 self.startPushPending = self.loadIntent.autoplay
                 self.saveSnapshot(force: true)
-                if self.loadIntent.autoplay, !self.holdForUpdate {
+                if self.loadIntent.autoplay, !self.playbackBlocked {
                     self.activateSession()
                     self.player.playImmediately(atRate: self.effectiveRate)
                 }
@@ -1410,6 +1421,10 @@ final class PlaybackEngine {
     // MARK: - Время и переходы
 
     private func tick(_ time: CMTime, deck: Int) {
+        guard InstalledBuildAccess.shared.permitsUse else {
+            if decks[deck].rate != 0 { suspendForBuildAccess() }
+            return
+        }
         let seconds = time.seconds
         guard deck == active, seconds.isFinite, currentItem != nil, player.currentItem === currentItem else { return }
         listened(at: seconds)
@@ -1525,7 +1540,7 @@ final class PlaybackEngine {
     /// Кроссфейд: ушедшая дека затихает за span секунд, подгруженный во второй деке начинает играть и
     /// нарастает. Для истории и волны ушедший трек — дослушан.
     private func startCrossfade(span: Double) {
-        guard let next = preloaded, next.onStandby else { return }
+        guard InstalledBuildAccess.shared.permitsUse, let next = preloaded, next.onStandby else { return }
         let old = player
         let oldGain = trackGain()
         finishPlay(skipped: false)
@@ -1580,6 +1595,7 @@ final class PlaybackEngine {
 
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
+        guard InstalledBuildAccess.shared.permitsUse else { pause(); return }
         let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true)
         // A доиграл посреди сведения — на B, если таймер не попросил остановиться.
         if sleep?.isEndOfTrack != true,
@@ -1974,7 +1990,7 @@ final class PlaybackEngine {
             isPlaying = false
         case .ended?:
             defer { playingBeforeInterruption = false }
-            guard resume, playingBeforeInterruption, loadIntent.autoplay, !holdForUpdate else { return }
+            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked else { return }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
                 return
@@ -2873,7 +2889,7 @@ final class NowPlaying {
         let commands = MPRemoteCommandCenter.shared()
         commands.playCommand.addTarget { [weak engine] _ in
             MainActor.assumeIsolated {
-                if engine?.holdForUpdate == true { return .commandFailed }
+                if engine?.playbackBlocked == true { return .commandFailed }
                 engine?.resume()
                 return .success
             }

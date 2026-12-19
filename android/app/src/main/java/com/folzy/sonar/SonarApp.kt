@@ -147,6 +147,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import com.folzy.sonar.core.update.BuildAccessState
+import com.folzy.sonar.core.update.InstalledBuildGate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -234,6 +238,8 @@ class SonarApp : Application() {
      * Аккаунт Sonar: состояние входа, ворота, события входа / выхода (`events`). Сам по себе ничего не запрашивает:
      * `start()` зовёт `connectAccount` при запуске. На события подписан `sessionHooks` (`NowPush`, `CredentialSync`).
      */
+    internal val accountEpoch = java.util.concurrent.atomic.AtomicLong()
+
     val accountStore: AccountStore by lazy {
         AccountStore(
             vault = sessionVault,
@@ -242,7 +248,12 @@ class SonarApp : Application() {
             enabled = ::serverEnabled,
             onboarding = { onboardingStore },
             onProfile = { user -> if (user == null) buildChannels.clear() else buildChannels.save(user.buildChannels) },
-            onSessionBoundary = com.folzy.sonar.core.share.SettingsProfileInbox::invalidate,
+            onSessionBoundary = {
+                accountEpoch.incrementAndGet()
+                if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
+                com.folzy.sonar.core.share.SettingsProfileInbox.invalidate()
+                if (BuildConfig.SONAR_INSTALLED_BUILD_GATE) installedBuild.invalidate()
+            },
         )
     }
 
@@ -561,9 +572,9 @@ class SonarApp : Application() {
     private val signedUpdatesRequired: Boolean
         get() = BuildConfig.SONAR_UPDATE_CI_PUBLIC_KEYS.isNotBlank() || BuildConfig.SONAR_UPDATE_DECISION_PUBLIC_KEYS.isNotBlank()
 
-    val updateChecker: UpdateChecker by lazy {
+    private val updateCheckerDelegate = lazy {
         UpdateChecker(
-            source = ApiUpdateSource({ apiClient }, { signedUpdateApi }),
+            source = ApiUpdateSource({ apiClient }, { signedUpdateApi }, { installedAccessApi }),
             settings = updateSettings,
             memory = PrefsUpdatePopupMemory(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
             installedBuild = BuildConfig.VERSION_CODE,
@@ -574,8 +585,11 @@ class SonarApp : Application() {
             acceptDecision = signedUpdateReplay::accept,
             sessionToken = { sessionVault.token },
             betaRights = ::betaRights,
+            sessionEpoch = accountEpoch::get,
         )
     }
+
+    val updateChecker: UpdateChecker by updateCheckerDelegate
 
     /** Скачивание APK без общего лимита на вызов (файл в десятки МБ на медленной сети) и передача установщику. */
     val apkInstaller: ApkInstaller by lazy {
@@ -590,8 +604,62 @@ class SonarApp : Application() {
             acceptDecision = { verified ->
                 signedUpdateReplay.accept(verified, accountStore.user?.id, updateChecker.channel(), BuildConfig.VERSION_CODE)
             },
+            sessionToken = { sessionVault.token },
+            currentOrigin = updateChecker::origin,
+            refreshBound = updateChecker::freshBoundRelease,
             signerCheck = PackageSignerCheck(this),
         )
+    }
+
+    private val installedAccessApi by lazy {
+        ApiClient(sessionVault, baseUrl = { InstalledBuildGate.trustedApi(serverBaseUrl()) },
+            client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false).build(),
+            onSessionEnded = { accountStore.sessionEnded(it) })
+    }
+
+    internal val installedBuild by lazy {
+        // Not included in settings sync/backup. Single app installation, official API origin and exact build only.
+        val prefs = getSharedPreferences("installed_public_release", Context.MODE_PRIVATE)
+        val key = "${InstalledBuildGate.OFFICIAL_API}:android-build-${BuildConfig.VERSION_CODE}"
+        InstalledBuildGate(BuildConfig.SONAR_INSTALLED_BUILD_GATE, BuildConfig.VERSION_CODE, prefs.getBoolean(key, false),
+            { yes -> prefs.edit().putBoolean(key, yes).apply() }, android.os.SystemClock::elapsedRealtime, System::currentTimeMillis)
+    }
+
+    internal fun checkInstalledBuild() {
+        if (!BuildConfig.SONAR_INSTALLED_BUILD_GATE) return
+        val gate = installedBuild
+        (gate.state.value as? BuildAccessState.Private)?.let(gate::expire)
+        val req = gate.begin()
+        appScope.launch(Dispatchers.IO) {
+            val user = accountStore.user?.id
+            val token = user?.let(sessionVault::tokenFor)
+            try {
+                val reply = installedAccessApi.installedBuildAccess(BuildConfig.VERSION_CODE, token)
+                if (user == accountStore.user?.id && token == user?.let(sessionVault::tokenFor))
+                    gate.accept(req, token != null, reply)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { gate.fail(req) }
+        }
+    }
+
+    private fun connectBuildGate() {
+        if (!BuildConfig.SONAR_INSTALLED_BUILD_GATE) return
+        checkInstalledBuild()
+        appScope.launch {
+            installedBuild.state.collectLatest { value ->
+                if (value is BuildAccessState.Private) {
+                    fun left() = (value.deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                    // Renew before the deadline. The independent deadline does not wait for a hung network call.
+                    val remaining = left()
+                    if (remaining > 2_000) {
+                        delay(remaining - minOf(30_000L, remaining / 4))
+                        checkInstalledBuild()
+                    }
+                    delay(left())
+                    installedBuild.expire(value)
+                }
+            }
+        }
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -768,6 +836,7 @@ class SonarApp : Application() {
         OfflineMode.restore(PrefsOfflineFlagStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)))
         // аккаунт — первым: его чтение Keystore идёт на IO и должно начаться раньше, чем окно дойдёт до `SonarApp.account`
         connectAccount()
+        connectBuildGate()
         // загрузки — сразу следом: `DownloadStore.load()` читает индекс и проверяет файлы на IO, пока окно и плеер
         // доходят до `SonarApp.downloads`
         connectDownloads()
@@ -895,6 +964,7 @@ class SonarApp : Application() {
                 val hooks = sessionHooks
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     store.events.collect { event ->
+                        checkInstalledBuild()
                         try {
                             hooks.handle(event)
                         } catch (error: Exception) {
@@ -1042,6 +1112,8 @@ class SonarApp : Application() {
         private const val SETTINGS_PREFS = "settings"
 
         /** Общее ядро сервисов: экраны и плеер ходят в сервисы только через него. */
+        internal fun buildPlaybackAllowed() = !BuildConfig.SONAR_INSTALLED_BUILD_GATE || instance.installedBuild.permits()
+
         val music: MusicCore get() = instance.musicCore
 
         /** Медиатека: Любимые, 👎, «Играть из», звук и настроение треков. */

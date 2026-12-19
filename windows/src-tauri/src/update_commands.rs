@@ -31,18 +31,33 @@ pub(crate) struct Updates(Mutex<Option<Candidate>>);
 
 struct Binding {
   channel: String,
+  reviewed: bool, // distinct source, still signed as channel beta
   account_id: Option<String>,
   session_hash: Option<[u8; 32]>,
 }
 
 impl Binding {
-  fn from_session(channel: String, account_id: Option<String>, token: Option<&str>) -> Res<Self> {
+  fn from_session(channel: String, account_id: Option<String>, token: Option<&str>, reviewed: bool) -> Res<Self> {
     if !matches!(channel.as_str(), "release" | "beta" | "dev")
       || account_id.is_some() && token.is_none()
+      || reviewed && (channel != "beta" || account_id.is_none())
     {
       return Err(CONTEXT.into());
     }
-    Ok(Self { channel, account_id, session_hash: session_hash(token) })
+    Ok(Self { channel, account_id, reviewed, session_hash: session_hash(token) })
+  }
+
+  fn validate_source(&self, app: &AppHandle, requested: bool) -> Res<()> {
+    let db = app.state::<crate::commands::Db>();
+    if self.session_hash.is_some() && crate::account::base(&db.0) != crate::account::DEFAULT_API {
+      return Err(CONTEXT.into());
+    }
+    let pref = db.0.lock().map_err(|_| CONTEXT)?.setting("update.reviewed_account").map_err(|_| CONTEXT)?;
+    let opted = pref.as_ref().and_then(serde_json::Value::as_str);
+    if !matches_reviewed_binding(self.reviewed, requested, self.account_id.as_deref(), opted) {
+      return Err(CONTEXT.into());
+    }
+    Ok(())
   }
 
   fn check(&self, channel: &str, account_id: Option<&str>) -> Res<()> {
@@ -54,6 +69,19 @@ impl Binding {
     }
     Ok(())
   }
+}
+
+fn matches_reviewed_binding(bound: bool, requested: bool, account: Option<&str>, opted: Option<&str>) -> bool {
+  let active = account.is_some_and(|id| !id.is_empty() && opted == Some(id));
+  bound == requested && bound == active
+}
+
+fn feed_kind(channel: &str, reviewed: bool) -> &'static str {
+  if reviewed { "reviewed" } else if channel == "dev" { "selected" } else { "signed" }
+}
+
+fn accepted_source_mode(channel: &str, reviewed: bool, pinned: bool) -> bool {
+  if reviewed { channel == "beta" && !pinned } else { channel != "dev" || pinned }
 }
 
 fn session_hash(token: Option<&str>) -> Option<[u8; 32]> {
@@ -69,6 +97,7 @@ struct Candidate {
 
 impl Candidate {
   fn check_context(&self, app: &AppHandle, channel: &str, account_id: Option<&str>) -> Res<()> {
+    self.binding.validate_source(app, self.binding.reviewed)?;
     self.binding.check(channel, account_id)?;
     if let Some(policy) = &self.policy {
       policy.check_context(account_id, channel, &installed(app), now_ms()).map_err(message)?;
@@ -85,9 +114,10 @@ impl Candidate {
       Some(policy) => tolerate_expiry(policy.check_context(account_id, channel, &installed(app), now_ms()))?,
       None => false,
     };
-    if !expired && self.binding.channel != "dev" {
+    if !expired && self.binding.channel != "dev" && !self.binding.reviewed {
       return self.check_context(app, channel, account_id);
     }
+    self.binding.validate_source(app, self.binding.reviewed)?;
     self.binding.check(channel, account_id)?;
     crate::offline::guard()?;
     let trust = Trust::embedded().map_err(message)?.ok_or(SIGNATURE)?;
@@ -96,6 +126,7 @@ impl Candidate {
     let (update, fresh) = checked.map_or((None, None), |(update, policy, _)| (Some(update), policy));
     let renewed = self.policy.as_ref().ok_or(NOT_READY)?.renew(fresh).map_err(message)?;
     let update = update.ok_or_else(|| message(SignedError::Replaced))?;
+    self.binding.validate_source(app, self.binding.reviewed)?;
     self.binding.check(channel, account_id)?;
     renewed.check_context(account_id, channel, &installed(app), now_ms()).map_err(message)?;
     crate::offline::guard()?;
@@ -129,9 +160,33 @@ pub(crate) fn signed_update_enabled() -> Res<bool> {
   Trust::embedded().map(|trust| trust.is_some()).map_err(message)
 }
 
+/// Server-computed UI capability only. Never return credentials, and never query with a custom-origin session.
+#[tauri::command]
+pub(crate) async fn signed_update_reviewed_capability(app: AppHandle) -> Res<bool> {
+  crate::offline::guard()?;
+  let db = app.state::<crate::commands::Db>();
+  if crate::account::base(&db.0) != crate::account::DEFAULT_API { return Ok(false); }
+  let Some(token) = crate::account::token() else { return Ok(false) };
+  let mut response = crate::net::update_client().get(format!("{ORIGIN}/api/updates/capabilities"))
+    .timeout(CHECK_TIMEOUT).bearer_auth(&token).send().await.map_err(|_| NETWORK)?;
+  if matches!(response.status().as_u16(), 401 | 403) { return Ok(false); }
+  if !response.status().is_success() { return Err(NETWORK.into()); }
+  let mut data = Vec::new();
+  while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
+    if chunk.len() > 4096 - data.len() { return Err(NETWORK.into()); }
+    data.extend_from_slice(&chunk);
+  }
+  crate::offline::guard()?;
+  if crate::account::token().as_ref() != Some(&token) || crate::account::base(&db.0) != crate::account::DEFAULT_API {
+    return Err(CONTEXT.into());
+  }
+  serde_json::from_slice::<serde_json::Value>(&data).ok().and_then(|v| v["reviewed_beta"].as_bool())
+    .ok_or_else(|| NETWORK.to_owned())
+}
+
 #[tauri::command]
 pub(crate) async fn signed_update_check(
-  app: AppHandle, state: State<'_, Updates>, channel: String, lang: String, account_id: Option<String>,
+  app: AppHandle, state: State<'_, Updates>, channel: String, lang: String, account_id: Option<String>, reviewed: Option<bool>,
 ) -> Res<Option<UpdateDetails>> {
   crate::offline::guard()?;
   let mut state = state.0.lock().await;
@@ -142,8 +197,9 @@ pub(crate) async fn signed_update_check(
   if trust.is_some() && account_id.is_some() != token.is_some() {
     return Err(CONTEXT.into());
   }
-  let binding = Binding::from_session(channel, account_id, token.as_deref())?;
-  if binding.channel == "dev" {
+  let binding = Binding::from_session(channel, account_id, token.as_deref(), reviewed.unwrap_or(false))?;
+  binding.validate_source(&app, binding.reviewed)?;
+  if binding.channel == "dev" || binding.reviewed {
     if binding.account_id.is_none() || token.is_none() { return Err(CONTEXT.into()); }
     if trust.is_none() { return Err(SIGNATURE.into()); }
   }
@@ -157,8 +213,10 @@ pub(crate) async fn signed_update_check(
   };
   let Some((update, policy, details)) = candidate else { return Ok(None) };
   binding.check(&binding.channel, binding.account_id.as_deref())?;
+  binding.validate_source(&app, binding.reviewed)?;
   let downloaded = policy.as_ref().and_then(|policy| {
     let previous = previous?;
+    previous.binding.validate_source(&app, binding.reviewed).ok()?;
     previous.binding.check(&binding.channel, binding.account_id.as_deref()).ok()?;
     let bytes = previous.downloaded?;
     policy.verify_bytes(&bytes).ok()?;
@@ -174,12 +232,17 @@ async fn check_signed(
 ) -> Res<Option<(Update, Option<VerifiedUpdate>, UpdateDetails)>> {
   let installed = installed(app);
   let client = crate::net::update_client();
-  let kind = if binding.channel == "dev" { "selected" } else { "signed" };
+  binding.validate_source(app, binding.reviewed)?;
+  let kind = feed_kind(&binding.channel, binding.reviewed);
   let request = client.get(format!("{ORIGIN}/api/updates/{kind}/windows/{}.json", binding.channel))
     .query(&[("installed", installed.as_str()), ("lang", lang)])
     .timeout(CHECK_TIMEOUT);
   let request = if let Some(token) = token { request.bearer_auth(token) } else { request };
   let mut response = request.send().await.map_err(|_| NETWORK)?;
+  binding.validate_source(app, binding.reviewed)?;
+  binding.check(&binding.channel, binding.account_id.as_deref())?;
+  crate::offline::guard()?;
+  if binding.reviewed && response.status() == reqwest::StatusCode::FORBIDDEN { return Err("update:reviewed_denied: Subscription no longer active".into()); }
   if response.status() == reqwest::StatusCode::NO_CONTENT {
     return Ok(None);
   }
@@ -200,7 +263,7 @@ async fn check_signed(
     &feed, binding.account_id.as_deref(), &binding.channel, &installed, now_ms(),
   ).map_err(message)?;
   binding.check(&binding.channel, binding.account_id.as_deref())?;
-  if binding.channel == "dev" && !policy.pinned { return Err(SIGNATURE.into()); }
+  if !accepted_source_mode(&binding.channel, binding.reviewed, policy.pinned) { return Err(CONTEXT.into()); }
   policy.accept_revision(&revisions_path(app)?).map_err(message)?;
   if rejected_prerelease(&policy.version.to_string(), &binding.channel, policy.pinned) {
     return Ok(None);
@@ -309,13 +372,14 @@ fn rejected_prerelease(version: &str, channel: &str, pinned: bool) -> bool {
 #[tauri::command]
 pub(crate) async fn signed_update_download(
   app: AppHandle, state: State<'_, Updates>, channel: String, account_id: Option<String>,
-  on_progress: Channel<DownloadEvent>,
+  on_progress: Channel<DownloadEvent>, reviewed: Option<bool>,
 ) -> Res<()> {
   crate::offline::guard()?;
   let mut state = state.0.lock().await;
   crate::offline::guard()?;
   let current = state.as_mut().ok_or(NOT_READY)?;
-  if channel == "dev" {
+  current.binding.validate_source(&app, reviewed.unwrap_or(false))?;
+  if channel == "dev" || current.binding.reviewed {
     current.confirm_after_download(&app, &channel, account_id.as_deref()).await?;
   } else {
     current.check_context(&app, &channel, account_id.as_deref())?;
@@ -398,10 +462,11 @@ async fn until_offline() -> String {
 
 #[tauri::command]
 pub(crate) async fn signed_update_install(
-  app: AppHandle, state: State<'_, Updates>, channel: String, account_id: Option<String>,
+  app: AppHandle, state: State<'_, Updates>, channel: String, account_id: Option<String>, reviewed: Option<bool>,
 ) -> Res<()> {
   let mut state = state.0.lock().await;
   let current = state.as_mut().ok_or(NOT_READY)?;
+  current.binding.validate_source(&app, reviewed.unwrap_or(false))?;
   let bytes = current.downloaded.take().ok_or(NOT_READY)?;
   current.binding.check(&channel, account_id.as_deref())?;
   if let Some(policy) = &current.policy {
@@ -422,6 +487,7 @@ pub(crate) async fn signed_update_install(
     let fresh = policy.renew(fresh).map_err(message)?;
     let update = update.ok_or_else(|| message(SignedError::Replaced))?;
     fresh.verify_bytes(&bytes).map_err(message)?;
+    current.binding.validate_source(&app, reviewed.unwrap_or(false))?;
     current.binding.check(&channel, account_id.as_deref())?;
     fresh.check_context(account_id.as_deref(), &channel, &installed(&app), now_ms()).map_err(message)?;
     crate::offline::guard()?;
@@ -473,6 +539,24 @@ fn message(error: SignedError) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn reviewed_source_is_not_the_tester_feed_and_requires_matching_device_opt_in() {
+    assert!(!accepted_source_mode("beta", true, true));
+    assert!(accepted_source_mode("beta", true, false));
+    assert!(accepted_source_mode("beta", false, true)); // existing tester/admin pin
+    assert!(!accepted_source_mode("dev", false, false));
+    assert_eq!(feed_kind("beta", true), "reviewed");
+    assert_eq!(feed_kind("beta", false), "signed");
+    assert_eq!(feed_kind("dev", false), "selected");
+    assert!(matches_reviewed_binding(true, true, Some("A"), Some("A")));
+    assert!(!matches_reviewed_binding(true, true, Some("B"), Some("A")));
+    assert!(!matches_reviewed_binding(true, false, Some("A"), Some("A")));
+    assert!(!matches_reviewed_binding(false, false, Some("A"), Some("A")));
+    assert!(!matches_reviewed_binding(true, true, None, None));
+    assert!(Binding::from_session("release".into(), Some("A".into()), Some("test"), true).is_err());
+    assert!(Binding::from_session("beta".into(), None, None, true).is_err());
+  }
 
   #[test]
   fn expired_decision_goes_to_a_fresh_one_on_install_other_scope_errors_stop() {
