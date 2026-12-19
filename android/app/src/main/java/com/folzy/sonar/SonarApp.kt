@@ -246,6 +246,7 @@ class SonarApp : Application() {
             enabled = ::serverEnabled,
             onboarding = { onboardingStore },
             onProfile = { user -> if (user == null) buildChannels.clear() else buildChannels.save(user.buildChannels) },
+            onSessionBoundary = com.folzy.sonar.core.share.SettingsProfileInbox::invalidate,
         )
     }
 

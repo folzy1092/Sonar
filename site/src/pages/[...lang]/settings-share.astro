@@ -1,0 +1,48 @@
+---
+import Base from '../../layouts/Base.astro'
+import {langPaths,langParam,useT} from '../../i18n'
+import {profileLabels} from '../../../../shared/settings-profile-labels'
+export const getStaticPaths = langPaths
+const lang=langParam(Astro.params.lang)
+const {t}=useT(lang)
+const labels=Object.fromEntries(Object.entries(profileLabels).map(([field,label])=>[field,t(label)]))
+---
+<Base lang={lang} path="/settings-share/" title={t('Профиль настроек')} description={t('Профиль не содержит паролей, аккаунтов или музыки.')} noindex noReferrer>
+ <section class="wrap profile" data-settings-profile data-labels={JSON.stringify(labels)}>
+  <h1>{t('Профиль настроек')}</h1>
+  <div data-preview hidden>
+    <p>{t('Профиль для')} <strong data-platform></strong></p>
+    <dl></dl>
+    <p>{t('Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл.')}</p>
+    <p>{t('Общие настройки могут измениться и на других устройствах, если включена синхронизация.')}</p>
+    <a class="btn primary" data-open>{t('Показать настройки в Sonar')}</a>
+    <a class="btn" data-file>{t('Сохранить профиль в файл')}</a>
+  </div>
+  <p data-invalid hidden>{t('Профиль повреждён или предназначен для другой платформы')}</p>
+  <noscript>JavaScript</noscript>
+ </section>
+</Base>
+<script>
+ import { parseProfile,encodeProfile } from '../../../../shared/settings-profile'
+ const root=document.querySelector<HTMLElement>('[data-settings-profile]')!
+ const preview=root.querySelector<HTMLElement>('[data-preview]')!, bad=root.querySelector<HTMLElement>('[data-invalid]')!
+ const button=root.querySelector<HTMLAnchorElement>('[data-open]')!
+ const file=root.querySelector<HTMLAnchorElement>('[data-file]')!
+ const labels=JSON.parse(root.dataset.labels!) as Record<string,string>
+ function show(){
+   const data=parseProfile(location.hash.slice(1)), list=root.querySelector('dl')!
+   preview.hidden=!data; bad.hidden=!!data; list.replaceChildren(); button.removeAttribute('href'); file.removeAttribute('href');file.removeAttribute('download')
+   if(!data) return
+   root.querySelector('[data-platform]')!.textContent={windows:'Windows',ios:'iPhone',android:'Android'}[data.platform]
+   for(const [key,value] of Object.entries(data.values)){
+     const name=document.createElement('dt'), setting=document.createElement('dd')
+     name.textContent=labels[key]; setting.textContent=value; list.append(name,setting)
+   }
+   const raw=encodeProfile(data)
+   button.href='sonar://settings/'+raw
+   file.href='data:text/plain;charset=us-ascii,'+encodeURIComponent(raw)
+   file.download='Sonar-'+data.platform+'.sonarprefs'
+ }
+ show(); window.addEventListener('hashchange',show)
+</script>
+<style>.profile{max-width:42rem;min-height:60vh;padding-block:4rem}.profile h1{margin-bottom:1.75rem}.profile p{margin-block:1.1rem}.profile dl{display:grid;grid-template-columns:1fr auto;gap:.45rem 1rem;margin:1.5rem 0}.profile dd{margin:0;font-variant-numeric:tabular-nums}.profile [hidden]{display:none}</style>

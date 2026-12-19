@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'shared/settings-profile*.ts'
       - 'updates/**'
       - 'brand/**'
       - 'windows/src/lib/subscription.ts'

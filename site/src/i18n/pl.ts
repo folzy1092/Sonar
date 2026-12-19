@@ -2,6 +2,23 @@
 import type { Dict } from '.'
 
 const pl: Dict = {
+  "Профиль настроек": "Profil ustawień",
+  "Сохранить профиль в файл": "Zapisz profil do pliku",
+  "Общие настройки могут измениться и на других устройствах, если включена синхронизация.": "Jeśli synchronizacja jest włączona, wspólne ustawienia mogą się zmienić również na innych urządzeniach.",
+  "Профиль для": "Profil dla",
+  "Профиль не содержит паролей, аккаунтов или музыки.": "Profil nie zawiera haseł, kont ani muzyki.",
+  "Показать настройки в Sonar": "Pokaż ustawienia w Sonar",
+  "Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл.": "Zmienią się tylko wymienione ustawienia. Aby móc wrócić do poprzednich wartości, najpierw zapisz swój profil do pliku.",
+  "Профиль повреждён или предназначен для другой платформы": "Profil jest nieprawidłowy lub przeznaczony dla innej platformy",
+  "Настроение Mix": "Nastrój Mix",
+  "Новые исполнители": "Nowi wykonawcy",
+  "Язык треков": "Język utworów",
+  "Жанр": "Gatunek",
+  "Размер текста": "Rozmiar tekstu",
+  "Подсветка текста": "Podświetlanie tekstu",
+  "Стиль текста": "Styl tekstu",
+  "Анимации": "Animacje",
+  "Связь тона со скоростью": "Połącz wysokość dźwięku z tempem",
   "Скачать": "Pobierz",
   "Связь": "Kontakt",
   "Бот": "Bot",

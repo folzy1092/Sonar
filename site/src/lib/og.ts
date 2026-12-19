@@ -6,6 +6,7 @@
 export const OG_PAGES: Readonly<Record<string, { slug: string; title: string }>> = {
   '/': { slug: 'home', title: 'Свой плеер для SoundCloud, Яндекс Музыки, YouTube Music и Spotify.' },
   '/download': { slug: 'download', title: 'Скачать' },
+  '/settings-share': { slug: 'settings-share', title: 'Профиль настроек' },
   '/faq': { slug: 'faq', title: 'Частые вопросы' },
   '/api': { slug: 'api', title: 'API — «сейчас играет»' },
   '/pay': { slug: 'pay', title: 'Оформить Sonar Deep' },

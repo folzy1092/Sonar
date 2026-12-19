@@ -572,6 +572,18 @@ impl Store {
     Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
   }
 
+  /// Весь подтверждённый профиль в одной транзакции; снимок делаем только после COMMIT.
+  pub(crate) fn set_settings_profile(&mut self, values: &[(&str, serde_json::Value)]) -> Result<()> {
+    let tx=self.db.transaction()?;
+    for (key,value) in values {
+      let rev:i64=tx.query_row("UPDATE sync_rev SET value=value+1 WHERE id=1 RETURNING value",[],|r|r.get(0))?;
+      tx.execute("INSERT INTO settings (user_id,key,value_json,client_ts,rev) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(user_id,key) DO UPDATE SET value_json=excluded.value_json,client_ts=excluded.client_ts,rev=excluded.rev",params![LOCAL_USER,key,value.to_string(),now_ms(),rev])?;
+    }
+    tx.commit()?;
+    self.backup_settings();
+    Ok(())
+  }
+
   pub fn forget_wave_choices(&self) -> Result<()> {
     self.db.execute("DELETE FROM settings WHERE user_id = ?1 AND key IN ('wave.discovery','wave.track_language','wave.genre')", [LOCAL_USER])?;
     self.backup_settings();
@@ -1209,6 +1221,23 @@ mod tests {
     std::thread::sleep(std::time::Duration::from_millis(2));
     let b = new_id("pl");
     assert!(a < b);
+  }
+
+  #[test]
+  fn settings_profile_rolls_back_every_value_and_revision_if_one_write_fails() {
+    let mut store = Store::memory().unwrap();
+    store.set_setting("wave.mode", &serde_json::json!("own")).unwrap();
+    let before: i64 = store.db.query_row("SELECT value FROM sync_rev WHERE id=1", [], |r| r.get(0)).unwrap();
+    store.db.execute_batch("CREATE TRIGGER stop_profile BEFORE INSERT ON settings WHEN NEW.key='lyrics.mode' BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+    let values = [("wave.mode", serde_json::json!("focus")), ("lyrics.mode", serde_json::json!("lines"))];
+    assert!(store.set_settings_profile(&values).is_err());
+    assert_eq!(store.setting("wave.mode").unwrap(), Some(serde_json::json!("own")));
+    assert_eq!(store.setting("lyrics.mode").unwrap(), None);
+    assert_eq!(store.db.query_row::<i64,_,_>("SELECT value FROM sync_rev WHERE id=1", [], |r| r.get(0)).unwrap(), before);
+    store.db.execute_batch("DROP TRIGGER stop_profile").unwrap();
+    store.set_settings_profile(&values).unwrap();
+    assert_eq!(store.setting("wave.mode").unwrap(), Some(serde_json::json!("focus")));
+    assert_eq!(store.setting("lyrics.mode").unwrap(), Some(serde_json::json!("lines")));
   }
 
   #[test]

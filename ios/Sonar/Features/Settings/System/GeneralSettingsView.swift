@@ -164,6 +164,9 @@ struct GeneralSettingsView: View {
                 .cascade(2)
             }
 
+            SettingsProfileSection()
+                .cascade(3)
+
             syncSection
                 .cascade(3)
 

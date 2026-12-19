@@ -1,0 +1,37 @@
+package com.folzy.sonar.core.share
+
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** UI and account events can run on different threads. Never revive a pre-restart chooser ticket. */
+internal object SettingsProfileInbox {
+    class Preview(val values: Map<String, String>)
+    private var ticket: String? = null
+    private val flow = MutableStateFlow<Preview?>(null)
+    val preview = flow.asStateFlow()
+
+    @Synchronized fun begin(): String {
+        flow.value = null
+        return UUID.randomUUID().toString().also { ticket = it }
+    }
+
+    /** Called synchronously before AccountStore exposes the new session (including same-id relogin). */
+    @Synchronized fun invalidate() { ticket = null; flow.value = null }
+
+    @Synchronized fun current(t: String?) = t != null && t == ticket
+
+    @Synchronized fun offer(t: String?, values: Map<String, String>?): Boolean {
+        if (!current(t)) return false
+        flow.value = values?.let(::Preview)
+        return true
+    }
+
+    /** Setting writes are synchronous: consume and write as one operation relative to an account switch. */
+    @Synchronized fun take(p: Preview, apply: (() -> Unit)? = null): Boolean {
+        if (!flow.compareAndSet(p, null)) return false
+        ticket = null
+        apply?.invoke()
+        return true
+    }
+}

@@ -125,6 +125,7 @@ struct SonarApp: App {
                 }
                 .onOpenURL { url in
                     // sonar://play/<liked|wave|quick> (виджет), sonar://auth/<code>, album и track (новинки)
+                    if SettingsProfileInbox.shared.handle(url, router: router) { return }
                     DeepLink.handle(url, router: router, chrome: chrome)
                 }
         }

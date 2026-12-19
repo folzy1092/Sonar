@@ -1,0 +1,50 @@
+import {beforeEach,describe,expect,it,vi} from 'vitest'
+const m=vi.hoisted(()=>({invoke:vi.fn(),ask:vi.fn(),all:vi.fn(),toast:vi.fn(),reload:vi.fn(),account:{user:{id:1}},lyrics:{mode:'words',size:'L'}}))
+vi.mock('@tauri-apps/api/core',()=>({invoke:m.invoke}))
+vi.mock('./api',()=>({api:{allSettings:m.all}}))
+vi.mock('./account.svelte',()=>({account:m.account}))
+vi.mock('./confirm.svelte',()=>({confirm:{ask:m.ask}}))
+vi.mock('./i18n.svelte',()=>({t:(v:string)=>v}))
+vi.mock('./settings.svelte',()=>({settings:{reload:m.reload}}))
+vi.mock('./toast.svelte',()=>({toast:{show:m.toast}}))
+vi.mock('../lyrics/lyrics.svelte',()=>({lyrics:m.lyrics}))
+import {invalidateImportScope} from './import-scope'
+import {beginProfile,exportProfile,reviewProfile} from './settings-profile-live'
+describe('настройки: в хранилище только после подтверждения',()=>{
+ beforeEach(()=>{vi.clearAllMocks();m.account.user={id:1};m.lyrics.mode='words'})
+ it('export projects only public values; omitted keys get real defaults',async()=>{
+   m.all.mockResolvedValue({'wave.mode':'focus','token':'private','obs.token':'secret','profile.name':'nickname','appearance.animations':false})
+   const result=await exportProfile()
+   expect(result.values).toEqual({mode:'focus',discovery:'medium',genre:'any',language:'any',lyricsSize:'L',lyricsMode:'words',lyricsStyle:'blur',animations:'off'})
+ })
+ it('foreign types and malformed profiles do not trigger confirmation',async()=>{
+   await reviewProfile('v1.ios.mode=own')
+   await reviewProfile('v1.windows.mode=own~oauth=anything')
+   expect(m.ask).not.toHaveBeenCalled();expect(m.invoke).not.toHaveBeenCalled()
+ })
+ it('reject and change of account never write',async()=>{
+   m.ask.mockResolvedValueOnce(false)
+   await reviewProfile('v1.windows.mode=own')
+   m.ask.mockImplementationOnce(()=>{m.account.user={id:2};return true})
+   await reviewProfile('v1.windows.mode=own')
+   expect(m.invoke).not.toHaveBeenCalled()
+ })
+ it('same user relogin invalidates chooser and late confirm',async()=>{
+   const before=beginProfile()
+   invalidateImportScope()
+   await reviewProfile('v1.windows.mode=fun',before)
+   expect(m.ask).not.toHaveBeenCalled()
+   m.ask.mockImplementationOnce(()=>{invalidateImportScope();return true})
+   await reviewProfile('v1.windows.mode=fun')
+   expect(m.invoke).not.toHaveBeenCalled()
+ })
+ it('confirm applies once through storage; UI follows successful commit only',async()=>{
+   m.ask.mockResolvedValue(true);m.invoke.mockResolvedValueOnce(null)
+   await reviewProfile('v1.windows.lyricsMode=lines')
+   expect(m.invoke).toHaveBeenCalledWith('apply_settings_profile',{raw:'v1.windows.lyricsMode=lines'})
+   expect(m.reload).toHaveBeenCalledTimes(1);expect(m.lyrics.mode).toBe('lines')
+   m.invoke.mockRejectedValueOnce(new Error('offline disk'))
+   await reviewProfile('v1.windows.lyricsMode=words')
+   expect(m.lyrics.mode).toBe('lines');expect(m.toast).toHaveBeenLastCalledWith('Не удалось сохранить настройки')
+ })
+})

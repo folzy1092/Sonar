@@ -119,6 +119,18 @@ final class SettingsStore {
         onChange?(key)
     }
 
+    /// Импорт изменяет снимок целиком до уведомления синка. Несвязанные ключи не переписываем.
+    func apply(_ profile: SettingsProfile) {
+        let changed = profile.updates.filter { value($0.key) != $0.value }
+        guard !changed.isEmpty else { return }
+        values.merge(changed) { _, next in next }
+        observeWaveSettings()
+        if let data = try? JSONEncoder().encode(values) {
+            storage.set(data, forKey: Self.storageKey)
+        }
+        for key in changed.keys.sorted() { onChange?(key) }
+    }
+
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).
     func reset() {
         values = [:]

@@ -1,0 +1,20 @@
+export default {
+  "Общие настройки могут измениться и на других устройствах, если включена синхронизация.": "Shared settings can also change on other devices if sync is on.",
+  "Применить": "Apply",
+  "Профиль настроек": "Settings profile",
+  "Скопировать ссылку на настройки": "Copy settings link",
+  "Сохранить профиль в файл": "Save profile to file",
+  "Открыть файл настроек": "Open settings file",
+  "Применить этот профиль?": "Apply this profile?",
+  "Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл.": "Only the listed settings will change. Save your profile to a file first if you want to restore the previous values.",
+  "Профиль повреждён или предназначен для другой платформы": "This profile is invalid or for another platform",
+  "Настройки применены": "Settings applied",
+  "Показать настройки в Sonar": "Review settings in Sonar",
+  "Профиль для": "Profile for",
+  "Профиль не содержит паролей, аккаунтов или музыки.": "Profiles do not include passwords, accounts or music.",
+  "Настроение Mix": "Mix mood",
+  "Новые исполнители": "New artists",
+  "Подсветка текста": "Lyrics highlighting",
+  "Связь тона со скоростью": "Link pitch to speed",
+  "Не удалось сохранить настройки": "Could not save settings"
+}

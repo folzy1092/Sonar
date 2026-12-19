@@ -96,6 +96,22 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - mobileprovision
+        # Sonar может открывать профиль из «Файлов»; ни файл, ни ссылка не применяют настройки без подтверждения.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.folzy.sonar.settings-profile
+            UTTypeDescription: Sonar settings profile
+            UTTypeConformsTo:
+              - public.plain-text
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - sonarprefs
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Sonar settings profile
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.folzy.sonar.settings-profile
+        LSSupportsOpeningDocumentsInPlace: true
         # автообновление: локальный сервер установки на 127.0.0.1 (как в Shadow, SPEC §4.6)
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

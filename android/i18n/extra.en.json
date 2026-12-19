@@ -413,5 +413,7 @@
  "Поиск в списке": "Search in list",
  "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение не звучит.": "Free limits apply now: up to {playlists} of your own playlists, moving up to {tracks} tracks; blending is muted.",
  "сборка {n}": "build {n}",
- "Не удалось сохранить плейлист. Попробуй ещё раз.": "Could not save the playlist. Try again."
+ "Не удалось сохранить плейлист. Попробуй ещё раз.": "Could not save the playlist. Try again.",
+ "Включено": "On",
+ "Связь тона со скоростью может изменить высоту звука.": "Linking pitch and speed can change the pitch of the audio."
 }

@@ -73,6 +73,8 @@ class AccountStore(
      * аккаунта на устройстве (docs/UPDATE_CHANNELS.md) и стирают их выходом.
      */
     private val onProfile: (AccountUser?) -> Unit = {},
+    /** Before publishing a new session, even if a fresh login has the same account id. Never runs for a routine /me. */
+    private val onSessionBoundary: () -> Unit = {},
 ) {
     private data class Core(
         val user: AccountUser? = null,
@@ -252,7 +254,7 @@ class AccountStore(
         vault.save(result.session, result.user, AccountUser.serializer())
         // ожидание первого обмена — до «вошёл»: поток первого запуска читает его, как только увидит вход (не из асинхронного сборщика событий)
         onboarding().beginFirstSync()
-        change { it.copy(user = result.user, banned = null, signingIn = false) }
+        change(newSession = true) { it.copy(user = result.user, banned = null, signingIn = false) }
         onProfile(result.user)
         _events.tryEmit(SessionEvent.SignedIn(result.user))
     }
@@ -273,7 +275,7 @@ class AccountStore(
     private fun end(ban: BanInfo?) {
         com.folzy.sonar.Actions.clear()
         vault.clear()
-        val before = change { it.copy(user = null, banned = ban ?: it.banned) }
+        val before = change(newSession = true) { it.copy(user = null, banned = ban ?: it.banned) }
         onProfile(null)
         onboarding().reset()
         _devices.value = emptyList()
@@ -417,9 +419,11 @@ class AccountStore(
     // --- состояние
 
     /** Меняет состояние и публикует его; отдаёт состояние «до». */
-    private fun change(transform: (Core) -> Core): Core = synchronized(lock) {
+    private fun change(newSession: Boolean = false, transform: (Core) -> Core): Core = synchronized(lock) {
         val before = core
-        core = transform(before)
+        val next = transform(before)
+        if (newSession || next.user?.id != before.user?.id) onSessionBoundary()
+        core = next
         publish()
         before
     }

@@ -9,6 +9,7 @@
   import Switch from '../../components/settings/Switch.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import Select from '../../components/settings/Select.svelte'
+  import SettingsProfile from './SettingsProfile.svelte'
   import Card from '../../components/settings/Card.svelte'
   import { account } from '../../lib/account.svelte'
   import { toast } from '../../lib/toast.svelte'
@@ -95,6 +96,8 @@
     void api.setTrayMode(on).catch(() => {})
   }
 </script>
+
+<SettingsProfile />
 
 <Card title={t('Сеть')}>
   <Switch

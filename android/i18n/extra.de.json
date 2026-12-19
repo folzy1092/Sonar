@@ -413,5 +413,7 @@
  "Поиск в списке": "Suche in der Liste",
  "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение не звучит.": "Jetzt gelten die Free-Limits: bis zu {playlists} eigene Playlists, Übertragung bis {tracks} Titel; Blending ist stumm.",
  "сборка {n}": "Build {n}",
- "Не удалось сохранить плейлист. Попробуй ещё раз.": "Playlist konnte nicht gespeichert werden. Versuch es erneut."
+ "Не удалось сохранить плейлист. Попробуй ещё раз.": "Playlist konnte nicht gespeichert werden. Versuch es erneut.",
+ "Включено": "Ein",
+ "Связь тона со скоростью может изменить высоту звука.": "Die Kopplung an das Tempo kann die Tonhöhe verändern."
 }

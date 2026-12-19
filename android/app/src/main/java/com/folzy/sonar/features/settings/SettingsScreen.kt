@@ -108,6 +108,7 @@ fun SettingsScreen(
                 )
             }
         }
+        item { SettingsProfileSection() }
         item { SoundSection() }
         item { TransitionSection() }
         if (onOpenAppIcon != null) {

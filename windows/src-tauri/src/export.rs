@@ -34,6 +34,7 @@ const RESERVED: [&str; 22] = [
 /// Формат файла экспорта.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
+  SettingsProfile,
   M3u8,
   Csv,
   Json,
@@ -57,6 +58,7 @@ impl Format {
 
   pub fn ext(self) -> &'static str {
     match self {
+      Self::SettingsProfile => "sonarprefs",
       Self::M3u8 => "m3u8",
       Self::Csv => "csv",
       Self::Json => "json",
@@ -69,6 +71,7 @@ impl Format {
   /// Подпись фильтра в окне сохранения — название формата, его не переводят.
   fn label(self) -> &'static str {
     match self {
+      Self::SettingsProfile => "Sonar",
       Self::M3u8 => "M3U8",
       Self::Csv => "CSV",
       Self::Json => "JSON",
@@ -269,7 +272,7 @@ pub async fn save_cover(
 }
 
 /// Окно сохранения с именем `name.<ext>` и запись `bytes` по выбранному пути.
-async fn save_with_dialog(
+pub(crate) async fn save_with_dialog(
   window: tauri::WebviewWindow,
   name: &str,
   format: Format,

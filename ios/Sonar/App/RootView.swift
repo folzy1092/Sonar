@@ -29,6 +29,7 @@ struct RootView: View {
         app
             .onboardingTips(blocked: tipsBlocked, lift: chromeHeight)
             .onboardingFlow()
+            .onChange(of: account.user?.id) { _, _ in SettingsProfileInbox.shared.clear() }
             .onChange(of: offline.isOn) { _, on in
                 // выключили офлайн — заново спросить сервер: может, пора показать вход
                 if !on { Task { await account.checkServer() } }
@@ -250,9 +251,11 @@ struct RootView: View {
         .fullScreenCover(isPresented: $router.playerOpen) {
             FullPlayerView()
                 .onAppear { Journal.shared.action(.screen, .player) }
+                .settingsProfileReview(enabled: router.playerOpen)
         }
         .crashReportSheet()
         .approveLoginOverlay()
+        .settingsProfileReview(enabled: !router.playerOpen && router.trackMenu == nil && !showUpdate && !SoundCloudRelogin.shared.signingIn)
     }
 
     /// Сеть, автоскачивание, журнал сбоев, показ перезаливов.

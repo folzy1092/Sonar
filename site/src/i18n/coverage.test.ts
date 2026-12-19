@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { DICTS } from '.'
+import { profileLabels } from '../../../shared/settings-profile-labels'
 import { COMPARE_ROWS } from '../data/together'
 import { FAQ } from '../content/faq'
 import { LEGAL_DOCS } from '../content/legal'
@@ -47,6 +48,7 @@ function dataKeys(): string[] {
     ...legal,
     ...LICENSE_GROUPS.flatMap((g) => [g.title, ...g.items.flatMap((i) => (i.note ? [i.note] : []))]),
     ...Object.values(SERVICE_NAMES),
+    ...Object.values(profileLabels),
     ...PERKS,
     ...COMPARE_ROWS.map((r) => r.text),
     ...SONAR_ROWS.map((r) => r.name),

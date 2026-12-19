@@ -413,5 +413,7 @@
  "Поиск в списке": "Buscar en la lista",
  "Сейчас действуют пределы бесплатного: до {playlists} своих плейлистов, перенос до {tracks} треков; сведение не звучит.": "Ahora rigen los límites gratuitos: hasta {playlists} listas propias, traspaso de hasta {tracks} pistas; la mezcla no suena.",
  "сборка {n}": "compilación {n}",
- "Не удалось сохранить плейлист. Попробуй ещё раз.": "No se pudo guardar la playlist. Inténtalo otra vez."
+ "Не удалось сохранить плейлист. Попробуй ещё раз.": "No se pudo guardar la playlist. Inténtalo otra vez.",
+ "Включено": "Activado",
+ "Связь тона со скоростью может изменить высоту звука.": "Vincular el tono a la velocidad puede cambiar la altura del sonido."
 }

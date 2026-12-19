@@ -2,6 +2,7 @@ package com.folzy.sonar.core.account
 
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.onboarding.OnboardingHooks
+import com.folzy.sonar.core.share.SettingsProfileInbox
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -86,7 +87,7 @@ class AccountStoreTest {
 
     private val onboarding = RecordingOnboarding()
 
-    private fun newStore(base: () -> String? = { server.url("/api").toString() }): AccountStore {
+    private fun newStore(onBoundary: () -> Unit = {}, base: () -> String? = { server.url("/api").toString() }): AccountStore {
         lateinit var created: AccountStore
         val client = ApiClient(vault, baseUrl = base, onSessionEnded = { created.sessionEnded(it) })
         created = AccountStore(
@@ -97,6 +98,7 @@ class AccountStoreTest {
             pollIntervalMs = 5,
             now = { nowMs },
             onboarding = { onboarding },
+            onSessionBoundary = onBoundary,
         )
         return created
     }
@@ -152,6 +154,35 @@ class AccountStoreTest {
         assertEquals(vault.deviceId, body!!["device"]!!.jsonObject["id"]!!.jsonPrimitive.content)
         assertEquals(listOf<SessionEvent>(SessionEvent.SignedIn(state.user)), events)
         assertTrue(vault.user(AccountUser.serializer())!!.login == "ann")
+    }
+
+    @Test
+    fun settingsChooserAndConfirmAreBoundToOneSessionNotJustTheAccountId() = runBlocking {
+        store = newStore(onBoundary = SettingsProfileInbox::invalidate)
+        var accountJson = userJson
+        dispatch { req ->
+            if (req.url.encodedPath.endsWith("/me")) reply(200, accountJson)
+            else reply(200, """{"session":"session","user":$accountJson}""")
+        }
+        store.login("ann", "password")
+        val fromA = SettingsProfileInbox.begin()
+        assertTrue(SettingsProfileInbox.offer(fromA, mapOf("genre" to "rap")))
+        val shownA = SettingsProfileInbox.preview.value!!
+        store.refreshMe()
+        assertTrue(SettingsProfileInbox.current(fromA), "ordinary /me refresh is not a new session")
+        store.signedOut()
+        assertNull(SettingsProfileInbox.preview.value)
+        accountJson = userJson.replace("u1", "u2")
+        store.login("second", "password")
+        val fromB = SettingsProfileInbox.begin()
+        accountJson = userJson
+        store.login("ann", "password")
+        assertFalse(SettingsProfileInbox.offer(fromA, mapOf("genre" to "rap")))
+        assertFalse(SettingsProfileInbox.offer(fromB, mapOf("genre" to "rap")))
+        assertFalse(SettingsProfileInbox.take(shownA) { error("old preview persisted") })
+        val beforeRelogin = SettingsProfileInbox.begin()
+        store.login("ann", "password")
+        assertFalse(SettingsProfileInbox.current(beforeRelogin), "a new session for the same ID also invalidates")
     }
 
     @Test

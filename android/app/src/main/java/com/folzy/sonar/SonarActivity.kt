@@ -64,6 +64,7 @@ class SonarActivity : ComponentActivity() {
                     RootScreen(rememberPlayer())
                     SoundCloudReloginHost()
                     ApproveLoginHost()
+                    com.folzy.sonar.features.settings.SettingsProfileHost()
                     com.folzy.sonar.features.settings.PreviousCrash()
                 }
             }
@@ -91,6 +92,10 @@ class SonarActivity : ComponentActivity() {
         // открыли из «Недавних»: намерение старое, ссылка уже использована
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val uri = intent.data ?: return
+        if (intent.action == Intent.ACTION_VIEW && uri.scheme == "sonar" && uri.host == "settings") {
+            com.folzy.sonar.features.settings.offerSettingsLink(this, uri.toString())
+            return
+        }
         // привязка к ПК: битая ссылка — молча
         RemotePairLink.parse(uri.toString())?.let { RemoteGraph.controller.pair(it); return }
         val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path)

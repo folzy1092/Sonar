@@ -1,0 +1,20 @@
+export default {
+  "Общие настройки могут измениться и на других устройствах, если включена синхронизация.": "Jeśli synchronizacja jest włączona, wspólne ustawienia mogą się zmienić również na innych urządzeniach.",
+  "Применить": "Zastosuj",
+  "Профиль настроек": "Profil ustawień",
+  "Скопировать ссылку на настройки": "Kopiuj link do ustawień",
+  "Сохранить профиль в файл": "Zapisz profil do pliku",
+  "Открыть файл настроек": "Otwórz plik ustawień",
+  "Применить этот профиль?": "Zastosować ten profil?",
+  "Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл.": "Zmienią się tylko wymienione ustawienia. Aby móc wrócić do poprzednich wartości, najpierw zapisz swój profil do pliku.",
+  "Профиль повреждён или предназначен для другой платформы": "Profil jest nieprawidłowy lub przeznaczony dla innej platformy",
+  "Настройки применены": "Zastosowano ustawienia",
+  "Показать настройки в Sonar": "Pokaż ustawienia w Sonar",
+  "Профиль для": "Profil dla",
+  "Профиль не содержит паролей, аккаунтов или музыки.": "Profil nie zawiera haseł, kont ani muzyki.",
+  "Настроение Mix": "Nastrój Mix",
+  "Новые исполнители": "Nowi wykonawcy",
+  "Подсветка текста": "Podświetlanie tekstu",
+  "Связь тона со скоростью": "Połącz wysokość dźwięku z tempem",
+  "Не удалось сохранить настройки": "Nie udało się zapisać ustawień"
+}

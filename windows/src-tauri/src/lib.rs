@@ -30,6 +30,8 @@ mod launch_marker;
 mod track_cache;
 mod mini;
 mod track_links;
+mod settings_profile;
+mod settings_profile_codec;
 mod net;
 mod now_push;
 mod offline;
@@ -69,8 +71,10 @@ pub fn run() {
   tauri::Builder::default()
     // Только одно окно Sonar: повторный запуск сразу завершается, а уже открытое окно
     // разворачивается и выходит вперёд. Плагин должен стоять первым.
+    .manage(settings_profile::Inbox::new(std::env::args_os().skip(1).filter_map(|s| s.into_string().ok())))
     .manage(track_links::Inbox::new(std::env::args_os().skip(1).filter_map(|s| s.into_string().ok())))
     .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+      settings_profile::offer(app, args.iter().skip(1).cloned());
       track_links::offer(app, args.into_iter().skip(1));
       tray::show_main(app);
     }))
@@ -270,6 +274,9 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       track_links::take_shared_track,
+      settings_profile::take_settings_profile,
+      settings_profile::apply_settings_profile,
+      settings_profile::save_settings_profile,
       launch_marker::reliability_context,
       launch_marker::reliability_previous,
       launch_marker::reliability_begin,

@@ -49,6 +49,7 @@
   import { updater } from './lib/updater.svelte'
   import { listen } from '@tauri-apps/api/event'
   import { action } from './lib/actions'
+  import { watchSettingsProfiles } from './lib/settings-profile-live'
   import { watchSharedTracks } from './lib/track-link-live'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
@@ -143,6 +144,7 @@
     downloads.init()
     player.init()
     if (isTauri) void accountReady.catch(() => {}).then(watchSharedTracks).catch(() => {})
+    if (isTauri) void accountReady.catch(() => {}).then(watchSettingsProfiles).catch(() => {})
     wave.init()
     autoplay.init()
     initTrackFx()
