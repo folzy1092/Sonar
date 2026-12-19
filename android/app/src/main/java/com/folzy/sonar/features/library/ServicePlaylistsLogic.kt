@@ -80,9 +80,9 @@ object LibraryServices {
         return force || key != loadedFor || nowMs - loadedAtMs > RELOAD_INTERVAL_MS
     }
 
-    /** Блок виден, если есть подключённый сервис и первая загрузка идёт или хоть что-то пришло; иначе его нет совсем. */
-    fun visible(connected: Boolean, loadedOnce: Boolean, playlists: List<ServicePlaylist>): Boolean =
-        connected && (!loadedOnce || playlists.isNotEmpty())
+    /** Успешная пустота скрывает блок; сбой оставляет причину и повтор. */
+    fun visible(connected: Boolean, loadedOnce: Boolean, playlists: List<ServicePlaylist>, failed: Boolean = false): Boolean =
+        connected && (failed || !loadedOnce || playlists.isNotEmpty())
 
     /** Что под шапкой блока для выбранного сервиса. */
     sealed interface Content {

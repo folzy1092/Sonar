@@ -4,9 +4,12 @@ import com.folzy.sonar.core.importer.ImportBackend
 import com.folzy.sonar.core.importer.ImportProgress
 import com.folzy.sonar.core.importer.PlaylistImporter
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServicePlaylist
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.providers.ServiceErrorText
+import com.folzy.sonar.core.providers.ServicePlaylistSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -14,28 +17,32 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 // Модели плейлистов сервисов: список в Медиатеке (живёт в корне, пока открыто приложение — `reloadPlaylists` iPhone),
 // страница плейлиста сервиса (пока запись в стеке), один черновик переноса на сеанс аккаунта.
 
-/** Список «плейлисты подключённых сервисов» для блока Медиатеки: читается при первом показе, смене аккаунта и раз в 5 минут. */
+/** Плейлисты подключённых сервисов: при первом показе, смене аккаунта, повторе после ошибки и раз в 5 минут. */
 class ServicePlaylistsModel(
     private val scope: CoroutineScope,
-    private val load: suspend () -> List<ServicePlaylist>,
+    private val load: suspend () -> ServicePlaylistSnapshot,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     data class State(
         val playlists: List<ServicePlaylist> = emptyList(),
         val loading: Boolean = false,
-        /** Хоть одна загрузка уже закончилась (успехом или нет): до этого блок показывает заглушки. */
+        /** Хоть одна загрузка текущих аккаунтов уже закончилась. */
         val loadedOnce: Boolean = false,
-    )
+        val providerErrors: Map<ServiceID, String> = emptyMap(),
+        val error: String? = null,
+        val key: String? = null,
+    ) {
+        val failed: Boolean get() = error != null || providerErrors.isNotEmpty()
+        fun forKey(current: String): State = if (key == current) this else State()
+    }
 
     private val mutable = MutableStateFlow(State())
     val state: StateFlow<State> = mutable.asStateFlow()
-    private var loadedFor: String? = null
     private var loadedAt = 0L
     private var job: Job? = null
 
@@ -44,23 +51,36 @@ class ServicePlaylistsModel(
      * сменился аккаунт ([key]) — она отменяется и список читается заново, чужой список не показывается.
      */
     fun reload(key: String, force: Boolean = false) {
-        if (mutable.value.loading && key == loadedFor) return
-        if (!LibraryServices.shouldReload(force, key, loadedFor, clock(), loadedAt, loading = false)) return
+        val previous = mutable.value.forKey(key)
+        if (previous.loading) return
+        if (!LibraryServices.shouldReload(force || previous.failed, key, mutable.value.key, clock(), loadedAt, loading = false)) return
         job?.cancel()
-        loadedFor = key
-        mutable.update { it.copy(loading = true) }
+        mutable.value = previous.copy(loading = true, error = null, providerErrors = emptyMap(), key = key)
         job = scope.launch {
             try {
-                val list = load()
+                val snapshot = load()
                 ensureActive() // отменённая загрузка прежнего аккаунта не должна записать свой список
                 loadedAt = clock()
-                mutable.value = State(list, loading = false, loadedOnce = true)
+                val fetchedRefs = snapshot.playlists.mapTo(HashSet()) { it.ref }
+                val retained = previous.playlists.filter {
+                    ServiceRegistry.serviceOf(it.ref) in snapshot.failures && it.ref !in fetchedRefs
+                }
+                mutable.value = State(
+                    playlists = snapshot.playlists + retained,
+                    loadedOnce = true,
+                    providerErrors = snapshot.failures,
+                    key = key,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // сбой целиком: прежний список остаётся, а следующий показ экрана пробует снова
-                loadedFor = null
-                mutable.update { it.copy(loading = false, loadedOnce = true) }
+            } catch (error: Exception) {
+                ensureActive()
+                mutable.value = previous.copy(
+                    loadedOnce = true,
+                    loading = false,
+                    error = ServiceErrorText.text(error, subject = ServiceErrorText.Subject.List),
+                    key = key,
+                )
             }
         }
     }
@@ -121,7 +141,7 @@ class ServiceListsCache(
     private val scope: CoroutineScope,
     private val backend: ImportBackend,
     private val currentOwner: () -> Long = { 0L },
-    mine: suspend () -> List<ServicePlaylist>,
+    mine: suspend () -> ServicePlaylistSnapshot,
 ) {
     val playlists = ServicePlaylistsModel(scope, mine)
     private val pages = HashMap<Int, ServicePlaylistModel>()

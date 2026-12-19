@@ -8,6 +8,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executor
 import com.folzy.sonar.core.providers.PlaylistContents
+import com.folzy.sonar.core.providers.ServicePlaylistSnapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -31,7 +32,7 @@ class ImportDraftTest {
         val backend = FakeImportBackend(playlists = mapOf("sppl:x" to items)) { _, _ ->
             reads++; gate.await(); listOf(FakeImportBackend.yandex(2))
         }
-        val cache = ServiceListsCache(this, backend) { emptyList() }
+        val cache = ServiceListsCache(this, backend) { ServicePlaylistSnapshot() }
         val first = cache.import(1)
         first.start("sppl:x"); runCurrent()
         assertTrue(first.importer.progress.value.running)
@@ -57,7 +58,7 @@ class ImportDraftTest {
                 gate.await(); source.playlist(ref)
             }
         }
-        val cache = ServiceListsCache(this, backend, { generation }) { emptyList() }
+        val cache = ServiceListsCache(this, backend, { generation }) { ServicePlaylistSnapshot() }
         val a = cache.import(1); a.input.value = "private"; a.name.value = "name"
         a.start("scpl:a"); runCurrent(); cache.retain(emptySet())
         generation++ // signed out, then A again even if Compose coalesces the state emissions
@@ -81,7 +82,7 @@ class ImportDraftTest {
             val store = PlaylistStore(File(dir, "collections.json"), writer = Executor { it.run() })
             var generation = 1L
             val backend = FakeImportBackend(playlists = mapOf("scpl:a" to listOf(FakeImportBackend.soundCloud(1))))
-            val cache = ServiceListsCache(this, backend, { generation }) { emptyList() }
+            val cache = ServiceListsCache(this, backend, { generation }) { ServicePlaylistSnapshot() }
             val a = cache.import(1)
             a.start("scpl:a"); advanceUntilIdle()
             assertEquals(1, a.importer.progress.value.summary.matched)
@@ -112,7 +113,7 @@ class ImportDraftTest {
                 try { kotlinx.coroutines.awaitCancellation() } finally { pageCancelled.complete(Unit) }
             }
         }
-        val cache = ServiceListsCache(this, backend) { emptyList() }
+        val cache = ServiceListsCache(this, backend) { ServicePlaylistSnapshot() }
         val page = cache.page(4, "scpl:page")
         val draft = cache.import(5)
         draft.start("scpl:draft"); runCurrent()
@@ -132,7 +133,7 @@ class ImportDraftTest {
                 return source.playlist(ref)
             }
         }
-        val cache = ServiceListsCache(this, backend) { emptyList() }
+        val cache = ServiceListsCache(this, backend) { ServicePlaylistSnapshot() }
         val draft = cache.import(1)
         draft.start("scpl:a"); advanceUntilIdle()
         assertTrue(draft.importer.progress.value.error != null)
@@ -147,7 +148,7 @@ class ImportDraftTest {
             "sppl:x" to listOf(FakeImportBackend.soundCloud(1), FakeImportBackend.spotify(2)),
             "scpl:y" to listOf(FakeImportBackend.soundCloud(9)),
         )) { _, _ -> withContext(NonCancellable) { gate.await(); listOf(FakeImportBackend.yandex(2)) } }
-        val cache = ServiceListsCache(this, backend) { emptyList() }
+        val cache = ServiceListsCache(this, backend) { ServicePlaylistSnapshot() }
         val draft = cache.import(1)
         draft.start("sppl:x"); runCurrent()
         draft.cancel()

@@ -32,11 +32,13 @@ fun LibraryTab(
     onImportByLink: () -> Unit,
 ) {
     val status by SonarApp.music.status.collectAsState()
-    val state by services.playlists.state.collectAsState()
+    val loaded by services.playlists.state.collectAsState()
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
     val own by playlists.playlists.collectAsState()
     val moved = remember(own) { LibraryServices.moved(own) }
     val connected = LibraryServices.anyConnected(status)
-    val key = LibraryServices.reloadKey(status)
+    val key = "$owner:${LibraryServices.reloadKey(status)}"
+    val state = loaded.forKey(key)
     val backend = remember { CoreImportBackend(SonarApp.music) }
 
     LaunchedEffect(key, connected, env.active) {
@@ -54,7 +56,7 @@ fun LibraryTab(
         onOpenAlbum = onOpenAlbum,
         onOpenArtist = onOpenArtist,
         servicePlaylists = { shelf, query ->
-            if (LibraryServices.visible(connected, state.loadedOnce, state.playlists)) {
+            if (LibraryServices.visible(connected, state.loadedOnce, state.playlists, failed = state.failed)) {
                 ServicePlaylistsBlock(
                     state = state,
                     moved = moved,
@@ -62,6 +64,7 @@ fun LibraryTab(
                     grid = shelf == Shelf.Playlists,
                     onOpen = onOpenServicePlaylist,
                     onConnect = onConnectService,
+                    onRetry = { services.playlists.reload(key, force = true) },
                 )
             }
         },

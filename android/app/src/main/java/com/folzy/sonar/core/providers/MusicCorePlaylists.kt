@@ -1,7 +1,10 @@
 package com.folzy.sonar.core.providers
 
+import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServicePlaylist
+import kotlinx.coroutines.CancellationException
 
 // Плейлисты сервисов в ядре — зеркало iOS `ios/Sonar/Core/Providers/MusicCore.swift` (`myPlaylists`, `playlist(_ ref)`),
 // на ПК — `services.rs`. **Правила менять во всех местах: iOS, Windows, Android.** Расширения `MusicCore` в своём файле,
@@ -23,31 +26,51 @@ const val YOUTUBE_LIKES_REF = "ytpl:${YouTube.LIKES_ID}"
 /** Обычный плейлист YouTube Music — не больше стольких треков. */
 private const val MAX_YOUTUBE_PLAYLIST = 1000
 
-/**
- * Свои плейлисты подключённых сервисов для Медиатеки: сначала SoundCloud (первым — «Лайки SoundCloud», нужен OAuth-токен),
- * потом Яндекс («Мне нравится» первым), потом YouTube Music («Лайки YouTube Music» первыми, нужен вход), последним Spotify («Любимые треки» первыми). Ошибка одного сервиса не мешает другому.
- */
-suspend fun MusicCore.myPlaylists(): List<ServicePlaylist> {
-    val out = mutableListOf<ServicePlaylist>()
+/** A provider may fail independently; a synthetic Likes tile is useful even when its request fails. */
+data class ServicePlaylistSnapshot(
+    val playlists: List<ServicePlaylist> = emptyList(),
+    val failures: Map<ServiceID, String> = emptyMap(),
+)
+
+internal suspend fun readServicePlaylists(
+    id: ServiceID,
+    likes: ServicePlaylist,
+    read: suspend () -> List<ServicePlaylist>,
+): ServicePlaylistSnapshot = try {
+    ServicePlaylistSnapshot(listOf(likes) + read())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    ServicePlaylistSnapshot(
+        listOf(likes),
+        mapOf(id to ServiceErrorText.text(error, Service.fromId(id), ServiceErrorText.Subject.List)),
+    )
+}
+
+/** Свои плейлисты подключённых сервисов: ошибка одного сервиса не мешает другому. */
+suspend fun MusicCore.myPlaylists(): ServicePlaylistSnapshot {
+    val parts = mutableListOf<ServicePlaylistSnapshot>()
     val sc = storedSoundCloud()
     val scUid = sc?.account?.uid
     if (sc != null && !sc.creds.oauthToken.isNullOrEmpty() && scUid != null) {
-        out += ServicePlaylist("scpl:likes", SC_LIKES_TITLE, sc.account.name.orEmpty())
-        out += MusicCore.attempt { withSoundCloud { it.userPlaylists(scUid) } }.orEmpty()
+        parts += readServicePlaylists(ServiceID.Sc, ServicePlaylist("scpl:likes", SC_LIKES_TITLE, sc.account.name.orEmpty())) {
+            withSoundCloud { it.userPlaylists(scUid) }
+        }
     }
     val ym = storedYandex()
     val ymUid = ym?.account?.uid
     if (ym != null && ymUid != null) {
-        out += ServicePlaylist("ympl:likes", YM_LIKES_TITLE, ym.account.name.orEmpty())
-        val lists = MusicCore.attempt { yandexClient().userPlaylists(ymUid) }.orEmpty()
-        // «Мне нравится» в Яндексе — kind 3, он уже есть строкой выше; бывает и под другим kind — второй раз не показываем
-        out += lists.filter { !it.ref.endsWith(YM_LIKES_KIND_SUFFIX) && it.title != YM_LIKES_TITLE }
+        parts += readServicePlaylists(ServiceID.Ym, ServicePlaylist("ympl:likes", YM_LIKES_TITLE, ym.account.name.orEmpty())) {
+            yandexClient().userPlaylists(ymUid).filter { !it.ref.endsWith(YM_LIKES_KIND_SUFFIX) && it.title != YM_LIKES_TITLE }
+        }
     }
     storedYouTube()?.let { yt ->
-        out += ServicePlaylist(YOUTUBE_LIKES_REF, YouTube.LIKES_TITLE, yt.account.name.orEmpty())
-        out += MusicCore.attempt { clients.youtube(yt.creds).libraryPlaylists() }.orEmpty()
+        parts += readServicePlaylists(ServiceID.Yt, ServicePlaylist(YOUTUBE_LIKES_REF, YouTube.LIKES_TITLE, yt.account.name.orEmpty())) {
+            clients.youtube(yt.creds).libraryPlaylists()
+        }
     }
-    return out + spotify.playlists()
+    parts += spotify.playlists()
+    return ServicePlaylistSnapshot(parts.flatMap { it.playlists }, parts.flatMap { it.failures.entries }.associate { it.toPair() })
 }
 
 /**

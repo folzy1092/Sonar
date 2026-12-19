@@ -87,6 +87,7 @@ fun ServicePlaylistsBlock(
     grid: Boolean,
     onOpen: (ServicePlaylist) -> Unit,
     onConnect: () -> Unit,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var selected by rememberSaveable { mutableStateOf(ServiceID.Sc.raw) }
@@ -101,7 +102,18 @@ fun ServicePlaylistsBlock(
             label = "service-playlists",
         ) { service ->
             val content = LibraryServices.content(state.playlists, service.id, moved, state.loading || !state.loadedOnce)
-            BlockContent(content, service, query, grid, onOpen, onConnect)
+            val error = state.error ?: state.providerErrors[service.id]
+            Column(verticalArrangement = Arrangement.spacedBy(HeaderGap)) {
+                if (error != null) {
+                    HintCard(
+                        R.drawable.ic_info, error, Modifier.padding(horizontal = Sp.gutter),
+                        actionLabel = t("Повторить"), onAction = onRetry,
+                    )
+                }
+                if (error == null || content is LibraryServices.Content.Tiles) {
+                    BlockContent(content, service, query, grid, onOpen, onConnect)
+                }
+            }
         }
     }
 }

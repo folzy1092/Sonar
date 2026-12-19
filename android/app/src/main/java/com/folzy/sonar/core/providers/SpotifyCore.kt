@@ -3,6 +3,7 @@ package com.folzy.sonar.core.providers
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.SearchResults
 import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.Track
@@ -124,13 +125,12 @@ class SpotifyCore(
     /** Отдельный трек по id — для ссылки `open.spotify.com/track/ID`. */
     suspend fun track(id: String): Track = client().track(id)
 
-    /** Для Медиатеки: «Любимые треки» первыми, потом плейлисты аккаунта. Не подключён или ошибка — пусто. */
-    suspend fun playlists(): List<ServicePlaylist> {
+    /** Для Медиатеки: «Любимые треки» первыми, потом плейлисты аккаунта. */
+    suspend fun playlists(): ServicePlaylistSnapshot {
         awaitLoaded()
-        val value = stored ?: return emptyList()
-        val client = clients.spotify(value.creds, tokens)
+        val value = stored ?: return ServicePlaylistSnapshot()
         val likes = ServicePlaylist(ref = LIKES_REF, title = LIKES_TITLE, owner = value.account.name.orEmpty(), coverUrl = null, trackCount = 0)
-        return listOf(likes) + (MusicCore.attempt { client.playlists() } ?: emptyList())
+        return readServicePlaylists(ServiceID.Sp, likes) { clients.spotify(value.creds, tokens).playlists() }
     }
 
     /** Плейлист `sppl:<id>` или `sppl:likes` с треками. */
