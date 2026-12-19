@@ -164,29 +164,31 @@
         <Icon name="play" size={11} filled stroke={0} />{compact(track.plays)}
       </span>
     {/if}
-    {#if stat}
-      <span class="stat" title={statTitle}>{stat}</span>
-    {/if}
-    {#if addedBy}
-      {@const who = addedBy.display_name || addedBy.username}
-      <span class="adder" title={t('Добавил(а) {name}', { name: who })}>
-        {#if addedBy.avatar_url}<img src={offline.src(addedBy.avatar_url)} alt="" loading="lazy" draggable="false" />{:else}{[...who][0].toUpperCase()}{/if}
-      </span>
-    {/if}
-    {#if settings.get('appearance.show_sources') && serviceOf(track.ref)}
-      <!-- Интерфейс → Вид → «Показывать площадки»: откуда трек, рядом с длительностью -->
-      <span class="src"><SourceIcon service={serviceOf(track.ref)!} size={14} /></span>
-    {/if}
-    {#if removedTracks.refs.has(track.ref)}
-      <span class="gone" title={t('Трек удалён с SoundCloud — возможно, по жалобе правообладателя. Это не ошибка Sonar')} transition:pop={{ scale: 0.6 }}><Icon name="x" size={13} /></span>
-    {/if}
-    {#if ownSound.refs.has(track.ref)}
-      <!-- свой звук трека («Для этого трека») — скорость, тон, реверб или эквалайзер только у него -->
-      <span class="own" title={t('Свой звук трека')} transition:pop={{ scale: 0.6 }}><Icon name="adjustments" size={13} /></span>
-    {/if}
-    {#if dl && dl !== 'unsupported'}
-      <span class="dl {dl}" title={dlTitle} transition:pop={{ scale: 0.6 }}><Icon name={dl === 'failed' ? 'x' : 'cloudDown'} size={13} /></span>
-    {/if}
+    <span class="indicators">
+      {#if stat}
+        <span class="stat" title={statTitle}>{stat}</span>
+      {/if}
+      {#if addedBy}
+        {@const who = addedBy.display_name || addedBy.username}
+        <span class="adder" title={t('Добавил(а) {name}', { name: who })}>
+          {#if addedBy.avatar_url}<img src={offline.src(addedBy.avatar_url)} alt="" loading="lazy" draggable="false" />{:else}{[...who][0].toUpperCase()}{/if}
+        </span>
+      {/if}
+      {#if settings.get('appearance.show_sources') && serviceOf(track.ref)}
+        <!-- Интерфейс → Вид → «Показывать площадки»: откуда трек, рядом с длительностью -->
+        <span class="src"><SourceIcon service={serviceOf(track.ref)!} size={14} /></span>
+      {/if}
+      {#if removedTracks.refs.has(track.ref)}
+        <span class="gone" title={t('Трек удалён с SoundCloud — возможно, по жалобе правообладателя. Это не ошибка Sonar')} transition:pop={{ scale: 0.6 }}><Icon name="x" size={13} /></span>
+      {/if}
+      {#if ownSound.refs.has(track.ref)}
+        <!-- свой звук трека («Для этого трека») — скорость, тон, реверб или эквалайзер только у него -->
+        <span class="own" title={t('Свой звук трека')} transition:pop={{ scale: 0.6 }}><Icon name="adjustments" size={13} /></span>
+      {/if}
+      {#if dl && dl !== 'unsupported'}
+        <span class="dl {dl}" title={dlTitle} transition:pop={{ scale: 0.6 }}><Icon name={dl === 'failed' ? 'x' : 'cloudDown'} size={13} /></span>
+      {/if}
+    </span>
     <!-- быстрый лайк: тот же путь, что меню и нижний плеер; клик не запускает трек.
          Вплотную к длительности: значки скачивания и звука появляются левее и ❤ не сдвигают -->
     <button
@@ -239,6 +241,74 @@
   }
   .row.selecting {
     grid-template-columns: 22px auto minmax(0, 2fr) minmax(0, 1fr) auto;
+  }
+  /* Колонки коллекции зависят от ширины списка, а не от самой длинной строки.
+     Это работает и для виртуализированных/перетаскиваемых строк без измерения соседей. */
+  :global(.track-table) {
+    container: track-table / inline-size;
+  }
+  :global(.track-table) .row.list {
+    --leading: [art] 44px;
+    --actions: calc(140px + 9em);
+    grid-template-columns: var(--leading) [meta] minmax(0, 3fr) [note] minmax(0, 2fr) [end] var(--actions);
+  }
+  :global(.track-table) .row.selecting {
+    --leading: 22px [art] 44px;
+  }
+  :global(.track-table) .list .end {
+    display: grid;
+    grid-template-columns: calc(16px + 5.3em) minmax(0, 1fr) 28px max(36px, 4.2ch) 28px;
+    column-gap: 8px;
+    row-gap: 2px;
+  }
+  :global(.track-table) .list .plays {
+    grid-area: 1 / 1;
+    justify-content: flex-start;
+    white-space: nowrap;
+  }
+  .indicators {
+    display: contents;
+  }
+  :global(.track-table) .list .indicators {
+    grid-area: 1 / 2;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  :global(.track-table) .list .like { grid-area: 1 / 3; }
+  :global(.track-table) .list .dur { grid-area: 1 / 4; }
+  :global(.track-table) .list .dots { grid-area: 1 / 5; }
+  :global(.track-table) .list .find-svc {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    max-width: 100%;
+    white-space: normal;
+    height: auto;
+    min-height: 28px;
+  }
+  @container track-table (max-width: 760px) {
+    :global(.track-table) .row.list {
+      grid-template-columns: var(--leading) [meta] minmax(0, 1fr) [end] var(--actions);
+      gap: 0 10px;
+    }
+    :global(.track-table) .list .art { grid-column: art; grid-row: 1 / 3; }
+    :global(.track-table) .list .pick { grid-column: 1; grid-row: 1 / 3; }
+    :global(.track-table) .list .meta { grid-column: meta; grid-row: 1; }
+    :global(.track-table) .list .album {
+      grid-column: meta;
+      grid-row: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    :global(.track-table) .list .end { grid-column: end; grid-row: 1 / 3; }
+  }
+  @container track-table (max-width: 520px) {
+    :global(.track-table) .row.list { grid-template-columns: var(--leading) [meta] minmax(0, 1fr); }
+    :global(.track-table) .list .end { grid-column: 1 / -1; grid-row: 3; }
   }
   .row.selected {
     background: var(--hover);
@@ -297,7 +367,8 @@
   }
   /* пропавший файл: серое всё, кроме кнопки «Найти в сервисах» */
   .row.missing > :not(.end),
-  .row.missing .end > :not(.find-svc) {
+  .row.missing .end > :not(.find-svc):not(.indicators),
+  .row.missing .indicators > * {
     opacity: 0.45;
   }
   .gone {

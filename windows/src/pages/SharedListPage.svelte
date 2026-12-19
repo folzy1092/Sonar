@@ -154,7 +154,7 @@
   {:else if !tracks.length}
     <EmptyState icon="playlist" title={t('Плейлист пока пуст')} />
   {:else}
-    <div class="list">
+    <div class="list track-table">
       {#each tracks as x, i (x.ref)}
         <TrackRow track={x} onplay={() => play(i)} />
       {/each}

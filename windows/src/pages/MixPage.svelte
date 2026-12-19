@@ -118,7 +118,7 @@
   {:else if !visible.length}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('В «{title}» нет «{query}».', { title, query: filter.trim() })} />
   {:else}
-    <div class="list">
+    <div class="list track-table">
       {#each visible as x, i (x.ref)}
         <TrackRow track={x} note={mixes.why(id, x.ref)} onplay={() => play(i)} />
       {/each}

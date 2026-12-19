@@ -478,7 +478,7 @@
   {:else if !visible.length}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('В «{title}» нет «{query}».', { title: heading, query: filter.trim() })} />
   {:else}
-    <div class="list">
+    <div class="list track-table">
       {#each shown as t, i (t.item_id ?? t.ref + i)}
         <div
           in:freshIn={{ fresh, key: rowKey(t, i) }}

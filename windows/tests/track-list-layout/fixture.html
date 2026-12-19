@@ -1,0 +1,51 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Track list layout fixture</title>
+<style>main { height: 100%; padding: 16px; display: flex; flex-direction: column; }</style>
+<main></main>
+<script type="module">
+import { mount } from 'svelte'
+import '/src/app.css'
+import MixPage from '/src/pages/MixPage.svelte'
+import PlaylistPage from '/src/pages/PlaylistPage.svelte'
+import SmartPlaylistPage from '/src/pages/SmartPlaylistPage.svelte'
+import SharedListPage from '/src/pages/SharedListPage.svelte'
+import { mixes } from '/src/pages/mixes.svelte'
+import { home } from '/src/pages/home-data.svelte'
+import { api } from '/src/lib/api'
+import { account } from '/src/lib/account.svelte'
+import { router } from '/src/app/router.svelte'
+import { settings } from '/src/lib/settings.svelte'
+import { ownSound } from '/src/lib/own-sound.svelte'
+const mode = new URLSearchParams(location.search).get('mode') || 'capsule'
+const tracks = [null, 47000, 129500, 1200000].map((plays, i) => ({
+  ref: 'sc:' + (i + 1), title: 'Track ' + i, artist: 'Artist', artists: [],
+  album: i ? {title: i === 2 ? 'A long album name' : 'Album', ref:'scalb:12'} : null,
+  cover_url: null, duration_ms: 150000, available: true, plays,
+  item_id: String(i), added_by: i === 2 ? 'mock' : undefined,
+}))
+settings.set('appearance.show_sources', true)
+ownSound.mark('sc:3', true)
+const target = document.querySelector('main')
+if (mode === 'capsule') {
+  router.go('mix', 'capsule')
+  home.recent = tracks
+  mixes.load = async () => {}
+  mixes.capsule = tracks
+  mixes.capsuleSlots = {'sc:1':'stale','sc:2':'near','sc:3':'near','sc:4':'random'}
+  mixes.reasons = {'sc:3':{seeds:[],near:'Example Artist'}}
+  mount(MixPage, {target})
+} else if (mode === 'shared') {
+  router.go('shared', 'fixture')
+  account.sharedList = async () => ({kind:'playlist', name:'Shared', tracks})
+  api.cachedTracks = async () => tracks
+  mount(SharedListPage, {target})
+} else if (mode === 'smart') {
+  router.go('playlist', 'sm_fixture')
+  api.smartPlaylist = async () => ({name:'Smart', tracks, covers:[]})
+  mount(SmartPlaylistPage, {target})
+} else {
+  tracks[0] = {...tracks[0], ref:'local:example', available:false}
+  router.go('playlist', 'pl_fixture')
+  api.playlist = async () => ({name:'Playlist', tracks, covers:[], owner:null, collaborators:[{username:'mock'}]})
+  mount(PlaylistPage, {target})
+}
+</script></html>
