@@ -28,18 +28,23 @@ def _load():
         return {}
 
 
-def _body(groups, lang):
-    if not isinstance(groups, dict):
-        return ""
+def _body(lang: str, *groups) -> str:
+    """Объединяем по разделу, а не по готовым телам, чтобы заголовки не повторялись."""
     text = []
     for key, title in _KIND_TITLES[lang].items():
-        items = groups.get(key)
-        if not isinstance(items, list):
-            continue
-        lines = [item.strip() for item in items if isinstance(item, str) and item.strip() and "\n" not in item and "\r" not in item]
+        lines = []
+        for group in groups:
+            items = group.get(key) if isinstance(group, dict) else None
+            if isinstance(items, list):
+                lines.extend(item.strip() for item in items if isinstance(item, str) and item.strip()
+                             and "\n" not in item and "\r" not in item)
         if lines:
             text.append(f"{title}:\n" + "\n".join(f"- {line}" for line in lines))
     return "\n\n".join(text)
+
+
+def _language(scope: object, lang: str):
+    return scope.get(lang) if isinstance(scope, dict) else None
 
 
 def _valid_tag(platform: str, version: str, tag: str) -> bool:
@@ -50,24 +55,40 @@ def _valid_tag(platform: str, version: str, tag: str) -> bool:
     return False
 
 
-def _version_notes(platform: str, version: str) -> dict | None:
-    """Отдельный файл версии. Текст общий только для явно указанных платформ."""
+def _version_notes(platform: str, version: str, *, allow_legacy_shared: bool) -> dict[str, str] | None:
+    """v1 — общий текст; v2 — общий блок плюс только блок запрошенной платформы."""
     if not _VERSION.fullmatch(version):
         return None
     try:
         data = json.loads((VERSION_NOTES / f"{version}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+    if not isinstance(data, dict) or type(data.get("schema_version")) is not int:
         return None
     platforms = data.get("platforms")
+    notes = data.get("notes")
     if data.get("version") != version or not isinstance(platforms, list) or platform not in platforms:
         return None
-    return data.get("notes")
+    if not isinstance(notes, dict):
+        return None
+    schema = data["schema_version"]
+    if schema == 1 and allow_legacy_shared:
+        return {lang: body for lang in _KIND_TITLES if (body := _body(lang, notes.get(lang)))}
+    if schema == 2:
+        common, own = notes.get("common"), notes.get(platform)
+        if not isinstance(common, dict) and not isinstance(own, dict):
+            return None
+        return {lang: body for lang in _KIND_TITLES
+                if (body := _body(lang, _language(common, lang), _language(own, lang)))}
+    return None
 
 
-def curated_notes(platform: str, version: str, tag: str) -> dict[str, str] | None:
-    """Старые записи привязаны к тегу, новые — к отдельному файлу версии."""
+def curated_notes(platform: str, version: str, tag: str, *, allow_legacy_shared: bool = True) -> dict[str, str] | None:
+    """Точная запись тега, включая пустую, главнее любого файла версии.
+
+    None — записи нет, {} — запись есть, но текста нет. Сервер Windows ранее читал старые
+    общие v1-файлы только через GitHub и не должен заменять ими сохранённые заметки.
+    """
     if not _valid_tag(platform, version, tag):
         return None
     data = _load()
@@ -77,13 +98,8 @@ def curated_notes(platform: str, version: str, tag: str) -> dict[str, str] | Non
         entry = version_entry.get(platform) if isinstance(version_entry, dict) else None
         if isinstance(entry, dict) and entry.get("tag") == tag:
             notes = entry.get("notes")
-            if not isinstance(notes, dict):
-                return {}
-            return {lang: body for lang in _KIND_TITLES if (body := _body(notes.get(lang), lang))}
-    notes = _version_notes(platform, version)
-    if not isinstance(notes, dict):
-        return None
-    return {lang: body for lang in _KIND_TITLES if (body := _body(notes.get(lang), lang))}
+            return {lang: body for lang in _KIND_TITLES if (body := _body(lang, _language(notes, lang)))}
+    return _version_notes(platform, version, allow_legacy_shared=allow_legacy_shared)
 
 
 def legacy_git_notes(text: str, platform: str, version: str, build: int | None) -> bool:

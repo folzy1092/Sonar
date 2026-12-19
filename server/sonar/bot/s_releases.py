@@ -19,6 +19,7 @@ def _latest_release() -> dict | None:
 
 
 VERSION_PLATFORMS = ("windows", "ios", "android")
+VERSION_NOTES_SHOWN = 1000
 ITEM_NOTES_SHOWN = 3300   # заметки в карточке версии: вместе с остальными строками должны влезть в 4096 знаков Telegram
 URL_SHOWN = 300           # ссылка в карточке версии (в БД лежит целиком)
 ALERT_NOTES_SHOWN = 3800  # то же в алерте (заголовок и версия до ~120 знаков)
@@ -45,9 +46,11 @@ def versions(s: Settings, current: dict[str, Build | None] | None = None, owner:
 
     html = f"{e('versions')} <b>Версии</b>\n" + quote("Скачивай свежие сборки. Выбери платформу:")
     html += quote("\n".join([line("windows", "Windows"), line("ios", "iOS"), line("android", "Android")]), "Актуальные версии")
-    notes = next((b.notes_for("ru") for b in (cur.get(p) for p in VERSION_PLATFORMS) if b and b.notes_for("ru")), "")
-    if notes:
-        html += quote(f"{e('new')} <b>Что нового:</b>\n{h(notes[:700])}")
+    for platform in VERSION_PLATFORMS:
+        label = PLATFORMS[platform]
+        b = cur.get(platform)
+        if b and (notes := b.notes_for("ru")):
+            html += quote(f"{e('new')} <b>Что нового · {label}:</b>\n{notes_html(notes, VERSION_NOTES_SHOWN)}")
     html += quote("iPhone: ставь IPA через ESign / Feather своей парой, дальше Sonar обновляется сам.")
     # Android: подсказка и кнопка — только когда сборка выпущена, иначе /downloads/release/Sonar.apk отдаёт 404
     has_android = cur.get("android") is not None

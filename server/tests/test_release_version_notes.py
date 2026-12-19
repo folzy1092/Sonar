@@ -43,6 +43,43 @@ def test_older_exact_build_binding_and_no_notes_fallback():
         assert release_notes.github_body(platform, version, tag) == "К этому выпуску нет отдельного списка изменений."
 
 
+def test_scoped_version_preserves_sections_locales_and_exact_tag_priority(monkeypatch, tmp_path):
+    data = {
+        "schema_version": 2, "version": "2.0.0", "platforms": ["ios", "windows"],
+        "notes": {
+            "common": {"ru": {"added": ["Общее"], "fixed": ["Общее исправление", "лишняя\nстрока"]},
+                       "en": {"added": ["Shared"]}},
+            "ios": {"ru": {"added": ["iPhone"], "removed": ["Старое"]}},
+            "windows": {"en": {"fixed": ["Desktop fix"]}},
+            "android": {"en": {"changed": ["Outside supported platforms"]}},
+        },
+    }
+    (tmp_path / "2.0.0.json").write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(release_notes, "VERSION_NOTES", tmp_path)
+    assert release_notes.curated_notes("ios", "2.0.0", "ios-build-22") == {
+        "ru": "Добавлено:\n- Общее\n- iPhone\n\nИсправлено:\n- Общее исправление\n\nУдалено:\n- Старое",
+        "en": "Added:\n- Shared",
+    }
+    assert release_notes.curated_notes("windows", "2.0.0", "windows-v2.0.0+12", allow_legacy_shared=False) == {
+        "ru": "Добавлено:\n- Общее\n\nИсправлено:\n- Общее исправление",
+        "en": "Added:\n- Shared\n\nFixed:\n- Desktop fix",
+    }
+    assert release_notes.curated_notes("android", "2.0.0", "android-build-22") is None
+    monkeypatch.setattr(release_notes, "_load", lambda: {
+        "schema_version": 1,
+        "versions": {"2.0.0": {
+            "ios": {"tag": "ios-build-22", "notes": {}},
+            "windows": {"tag": "windows-v2.0.0+12", "notes": {"en": {"fixed": ["Exact build fix"]}}},
+        }},
+    })
+    assert release_notes.curated_notes("ios", "2.0.0", "ios-build-22") == {}
+    assert release_notes.github_body("ios", "2.0.0", "ios-build-22") == "К этому выпуску нет отдельного списка изменений."
+    assert release_notes.curated_notes("windows", "2.0.0", "windows-v2.0.0+12", allow_legacy_shared=False) == {
+        "en": "Fixed:\n- Exact build fix",
+    }
+    assert "Desktop fix" in release_notes.curated_notes("windows", "2.0.0", "windows-v2.0.0+13")["en"]
+
+
 def test_workflows_cannot_fall_back_to_git_history():
     for platform in ("windows", "ios", "android"):
         workflow = (ROOT / ".github" / "workflows" / f"{platform}.yml").read_text(encoding="utf-8")

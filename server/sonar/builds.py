@@ -125,8 +125,16 @@ class Build:
         return not self.file
 
     def display_notes(self) -> dict[str, str]:
-        """Публичные мобильные заметки поверх старых записей, без перезаписи базы."""
-        if self.channel != "release" or self.platform not in BUILD_NUMBERED:
+        """Публичные заметки поверх старых записей, без перезаписи базы или изменения закрытых каналов."""
+        if self.channel != "release":
+            return self.notes
+        if self.platform == "windows":
+            if self.tag == f"windows-v{self.version}":
+                notes = release_notes.curated_notes("windows", self.display_version, self.tag, allow_legacy_shared=False)
+                if notes is not None:
+                    return notes
+            return self.notes
+        if self.platform not in BUILD_NUMBERED:
             return self.notes
         if self.tag == f"{self.platform}-build-{self.build}":
             notes = release_notes.curated_notes(self.platform, self.version, self.tag)

@@ -30,7 +30,20 @@ def test_desktop_and_mobile_package_versions_match():
 
 
 def test_v120_notes_can_be_read_for_all_release_targets():
-    for platform, tag in (("android", "android-build-1501"), ("ios", "ios-build-1501"), ("windows", "windows-v1.2.0+425")):
+    tags = {"android": "android-build-1501", "ios": "ios-build-1501", "windows": "windows-v1.2.0+425"}
+    markers = {
+        "ru": {"windows": "«Вид и текст»", "ios": "«Спокойное»", "android": "списка друзей можно повторить"},
+        "en": {"windows": "one panel for appearance and lyrics", "ios": "Long mood names",
+               "android": "friends list fails to load"},
+    }
+    for platform, tag in tags.items():
         notes = release_notes.curated_notes(platform, "1.2.0", tag)
         assert notes and notes["ru"] and notes["en"]
         assert release_notes.github_body(platform, "1.2.0", tag) == notes["ru"]
+        for lang, scopes in markers.items():
+            body = notes[lang]
+            for scope, marker in scopes.items():
+                assert (marker in body) == (scope == platform)
+            assert all(body.count(f"{label}:") <= 1 for label in release_notes._KIND_TITLES[lang].values())
+            assert "YouTube" not in body  # Воспроизведение в установленном WebView2 не подтверждено.
+        assert "Sonar Mix" in notes["ru"] and "Sonar Mix" in notes["en"]

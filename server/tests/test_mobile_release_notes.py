@@ -1,7 +1,9 @@
 from dataclasses import replace
 
 from sonar import builds, release_notes
-from test_builds import android_release, client, gh, ios_release, pub  # noqa: F401
+from sonar.bot import people, s_releases
+from sonar.config import Settings
+from test_builds import android_release, client, gh, ios_release, pub, win_release  # noqa: F401
 
 
 def legacy(platform, version, build):
@@ -85,3 +87,46 @@ def test_manual_notes_with_old_install_heading_are_not_hidden():
     assert release_notes.legacy_git_notes(raw, "ios", "1.0.1", 1476)
     assert not release_notes.legacy_git_notes(manual, "ios", "1.0.1", 1476)
     assert not release_notes.legacy_git_notes(raw, "android", "1.0.1", 1476)
+
+
+def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, tmp_path, gh):
+    version = "1.2.0"
+    tags = {"windows": "windows-v1.2.0+425", "ios": "ios-build-1501", "android": "android-build-1501"}
+    gh.by_tag.update({
+        tags["windows"]: win_release(tags["windows"]),
+        tags["ios"]: ios_release(tags["ios"], version),
+        tags["android"]: android_release(tags["android"], version),
+    })
+    mixed = {"ru": "Изменено:\n- Старый общий непроверенный текст", "en": "Changed:\n- Old mixed notes"}
+    builds_by_platform = {p: pub(con, tmp_path, gh, tag, notes=mixed) for p, tag in tags.items()}
+    mobile_only = ("«Спокойное»", "списка друзей можно повторить")
+    for lang in ("ru", "en"):
+        for platform, tag in tags.items():
+            notes = release_notes.curated_notes(platform, version, tag)
+            feed = client.get(f"/api/updates/{platform}/release.json?lang={lang}").json()
+            history = client.get(f"/api/updates/{platform}/history?lang={lang}").json()["items"][0]
+            site = client.get("/api/builds/site").json()[platform][0]
+            assert feed["notes"] == history["notes"] == notes[lang] == site["notes"][lang]
+            assert feed["sections"] == history["sections"] == site["sections"][lang]
+            assert set(feed["sections"]) == {"added", "changed", "fixed"}
+    for platform, b in builds_by_platform.items():
+        assert builds.get(con, b.id).notes == mixed
+        assert replace(b, channel="dev").display_notes() == mixed
+        assert replace(b, channel="beta").display_notes() == mixed
+        preview = people.build_html(b)
+        assert ("«Вид и текст»" in preview) == (platform == "windows")
+        for marker, target in zip(mobile_only, ("ios", "android")):
+            assert (marker in preview) == (platform == target)
+    bot = s_releases.versions(Settings(data_dir=tmp_path), builds_by_platform).html
+    assert all(f"Что нового · {platform}:" in bot for platform in ("Windows", "iOS", "Android"))
+    assert all(marker in bot for marker in ("«Вид и текст»", *mobile_only))
+
+
+def test_windows_stored_legacy_and_unknown_build_notes_are_preserved(client, con, tmp_path, gh):
+    tag = "windows-v1.1.1+424"
+    gh.by_tag[tag] = win_release(tag)
+    history_notes = {"ru": "Исправлено:\n- Историческая заметка Windows", "en": "Fixed:\n- Historical desktop note"}
+    b = pub(con, tmp_path, gh, tag, notes=history_notes)
+    assert release_notes.github_body("windows", "1.1.1", tag) != history_notes["ru"]
+    assert client.get("/api/updates/windows/release.json?lang=ru").json()["notes"] == history_notes["ru"]
+    assert replace(b, version="1.2.0+425").display_notes() == history_notes  # тег не должен подбирать чужую версию

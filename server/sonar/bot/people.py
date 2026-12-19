@@ -180,7 +180,7 @@ def broadcast_html(text: str) -> str:
 
 def build_html(b) -> str:
     name = PLATFORMS.get(b.platform, b.platform)
-    notes = b.notes.get("ru") or b.notes.get("en") or ""
+    notes = b.notes_for("ru")
     # сборка части людей на сайте не лежит для всех — туда не отправляем
     tail = " само." if b.audience or b.rollout is not None or b.deep else " само, файл — на try-sonar.ru."
     return (f"{e('success')} <b>Вышла Sonar {h(b.display_version)} для {name}</b>\n" + quote(h(notes[:1500]))
