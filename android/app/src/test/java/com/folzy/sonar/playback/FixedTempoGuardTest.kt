@@ -17,7 +17,8 @@ class FixedTempoGuardTest {
         account: String = "u1",
         forwarding: Boolean = false,
         rate: Double = 1.0,
-    ) = FixedTempoSnapshot.of(state, account, forwarding, rate)
+        queueRevision: Long = 7L,
+    ) = FixedTempoSnapshot.of(state, account, forwarding, rate, queueRevision)
 
     private fun verdict(initial: FixedTempoSnapshot, now: FixedTempoSnapshot, active: Boolean = true, offline: Boolean = false) =
         FixedTempoGuard.check(initial, now, active, offline)
@@ -37,7 +38,7 @@ class FixedTempoGuardTest {
     }
 
     @Test
-    fun `pause, seek, shuffle and queue edits do not cancel`() {
+    fun `pause, seek, shuffle and automatic queue changes do not cancel`() {
         val before = snap(state(track(1), track(2), track(3)))
         val after = snap(
             state(track(1), track(3), track(2), playing = false).copy(positionMs = 42_000, shuffle = true, repeat = RepeatMode.All),
@@ -76,6 +77,14 @@ class FixedTempoGuardTest {
         val verdict = verdict(snap(state(track(1))), snap(state(track(2))), active = false)
         assertEquals(FixedTempoVerdict.Cancelled, verdict)
         assertNull(FixedTempoGuard.message(verdict))
+    }
+
+    @Test
+    fun `manual edit cannot be overwritten even with the same current track and context`() {
+        val playing = state(track(1), track(2))
+        val verdict = verdict(snap(playing), snap(playing, queueRevision = 8))
+        assertEquals(FixedTempoVerdict.QueueEdited, verdict)
+        assertEquals("Сейчас режим не включился. Попробуй ещё раз.", FixedTempoGuard.message(verdict))
     }
 
     @Test

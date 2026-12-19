@@ -184,9 +184,10 @@ fun TrackMenuHost(
                         tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
                         else -> {
                             var cancelPreparation: () -> Unit = {}
+                            val start = player.fixedTempoSnapshot(track)
                             val ticket = player.beginTempoPreparation { cancelPreparation() }
                             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                val result = player.prepareFixedTempo(track, ticket)
+                                val result = player.prepareFixedTempo(track, ticket, start)
                                 // итог говорим всегда, даже если меню уже закрыли; молчит только отмена подбора
                                 result.text?.let(::say)
                                 if (result.started && request === open) request = null

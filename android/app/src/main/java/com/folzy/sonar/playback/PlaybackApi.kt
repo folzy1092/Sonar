@@ -3,6 +3,7 @@ package com.folzy.sonar.playback
 import kotlinx.coroutines.withTimeoutOrNull
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.atomic.AtomicLong
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
@@ -79,9 +80,9 @@ object PlaybackCommands {
     /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). Пульт включён — играет ПК. */
     fun play(tracks: List<Track>, index: Int = 0, context: String? = null) {
         // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
-        if (!SonarApp.buildPlaybackAllowed()) return
+        if (index !in tracks.indices || !SonarApp.buildPlaybackAllowed()) return
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
-        post { it.startQueue(tracks, index, context) }
+        postQueueEdit { it.startQueue(tracks, index, context) }
     }
 
     internal var intentGeneration = 0L
@@ -229,20 +230,20 @@ object PlaybackCommands {
         val batch = tracks.toList()
         if (forwarder?.forwardAppend(batch) == true) return
         // Один слот ожидания даже до подключения сервиса: MAX_WAITING меньше размера капсулы.
-        post { it.appendTracks(batch) }
+        postQueueEdit { it.appendTracks(batch) }
     }
 
     private fun enqueue(track: Track, next: Boolean) {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (forwarder?.forwardEnqueue(track, next) == true) return
-        post { it.enqueue(track, next) }
+        postQueueEdit { it.enqueue(track, next) }
     }
 
     /** Убрать трек «Далее» (`offset` 0 — ближайший, как в `PlaybackState.upcoming`). */
-    fun removeUpcoming(offset: Int) = post { it.removeUpcoming(offset) }
+    fun removeUpcoming(offset: Int) = postQueueEdit { it.removeUpcoming(offset) }
 
     /** Трек «Далее» с таким `offset` — сразу следующим или в конец очереди. */
-    fun moveUpcoming(offset: Int, toEnd: Boolean) = post { it.moveUpcoming(offset, toEnd) }
+    fun moveUpcoming(offset: Int, toEnd: Boolean) = postQueueEdit { it.moveUpcoming(offset, toEnd) }
 
     /**
      * Волна Sonar Mix: [seed] — «Волна по треку» (он первым), null — по лайкам; [mode] — режим. Состояние — `PlaybackService.waveState`.
@@ -320,6 +321,16 @@ object PlaybackCommands {
 
     /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
     fun refreshLike() = post { it.refreshLikeButton() }
+
+    private val manualQueueEdits = AtomicLong()
+    internal fun tempoQueueRevision(): Long = manualQueueEdits.get()
+
+    private fun postQueueEdit(action: (PlaybackService) -> Unit) {
+        if (!SonarApp.buildPlaybackAllowed()) return
+        // Регистрируем ручную правку до того, как команда дождётся сервиса; автодогрузка и транспорт идут отдельно.
+        manualQueueEdits.incrementAndGet()
+        post(action)
+    }
 
     private fun post(action: (PlaybackService) -> Unit) {
         if (!SonarApp.buildPlaybackAllowed()) return

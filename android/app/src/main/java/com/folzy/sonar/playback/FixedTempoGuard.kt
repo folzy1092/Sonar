@@ -5,8 +5,8 @@ import kotlin.math.abs
 
 /**
  * Что должно остаться неизменным, пока идёт подбор «В темпе трека» (`PlayerController.prepareFixedTempo`).
- * Очередь, пауза и перемотка сюда не входят: автоплей дописывает хвост очереди, пауза и seek — воля человека, а запуск
- * режима очередь всё равно заменяет; next/previous ловятся сменой трека. Сверено с ПК (`fixed-tempo-wave.svelte.ts`, `unchanged()`).
+ * Автодогрузка, пауза, перемотка и repeat/shuffle не мешают. Более поздние ручные правки списка или явный запуск другой
+ * очереди не затираются готовым подбором, даже когда текущий трек и контекст остались прежними.
  */
 data class FixedTempoSnapshot(
     val account: String?,
@@ -15,10 +15,11 @@ data class FixedTempoSnapshot(
     val isRecap: Boolean,
     val forwarding: Boolean,
     val rate: Double,
+    val queueRevision: Long,
 ) {
     companion object {
-        fun of(state: PlaybackState, account: String?, forwarding: Boolean, rate: Double) =
-            FixedTempoSnapshot(account, state.current?.ref, state.context, state.isRecap, forwarding, rate)
+        fun of(state: PlaybackState, account: String?, forwarding: Boolean, rate: Double, queueRevision: Long) =
+            FixedTempoSnapshot(account, state.current?.ref, state.context, state.isRecap, forwarding, rate, queueRevision)
     }
 }
 
@@ -35,6 +36,9 @@ enum class FixedTempoVerdict {
     /** Сменился трек, контекст, аккаунт или режим. */
     Changed,
 
+    /** Человек явно изменил состав или порядок очереди. */
+    QueueEdited,
+
     /** Скорость исходного трека поменяли руками. */
     Unsafe,
 }
@@ -47,6 +51,7 @@ object FixedTempoGuard {
         offline -> FixedTempoVerdict.Offline
         initial.account != now.account || initial.currentRef != now.currentRef || initial.context != now.context ||
             now.isRecap || RoomContext.isRoom(now.context) || now.forwarding -> FixedTempoVerdict.Changed
+        initial.queueRevision != now.queueRevision -> FixedTempoVerdict.QueueEdited
         abs(initial.rate - now.rate) >= RATE_EPSILON -> FixedTempoVerdict.Unsafe
         else -> FixedTempoVerdict.Ok
     }
@@ -56,7 +61,7 @@ object FixedTempoGuard {
         FixedTempoVerdict.Ok, FixedTempoVerdict.Cancelled -> null
         FixedTempoVerdict.Offline -> "Нет сети для подбора по темпу"
         FixedTempoVerdict.Changed -> "Подбор по темпу отменён: сменился трек"
-        FixedTempoVerdict.Unsafe -> "Сейчас режим не включился. Попробуй ещё раз."
+        FixedTempoVerdict.QueueEdited, FixedTempoVerdict.Unsafe -> "Сейчас режим не включился. Попробуй ещё раз."
     }
 }
 

@@ -154,6 +154,22 @@ class PlaybackForwardTest {
     }
 
     @Test
+    fun queueEditRevisionIsSynchronousButPlaybackControlsAreNotEdits() {
+        val pending = mutableListOf<() -> Unit>()
+        PlaybackCommands.poster = { pending += it }
+        val before = PlaybackCommands.tempoQueueRevision()
+        PlaybackCommands.seek(1_000)
+        PlaybackCommands.pause()
+        PlaybackCommands.setRepeat(RepeatMode.All)
+        PlaybackCommands.setShuffle(true)
+        assertEquals(before, PlaybackCommands.tempoQueueRevision())
+        PlaybackCommands.playNext(a)
+        PlaybackCommands.removeUpcoming(0)
+        assertEquals(before + 2, PlaybackCommands.tempoQueueRevision())
+        assertEquals(6, pending.size) // ни одна команда ещё не дошла до сервиса
+    }
+
+    @Test
     fun recapIsSilentWhileRemoteIsActiveAndSaysSo() {
         val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
         assertFalse(PlaybackCommands.beginRecap(a, "Итоги"), "false — музыки итогов не будет, другие треки не пробуем")

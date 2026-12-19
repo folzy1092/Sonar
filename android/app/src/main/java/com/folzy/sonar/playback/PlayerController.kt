@@ -104,21 +104,23 @@ class PlayerController internal constructor(
     internal fun beginTempoPreparation(cancel: () -> Unit) = PlaybackCommands.beginTempoPreparation(cancel)
     internal fun finishTempoPreparation(ticket: PlaybackModeStart.Ticket) = PlaybackCommands.finishModeStart(ticket)
 
+    internal fun fixedTempoSnapshot(seed: Track): FixedTempoSnapshot = FixedTempoSnapshot.of(
+        state.value, PlaybackService.accountKey(), PlaybackCommands.forwarder?.isActive == true,
+        PlaybackCommands.tempoSeedRate(seed.ref), PlaybackCommands.tempoQueueRevision(),
+    )
+
     /**
-     * Main-thread UI request. Keep the active queue and account untouched across every suspension.
+     * Снимок делается на главном потоке по нажатию, до запуска корутины. Новая очередь не затирается старым подбором.
      * Итог всегда с текстом, кроме отмены корутины (человек нажал «Отменить подбор по темпу» или запустил новый подбор).
      */
-    internal suspend fun prepareFixedTempo(seed: Track, ticket: PlaybackModeStart.Ticket): FixedTempoResult {
+    internal suspend fun prepareFixedTempo(
+        seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot,
+    ): FixedTempoResult {
         val task = currentCoroutineContext()
-        val rate = PlaybackCommands.tempoSeedRate(seed.ref)
+        val rate = initial.rate
         val hub = SonarApp.blend
-        fun snapshot() = FixedTempoSnapshot.of(
-            state.value, PlaybackService.accountKey(),
-            PlaybackCommands.forwarder?.isActive == true, PlaybackCommands.tempoSeedRate(seed.ref),
-        )
-        val initial = snapshot()
         fun verdict() = FixedTempoGuard.check(
-            initial, snapshot(), task.isActive && PlaybackCommands.ownsModeStart(ticket), OfflineFlag.isOn,
+            initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket), OfflineFlag.isOn,
         )
         fun valid() = verdict() == FixedTempoVerdict.Ok
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
