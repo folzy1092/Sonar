@@ -1,5 +1,6 @@
 // Польский словарь (friends).
 export default {
+  'Не получилось открыть плейлист': 'Nie udało się otworzyć playlisty',
   '{n} общий друг|{n} общих друга|{n} общих друзей': '{n} wspólny znajomy|{n} wspólnych znajomych|{n} wspólnych znajomych',
   'В комнате и из сообщений': 'W pokoju i z wiadomości',
   'Войди в аккаунт Sonar': 'Zaloguj się do konta Sonar',

@@ -9,6 +9,7 @@ import { refKind } from '../lib/services'
 // mix — подборка «Для тебя» с Главной: 'daypart' | 'recent' | 'new' | 'fresh' | 'like' (pages/MixPage.svelte).
 // social — «Сообщество»: комнаты и сообщения, пока комнат нет — демо (pages/SocialPage.svelte), параметр 'chat' — сразу чат.
 // friends — «Друзья» (pages/FriendsPage.svelte); user — профиль другого слушателя, параметр — @ник (pages/UserPage.svelte).
+// friend-likes — открытый список «Любимые» в чужом профиле, параметр — @ник.
 // shared — плейлист или альбом по ссылке `/p/<код>` / `sonar://playlist/<код>`, параметр — код (pages/SharedListPage.svelte).
 export type Page =
   | 'home'
@@ -26,6 +27,7 @@ export type Page =
   | 'community'
   | 'friends'
   | 'user'
+  | 'friend-likes'
   | 'shared'
 
 interface Route {

@@ -25,6 +25,7 @@
   import ArtistPage from './pages/ArtistPage.svelte'
   import AlbumPage from './pages/AlbumPage.svelte'
   import ProfilePage from './pages/ProfilePage.svelte'
+  import FriendLikesPage from './pages/FriendLikesPage.svelte'
   import ImportPage from './pages/ImportPage.svelte'
   import SharedListPage from './pages/SharedListPage.svelte'
   import DupesPage from './pages/DupesPage.svelte'
@@ -110,6 +111,7 @@
     community: CommunityPage,
     friends: FriendsPage,
     user: UserPage,
+    'friend-likes': FriendLikesPage,
   }
   /** Строка поиска — только на странице поиска (на главной её нет, решение владельца). */
   const withSearch: Page[] = ['search']

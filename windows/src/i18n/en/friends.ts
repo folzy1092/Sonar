@@ -1,5 +1,6 @@
 // Английский словарь (friends).
 export default {
+  'Не получилось открыть плейлист': 'Couldn’t open the playlist',
   '{n} общий друг|{n} общих друга|{n} общих друзей': '{n} mutual friend|{n} mutual friends',
   'В комнате и из сообщений': 'In a room and from messages',
   'Войди в аккаунт Sonar': 'Sign in to your Sonar account',

@@ -11,7 +11,7 @@
   // шапка (аватар, имя, @username · #номер · дата, «Открыть в Sonar») → «Сейчас слушает» → цифры
   // статистики → Любимые → плейлисты → чаще всего слушает. В приложении всё, что видно, нажимается (FIXES Э5в §1):
   // трек играет (очередь — его Любимые с этого трека), меню трека — как везде (`TrackRow`), плейлист открывается
-  // (`shared` с параметром `@ник/id`), исполнитель — его страница, «и ещё N» дочитывает Любимые страницами.
+  // (`shared` с параметром `@ник/id`), «Любимые» друга — отдельный список, исполнитель — его страница.
   // Кнопки «Открыть в Sonar» в приложении нет — она для гостей на сайте.
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
@@ -155,7 +155,15 @@
         </section>
       {/if}
 
-      {#if likesCount}
+      {#if likesCount && !own && profile.username}
+        <section>
+          <button class="likes-card press" onclick={() => router.go('friend-likes', profile.username)}>
+            <span class="likes-icon"><Icon name="heart" size={23} filled /></span>
+            <span class="meta"><b>{likesTitle}</b><small>{tracksText(likesCount)}</small></span>
+            <Icon name="chevronRight" size={16} />
+          </button>
+        </section>
+      {:else if likesCount}
         <section>
           <h2><Icon name="heart" size={18} filled />{t('Любимые')}<small>{tracksText(likesCount)}</small></h2>
           <div class="list" use:cascade>
@@ -299,6 +307,30 @@
     font-size: calc(13px * var(--fs, 1));
     font-weight: 500;
     color: var(--text-3);
+  }
+  .likes-card {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    text-align: left;
+    background: var(--plate);
+    border: 1px solid var(--card-line);
+    border-radius: var(--radius-l);
+    color: var(--text);
+    box-shadow: var(--sheen);
+  }
+  .likes-card:hover { background: var(--hover); }
+  .likes-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-m);
+    background: var(--surface-3);
+    color: var(--accent);
   }
   .now {
     display: flex;

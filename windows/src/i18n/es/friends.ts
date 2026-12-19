@@ -1,5 +1,6 @@
 // Испанский словарь (friends).
 export default {
+  'Не получилось открыть плейлист': 'No se pudo abrir la playlist',
   '{n} общий друг|{n} общих друга|{n} общих друзей': '{n} amigo en común|{n} amigos en común',
   'В комнате и из сообщений': 'En una sala y desde mensajes',
   'Войди в аккаунт Sonar': 'Inicia sesión en tu cuenta de Sonar',

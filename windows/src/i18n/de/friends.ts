@@ -1,5 +1,6 @@
 // Немецкий словарь (friends).
 export default {
+  'Не получилось открыть плейлист': 'Die Playlist konnte nicht geöffnet werden',
   '{n} общий друг|{n} общих друга|{n} общих друзей': '{n} gemeinsamer Freund|{n} gemeinsame Freunde',
   'В комнате и из сообщений': 'In einem Raum und aus Nachrichten',
   'Войди в аккаунт Sonar': 'Melde dich bei Sonar an',
