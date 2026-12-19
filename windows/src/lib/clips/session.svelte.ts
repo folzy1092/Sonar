@@ -15,7 +15,6 @@ import { INTRO_STEP, readIntro, setIntro, songSec, videoSecFor } from './clip-ti
 
 const MEMORY_KEY = 'sonar.clip.watch-links.v1'
 const INTRO_KEY = 'sonar.clip.intro.v1'
-/** Шаг клавиш перемотки — как у Sonar (hotkeys.svelte.ts). */
 
 export function loadClipMemory(): ClipMemory {
   try { return readClipMemory(JSON.parse(localStorage.getItem(MEMORY_KEY) ?? 'null')) } catch { return readClipMemory(null) }
