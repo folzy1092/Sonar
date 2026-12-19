@@ -36,7 +36,7 @@ struct PlayerSoundPanel: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.top, 24)
             switch selection {
-            case .equalizer: EqualizerSheet()
+            case .equalizer: EqualizerSheet(embeddedInSoundPanel: true)
             case .blend: BlendSheet()
             }
         }

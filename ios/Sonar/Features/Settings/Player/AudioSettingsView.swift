@@ -213,6 +213,8 @@ struct AudioSettingsView: View {
 /// все треки, а у трека со своим звуком («Для этого трека» в листе скорости) — его (`PlaybackEngine.saveEq`).
 /// Сейчас играет поток HLS — подсказка, что на нём эквалайзер не слышен.
 struct EqualizerSheet: View {
+    private let embeddedInSoundPanel: Bool
+
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
     @State private var gains: [Double] = Equalizer.flat
@@ -224,12 +226,48 @@ struct EqualizerSheet: View {
     @State private var gate = HoldGate()
     @State private var pressed: String?
 
+    init(embeddedInSoundPanel: Bool = false) {
+        self.embeddedInSoundPanel = embeddedInSoundPanel
+    }
+
     private var enabled: Bool { settings.bool(Equalizer.enabledKey) }
     /// Что рисуем: предпросмотр, пока он звучит, иначе рабочая кривая.
     private var shown: [Double] { EqualizerPeek.shown(peek: peek?.gains, working: gains) }
     private var userPresets: [Equalizer.Preset] { EqualizerUserPresets.parse(settings.string(EqualizerUserPresets.key)) }
 
     var body: some View {
+        Group {
+            if embeddedInSoundPanel {
+                // На низком экране подсказки не отнимают место у полос: под вкладками прокручивается весь EQ.
+                verticalScroll { contents }
+            } else {
+                contents
+            }
+        }
+        .animation(Motion.spring, value: enabled)
+        .onAppear { gains = engine.eqGains }
+        .onDisappear { handle(gate.cancel(), nil) }
+        .alert(t("Сохранить текущий"), isPresented: $naming) {
+            TextField(t("Название"), text: $newName)
+            Button(t("Отмена"), role: .cancel) { newName = "" }
+            Button(t("Сохранить")) {
+                let list = EqualizerUserPresets.adding(newName, gains: gains, to: userPresets)
+                settings.set(EqualizerUserPresets.key, .string(EqualizerUserPresets.encode(list)))
+                newName = ""
+                Haptics.select()
+            }
+        } message: {
+            Text(t("Подвигай полосы и сохрани кривую, и она появится здесь"))
+        }
+    }
+
+    private func verticalScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView { content() }
+            .scrollIndicators(.hidden)
+            .scrollDisabled(dragging != nil)
+    }
+
+    private var contents: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text(t("Эквалайзер"))
@@ -261,33 +299,18 @@ struct EqualizerSheet: View {
                 .opacity(enabled ? 1 : 0.4)
                 .allowsHitTesting(enabled)
 
-            ScrollView {
-                bands
+            Group {
+                if embeddedInSoundPanel {
+                    bands
+                } else {
+                    verticalScroll { bands }
+                }
             }
-            .scrollIndicators(.hidden)
-            .scrollDisabled(dragging != nil)
             .opacity(enabled ? 1 : 0.4)
             .allowsHitTesting(enabled)
-
-
         }
         .padding(.horizontal, Theme.gutter)
-        .padding(.top, 30)
-        .animation(Motion.spring, value: enabled)
-        .onAppear { gains = engine.eqGains }
-        .onDisappear { handle(gate.cancel(), nil) }
-        .alert(t("Сохранить текущий"), isPresented: $naming) {
-            TextField(t("Название"), text: $newName)
-            Button(t("Отмена"), role: .cancel) { newName = "" }
-            Button(t("Сохранить")) {
-                let list = EqualizerUserPresets.adding(newName, gains: gains, to: userPresets)
-                settings.set(EqualizerUserPresets.key, .string(EqualizerUserPresets.encode(list)))
-                newName = ""
-                Haptics.select()
-            }
-        } message: {
-            Text(t("Подвигай полосы и сохрани кривую, и она появится здесь"))
-        }
+        .padding(.top, embeddedInSoundPanel ? 16 : 30)
     }
 
     /// Полосы сверху вниз (владелец, 2026-11-17): у каждой частоты — строка с горизонтальным ползунком,
