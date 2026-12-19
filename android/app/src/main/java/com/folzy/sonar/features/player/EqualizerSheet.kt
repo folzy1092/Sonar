@@ -20,13 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,20 +80,15 @@ private const val CHIP_ALPHA = 0.8f
 private const val TRACK_ALPHA = 0.08f
 private const val FILL_ALPHA = 0.7f
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EqualizerSheet(onDismiss: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Theme.background,
-    ) {
+    PlayerAudioSheet(onDismiss) {
         EqualizerContent()
     }
 }
 
 @Composable
-internal fun EqualizerContent(embedded: Boolean = false) {
+internal fun EqualizerContent() {
     val context = LocalContext.current
     val prefs = remember { SoundPrefs.of(context) }
     val presetStore = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
@@ -114,9 +106,8 @@ internal fun EqualizerContent(embedded: Boolean = false) {
     }
 
     // In the shorter player sheet even the presets/curve scroll away to make all 12 bands reachable.
-    val scroll = rememberScrollState()
     Column(
-        Modifier.navigationBarsPadding().then(if (embedded) Modifier.verticalScroll(scroll) else Modifier),
+        Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(Sp.s4),
     ) {
         Header(
@@ -137,7 +128,6 @@ internal fun EqualizerContent(embedded: Boolean = false) {
         )
         Column(
             Modifier
-                .then(if (embedded) Modifier else Modifier.weight(1f, fill = false).verticalScroll(scroll))
                 .padding(horizontal = Sp.gutter)
                 .padding(bottom = Sp.s5)
                 .alpha(if (enabled) 1f else DISABLED_ALPHA),

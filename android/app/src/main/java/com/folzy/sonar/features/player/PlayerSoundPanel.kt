@@ -60,7 +60,7 @@ internal fun PlayerSoundPanel(
             )
         }
         when (section) {
-            PlayerQuickPanel.Equalizer -> EqualizerContent(embedded = true)
+            PlayerQuickPanel.Equalizer -> EqualizerContent()
             PlayerQuickPanel.Blend -> BlendSheetContent(player)
             PlayerQuickPanel.Closed, PlayerQuickPanel.Speed -> Unit
         }
