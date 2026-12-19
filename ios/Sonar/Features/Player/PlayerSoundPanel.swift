@@ -25,6 +25,7 @@ struct PlayerSoundPanelState {
 /// Одна шторка: переключатель остаётся сверху, прокручивается сам выбранный раздел.
 /// Не прячем оба экрана через opacity: уход с эквалайзера завершает удержание пресета.
 struct PlayerSoundPanel: View {
+    @Environment(PlaybackEngine.self) private var engine
     @Binding var selection: PlayerSoundSection
 
     var body: some View {
@@ -36,7 +37,7 @@ struct PlayerSoundPanel: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.top, 24)
             switch selection {
-            case .equalizer: EqualizerSheet(embeddedInSoundPanel: true)
+            case .equalizer: EqualizerSheet(initialGains: engine.eqGains, embeddedInSoundPanel: true)
             case .blend: BlendSheet()
             }
         }

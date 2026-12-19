@@ -129,7 +129,7 @@ struct AudioSettingsView: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $showEqualizer) {
-            EqualizerSheet()
+            EqualizerSheet(initialGains: engine.eqGains)
                 .soundPanelPresentation()
         }
     }
@@ -214,7 +214,7 @@ struct EqualizerSheet: View {
 
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
-    @State private var gains: [Double] = Equalizer.flat
+    @State private var gains: [Double]
     @State private var dragging: Int?
     @State private var naming = false
     @State private var newName = ""
@@ -223,7 +223,8 @@ struct EqualizerSheet: View {
     @State private var gate = HoldGate()
     @State private var pressed: String?
 
-    init(embeddedInSoundPanel: Bool = false) {
+    init(initialGains: [Double], embeddedInSoundPanel: Bool = false) {
+        self._gains = State(initialValue: initialGains)
         self.embeddedInSoundPanel = embeddedInSoundPanel
     }
 
@@ -240,7 +241,6 @@ struct EqualizerSheet: View {
         .scrollIndicators(.hidden)
         .scrollDisabled(dragging != nil)
         .animation(Motion.spring, value: enabled)
-        .onAppear { gains = engine.eqGains }
         .onDisappear { handle(gate.cancel(), nil) }
         .alert(t("Сохранить текущий"), isPresented: $naming) {
             TextField(t("Название"), text: $newName)
@@ -257,7 +257,8 @@ struct EqualizerSheet: View {
     }
 
     private var contents: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        // Отложить полосы ниже видимой области: шторка не должна ждать их раскладки.
+        LazyVStack(alignment: .leading, spacing: 18) {
             profileCard
 
             if engine.hasTrackSound {
@@ -383,7 +384,7 @@ struct EqualizerSheet: View {
         let mine = userPresets
         let current = EqualizerUserPresets.matching(gains, user: mine)?.name
         return ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            LazyHStack(spacing: 8) {
                 Button {
                     newName = ""
                     naming = true
@@ -440,6 +441,12 @@ struct EqualizerSheet: View {
                     pressed = pressing ? preset.name : nil
                     handle(gate.pressChanged(pressing), preset)
                 })
+                .onDisappear {
+                    // Прокрутка ленивого ряда может убрать чип до отпускания пальца.
+                    guard pressed == preset.name || peek?.name == preset.name else { return }
+                    pressed = nil
+                    handle(gate.cancel(), nil)
+                }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint(t("Удерживай, чтобы послушать, не применяя"))
         } else {
