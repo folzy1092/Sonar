@@ -380,6 +380,7 @@ final class PlaybackEngine {
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             MainActor.assumeIsolated {
                 self?.blend.invalidateHandoff("смена_выхода")
+                self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)")
                 // наушники вынули — пауза, как у всех плееров
                 if reason == .oldDeviceUnavailable { self?.pause() }
             }
@@ -1089,6 +1090,14 @@ final class PlaybackEngine {
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
         sessionActive = true
+        noteAudioOutput(reason: "старт сессии")
+    }
+
+    /// Только локальный журнал: без названий, идентификаторов устройств и анализа звукового потока.
+    private func noteAudioOutput(reason: String) {
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
+        CrashLog.note("Аудиовыход: \(reason); тип: \(outputs.isEmpty ? "нет" : outputs); каналов: \(session.outputNumberOfChannels)")
     }
 
     private func makeItem(_ source: StreamSource) -> AVPlayerItem {
