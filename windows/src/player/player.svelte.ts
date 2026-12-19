@@ -178,6 +178,7 @@ class Player {
   /** Активный «дек» — тот, что сейчас звучит и управляется. Реактивный: тексту песни нужно знать,
    *  что после кроссфейда играет другой <audio>. */
   private audio = $state.raw<HTMLAudioElement | null>(null)
+  private rateSource = $state.raw<{ el: HTMLAudioElement; ref: string } | null>(null)
   /** Два дека для кроссфейда и бесшовного: следующий трек стартует на втором, пока первый затухает. */
   private decks: HTMLAudioElement[] = []
   /** Цепочка звука каждого дека в Web Audio: громкость (кроссфейд меняет их местами), изолятор,
@@ -304,7 +305,7 @@ class Player {
 
   /** Скорость комнаты (`lib/rooms/room-playback.svelte.ts`): 1× или 1 ± 3 % на подстройку, тон не трогаем. null — обычная
    *  скорость из меню. Действует только пока играет контекст `room:`. */
-  private roomRate: number | null = null
+  private roomRate = $state<number | null>(null)
 
   setRoomRate(rate: number | null) {
     if (this.roomRate === rate) return
@@ -320,6 +321,22 @@ class Player {
   /** Сам <audio> — тексту нужны его события для своих часов (lyrics/LyricsView). */
   get media(): HTMLAudioElement | null {
     return this.audio
+  }
+
+  /** A reused audio element keeps its old playbackRate even while the next source is missing. */
+  get speedDeck(): HTMLAudioElement | null {
+    const source = this.rateSource
+    return source && source.el === this.audio && source.ref === this.current?.ref ? source.el : null
+  }
+
+  private get speedPlan() {
+    const room = isRoomContext(this.context) ? this.roomRate : null
+    const fixed = room === null && this.current ? this.tempoRateFor(this.current.ref) : undefined
+    return { room, fixed, rate: room ?? fixed ?? tempo.rate }
+  }
+
+  get speedTarget(): number {
+    return this.speedPlan.rate
   }
 
   init() {
@@ -463,6 +480,7 @@ class Player {
     if (this.fading) clearTimeout(this.fading.timer)
     this.fading = null
     this.audio = null
+    this.rateSource = null
     if (this.heartbeat) clearInterval(this.heartbeat)
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
@@ -969,9 +987,8 @@ class Player {
     this.effects?.setSpace(space)
     if (this.blendHeld) return
     // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
-    const inRoom = this.roomRate !== null && isRoomContext(this.context)
-    const currentTempo = !inRoom && this.current ? this.tempoRateFor(this.current.ref) : undefined
-    const rate = inRoom ? (this.roomRate as number) : (currentTempo ?? tempo.rate)
+    const { room, fixed: currentTempo, rate } = this.speedPlan
+    const inRoom = room !== null
     const el = this.audio
     // идущий выезд (конец сведения) не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
     const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
@@ -1045,6 +1062,7 @@ class Player {
     // до запроса потока: файл трека должен лечь уже в кольцо, а не мимо него
     this.keepRecent(track.ref)
     const token = ++this.loadToken
+    this.rateSource = null
     this.ended = false
     this.error = null
     this.fallbackNeeded = false
@@ -1069,7 +1087,7 @@ class Player {
       if (token !== this.loadToken) return action(`cancel ${token}`)
       this.stage(0.35)
       this.announce(s, track.ref)
-      await this.attach(s, token, autoplay, startMs)
+      await this.attach(s, track.ref, token, autoplay, startMs)
       action(`${token !== this.loadToken ? 'cancel' : s.kind === 'hls' ? 'hls' : 'file'} ${token}`)
       this.localMisses = 0
       removedTracks.mark(track.ref, false)
@@ -1089,7 +1107,7 @@ class Player {
   }
 
   /** Поток в дек: HLS — через hls.js, файл — в <audio>; потом скорость и старт (`autoplay`). */
-  private async attach(s: StreamUrl, token: number, autoplay: boolean, startMs: number) {
+  private async attach(s: StreamUrl, ref: string, token: number, autoplay: boolean, startMs: number) {
     const a = this.audio
     if (!a) return
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
@@ -1105,6 +1123,7 @@ class Player {
     hls?.on(Hls.Events.FRAG_LOADED, () => token === this.loadToken && this.loadProgress !== null && this.stage(0.9))
     this.hls = hls
     this.applySpeed()
+    if (a === this.audio) this.rateSource = { el: a, ref }
     this.listenedMs = 0
     this.startedAt = Date.now()
     this.lastTick = 0
@@ -1147,6 +1166,7 @@ class Player {
    *  сервиса (`stream_fallback`), с того же места. Не нашёлся или резерв выключен — ошибка как раньше. */
   private async onMediaError(message: string, orNext = false) {
     const track = this.current
+    this.rateSource = null
     if (track && this.provisionalRef === track.ref) return this.onError(message)
     const token = this.loadToken
     const tries = this.fallbackTried === token ? this.fallbackCount : 0
@@ -1166,7 +1186,7 @@ class Player {
       this.hls = null
       this.error = null
       this.announce(s, track.ref)
-      await this.attach(s, token, resume, startMs)
+      await this.attach(s, track.ref, token, resume, startMs)
     } catch {
       if (token !== this.loadToken) return
       if (orNext) void this.next(false)
@@ -1303,6 +1323,7 @@ class Player {
     this.finishPlay(false)
     const oldHls = this.hls
     this.audio = el
+    this.rateSource = { el, ref: track.ref }
     this.hls = hls
     this.pos = this.posOf(track)
     this.keepRecent(track.ref)
@@ -1357,6 +1378,7 @@ class Player {
   }
 
   private onError(message: string) {
+    this.rateSource = null
     this.loading = false
     if (this.loadDone) clearTimeout(this.loadDone)
     this.loadProgress = null
@@ -1614,6 +1636,7 @@ class Player {
     this.endFade()
     this.endGlide(false)
     this.loadToken++
+    this.rateSource = null
     this.hls?.destroy()
     this.hls = null
     for (const d of this.decks) {

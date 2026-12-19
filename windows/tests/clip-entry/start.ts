@@ -8,3 +8,32 @@ const opened: string[] = []
 api.openUrl = async u => { opened.push(u) }
 Object.assign(window, {fixture: {player, opened}})
 mount(FullPlayer, {target: document.querySelector('#fixture')!})
+
+// Used only by the rate smoke: drive the real player and hold one stream request to exercise the exact async gap.
+function rateFixture(url: string) {
+  const internal = player as unknown as { audio: HTMLAudioElement; listen(el: HTMLAudioElement): void }
+  const audio = new Audio()
+  internal.listen(audio)
+  internal.audio = audio
+  api.cacheTracks = async () => {}
+  api.fillTracks = async () => ({ tracks: [], failed: [] })
+  const stream = { kind: 'file', url, quality: 'WAV', via: null, source: null } as const
+  let release: (() => void) | null = null
+  let reject: (() => void) | null = null
+  let hold = false
+  api.streamUrl = (ref) => {
+    if (!hold || ref !== fixtures[1].ref) return Promise.resolve(stream)
+    return new Promise((ok, no) => {
+      release = () => ok(stream)
+      reject = () => no(new Error('Fixture stream unavailable'))
+    })
+  }
+  player.blendAnalysisOf = (ref) => ({ ref, bpm: ref === fixtures[0].ref ? 100 : 105, bpmConf: 1, gridStable: true }) as
+    ReturnType<typeof player.blendAnalysisOf>
+  return {
+    audio, fixtures, holdB: () => { hold = true },
+    releaseB: () => release?.(), rejectB: () => reject?.(),
+    fixedTempo: () => player.launchFixedTempo(fixtures[0], [fixtures[1]], 'tempo:rate-fixture', 'Fixture', 1),
+  }
+}
+Object.assign(window, { rateFixture })

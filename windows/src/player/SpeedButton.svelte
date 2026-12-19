@@ -15,7 +15,7 @@
   // The badge reports the active deck. The ruler and preset remain the user's target, never the transient blend rate.
   let deckRate = $state<number | null>(null)
   $effect(() => {
-    const media = player.current ? player.media : null
+    const media = player.speedDeck
     const update = () => {
       const rate = media?.playbackRate
       deckRate = rate != null && Number.isFinite(rate) && rate > 0 ? Math.round(rate * 100) / 100 : null
@@ -24,7 +24,7 @@
     media?.addEventListener('ratechange', update)
     return () => media?.removeEventListener('ratechange', update)
   })
-  const shownRate = $derived(deckRate ?? tempo.rate)
+  const shownRate = $derived(deckRate ?? Math.round(player.speedTarget * 100) / 100)
   const shownBadge = $derived(badge(shownRate, tempo.linked ? 0 : tempo.pitch, tempo.reverbOn ? tempo.reverb : 0, tempo.space))
 
   let open = $state(false)
