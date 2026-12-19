@@ -198,7 +198,8 @@ def beta_testers(logins: list[str], notice: str | None = None) -> Screen:
                   + quote("Добавить: <code>/beta логин</code> — например <code>/beta lev</code>."), kb=kb)
 
 
-def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None = None) -> Screen:
+def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None = None, *,
+                 archives=(), actions_error: str | None = None) -> Screen:
     name = BUILD_PLATFORMS[platform][0]
     lines, kb = [], []
     for tag, state in rows:
@@ -206,6 +207,14 @@ def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None =
         if state not in ("выбрана", "недоступна"):
             kb.append([Btn(f"Показать мне · {_tag_label(tag)}", "download", f"bld:self:{tag}")])
     body = h(error) if error else "\n".join(lines) or "На этой странице сборок этой платформы нет."
+    action_lines = []
+    for archive in archives:
+        action_lines.append(f"<code>{h(archive.name)}</code> · {h(archive.branch)} · <code>{h(archive.sha[:8])}</code>")
+        kb.append([Btn(f"Открыть архив · {archive.name}", "download", url=archive.url)])
+    if actions_error:
+        action_lines.append(h(actions_error))
+    actions_body = "\n".join(action_lines) or "На этой странице нет готовых архивов Actions."
+
     nav = []
     if page > 1:
         nav.append(Btn("Новее", "back", f"bld:in:{platform}:{page - 1}"))
@@ -217,7 +226,9 @@ def builds_inbox(platform: str, page: int, rows, more: bool, error: str | None =
                [Btn("Выбранные · выдать в бету", "versions", f"bld:br:{platform}:dev:0")],
                [Btn("Назад", "back", f"bld:list:{platform}")]])
     return Screen(html=f"{e('versions')} <b>{name} · Только мне</b>\n" + quote(body, f"Входящие GitHub Releases · {page}")
-                  + quote("Здесь пакеты из Releases, не архивы Actions. Просмотр ничего не публикует. «Показать мне» выбирает версию только для личного канала."), kb=kb)
+                  + quote(actions_body, f"Архивы GitHub Actions · {page}")
+                  + quote("Просмотр ничего не публикует. Архивы открываются в GitHub для ручной проверки, "
+                          "не попадают в ленту. «Показать мне» выбирает готовый пакет Releases только для личного канала."), kb=kb)
 
 
 def subscriber_beta_confirm(b, token: str) -> Screen:

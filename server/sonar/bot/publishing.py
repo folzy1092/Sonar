@@ -47,11 +47,24 @@ async def _inbox(ctx, platform: str, page: int):
     con = ctx.accounts.con
     if ctx.github is None:
         return S.builds_inbox(platform, page, [], False, "GitHub недоступен. Выбранные сборки остаются в соседнем списке.")
-    try:
-        async with asyncio.timeout(15):
-            releases, more = await ctx.github.inbox_page(page)
-    except (TimeoutError, builds.BuildError):
-        return S.builds_inbox(platform, page, [], False, "Не удалось получить сборки с GitHub. Попробуй обновить.")
+    async def release_page():
+        try:
+            async with asyncio.timeout(10):
+                items, more = await ctx.github.inbox_page(page)
+            return items, more, None
+        except (TimeoutError, builds.BuildError):
+            return [], False, "Не удалось получить сборки с GitHub Releases. Попробуй обновить."
+
+    async def actions_page():
+        try:
+            async with asyncio.timeout(10):
+                items, more, partial = await ctx.github.inbox_actions_page(platform, page)
+            return items, more, "Часть архивов Actions недоступна. Попробуй обновить." if partial else None
+        except (TimeoutError, builds.BuildError):
+            return [], False, "Не удалось прочитать GitHub Actions. Пакеты Releases доступны отдельно."
+
+    (releases, releases_more, release_error), (archives, actions_more, actions_error) = await asyncio.gather(
+        release_page(), actions_page())
     selected = builds.selected_id(con, platform, "dev")
     rows = []
     for rel in releases:
@@ -66,7 +79,8 @@ async def _inbox(ctx, platform: str, page: int):
         else:
             label = "готова к выбору"
         rows.append((tag, label))
-    return S.builds_inbox(platform, page, rows, more)
+    return S.builds_inbox(platform, page, rows, releases_more or actions_more, release_error,
+                          archives=archives, actions_error=actions_error)
 
 
 async def _choose(ctx, q, tag: str):

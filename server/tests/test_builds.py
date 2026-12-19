@@ -56,6 +56,9 @@ class FakeGitHub(GitHub):
         start = (page - 1) * 16
         return rows[start:start + 16], len(rows) > start + 16
 
+    async def inbox_actions_page(self, platform, page):
+        return [], False, False
+
     async def releases(self):
         return list(self.by_tag.values())
 

@@ -372,7 +372,7 @@ class GitHub:
                 if r.status != 200:
                     raise BuildError("github")
                 return await r.json()
-        except (aiohttp.ClientError, TimeoutError) as err:
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise BuildError("github") from err
 
     async def json_file(self, url: str, limit: int = FEED_MAX_BYTES):
@@ -414,6 +414,11 @@ class GitHub:
             raise BuildError("github")
         # Count before filtering: a page of site releases must not hide older app builds.
         return [r for r in data if isinstance(r, dict)], len(data) == limit
+
+    async def inbox_actions_page(self, platform: str, page: int):
+        """Отдельная read-only инвентаризация архивов; это никогда не источник builds.publish."""
+        from . import actions_inbox
+        return await actions_inbox.page(self._json, platform, page)
 
     async def release(self, tag: str) -> dict:
         platform_of(tag)
