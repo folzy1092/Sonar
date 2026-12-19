@@ -13,7 +13,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     p.add_init_script("Object.defineProperty(window,'showOpenFilePicker',{configurable:true,value:undefined})")
     p.goto(os.getenv('SONAR_FIXTURE','http://127.0.0.1:5139/tests/clip-entry/smoke.html'))
     p.get_by_role('button',name='Вид и текст',exact=True).click()
-    p.locator('summary').filter(has_text='Видео').click()
+    p.locator('button[aria-controls=lyrics-video]').click()
     link=p.get_by_role('button',name='Открыть на YouTube')
     assert link.is_disabled()
     p.get_by_role('textbox',name='YouTube URL').fill('https://youtu.be/abcdefghijk?si=private')
@@ -27,7 +27,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     p.wait_for_function("Math.abs(document.querySelector('video').currentTime-1.8)<.2")
     p.evaluate('fixture.player.pos=1');p.wait_for_function("!document.querySelector('video')")
     p.get_by_role('button',name='Вид и текст',exact=True).click()
-    p.locator('summary').filter(has_text='Видео').click()
+    p.locator('button[aria-controls=lyrics-video]').click()
     assert link.is_disabled()
     assert not p.locator('iframe').count()
     assert not errors, errors
