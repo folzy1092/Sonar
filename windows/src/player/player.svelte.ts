@@ -647,7 +647,8 @@ class Player {
   }
 
   /** «Следующим» (`next`) или «В очередь» (в конец, но перед похожими автоплея). Пустая очередь —
-   *  сразу играет. `auto` — дописывает автоплей: в самый конец, с отметкой. */
+   *  сразу играет. `auto` — обычный автоплей с отметкой; `atTail` — фоновая порция Mix/темпа
+   *  без отметки автоплея и без изменения последнего явного запроса подбора. */
   async addToQueue(all: Track[], next: boolean, auto = false, atTail = false) {
     const { tracks } = playableQueue(all, 0, offline.allows)
     if (!tracks.length) return
@@ -659,7 +660,7 @@ class Player {
     const list = this.tracks.slice()
     const ids = this.syncedIds()
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
-    // Sonar Mix считает стык по хвосту уже имеющейся очереди, включая восстановленные отметки автоплея.
+    // Mix и режим темпа считают стык по хвосту очереди, включая восстановленные отметки автоплея.
     const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoRefs.has(list[i]?.ref))
     let at = firstAuto
     for (const t of next ? [...tracks].reverse() : tracks) {

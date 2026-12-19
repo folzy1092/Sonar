@@ -156,7 +156,9 @@ class FixedTempoWave {
     try {
       const tracks = await this.portion(session, allowed)
       if (!allowed()) return
-      if (tracks.length) await player.addToQueue(tracks, false)
+      // A checked background portion is not a newer user intent. It belongs
+      // at the tail of this scope only; `allowed` was rechecked after preparation.
+      if (tracks.length) await player.addToQueue(tracks, false, false, true)
       else this.exhausted = true
     } catch {
       // Keep playing the checked entries and allow another attempt when the queue advances.

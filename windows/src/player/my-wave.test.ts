@@ -35,7 +35,9 @@ const player = vi.hoisted(() => ({
   }),
   endFixedTempo: vi.fn(),
   get upNext() { return this.order.slice(this.pos + 1).map(i => this.tracks[i]) },
-  async addToQueue(tracks: { ref: string; artist: string }[]) {
+  async addToQueue(tracks: { ref: string; artist: string }[], _next = false, auto = false, atTail = false) {
+    this.intentGeneration++
+    if (!auto && !atTail) this.recommendationIntentGeneration++
     for (const t of tracks) {
       this.tracks.push(t)
       this.order.push(this.tracks.length - 1)
@@ -199,6 +201,32 @@ it('естественный конец трека не отменяет зап�
   release([tr('picked')])
   await requested
   expect(refs()).toEqual(['picked'])
+})
+
+it.each([true, false])('добор старого Tempo не отменяет явный Mix, Tempo отвечает первым: %s', async (tempoFirst) => {
+  await player.playList([tr('seed')], 0, 'playlist')
+  api.wavePortion.mockResolvedValueOnce([tr('tempo1')])
+  expect(await fixedTempoWave.start(tr('seed'), 'Tempo')).toBe('active')
+  let resolveRefill!: (v: unknown) => void
+  let resolveMix!: (v: unknown) => void
+  api.wavePortion.mockImplementationOnce(() => new Promise(resolve => { resolveRefill = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveMix = resolve }))
+  const refill = fixedTempoWave['refill'](fixedTempoWave['session']!)
+  const mix = wave.start()
+  if (tempoFirst) {
+    resolveRefill([tr('tempo2')])
+    await refill
+    expect(refs()).toEqual(['seed', 'tempo1', 'tempo2'])
+    resolveMix([tr('mix1')])
+  } else {
+    resolveMix([tr('mix1')])
+    await mix
+    resolveRefill([tr('tempo2')])
+    await refill
+  }
+  await mix
+  expect(refs()).toEqual(['mix1'])
+  expect(player.context).toBe('wave')
 })
 
 describe('Sonar Mix: серия ранних пропусков', () => {
