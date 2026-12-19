@@ -39,27 +39,53 @@ def test_same_binary_requires_explicit_owner_choice_then_promotions(client, con,
     for h in (ordinary, None, another_dev):
         v = get(client, who=h)
         assert v["allowed"] and v["reason"] == "public" and v["fallback_channel"] == "release"
+        assert v["valid_until_ms"] is v["offline_until_ms"] is None
 
 
-def test_revalidates_current_role_and_expiring_paid_seat(client, con, tmp_path, gh, monkeypatch):
+def test_tester_offline_deadline_is_independent_of_paid_access(client, con, tmp_path, gh, monkeypatch):
+    tester = login(con, "test1", "t1", beta=1)
+    outsider = login(con, "free1", "f1")
+    start = now_ms()
+    monkeypatch.setattr("sonar.api.updates.now_ms", lambda: start)
+    pub(con, tmp_path, gh, "ios-build-751", "beta")
+
+    granted = get(client, who=tester)
+    assert granted["allowed"]
+    assert granted["valid_until_ms"] == start + 5 * 60_000
+    assert granted["offline_until_ms"] == start + 60 * 60_000
+    con.execute("UPDATE users SET beta=0 WHERE id='u_test1'")
+    for who in (tester, outsider, None):
+        denied = get(client, who=who)
+        assert not denied["allowed"]
+        assert denied["valid_until_ms"] is denied["offline_until_ms"] is None
+
+
+@pytest.mark.parametrize("paid_ms", [30_000, 30 * 60_000, 120 * 60_000])
+def test_revalidates_current_role_and_expiring_paid_seat(client, con, tmp_path, gh, monkeypatch, paid_ms):
     tester = login(con, "test1", "t1", beta=1)
     buyer = login(con, "buyer1", "b1")
     b = pub(con, tmp_path, gh, "ios-build-751", "beta")
     from sonar import subscriber_beta
-    end = now_ms() + 30_000
+    start = now_ms()
+    end = start + paid_ms
+    monkeypatch.setattr("sonar.api.updates.now_ms", lambda: start)
     subscriber = login(con, "listener", "s1")
     assert get(client, who=tester)["allowed"]  # заранее назначенный тестер, без покупки
-    sid = subs.grant(con, "u_buyer1", "echo", 1, now=now_ms()-100)
+    sid = subs.grant(con, "u_buyer1", "echo", 1, now=start-100)
     con.execute("UPDATE subscriptions SET ends_at=? WHERE id=?", (end, sid))
     con.execute("INSERT INTO sub_seats(owner_id,member_id,added_at) VALUES(?,?,?)",
-                ("u_buyer1", "u_listener", now_ms()))
+                ("u_buyer1", "u_listener", start))
     assert not get(client, who=buyer)["allowed"]  # до проверки подписка не открывает тестовую сборку
     subscriber_beta.publish_subscriber_beta(con, b.id, "owner1", expected_tag=b.tag, expected_sha256=b.sha256)
-    assert get(client, who=buyer)["valid_until_ms"] == end
-    assert get(client, who=subscriber)["valid_until_ms"] == end
+    for h in (buyer, subscriber):
+        granted = get(client, who=h)
+        assert granted["valid_until_ms"] == min(end, start + 5 * 60_000)
+        assert granted["offline_until_ms"] == min(end, start + 60 * 60_000)
     monkeypatch.setattr("sonar.api.updates.now_ms", lambda: end)
     for h in (buyer, subscriber):
-        assert not get(client, who=h)["allowed"]  # истекла своя подписка или место, сессия осталась
+        expired = get(client, who=h)
+        assert not expired["allowed"]  # истекла своя подписка или место, сессия осталась
+        assert expired["offline_until_ms"] is None
     assert get(client, who=tester)["allowed"]
     con.execute("UPDATE users SET beta=0 WHERE id='u_test1'")
     assert not get(client, who=tester)["allowed"]
