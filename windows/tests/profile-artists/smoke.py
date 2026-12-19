@@ -25,6 +25,7 @@ with sync_playwright() as pw:
     expect(common.get_by_role('button', name='Confirmed').locator('img')).to_have_attribute('src', 'https://fixture.invalid/artist.svg')
     expect(top.get_by_role('button', name='Unknown').locator('img')).to_have_attribute('src', 'https://fixture.invalid/cover.svg')
     expect(top.get_by_role('button', name='Mislabelled').locator('img')).to_have_attribute('src', 'https://fixture.invalid/fallback.svg')
+    expect(top.get_by_role('button', name='Fallback').locator('img')).to_have_attribute('src', 'https://fixture.invalid/backup.svg')
     expect(page.get_by_role('button', name='Other')).to_have_text('O')
     assert not any('not-default' in p for p in pics)
     assert page.evaluate('fixture.searchCalls()') == 0

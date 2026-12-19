@@ -1,7 +1,7 @@
 // Друзья на ПК (этап 4, API.md «Друзья»): список, заявки, поиск, отношение, профиль друга, «Сейчас слушают друзья».
 // Ядро — `friends-core.ts`; запросы — `server-api.ts`. Без входа в аккаунт и в офлайне всё пусто, без ошибок на экране.
 import { serverApi, nick } from './server-api'
-import type { PublicPlaylist, PublicTrack } from './public-profile'
+import { verifiedServerArtist, type PublicPlaylist, type PublicTrack } from './public-profile'
 import { fromServerProfile, type Friend, type FriendRequest, type Member, type NowFriend, type RelationInfo } from './friends-core'
 import type { TasteMatch } from './taste-match'
 import type { Track } from './api'
@@ -122,8 +122,9 @@ class Friends {
   }
 
   /** «Схожесть» с другом (только друзьям); `null` — сравнивать не с чем. */
-  taste(username: string): Promise<TasteMatch<Track> | null> {
-    return serverApi<TasteMatch<Track> | null>('GET', `users/${nick(username)}/taste`)
+  async taste(username: string): Promise<TasteMatch<Track> | null> {
+    const result = await serverApi<TasteMatch<Track> | null>('GET', `users/${nick(username)}/taste`)
+    return result && { ...result, artists: result.artists.map(verifiedServerArtist) }
   }
 }
 

@@ -60,7 +60,14 @@ export interface PublicArtist {
   /** Запасная обложка трека, не фотография артиста. */
   cover_url?: string | null
   ref: string | null
+  /** Сервер подтвердил однозначную ссылку по точному кредиту уже видимой записи. */
+  ref_verified?: boolean
   plays: number
+}
+
+/** Старый сервер подставлял первого загрузчика; такой ref не является ссылкой на артиста. Его обложка не трогается. */
+export function verifiedServerArtist<T extends Pick<PublicArtist, 'ref' | 'ref_verified' | 'avatar_url'>>(artist: T): T {
+  return artist.ref_verified === true && artist.ref ? artist : { ...artist, ref: null, avatar_url: null }
 }
 
 export interface PublicStats {

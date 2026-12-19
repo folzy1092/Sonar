@@ -12,9 +12,10 @@ import { theme } from '../../src/theme/theme.svelte'
 
 const image = (name: string) => `https://fixture.invalid/${name}.svg`
 const artists = [
-  { name: 'Confirmed', ref: 'sca:42', avatar_url: image('artist'), cover_url: image('not-default'), plays: 4 },
+  { name: 'Confirmed', ref: 'sca:42', ref_verified: true, avatar_url: image('artist'), cover_url: image('not-default'), plays: 4 },
   { name: 'Unknown', ref: null, avatar_url: null, cover_url: image('cover'), plays: 3 },
-  { name: 'Mislabelled', ref: 'sc:66', avatar_url: image('broken'), cover_url: image('fallback'), plays: 2 },
+  { name: 'Fallback', ref: 'sca:77', ref_verified: true, avatar_url: image('broken'), cover_url: image('backup'), plays: 1 },
+  { name: 'Mislabelled', ref: 'sca:66', avatar_url: image('broken'), cover_url: image('fallback'), plays: 2 },
 ]
 const raw = (username: string) => ({
   username, display_name: username === 'friend' ? 'Friend' : username,

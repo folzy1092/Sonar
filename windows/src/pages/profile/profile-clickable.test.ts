@@ -3,7 +3,8 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { publicTrack } from '../../lib/public-profile'
+import { publicTrack, verifiedServerArtist } from '../../lib/public-profile'
+import { fromServerProfile } from '../../lib/friends-core'
 import { profileArtistTarget } from './artist-card'
 
 const src = readFileSync(fileURLToPath(new URL('./ProfileView.svelte', import.meta.url)), 'utf8')
@@ -25,6 +26,16 @@ describe('профиль друга', () => {
     expect(profileArtistTarget({ name: 'Исполнитель', ref: 'sca:42' }, true)).toEqual({ page: 'artist', ref: 'sca:42' })
     expect(profileArtistTarget({ name: ' Исполнитель ', ref: 'sc:42' }, false)).toEqual({ page: 'search', name: 'Исполнитель' })
     expect(profileArtistTarget({ name: 'Исполнитель', ref: null }, true)).toBeNull()
+  })
+
+  it('старый сервер не может выдать ссылку на загрузчика вместо артиста', () => {
+    const legacy = { name: 'Исполнитель', ref: 'sca:42', avatar_url: 'https://old.invalid/owner', cover_url: 'https://old.invalid/cover', plays: 1 }
+    const verified = { ...legacy, ref_verified: true }
+    expect(fromServerProfile({ top_artists: [legacy, verified] }).top_artists).toEqual([
+      { ...legacy, ref: null, avatar_url: null }, verified,
+    ])
+    expect(profileArtistTarget(verifiedServerArtist(legacy), false)).toEqual({ page: 'search', name: legacy.name })
+    expect(profileArtistTarget(verifiedServerArtist(verified), false)).toEqual({ page: 'artist', ref: 'sca:42' })
   })
 
   it('кнопки «для гостей» в приложении нет', () => {

@@ -1,6 +1,6 @@
 // Друзья на ПК (API.md «Друзья»): чистая часть — разбор ответов сервера, кнопка отношения, позиция трека друга.
 // Сеть и состояние — `friends.svelte.ts`. iPhone — `ios/Sonar/Core/Account/Friends.swift`, **правила в обоих местах**.
-import type { PublicProfile, PublicTrack } from './public-profile'
+import { verifiedServerArtist, type PublicProfile, type PublicTrack } from './public-profile'
 import { lookFromServer, type ProfileLook } from './profile-look'
 
 export interface Member {
@@ -72,7 +72,7 @@ export function fromServerProfile(raw: Record<string, unknown>): PublicProfile &
     created_at: (raw.created_at as number) ?? null,
     now_playing: np ?? null,
     stats: (raw.stats as PublicProfile['stats']) ?? null,
-    top_artists: (raw.top_artists as PublicProfile['top_artists']) ?? [],
+    top_artists: Array.isArray(raw.top_artists) ? raw.top_artists.map(verifiedServerArtist) : [],
     likes: likes ?? { count: 0, tracks: [] },
     playlists: (raw.playlists as PublicProfile['playlists']) ?? [],
     playlist_count: (raw.playlist_count as number) ?? 0,

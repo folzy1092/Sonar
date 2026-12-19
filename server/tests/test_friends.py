@@ -412,8 +412,8 @@ def test_taste_artist_card_does_not_cache_hidden_playlist_metadata(client, con, 
     def artist():
         return client.get('/api/users/kostya/taste', headers=headers).json()['artists'][0]
 
-    assert artist() == {'name': 'A', 'ref': 'sca:42', 'avatar_url': 'https://i1.sndcdn.com/art.jpg', 'plays': 1}
+    assert artist() == {'name': 'A', 'ref': 'sca:42', 'avatar_url': 'https://i1.sndcdn.com/art.jpg', 'plays': 1, 'ref_verified': True}
     put(con, owner, 'setting', 'privacy.hidden_playlists', ['pl_visible'])
-    assert artist()['ref'] is None and artist()['avatar_url'] is None, 'старый кэш процента не раскрывает скрытый плейлист'
+    assert artist()['ref'] is None and artist()['avatar_url'] is None and 'ref_verified' not in artist(), 'старый кэш процента не раскрывает скрытый плейлист'
     put(con, owner, 'setting', 'privacy.stats', 'nobody')
     assert client.get('/api/users/kostya/taste', headers=headers).json()['artists'] == []

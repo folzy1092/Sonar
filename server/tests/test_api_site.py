@@ -552,8 +552,10 @@ def test_artist_catalog_uses_only_exact_visible_credit_and_does_not_pick_a_names
         return {a['name']: a for a in client.get('/api/public/users/artcatalog').json()['top_artists']}
 
     assert entries()['одиссея']['ref'] == art['ref'] and entries()['одиссея']['avatar_url'] == art['avatar_url']
+    assert entries()['одиссея']['ref_verified'] is True
     assert entries()['ссш']['ref'] is None, 'подпись трека не подтверждает личность загрузчика как исполнителя'
     put_row(con, uid, 'like', 'sc:9', {'kind': 'track', 'track': {**card('sc:9', 'Тезка'), 'artists': [{**art, 'ref': 'sca:44'}]}})
     assert entries()['одиссея']['ref'] is None and entries()['одиссея']['avatar_url'] is None
+    assert 'ref_verified' not in entries()['одиссея']
     put_row(con, uid, 'setting', 'privacy.stats', 'nobody')
     assert entries() == {}

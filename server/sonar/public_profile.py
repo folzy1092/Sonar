@@ -187,7 +187,7 @@ def _image_https(value) -> str | None:
         return None
 
 
-def artist_cards(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, dict[str, str | None]]:
+def artist_cards(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, dict[str, str | bool | None]]:
     """Только точные кредиты `artists[]` уже видимых карточек и только однозначный ref. Обложка трека — отдельно."""
     if not names or not _open(settings, "stats"):
         return {}
@@ -215,7 +215,7 @@ def artist_cards(con: sqlite3.Connection, user_id: str, names: list[str], settin
         cards = matches.get(_artist_name(name), {})
         if len(cards) == 1:
             ref, avatar = next(iter(cards.items()))
-            out[name] = {"ref": ref, "avatar_url": avatar}
+            out[name] = {"ref": ref, "avatar_url": avatar, "ref_verified": True}
     return out
 
 

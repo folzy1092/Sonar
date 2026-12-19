@@ -15,6 +15,7 @@
 export interface TasteArtist {
   name: string
   ref: string | null
+  ref_verified?: boolean
   avatar_url: string | null
   plays: number
 }
