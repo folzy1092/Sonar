@@ -37,14 +37,12 @@
       "ru": {
         "fixed": [
           "В меню настроений Sonar Mix помещаются длинные названия, например «Спокойное» и «Концентрация».",
-          "Если синхронный текст загружается с задержкой, строка появляется на своём месте: обложка, кнопки и «Далее» не прыгают.",
           "После сведения трек возвращается к выбранной скорости, а не остаётся ускоренным или замедленным из-за перехода."
         ]
       },
       "en": {
         "fixed": [
           "Long mood names such as “Calm” and “Focus” fit in the Sonar Mix menu.",
-          "When synced lyrics arrive late, the line appears in its own space without moving the cover, playback controls, or Up Next.",
           "After a blend, the track returns to your chosen speed instead of staying sped up or slowed down by the transition."
         ]
       }
