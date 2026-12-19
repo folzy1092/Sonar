@@ -39,16 +39,23 @@ class PlaybackForwardTest {
     private val a = Track(ref = "a", title = "A", artist = "X", durationMs = 1000)
     private val b = Track(ref = "b", title = "B", artist = "X", durationMs = 1000)
     private var waitingBefore = 0
+    private lateinit var originalPoster: (() -> Unit) -> Unit
+    private lateinit var originalOnMain: () -> Boolean
 
     @Before
     fun setUp() {
+        originalPoster = PlaybackCommands.poster
+        originalOnMain = PlaybackCommands.onMain
         PlaybackCommands.poster = { it() }
+        PlaybackCommands.onMain = { true }
         waitingBefore = PlaybackCommands.waitingCount
     }
 
     @After
     fun tearDown() {
         PlaybackCommands.forwarder = null
+        PlaybackCommands.poster = originalPoster
+        PlaybackCommands.onMain = originalOnMain
     }
 
     private val queuedForService get() = PlaybackCommands.waitingCount - waitingBefore
@@ -126,6 +133,24 @@ class PlaybackForwardTest {
         PlaybackCommands.startWave(a, WaveMode.Own)
         assertEquals(listOf("wave"), pc.calls)
         assertEquals(1, queuedForService)
+    }
+
+    @Test
+    fun offMainWaveForwardsOnlyThroughTheMainPoster() {
+        val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+        val pending = mutableListOf<() -> Unit>()
+        PlaybackCommands.onMain = { false }
+        PlaybackCommands.poster = { pending += it }
+
+        PlaybackCommands.startWave(null, WaveMode.Own)
+        assertTrue(pc.calls.isEmpty())
+        assertEquals(1, pending.size)
+        PlaybackCommands.onMain = { true }
+        pending.removeAt(0).invoke()
+
+        assertEquals(listOf("wave"), pc.calls)
+        assertTrue(pending.isEmpty())
+        assertEquals(0, queuedForService)
     }
 
     @Test
