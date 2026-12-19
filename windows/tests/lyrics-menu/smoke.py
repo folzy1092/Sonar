@@ -206,6 +206,25 @@ with sync_playwright() as pw:
                              ("de", "Aussehen"), ("pl", "Wygląd")]:
         page.evaluate("code => fixture.settings.set('general.language', code)", code)
         expect(page.get_by_role("heading", name=appearance, exact=True)).to_be_visible()
+    # Same FullPlayer and actual global listeners: neighboring controls must keep Space.
+    page.close()
+    page = browser.new_page(viewport={"width": 1322, "height": 761}, locale="ru-RU")
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(URL)
+    page.wait_for_function("fixture.settings.loaded")
+    for name in ("Скорость и тональность", "Сведение"):
+        page.get_by_role("button", name=name, exact=True).press("Space")
+        sound = page.get_by_role("dialog", name=name, exact=True)
+        expect(sound).to_be_visible()
+        switch = sound.locator('button[role="switch"]:enabled').first
+        old = switch.get_attribute("aria-checked")
+        switch.press("Space")
+        expect(switch).to_have_attribute("aria-checked", "true" if old == "false" else "false")
+        assert page.evaluate("fixture.calls.playToggle") == 0
+        page.mouse.click(300, 85)
+        expect(sound).to_be_hidden()
+    page.locator(".fs").press("Space")
+    assert page.evaluate("fixture.calls.playToggle") == 1
     assert not errors, errors
     browser.close()
     print("PASS: FullPlayer › appearance; 5 viewports, light/dark, 125%, motion, keyboard, offset, video, actions, 6 locales")
