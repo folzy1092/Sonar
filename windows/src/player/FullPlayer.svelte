@@ -121,7 +121,7 @@
     notchH: notch.h,
     // ClipLines: текущая строка 22 px × 1,3 (умножается на размер текста интерфейса)
     lineCurrent: clipWords ? Math.ceil(22 * 1.3 * fsScale) : 0,
-    lineNext: clipWords ? Math.ceil(22 * 1.3 * fsScale) : 0,
+    lineNext: clipWords ? Math.ceil(22 * 0.78 * 1.3 * fsScale) : 0,
     metaFull: clipMeta.full,
     metaCompact: clipMeta.compact,
     seek: seekH,

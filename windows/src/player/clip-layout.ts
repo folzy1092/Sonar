@@ -1,12 +1,12 @@
 // Режим клипа в полноэкранном плеере (docs/WINDOWS_CLIP_LYRICS_UI.md, P0): кадр 16:9 крупно по центру сверху,
 // под ним строки песни, название с артистом, ползунок и нижняя панель. Высота кадра —
 // min(85 % окна, окно − резерв, ширина × 9/16); резерв считается по измеренным высотам того, что под кадром.
-// В тесном окне по очереди: убрать вторую строку слов → название и артист в одну строку → уменьшить кадр.
+// В тесном окне по очереди: сократить число строк → название и артист в одну строку → уменьшить кадр.
 // Ничего не обрезается, не перекрывается и не прокручивается: сумма частей не больше высоты окна.
 
 /** Доля окна, которую кадр может занять сверху. */
 export const FRAME_SHARE = 0.85
-/** Кадр ниже этой доли окна считается сжатым: сначала убираем вторую строку и уплотняем подписи. */
+/** Кадр ниже этой доли окна считается сжатым: сначала сокращаем число строк и уплотняем подписи. */
 export const ROOM_SHARE = 0.65
 export const PAD_X = 24
 /** Отступ кадра от верха, когда чёлки окна не мешают. */
@@ -20,6 +20,8 @@ export const GAP_SIDE = 32
 /** Узкий кадр в виде «весь текст»: доля ширины под видео. */
 export const SIDE_SHARE = 0.56
 
+export type ClipRows = 0 | 1 | 2 | 3
+
 export interface ClipLayoutInput {
   /** Внутренний размер окна в CSS-пикселях (на 125 % — уже поделённый на масштаб). */
   width: number
@@ -29,7 +31,7 @@ export interface ClipLayoutInput {
   /** Чёлки по углам: ширина самой широкой и высота (измеряются). Кадр под них не заходит. */
   notchW: number
   notchH: number
-  /** Высота строки текущей и следующей строки песни; 0 — слов нет или вид «без слов». */
+  /** Высоты текущей и соседних (приглушённых) строк; 0 — слов нет или выбран вид «без слов». */
   lineCurrent: number
   lineNext: number
   /** Название и артист: двумя строками и одной строкой. */
@@ -46,8 +48,8 @@ export interface ClipLayout {
   frameH: number
   /** Отступ кадра сверху. */
   top: number
-  /** Сколько строк песни под кадром: 2 — текущая и следующая, 1 — только текущая, 0 — без слов. */
-  rows: 0 | 1 | 2
+  /** Сколько строк песни под кадром, от предыдущей/текущей/следующей до режима без слов. */
+  rows: ClipRows
   /** Название и артист — одной строкой. */
   compact: boolean
   /** Высота поля строк под кадром. */
@@ -63,17 +65,17 @@ export function frameHeight(height: number, reserve: number, availW: number): nu
   return Math.max(0, Math.floor(Math.min(FRAME_SHARE * height, height - reserve, (availW * 9) / 16)))
 }
 
-interface Level { rows: 0 | 1 | 2; compact: boolean }
+interface Level { rows: ClipRows; compact: boolean }
 
 export function clipLayout(i: ClipLayoutInput): ClipLayout {
   const H = Math.max(0, i.height)
   const availW = Math.max(0, i.width - 2 * PAD_X)
   const words = i.lineCurrent > 0 && !i.side
   const levels: Level[] = words
-    ? [{ rows: 2, compact: false }, { rows: 1, compact: false }, { rows: 1, compact: true }, { rows: 0, compact: true }]
+    ? [{ rows: 3, compact: false }, { rows: 2, compact: false }, { rows: 1, compact: false }, { rows: 1, compact: true }, { rows: 0, compact: true }]
     : [{ rows: 0, compact: false }, { rows: 0, compact: true }]
 
-  const linesH = (rows: 0 | 1 | 2) => (rows === 2 ? i.lineCurrent * 2 : rows === 1 ? i.lineCurrent : 0)
+  const linesH = (rows: ClipRows) => rows === 3 ? i.lineCurrent + i.lineNext * 2 : rows * i.lineCurrent
   const below = (l: Level) =>
     (l.rows ? GAP_LINES + linesH(l.rows) : 0) + GAP_META + (l.compact ? i.metaCompact : i.metaFull) + GAP_SEEK + i.seek + GAP_FOOTER + i.footer
 

@@ -64,6 +64,43 @@ with sync_playwright() as pw:
     assert page.evaluate('clips.ctl.playManual("sc:42","abcdefghijk") && clips.ctl.view.phase === "cued"')
     frame.click()
     page.wait_for_function('clips.driving && rate.audio.paused')
+    # The lyric strip follows video time, not the held Sonar audio. Browsing does not seek either source.
+    page.set_viewport_size({'width': 1920, 'height': 1080})
+    page.evaluate('''async () => {
+      await import('/src/app.css');
+      const {hotkeys} = await import('/src/lib/hotkeys.svelte.ts');
+      window.addEventListener('keydown', (event) => hotkeys.handleSpace(event), true);
+      window.addEventListener('keydown', (event) => hotkeys.handleKey(event));
+      window.addEventListener('keyup', (event) => hotkeys.handleKeyUp(event));
+      const {lyrics} = await import('/src/lyrics/lyrics.svelte.ts');
+      lyrics.ref = 'sc:42'; lyrics.offset = 0; lyrics.status = 'ready'; lyrics.view = 'both';
+      lyrics.data = {source:'sonar',isSynced:true,lines: ['Previous', 'Current', 'Next', 'Last']
+        .map((text,index) => ({text,time:index*15,duration:15,isBackground:false}))};
+    }''')
+    frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{currentTime:16,duration:80}}), '*')")
+    strip = page.locator('.clip-lines')
+    expect(strip.locator('.prev')).to_have_text('Previous')
+    expect(strip.locator('.cur')).to_have_text('Current')
+    expect(strip.locator('.next')).to_have_text('Next')
+    seeks = frame.evaluate("() => commands.filter(command => command === 'seekTo').length")
+    region = strip.get_by_role('region', name='Текст песни')
+    region.press('Space')
+    page.wait_for_function('!clips.videoWant')
+    region.press('Space')
+    page.wait_for_function('clips.videoWant')
+    region.press('ArrowDown')
+    expect(strip.locator('.cur')).to_have_text('Next')
+    region.press('ArrowUp')
+    expect(strip.locator('.cur')).to_have_text('Current')
+    strip.hover()
+    page.mouse.wheel(0, 100)
+    expect(strip.locator('.cur')).to_have_text('Next')
+    expect(strip.locator('.next')).to_have_text('Last')
+    strip.get_by_role('button', name='Продолжить').press('Space')
+    expect(strip.locator('.cur')).to_have_text('Current')
+    expect(strip.get_by_role('button', name='Продолжить')).to_be_hidden()
+    assert frame.evaluate("() => commands.filter(command => command === 'seekTo').length") == seeks
+    assert page.evaluate('clips.driving && rate.audio.paused')
     assert page.evaluate('clips.ctl.playManual("sc:42","abcdefghijk") && clips.driving')
     page.wait_for_timeout(600)
     assert page.evaluate('clips.driving && rate.audio.paused && !!document.querySelector("iframe")'), 'lost active iframe'

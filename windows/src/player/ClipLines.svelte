@@ -1,25 +1,29 @@
 <script lang="ts">
-  // Слова песни в режиме клипа (docs/WINDOWS_CLIP_LYRICS_UI.md): под кадром текущая строка и, если есть место,
-  // следующая приглушённая — подача как на iPhone (ios/Sonar/Features/Player/LyricsView.swift: текущая белая и жирная,
-  // остальные тусклее). Вид «весь текст» — колонка всех строк с подсветкой текущей.
+  // Слова в режиме клипа: предыдущая / текущая / следующая, если есть место. Колесо и стрелки листают строки
+  // без перемотки записи. «Продолжить» возвращает привязку к времени. В виде «весь текст» — отдельная колонка.
   // Время — от активного источника: видео (с учётом начала песни в ролике, lib/clips/clip-time.ts) или музыка Sonar,
   // плюс сдвиг текста. Без таймингов строки не угадываем — текст листают руками.
   import { tick } from 'svelte'
   import { lyrics } from '../lyrics/lyrics.svelte'
   import { lyricPick } from '../lyrics/lyric-pick.svelte'
   import { lineSub, secondLine } from './clip-second-line'
+  import type { ClipRows } from './clip-layout'
   import { findLine } from '../lyrics/core/find'
   import { clips } from '../lib/clips/session.svelte'
   import { lyricSec } from '../lib/clips/clip-time'
   import { player } from './player.svelte'
   import { t } from '../lib/i18n.svelte'
 
-  let { mode = 'lines', rows = 2 }: { mode?: 'lines' | 'full'; rows?: 0 | 1 | 2 } = $props()
+  let { mode = 'lines', rows = 3 }: { mode?: 'lines' | 'full'; rows?: ClipRows } = $props()
 
   const lines = $derived(lyrics.data?.lines ?? [])
   const synced = $derived(!!lyrics.data?.isSynced)
   let active = $state(-1)
   let list = $state<HTMLElement>()
+  let linesRegion = $state<HTMLElement>()
+  let preview = $state<{ ref: string | null; index: number } | null>(null)
+  const browsing = $derived(preview !== null && preview.ref === lyrics.ref)
+  const index = $derived(browsing && preview ? Math.min(preview.index, lines.length - 1) : active)
   let userScrollAt = 0
 
   // музыка Sonar: её кадры, пока видео не ведёт (загрузка, видео уступило, окно не дало запустить)
@@ -62,9 +66,46 @@
   const text = (i: number) => (lines[i]?.text ?? '').trim()
   /** Транслитерация и перевод строки `i` — по настройкам меню текста (как под строкой в LyricsView). */
   const sub = (i: number) => lineSub(lines[i]?.text, lyrics.translitOn ? lyrics.transliteration?.[i] : '', lyrics.translateOn ? lyrics.translation?.[i] : '')
-  const cur = $derived(active >= 0 ? text(active) : '')
-  // вторая строка кадра: перевод текущей, а нет его — следующая строка песни
-  const second = $derived(secondLine(active, active >= 0 ? sub(active) : '', synced ? text(active + 1) : ''))
+  const cur = $derived(index >= 0 ? text(index) : '')
+  const curSub = $derived(index >= 0 ? sub(index) : '')
+  // При двух строках перевод по-прежнему важнее следующей строки, при трёх он помещается рядом с текущей.
+  const second = $derived(secondLine(index, rows === 2 ? curSub : '', synced ? text(index + 1) : ''))
+  let wheelCarry = 0
+
+  $effect(() => {
+    if (preview && preview.ref !== lyrics.ref) preview = null
+  })
+
+  function browse(step: number) {
+    if (!lines.length) return
+    const i = Math.max(0, Math.min(lines.length - 1, index + step))
+    if (i !== index) preview = { ref: lyrics.ref, index: i }
+  }
+  function wheel(e: WheelEvent) {
+    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+    e.preventDefault()
+    if (Math.sign(wheelCarry) !== Math.sign(e.deltaY)) wheelCarry = 0
+    wheelCarry += e.deltaY * (e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 48 : 1)
+    if (Math.abs(wheelCarry) < 48) return
+    browse(Math.sign(wheelCarry))
+    wheelCarry = 0
+  }
+  function browseWheel(node: HTMLElement) {
+    node.addEventListener('wheel', wheel, { passive: false })
+    return { destroy: () => node.removeEventListener('wheel', wheel) }
+  }
+  function lineKeys(e: KeyboardEvent) {
+    if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+    e.preventDefault()
+    e.stopPropagation()
+    browse(e.key === 'ArrowUp' ? -1 : 1)
+  }
+  function follow() {
+    preview = null
+    wheelCarry = 0
+    linesRegion?.focus({ preventScroll: true })
+  }
 
   /** Выбирают строки для карточки (меню текста): клик отмечает строку, а не перематывает. */
   function rowClick(i: number, time: number) {
@@ -75,11 +116,20 @@
 
 {#if mode === 'lines'}
   {#if synced}
-    <div class="lines" class:one={rows < 2} aria-live="off">
-      {#key active}
-        <p class="cur" class:rest={!cur}>{cur || '• • •'}</p>
-      {/key}
-      {#if rows === 2 && second.text}<p class="next" class:sub={second.sub}>{second.text}</p>{/if}
+    <div class="line-group" class:browsing>
+      <!-- Самостоятельно прокручиваемая область: фокус нужен для стрелок без мыши. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div class="lines" class:one={rows < 2} class:three={rows === 3} bind:this={linesRegion} tabindex="0"
+        role="region" aria-live="off" aria-label={t('Текст песни')} aria-keyshortcuts="ArrowUp ArrowDown" use:browseWheel onkeydown={lineKeys}>
+        {#if rows === 3}<p class="adjacent prev" title={text(index - 1)}>{text(index - 1)}</p>{/if}
+        {#key index}
+          <p class="cur" class:rest={!cur} title={rows === 3 && curSub ? `${cur} · ${curSub}` : cur}>
+            {cur || '• • •'}{#if rows === 3 && curSub}<span class="inline-sub"> · {curSub}</span>{/if}
+          </p>
+        {/key}
+        {#if rows >= 2}<p class="adjacent next" class:sub={second.sub} title={second.text}>{second.text}</p>{/if}
+      </div>
+      {#if browsing}<button class="follow press" type="button" data-local-menu="clip-follow" onclick={follow}>{t('Продолжить')}</button>{/if}
     </div>
   {:else}
     <!-- текст без таймингов: в поле строк — весь текст, листается руками (и стрелками — поэтому фокус) -->
@@ -103,6 +153,10 @@
 {/if}
 
 <style>
+  .line-group { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; width: 100%; height: 100%; }
+  .line-group.browsing { grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-2); }
+  .follow { padding: 5px 10px; border-radius: var(--radius-m); background: var(--plate); font-weight: 650; }
+  .follow:hover { background: var(--hover); }
   .lines {
     --lc: calc(22px * var(--fs, 1));
     display: flex;
@@ -142,7 +196,12 @@
   .cur.rest {
     color: rgba(255, 255, 255, 0.45);
   }
-  .next {
+  .three { height: 100%; }
+  .three .cur { -webkit-line-clamp: 1; line-clamp: 1; }
+  .three .adjacent { min-height: calc(var(--lc) * 0.78 * 1.3); line-height: calc(var(--lc) * 0.78 * 1.3); }
+  .lines:focus-visible { outline-offset: -2px; border-radius: var(--radius-s); }
+  .inline-sub { font-size: .78em; color: rgba(255, 255, 255, .55); }
+  .adjacent {
     font-size: calc(var(--lc) * 0.78);
     line-height: calc(var(--lc) * 1.3);
     font-weight: 650;
@@ -152,7 +211,7 @@
     text-overflow: ellipsis;
     flex: none;
   }
-  .next.sub {
+  .adjacent.sub {
     color: rgba(255, 255, 255, 0.55);
   }
   .plain {

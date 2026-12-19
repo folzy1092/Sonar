@@ -46,7 +46,7 @@ describe('кадр клипа: всё влезает без обрезки и п
   it('без потолка 960: на 1920×1080 кадр шире 960', () => {
     const l = at(1920, 1080)
     expect(l.frameW).toBeGreaterThan(960)
-    expect(l.rows).toBe(2)
+    expect(l.rows).toBe(3)
     expect(l.compact).toBe(false)
   })
 
@@ -70,11 +70,11 @@ describe('чёлки окна', () => {
   })
 })
 
-describe('тесное окно: вторая строка → подписи в одну строку → меньше кадр', () => {
-  it('1322×761 — обе строки, подписи в две строки', () => {
-    expect(at(1322, 761)).toMatchObject({ rows: 2, compact: false })
+describe('тесное окно: меньше строк текста → подписи в одну строку → меньше кадр', () => {
+  it('1322×761 — три строки, высота включает две более мелкие соседние строки', () => {
+    expect(at(1322, 761)).toMatchObject({ rows: 3, compact: false, linesH: parts.lineCurrent + 2 * parts.lineNext })
   })
-  it('1280×720 — тоже обе строки', () => {
+  it('1280×720 — места для двух строк', () => {
     expect(at(1280, 720)).toMatchObject({ rows: 2, compact: false })
   })
   it('1280×680 — вторая строка убрана первой, подписи ещё в две строки', () => {
@@ -95,6 +95,6 @@ describe('тесное окно: вторая строка → подписи в
   it('узкое высокое окно: кадр упёрся в ширину — строки не убираем', () => {
     const l = at(800, 1000)
     expect(l.frameW).toBeLessThanOrEqual(800 - 2 * PAD_X)
-    expect(l.rows).toBe(2)
+    expect(l.rows).toBe(3)
   })
 })
