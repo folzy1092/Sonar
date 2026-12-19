@@ -235,6 +235,7 @@ struct FullPlayerView: View {
             }
         }
         .onChange(of: showLyrics) { _, open in
+            cancelCoverTaps()
             if !open {
                 chromeHidden = false
                 LyricPick.shared.cancel()
@@ -473,8 +474,9 @@ struct FullPlayerView: View {
                                                 triple: triple != .off, expired: false) {
             finishCoverTaps(result, double: double, triple: triple)
         } else if coverTapTask == nil {
+            let deadline = ContinuousClock.now.advanced(by: CoverTapSequence.window)
             coverTapTask = Task { @MainActor in
-                do { try await Task.sleep(for: CoverTapSequence.window) } catch { return }
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard engine.current?.ref == ref, !showLyrics, !RemoteControl.shared.isActive else {
                     cancelCoverTaps()
                     return
@@ -1161,6 +1163,7 @@ struct FullPlayerView: View {
     }
 
     private func close() {
+        cancelCoverTaps()
         router.playerOpen = false
     }
 
