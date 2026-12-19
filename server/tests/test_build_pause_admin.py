@@ -1,5 +1,4 @@
 """Пауза выпуска в админке и боте: видна владельцу, ставится и снимается вручную с журналом (RELIABILITY_7 п. 4)."""
-import asyncio
 import json
 from types import SimpleNamespace
 
@@ -124,5 +123,5 @@ def test_bot_shows_refusal_text_for_paused_build(con, tmp_path, gh):  # noqa: F8
     b = pub(con, tmp_path, gh, "windows-v0.1.10", "dev")
     build_pauses.pause(con, b.id, by="auto", reason={"rule": "crash_rate_growth"}, now=1)
     ctx = SimpleNamespace(accounts=SimpleNamespace(con=con), settings=SimpleNamespace(data_dir=tmp_path))
-    screen = asyncio.run(P._promote(ctx, SimpleNamespace(from_user=SimpleNamespace(id=1)), b.id, "release"))
+    screen = P._promote_checked(ctx, SimpleNamespace(from_user=SimpleNamespace(id=1)), b.id, "release")
     assert builds.PAUSED_MESSAGE in screen.html and "paused" not in screen.html.replace(builds.PAUSED_MESSAGE, "")

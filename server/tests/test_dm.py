@@ -167,8 +167,9 @@ def test_unfriended_cannot_write(client, con, tok):
 def test_cursor_keeps_messages_with_same_millisecond(client, con, tok):
     tid = thread(client, tok)
     mira = con.execute("SELECT id FROM users WHERE username = 'mira'").fetchone()["id"]
+    at = now_ms()
     for i in range(3):
-        dm.send(con, mira, tid, {"id": f"m_same{i:04d}", "text": str(i)}, now=1_000)
+        dm.send(con, mira, tid, {"id": f"m_same{i:04d}", "text": str(i)}, now=at)
     first = dm.messages(con, mira, tid, limit=2)
     rest = dm.messages(con, mira, tid, before=first[0]["sent_at"], before_id=first[0]["id"], limit=2)
     assert [m["text"] for m in rest + first] == ["0", "1", "2"]

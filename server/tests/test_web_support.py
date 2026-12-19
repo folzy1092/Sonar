@@ -945,7 +945,7 @@ def test_verdict_is_recorded_once_even_when_telegram_fails(con, settings, accept
             assert con.execute("SELECT COUNT(*) FROM support_messages WHERE ticket_id = 'w1'").fetchone()[0] == 1
             if delivery == "failed":
                 raise TelegramBadRequest(SendMessage(chat_id=chat_id, text=text), "blocked")
-            return await super().send_message(chat_id, text, **kwargs)
+            return await super().__getattr__("send_message")(chat_id, text, **kwargs)
 
     bot = VerdictBot()
     sup = Support(bot, con, settings)

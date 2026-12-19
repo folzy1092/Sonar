@@ -107,16 +107,16 @@ export function parseSeen(raw: string | null): SeenMap {
     return {}
   }
   if (!isObj(data)) return {}
-  const out: Record<string, number | SeenMessage> = {}
+  const entries: [string, number | SeenMessage][] = []
   for (const [id, entry] of Object.entries(data)) {
     if (!ID_RE.test(id)) continue
-    if (validTime(entry)) out[id] = entry
+    if (validTime(entry)) entries.push([id, entry])
     else if (isObj(entry) && validTime(entry.at)) {
       const mid = messageId(entry.id)
-      if (mid !== undefined) out[id] = { at: entry.at, id: mid }
+      if (mid !== undefined) entries.push([id, { at: entry.at, id: mid }])
     }
   }
-  return out
+  return Object.fromEntries(entries)
 }
 
 /** Что лежит в хранилище: карта просмотров и отметка «с каких пор следим» (`since`, мс). */

@@ -83,3 +83,16 @@ def test_hidden_playlists_as_json_string_still_hidden(con):
     assert [s["ref"] for s in p["showcase"]] == ["pl_ok", "sc:1"]
     put(con, "setting", "privacy.hidden_playlists", "не json")   # мусор строкой — не падаем, скрытых просто нет
     assert {x["id"] for x in build(con)["playlists"]} == {"pl_ok", "pl_priv"}
+
+
+def test_public_profile_and_api_import_in_either_order():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    server = Path(__file__).resolve().parents[1]
+    for first, second in (("public_profile", "api"), ("api", "public_profile")):
+        subprocess.run(
+            [sys.executable, "-c", f"import sonar.{first}; import sonar.{second}"],
+            cwd=server, check=True, timeout=30,
+        )
