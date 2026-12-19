@@ -119,14 +119,22 @@ export function pageDelta(clientWidth: number, cardWidth: number, gap = 0): numb
  *  новые карточки (MutationObserver), прокрутка. Возвращает отписку. */
 export function watchOverflow(node: HTMLElement, onchange: (left: boolean, right: boolean) => void): () => void {
   let last = ''
+  let frame: number | undefined
+  let destroyed = false
   const update = () => {
+    frame = undefined
+    if (destroyed) return
     const { left, right } = arrowsFor(node)
     const key = `${left}${right}`
     if (key === last) return
     last = key
     onchange(left, right)
   }
-  const ro = new ResizeObserver(update)
+  // Resize, mutation and scroll могут прийти в одном кадре — читаем раскладку только раз.
+  const schedule = () => {
+    if (!destroyed && frame === undefined) frame = requestAnimationFrame(update)
+  }
+  const ro = new ResizeObserver(schedule)
   const watch = () => {
     ro.disconnect()
     ro.observe(node)
@@ -135,18 +143,20 @@ export function watchOverflow(node: HTMLElement, onchange: (left: boolean, right
   watch()
   // карточки догружаются позже (главная, поиск) — следим и за ними
   const mo = new MutationObserver(() => {
+    if (destroyed) return
     watch()
-    update()
+    schedule()
   })
   mo.observe(node, { childList: true })
-  node.addEventListener('scroll', update, { passive: true })
-  node.addEventListener('scrollend', update, { passive: true })
-  const raf = requestAnimationFrame(update)
+  node.addEventListener('scroll', schedule, { passive: true })
+  node.addEventListener('scrollend', schedule, { passive: true })
+  schedule()
   return () => {
-    cancelAnimationFrame(raf)
+    destroyed = true
+    if (frame !== undefined) cancelAnimationFrame(frame)
     ro.disconnect()
     mo.disconnect()
-    node.removeEventListener('scroll', update)
-    node.removeEventListener('scrollend', update)
+    node.removeEventListener('scroll', schedule)
+    node.removeEventListener('scrollend', schedule)
   }
 }

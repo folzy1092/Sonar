@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Track } from '../lib/api'
   import { trackArtists } from '../lib/home-mixes'
-  import { recentLayout } from '../lib/home-clock'
+  import { recentColumns, recentLayoutForColumns } from '../lib/home-clock'
   import { trackMenu } from '../lib/menu.svelte'
   import { t } from '../lib/i18n.svelte'
   import { openRef, router } from '../app/router.svelte'
@@ -11,7 +11,9 @@
 
   let { tracks }: { tracks: Track[] } = $props()
   let width = $state(0)
-  const layout = $derived(recentLayout(tracks.length, width))
+  // Ширина меняется каждый пиксель; раскладка и срез только при смене числа столбцов.
+  const columns = $derived(recentColumns(width))
+  const layout = $derived(recentLayoutForColumns(tracks.length, columns))
   const visible = $derived(tracks.slice(0, layout.visible))
   function play(index: number) {
     void player.playList(visible, index, 'recent', t('Недавнее'))

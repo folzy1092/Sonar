@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DAYPART_TEXT, daypart, recentLayout, watchLocalHour } from './home-clock'
+import { DAYPART_TEXT, daypart, recentColumns, recentLayout, watchLocalHour } from './home-clock'
 
 describe('местное время Главной', () => {
   afterEach(() => vi.useRealTimers())
@@ -38,6 +38,13 @@ describe('местное время Главной', () => {
 })
 
 describe('видимая очередь недавних', () => {
+  it('only changes the reactive column value at a layout breakpoint', () => {
+    const widths = Array.from({ length: 240 }, (_, i) => 600 + i)
+    expect(new Set(widths.map(width => recentColumns(width)))).toEqual(new Set([2]))
+    expect(recentColumns(855)).toBe(2)
+    expect(recentColumns(856)).toBe(3)
+  })
+
   it.each([
     [0, 1000, 3, 0, 0], [1, 2000, 6, 1, 1], [41, 270, 1, 5, 5], [41, 568, 2, 10, 5],
     [13, 1144, 4, 13, 4], [41, 2200, 6, 30, 5],

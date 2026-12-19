@@ -37,8 +37,15 @@ export function watchLocalHour(update: (hour: number) => void, doc = document, w
   }
 }
 
-export function recentLayout(count: number, width: number, gap = 8) {
-  const columns = Math.max(1, Math.min(6, Math.floor((width + gap) / (280 + gap))))
+export function recentColumns(width: number, gap = 8): number {
+  return Math.max(1, Math.min(6, Math.floor((width + gap) / (280 + gap))))
+}
+
+export function recentLayoutForColumns(count: number, columns: number) {
   const visible = Math.min(count, columns * 5)
   return { columns, visible, rows: Math.ceil(visible / columns) }
+}
+
+export function recentLayout(count: number, width: number, gap = 8) {
+  return recentLayoutForColumns(count, recentColumns(width, gap))
 }
