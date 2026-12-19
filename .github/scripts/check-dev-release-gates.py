@@ -28,6 +28,7 @@ MANUAL_PUBLISH = f"github.event_name == 'workflow_dispatch' && {MAIN_ONLY} && in
 CLIENT_RELEASE = "${{ " + MANUAL_PUBLISH + " }}"
 WINDOWS_PREVIEW = "${{ !(" + MANUAL_PUBLISH + ") }}"
 ALLOW_ANNOUNCE = "inputs.announce == true"
+WINDOWS_REFRESH = "steps.ver.outputs.release == 'true' && inputs.refresh_latest == true"
 ANNOUNCE_GUARDS = {
     "ios": ALLOW_ANNOUNCE,
     "android": f"env.HAS_KEY == 'true' && {ALLOW_ANNOUNCE}",
@@ -91,10 +92,15 @@ def _windows(workflow: dict) -> None:
     stop = next(i for i, step in enumerate(main_steps) if step.get("id") == "ver")
     main_ver = main_steps[stop]
     preview_ver = next(step for step in preview_steps if step.get("id") == "ver")
-    # Keep every setup and test step the same in both variants, except for credential persistence.
-    preview_prefix = copy.deepcopy(preview_steps[:preview_steps.index(preview_ver)])
-    preview_prefix[0]["with"].pop("persist-credentials")
-    require(main_steps[:stop] == preview_prefix, "Windows preview must run the same checks/tests as main")
+    # Keep setup and tests the same; only manual publication validates an optional SHA.
+    prefix = [step for step in main_steps[:stop] if step.get("id") != "target"]
+    target = [step for step in main_steps[:stop] if step.get("id") == "target"]
+    require(prefix == preview_steps[:preview_steps.index(preview_ver)], "Windows preview must run the same checks/tests as main")
+    require(len(target) == 1 and target[0].get("env", {}).get("EXPECTED_SHA") == "${{ inputs.expected_sha }}" and
+            '&& "$EXPECTED_SHA" == "$GITHUB_SHA"' in target[0].get("run", "") and
+            '"$(git rev-parse HEAD)" == "$GITHUB_SHA"' in target[0].get("run", "") and
+            all(step.get("with", {}).get("persist-credentials") == "false" for step in prefix[:1]),
+            "Windows candidate: validate SHA before setup and don't persist GitHub credentials")
     deny = re.search(r'if \[ "\$\{\{ github\.ref \}\}" != "([^"]+)" \]; then\s+'
                      r'echo "release=false" >> "\$GITHUB_OUTPUT"\s+elif gh release view .*?; then\s+'
                      r'(?:[^\n]+\n)+?else\s+echo "release=true"', main_ver["run"])
@@ -108,8 +114,22 @@ def _windows(workflow: dict) -> None:
             and "secrets.TAURI_SIGNING_PRIVATE_KEY" in signed[0].get("env", {}).get("TAURI_SIGNING_PRIVATE_KEY", ""),
             "Windows main signed build must remain available")
     publish = [s for s in main_steps if PUBLISH.search(s.get("run", ""))]
-    require(len(publish) == 2 and all("steps.ver.outputs.release == 'true'" in s.get("if", "") for s in publish),
-            "Windows GitHub release and server announcement must retain the release output gate")
+    require(len(publish) == 3 and all("steps.ver.outputs.release == 'true'" in s.get("if", "") for s in publish),
+            "Windows GitHub release, optional latest and server announcement must retain the release output gate")
+    aliases = [step for step in publish if re.search(r"gh release (?:create|upload) windows-latest\b", step["run"])]
+    require(len(aliases) == 1 and aliases[0].get("if") == WINDOWS_REFRESH,
+            "Windows latest alias requires its own explicit opt-in")
+    candidates = [step for step in publish if RELEASE.search(step["run"]) and step not in aliases]
+    require(len(candidates) == 1 and "--latest=false" in candidates[0]["run"] and
+            "--prerelease" in candidates[0]["run"] and "sonar-artifact.jws" in candidates[0]["run"] and
+            '$EXE.sig' in candidates[0]["run"],
+            "Windows candidate must contain both signatures and never become GitHub Latest")
+
+
+def _windows_latest_eligible(job: dict, step: dict, event: str, ref: str, publish: bool,
+                             refresh_latest: bool, release_ready: bool) -> bool:
+    require(step.get("if") == WINDOWS_REFRESH, "Windows latest alias requires its own explicit opt-in")
+    return _eligible(job, event, ref, publish) and refresh_latest and release_ready
 
 
 def _client_announcement(label: str, job: dict) -> dict:
@@ -127,11 +147,16 @@ def _client_announcement(label: str, job: dict) -> dict:
 def _inputs(workflow: dict, label: str) -> None:
     dispatch = workflow["on"]["workflow_dispatch"]
     inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    require(isinstance(inputs, dict) and set(inputs) == {"publish", "announce"},
-            f"{label}: expected publish and announce inputs")
-    for key, spec in inputs.items():
+    boolean = {"publish", "announce"} | ({"refresh_latest"} if label == "windows" else set())
+    require(isinstance(inputs, dict) and set(inputs) == boolean | ({"expected_sha"} if label == "windows" else set()),
+            f"{label}: unexpected manual inputs")
+    for key in boolean:
+        spec = inputs[key]
         require(isinstance(spec, dict) and spec.get("type") == "boolean" and spec.get("default") == "false",
                 f"{label}: {key} must be a boolean defaulting to false")
+    if label == "windows":
+        require(inputs["expected_sha"].get("type") == "string" and inputs["expected_sha"].get("default") == "",
+                "Windows candidate: optional SHA is supplied explicitly")
 
 
 def _triggers(workflow: dict, event: str, ref: str, path: str) -> bool:

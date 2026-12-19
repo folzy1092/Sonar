@@ -163,6 +163,38 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "unsigned installer"):
             check(cfg)
 
+    def test_windows_candidate_never_moves_fallback_without_opt_in(self):
+        workflow = self.workflows["windows"]
+        job = workflow["jobs"]["build"]
+        alias = next(step for step in job["steps"] if "gh release upload windows-latest" in step.get("run", ""))
+        gate = POLICY["_windows_latest_eligible"]
+        for event, ref, publish, latest, ready, outcome in (
+            ("workflow_dispatch", POLICY["MAIN"], True, False, True, False),
+            ("workflow_dispatch", POLICY["MAIN"], True, True, True, True),
+            ("workflow_dispatch", POLICY["MAIN"], True, True, False, False),
+            ("workflow_dispatch", POLICY["MAIN"], False, True, True, False),
+            ("workflow_dispatch", POLICY["DEV"], True, True, True, False),
+            ("push", POLICY["MAIN"], True, True, True, False),
+        ):
+            self.assertEqual(gate(job, alias, event, ref, publish, latest, ready), outcome)
+        cfg = self.mutated()
+        step = next(s for s in cfg["windows"]["jobs"]["build"]["steps"] if "gh release upload windows-latest" in s.get("run", ""))
+        step["if"] = "steps.ver.outputs.release == 'true'"
+        with self.assertRaisesRegex(GateError, "latest alias requires its own explicit opt-in"):
+            check(cfg)
+
+    def test_windows_candidate_sha_and_signatures_are_kept(self):
+        cfg = self.mutated()
+        step = next(s for s in cfg["windows"]["jobs"]["build"]["steps"] if s.get("id") == "target")
+        step["run"] = 'echo "unchecked"'
+        with self.assertRaisesRegex(GateError, "validate SHA before setup"):
+            check(cfg)
+        cfg = self.mutated()
+        step = next(s for s in cfg["windows"]["jobs"]["build"]["steps"] if 'gh release create "$TAG"' in s.get("run", ""))
+        step["run"] = step["run"].replace("--latest=false", "--latest=true")
+        with self.assertRaisesRegex(GateError, "never become GitHub Latest"):
+            check(cfg)
+
     def test_extra_trigger_or_preview_publish_step_is_rejected(self):
         cfg = self.mutated()
         cfg["site"]["on"]["push"]["branches"].append("work-fixture")

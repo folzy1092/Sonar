@@ -1,7 +1,8 @@
 name: Windows
 
 # Push и обычный ручной запуск: тесты и проверочный NSIS-установщик только в Actions.
-# Релизный установщик, подпись и windows-latest — только при ручном запуске из main с publish.
+# Подписанный кандидат Releases — только при ручном запуске из main с publish.
+# Кандидат не меняет windows-latest без отдельного refresh_latest; каналы выбираются в Sonar.
 # Номер запуска N используется в версии сборки X.Y.Z+N. Каналы выпуска выбирает владелец.
 on:
   push:
@@ -13,13 +14,22 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        description: 'Подготовить подписанный кандидат в GitHub Releases для выбора владельцем'
         type: boolean
         default: false
       announce:
         description: 'Передать опубликованную сборку серверу (только вместе с publish)'
         type: boolean
         default: false
+      refresh_latest:
+        description: 'Явно заменить запасную ссылку windows-latest (только вместе с publish)'
+        type: boolean
+        default: false
+      expected_sha:
+        description: 'Необязательный полный SHA подтвержденного main для защиты от смены ветки'
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -45,6 +55,18 @@ jobs:
         with:
           # вся история и теги — для заметок «что изменилось с прошлого релиза»
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Сверка выбранного коммита
+        id: target
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EXPECTED_SHA" ]]; then
+            [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] \
+              || { echo "::error::main изменился, проверь выбранный SHA"; exit 1; }
+          fi
 
       - uses: actions/setup-node@v5
         with:
@@ -116,11 +138,9 @@ jobs:
           SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
           SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'
-          else
-            npx tauri build --bundles nsis
-          fi
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "::error::Требуется ключ подписи обновления"; exit 1; }
+          npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'
 
       - uses: actions/upload-artifact@v5
         with:
@@ -143,31 +163,28 @@ jobs:
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
           # постоянное имя: его ищет сервер в релизе (`builds.FILES`), им же лежит копия в `windows-latest`
           cp "$EXE" Sonar-setup.exe
-          ASSETS=("$EXE" Sonar-setup.exe)
-          if [ -n "$SONAR_UPDATE_CI_PRIVATE_KEY" ]; then
-            test "$HAS_TAURI_SIGNING_KEY" = "true" || { echo "::error::Требуется ключ подписи Tauri"; exit 1; }
-            node ../updates/sign-artifact.mjs windows "$TAG" "${{ steps.ver.outputs.released }}000" "$EXE" > sonar-artifact.jws
-            ASSETS+=(sonar-artifact.jws)
+          # Не оставляем в обычных входящих пакет, который клиент не сможет установить.
+          if [ "$HAS_TAURI_SIGNING_KEY" != "true" ] || [ -z "$SONAR_UPDATE_CI_PRIVATE_KEY" ] || [ ! -s "$EXE.sig" ]; then
+            echo "::error::Для кандидата нужны подписи Tauri и CI"; exit 1
           fi
-          if [ "$HAS_TAURI_SIGNING_KEY" = "true" ]; then
-            ASSETS+=("$EXE.sig")
-            SONAR_RELEASE_AT="${{ steps.ver.outputs.released }}" node scripts/latest-json.mjs "$TAG" notes.md > latest.json
-          else
-            echo "Ключа подписи нет в секретах — релиз без автообновления (latest.json не трогаем)"
-          fi
-          # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
+          node ../updates/sign-artifact.mjs windows "$TAG" "${{ steps.ver.outputs.released }}000" "$EXE" > sonar-artifact.jws
+          ASSETS=("$EXE" Sonar-setup.exe "$EXE.sig" sonar-artifact.jws)
+          SONAR_RELEASE_AT="${{ steps.ver.outputs.released }}" node scripts/latest-json.mjs "$TAG" notes.md > latest.json
+          # Обычный кандидат для кнопок владельца. Он не становится текущим обновлением Sonar.
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-            --title "Sonar ${{ steps.ver.outputs.product }} для Windows (сборка $N)" --notes-file notes.md --latest=false
-          # постоянные адреса последней сборки (Latest на GitHub не ставим, `releases/latest/…` устарел бы):
-          # .../releases/download/windows-latest/Sonar-setup.exe — запасная ссылка сервера (`builds.FALLBACK`), пока
-          # в админке ничего не выпущено; .../windows-latest/latest.json — лента dev-канала (`builds.BETA_FEEDS`)
+            --title "Sonar ${{ steps.ver.outputs.product }} для Windows (сборка $N)" --notes-file notes.md --prerelease --latest=false
+
+      - name: Обновить запасную ссылку windows-latest
+        if: steps.ver.outputs.release == 'true' && inputs.refresh_latest == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -s Sonar-setup.exe && test -s latest.json
           gh release view windows-latest > /dev/null 2>&1 || \
             gh release create windows-latest --title "Последняя сборка Windows" --latest=false \
-              --notes "Служебный релиз: последний установщик и latest.json dev-канала Sonar. Пользователям сборки выпускает сервер."
-          gh release upload windows-latest Sonar-setup.exe --clobber
-          if [ "$HAS_TAURI_SIGNING_KEY" = "true" ]; then
-            gh release upload windows-latest latest.json --clobber
-          fi
+              --notes "Служебный релиз: последний установщик и latest.json. Пользователям сборки выпускает сервер."
+          gh release upload windows-latest Sonar-setup.exe latest.json --clobber
 
       - name: Объявить на сервере (dev)
         # WEB_ACCOUNT Э9: сервер сам скачает сборку в канал dev (видят только аккаунты разработчиков); в бету и всем её
