@@ -5,23 +5,22 @@
   import { search } from '../../app/search.svelte'
   import { offline } from '../../lib/offline.svelte'
   import { tn } from '../../lib/i18n.svelte'
-  import { profileArtistRef } from './artist-card'
+  import { profileArtistTarget } from './artist-card'
   import type { PublicArtist } from '../../lib/public-profile'
 
   let { artist, small = false, showPlays = false }: { artist: PublicArtist; small?: boolean; showPlays?: boolean } = $props()
-  const ref = $derived(profileArtistRef(artist.ref))
-  const name = $derived(artist.name.trim())
+  const target = $derived(profileArtistTarget(artist, offline.on))
 
   function open() {
-    if (ref) router.go('artist', ref)
-    else if (!offline.on && name) {
-      search.forArtist(name)
+    if (target?.page === 'artist') router.go('artist', target.ref)
+    else if (target?.page === 'search') {
+      search.forArtist(target.name)
       router.go('search')
     }
   }
 </script>
 
-<button class="artist" class:small type="button" title={artist.name} disabled={!ref && (offline.on || !name)} onclick={open}>
+<button class="artist" class:small type="button" title={artist.name} disabled={!target} onclick={open}>
   <span class="art">
     <AvatarImage url={artist.avatar_url} fallbackUrl={artist.cover_url} size={small ? 48 : 104}>
       <Icon name="user" size={small ? 22 : 26} />

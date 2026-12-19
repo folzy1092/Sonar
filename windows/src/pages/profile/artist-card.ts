@@ -13,6 +13,13 @@ interface ArtistCard {
   cover_url?: string | null
 }
 
+export function profileArtistTarget(artist: Pick<ArtistCard, 'name' | 'ref'>, offline: boolean) {
+  const ref = profileArtistRef(artist.ref)
+  if (ref) return { page: 'artist' as const, ref }
+  const name = artist.name.trim()
+  return !offline && name ? { page: 'search' as const, name } : null
+}
+
 function nameKey(name: string) {
   return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()
 }

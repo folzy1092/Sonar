@@ -6,10 +6,13 @@
     url: string | null | undefined; fallbackUrl?: string | null; size?: number; lazy?: boolean; children: Snippet
   } = $props()
 
-  const options = $derived([offline.src(url, size), offline.src(fallbackUrl, size)])
+  const options = $derived([url, fallbackUrl].flatMap((raw) => {
+    const src = offline.src(raw, size)
+    return raw && src ? [{ raw, src }] : []
+  }))
   const key = $derived(JSON.stringify(options))
   let errors = $state<{ key: string; urls: string[] }>({ key: '', urls: [] })
-  const src = $derived(options.find((u) => !!u && (errors.key !== key || !errors.urls.includes(u))))
+  const selected = $derived(options.find(({ src }) => errors.key !== key || !errors.urls.includes(src)))
 
   function fail(currentKey: string, url: string) {
     if (currentKey !== key) return
@@ -17,11 +20,11 @@
   }
 </script>
 
-{#if src}
-  {#key src}
-    {@const image = src}
+{#if selected}
+  {#key selected.src}
+    {@const image = selected}
     {@const attempt = key}
-    <img src={image} alt="" loading={lazy ? 'lazy' : 'eager'} draggable="false" onerror={() => fail(attempt, image)} />
+    <img src={offline.src(image.raw, size)} alt="" loading={lazy ? 'lazy' : 'eager'} draggable="false" onerror={() => fail(attempt, image.src)} />
   {/key}
 {:else}
   {@render children()}

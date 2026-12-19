@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { publicTrack } from '../../lib/public-profile'
+import { profileArtistTarget } from './artist-card'
 
 const src = readFileSync(fileURLToPath(new URL('./ProfileView.svelte', import.meta.url)), 'utf8')
 
@@ -13,11 +14,17 @@ describe('профиль друга', () => {
     expect(src).toMatch(/const playLiked = \(i: number\) => player\.playList\(liked, i,/)
   })
 
-  it('плейлист, исполнитель и «и ещё N» нажимаются', () => {
-    expect(src).toContain('onclick={() => openPlaylist(pl.id)}')
-    // исполнитель: со ссылкой — его страница, без неё — поиск по имени
-    expect(src).toContain('onclick={() => (ref ? openRef(ref) : findArtist(artist.name))}')
-    expect(src).toContain('onclick={loadMore}')
+  it('плейлисты и Любимые друга ведут на страницы списков, в своём профиле «и ещё» дочитывает строки', () => {
+    expect(src).toMatch(/router\.go\(['"]shared['"]/)
+    expect(src).toMatch(/router\.go\(['"]friend-likes['"],\s*profile\.username\)/)
+    expect(src).toMatch(/onclick\s*=\s*\{\s*loadMore\s*\}/)
+  })
+
+  it('подтверждённый артист открывается напрямую, если рефа нет — обычный поиск, только онлайн', () => {
+    expect(src).toMatch(/<ProfileArtist\b/)
+    expect(profileArtistTarget({ name: 'Исполнитель', ref: 'sca:42' }, true)).toEqual({ page: 'artist', ref: 'sca:42' })
+    expect(profileArtistTarget({ name: ' Исполнитель ', ref: 'sc:42' }, false)).toEqual({ page: 'search', name: 'Исполнитель' })
+    expect(profileArtistTarget({ name: 'Исполнитель', ref: null }, true)).toBeNull()
   })
 
   it('кнопки «для гостей» в приложении нет', () => {
