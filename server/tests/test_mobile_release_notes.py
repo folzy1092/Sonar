@@ -99,7 +99,7 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
     })
     mixed = {"ru": "Изменено:\n- Старый общий непроверенный текст", "en": "Changed:\n- Old mixed notes"}
     builds_by_platform = {p: pub(con, tmp_path, gh, tag, notes=mixed) for p, tag in tags.items()}
-    mobile_only = ("«Спокойное»", "списка друзей можно повторить")
+    mobile_only = ("по профилю подписи", "с похожим темпом")
     for lang in ("ru", "en"):
         for platform, tag in tags.items():
             notes = release_notes.curated_notes(platform, version, tag)
@@ -108,7 +108,8 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
             site = client.get("/api/builds/site").json()[platform][0]
             assert feed["notes"] == history["notes"] == notes[lang] == site["notes"][lang]
             assert feed["sections"] == history["sections"] == site["sections"][lang]
-            assert set(feed["sections"]) == {"added", "changed", "fixed"}
+            section_keys = {"added", "changed", "fixed"} if platform == "windows" else {"added", "changed"}
+            assert set(feed["sections"]) == section_keys
     for platform, b in builds_by_platform.items():
         assert builds.get(con, b.id).notes == mixed
         assert replace(b, channel="dev").display_notes() == mixed

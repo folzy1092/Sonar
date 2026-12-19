@@ -32,9 +32,9 @@ def test_desktop_and_mobile_package_versions_match():
 def test_v120_notes_can_be_read_for_all_release_targets():
     tags = {"android": "android-build-1501", "ios": "ios-build-1501", "windows": "windows-v1.2.0+425"}
     markers = {
-        "ru": {"windows": "«Вид и текст»", "ios": "«Спокойное»", "android": "списка друзей можно повторить"},
-        "en": {"windows": "one panel for appearance and lyrics", "ios": "Long mood names",
-               "android": "friends list fails to load"},
+        "ru": {"windows": "«Вид и текст»", "ios": "по профилю подписи", "android": "с похожим темпом"},
+        "en": {"windows": "one panel for appearance and lyrics", "ios": "your signing profile",
+               "android": "songs with a similar tempo"},
     }
     for platform, tag in tags.items():
         notes = release_notes.curated_notes(platform, "1.2.0", tag)

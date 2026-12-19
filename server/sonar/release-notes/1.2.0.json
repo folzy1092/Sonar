@@ -35,29 +35,25 @@
     },
     "ios": {
       "ru": {
-        "fixed": [
-          "В меню настроений Sonar Mix помещаются длинные названия, например «Спокойное» и «Концентрация».",
-          "После сведения трек возвращается к выбранной скорости, а не остаётся ускоренным или замедленным из-за перехода."
+        "changed": [
+          "Перед автообновлением Sonar определяет идентификатор приложения по профилю подписи."
         ]
       },
       "en": {
-        "fixed": [
-          "Long mood names such as “Calm” and “Focus” fit in the Sonar Mix menu.",
-          "After a blend, the track returns to your chosen speed instead of staying sped up or slowed down by the transition."
+        "changed": [
+          "Before updating, Sonar determines the app identifier from your signing profile."
         ]
       }
     },
     "android": {
       "ru": {
-        "fixed": [
-          "После сведения трек возвращается к выбранной скорости, а не остаётся ускоренным или замедленным из-за перехода.",
-          "При ошибке загрузки списка друзей можно повторить запрос. Поиск показывает потерю связи, а не пустой результат."
+        "added": [
+          "Из меню трека можно запустить «В темпе трека», чтобы подобрать музыку с похожим темпом."
         ]
       },
       "en": {
-        "fixed": [
-          "After a blend, the track returns to your chosen speed instead of staying sped up or slowed down by the transition.",
-          "If the friends list fails to load, you can retry it. Search shows a connection error instead of an empty result."
+        "added": [
+          "Open “At this track’s tempo” from the track menu to find songs with a similar tempo."
         ]
       }
     },
