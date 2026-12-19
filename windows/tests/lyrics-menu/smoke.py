@@ -35,9 +35,8 @@ def check_bounds(panel, width, height):
     assert rect is not None
     assert rect["x"] >= 7 and rect["y"] >= 7, rect
     assert rect["x"] + rect["width"] <= width - 7 and rect["y"] + rect["height"] <= height - 7, rect
-    # Match the Blend popover scale even with plenty of space above the trigger.
-    assert rect["width"] <= 341, rect
-    assert rect["height"] <= min(380, height * .55) + 1, rect
+    # Same width as Blend; height comes from content, only capped by real room.
+    assert 339 <= rect["width"] <= 341, rect
     assert panel.locator(".scroll").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
 
 
@@ -75,15 +74,21 @@ with sync_playwright() as pw:
         check_bounds(panel, width, height)
         assert panel.bounding_box()["y"] + panel.bounding_box()["height"] <= trigger.bounding_box()["y"] - 6
         capture(page, f"lyrics-menu-{width}x{height}-{'light' if light else 'dark'}")
-        # The compact menu itself scrolls, not the player behind it.
         scroll = panel.locator(".scroll")
-        assert scroll.evaluate("el => el.scrollHeight > el.clientHeight")
-        # No clipping when actions are only reachable by scrolling.
         actions = panel.get_by_role("button", name="Карточка со строками")
-        actions.scroll_into_view_if_needed()
-        assert actions.bounding_box()["y"] + actions.bounding_box()["height"] <= height
-        # The close button stays in view while the content has scrolled.
-        assert scroll.evaluate("el => el.scrollTop > 0")
+        slider = panel.get_by_role("slider", name="Смещение текста, мс")
+        if fontsize == 16:
+            # With default text size, see the offset and all actions without scrolling.
+            assert scroll.evaluate("el => el.scrollHeight <= el.clientHeight + 1"), (width, height, panel.bounding_box(), scroll.evaluate("el => [el.clientHeight, el.scrollHeight, Array.from(el.children, section => [section.className, section.offsetHeight]) ]"))
+            bottom = panel.bounding_box()["y"] + panel.bounding_box()["height"]
+            for item in (slider, actions):
+                assert item.bounding_box()["y"] + item.bounding_box()["height"] <= bottom
+        else:
+            # At 125% or in little vertical room, scroll inside the window only.
+            assert scroll.evaluate("el => el.scrollHeight > el.clientHeight")
+            actions.scroll_into_view_if_needed()
+            assert actions.bounding_box()["y"] + actions.bounding_box()["height"] <= height
+            assert scroll.evaluate("el => el.scrollTop > 0")
         close = panel.get_by_role("button", name="Закрыть")
         assert close.bounding_box()["y"] >= panel.bounding_box()["y"]
         page.keyboard.press("Escape")
