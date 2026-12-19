@@ -122,7 +122,9 @@ def _windows(workflow: dict) -> None:
     candidates = [step for step in publish if RELEASE.search(step["run"]) and step not in aliases]
     require(len(candidates) == 1 and "--latest=false" in candidates[0]["run"] and
             "--prerelease" in candidates[0]["run"] and "sonar-artifact.jws" in candidates[0]["run"] and
-            '$EXE.sig' in candidates[0]["run"],
+            '$EXE.sig' in candidates[0]["run"] and
+            'git ls-remote --tags origin "$tag_ref" "$tag_ref^{}"' in candidates[0]["run"] and
+            '[[ "$resolved" == "$GITHUB_SHA" ]]' in candidates[0]["run"],
             "Windows candidate must contain both signatures and never become GitHub Latest")
 
 

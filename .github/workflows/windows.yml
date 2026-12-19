@@ -155,9 +155,18 @@ jobs:
           HAS_TAURI_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
         run: |
+          set -euo pipefail
           TAG='${{ steps.ver.outputs.tag }}'
           V='${{ steps.ver.outputs.version }}'
           N='${{ steps.ver.outputs.build }}'
+          # --target влияет только на создание нового тега, а не исправляет старый.
+          tag_ref="refs/tags/$TAG"
+          existing="$(git ls-remote --tags origin "$tag_ref" "$tag_ref^{}")"
+          if [[ -n "$existing" ]]; then
+            resolved="$(awk -v ref="$tag_ref" '$2 == ref { head = $1 } $2 == ref "^{}" { peeled = $1 } END { print peeled ? peeled : head }' <<<"$existing")"
+            [[ "$resolved" == "$GITHUB_SHA" ]] \
+              || { echo "::error::Тег кандидата уже указывает на другой коммит"; exit 1; }
+          fi
           python -X utf8 ../server/sonar/release_notes.py windows "${V%%+*}" "$TAG" > notes.md
           NSIS=src-tauri/target/release/bundle/nsis
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
