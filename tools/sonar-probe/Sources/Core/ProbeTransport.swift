@@ -102,7 +102,9 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         e.isolated?.finishTasksAndInvalidate()
         e.tcp?.stateUpdateHandler = nil; e.tcp?.cancel()
         e.attempt.durationMs = e.ms; e.attempt.outcome = outcome
-        if outcome == "ok" && e.target == .diag { e.attempt.diagnostic = ProbePlan.diagnostic(e.diag) }
+        if outcome == "ok" && e.target == .diag {
+            e.attempt.diagnostic = ProbePlan.diagnostic(e.diag, receivedBytes: e.attempt.receivedBytes)
+        }
         e.done(e.attempt)
     }
     private func entry(_ task: URLSessionTask) -> Entry? { lookup[ObjectIdentifier(task)].flatMap { entries[$0] } }
@@ -152,7 +154,7 @@ final class ProbeTransport: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         e.attempt.receivedBytes += data.count
         e.attempt.acceptedBytes += budget.take(data.count)
         if budget.exhausted { stop("byteBudget"); return }
-        if e.target == .diag, e.diag.count + data.count <= 16384, e.diag.count + data.count == e.attempt.receivedBytes {
+        if e.target == .diag, e.diag.count + data.count <= ProbePlan.maxDiagnosticBytes, e.diag.count + data.count == e.attempt.receivedBytes {
             e.diag.append(data)
         }
     }

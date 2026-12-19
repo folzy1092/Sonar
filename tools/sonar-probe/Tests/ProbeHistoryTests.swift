@@ -74,7 +74,7 @@ final class ProbeHistoryTests: XCTestCase {
         // A service report may include other fields. Only allowlisted fields are decoded.
         let raw = Data(#"{"version":"f03ab1","Authorization":"secret-value","SSID":"private-ssid","local_ip":"10.0.0.1","uptime_s":12}"#.utf8)
         var a = ProbeStep(target: .diag).attempt(at: Date())
-        a.diagnostic = ProbePlan.diagnostic(raw)
+        a.diagnostic = ProbePlan.diagnostic(raw, receivedBytes: raw.count)
         record.attempts = [a]
         let t = try ProbeReport.text([record])
         for s in [secret, "secret-value", "SSID", "private-ssid", "local_ip", "10.0.0.1"] {

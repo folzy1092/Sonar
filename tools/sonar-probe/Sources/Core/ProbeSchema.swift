@@ -82,6 +82,7 @@ struct ProbeStep {
 }
 enum ProbePlan {
     static let maxBytes = 5 * 1024 * 1024
+    static let maxDiagnosticBytes = 16 * 1024
     static let groups: [[ProbeStep]] = {
         var g = [[ProbeStep(target: .diag, fresh: true)]]
         for n in 1...3 { g.append([.init(target: .config, pair: n, fresh: n == 1), .init(target: .shop, pair: n, fresh: n == 1)]) }
@@ -110,8 +111,10 @@ enum ProbePlan {
         guard let start, let end, end >= start else { return nil }; return end.timeIntervalSince(start) * 1000
     }
     // Only the server's defined numeric fields and a short Git identifier can leave the phone.
-    static func diagnostic(_ data: Data) -> ProbeDiagnostic? {
-        guard var d = try? JSONDecoder().decode(ProbeDiagnostic.self, from: data) else { return nil }
+    static func diagnostic(_ data: Data, receivedBytes: Int) -> ProbeDiagnostic? {
+        // A valid JSON prefix is not evidence that the whole response was valid.
+        guard data.count == receivedBytes, data.count <= maxDiagnosticBytes,
+              var d = try? JSONDecoder().decode(ProbeDiagnostic.self, from: data) else { return nil }
         if let v = d.version, !(v.count <= 40 && !v.isEmpty && v.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })) { d.version = nil }
         return d
     }

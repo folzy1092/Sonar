@@ -36,11 +36,22 @@ final class ProbeCoreTests: XCTestCase {
     }
     func testOnlyAllowlistedDiagnosticFields() throws {
         let raw = Data(#"{"version":"123abcd","uptime_s":12,"loop_lag":{"p95_ms":1,"ignore":"PRIVATE"},"rss_mb":22,"requests_per_min":1,"secret":"token-DO-NOT-EXPORT"}"#.utf8)
-        let result = try XCTUnwrap(ProbePlan.diagnostic(raw))
+        let result = try XCTUnwrap(ProbePlan.diagnostic(raw, receivedBytes: raw.count))
         let encoded = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         XCTAssertFalse(encoded.contains("PRIVATE")); XCTAssertFalse(encoded.contains("DO-NOT")); XCTAssertEqual(result.loop_lag?.p95_ms,1)
-        XCTAssertNil(ProbePlan.diagnostic(Data(#"{"version":"token-secret"}"#.utf8))?.version)
+        let unsafe = Data(#"{"version":"token-secret"}"#.utf8)
+        XCTAssertNil(ProbePlan.diagnostic(unsafe, receivedBytes: unsafe.count)?.version)
         XCTAssertNil(ProbePlan.milliseconds(nil,Date()))
+    }
+    func testDiagnosticsRequireWholeBoundedBodyNotValidJSONPrefix() {
+        let json = Data(#"{"version":"abcdef","uptime_s":12}"#.utf8)
+        let limit = ProbePlan.maxDiagnosticBytes
+        XCTAssertEqual(ProbePlan.diagnostic(json, receivedBytes: json.count)?.version, "abcdef")
+        XCTAssertNil(ProbePlan.diagnostic(json, receivedBytes: json.count + limit))
+        let exactLimit = json + Data(repeating: 32, count: limit - json.count)
+        XCTAssertEqual(ProbePlan.diagnostic(exactLimit, receivedBytes: exactLimit.count)?.uptime_s, 12)
+        let aboveLimit = exactLimit + Data([32])
+        XCTAssertNil(ProbePlan.diagnostic(aboveLimit, receivedBytes: aboveLimit.count))
     }
 }
 
