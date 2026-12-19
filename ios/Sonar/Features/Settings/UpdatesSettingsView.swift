@@ -1,5 +1,10 @@
 import SwiftUI
 
+enum PersonalInstallCopy {
+    static let title = "Новая копия Sonar"
+    static let detail = "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой."
+}
+
 /// Система → «Обновления» (SETTINGS.md «Автообновление», как вкладка «Обновления» в Windows): версия и
 /// статус, «Проверять автоматически», канал, сертификат для подписи, архив версий.
 struct UpdatesSettingsView: View {
@@ -79,6 +84,15 @@ struct UpdatesSettingsView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
                     StatusLine()
+                }
+                if updater.personalInstallNotice != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(t(PersonalInstallCopy.title)).font(.headline)
+                        Text(t(PersonalInstallCopy.detail))
+                            .sonarFont(.meta)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 // бета без права: проверили релиз — говорим прямо, а не молча меняем канал
                 if let notice = checker.channelNotice, SelfUpdateText.row(updater) == nil {

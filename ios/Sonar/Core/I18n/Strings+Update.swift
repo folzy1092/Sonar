@@ -5,6 +5,8 @@ import Foundation
 
 extension I18n {
     static let updateEN: [String: String] = [
+        "Новая копия Sonar": "A new copy of Sonar",
+        "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS received an update for a separate copy of Sonar. If another icon appeared on your Home Screen, open it: that is the new build. The old copy is still there. Do not remove it until you have checked your data in the new one.",
         "Проверяю доступ к версии": "Checking access to this version",
         "Не удалось проверить доступ к версии": "Could not check access to this version",
         "У вас нет доступа к этой версии": "You don’t have access to this version",
@@ -38,6 +40,8 @@ extension I18n {
     ]
 
     static let updateUK: [String: String] = [
+        "Новая копия Sonar": "Нова копія Sonar",
+        "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS отримала оновлення для окремої копії Sonar. Якщо на початковому екрані з’явилася друга іконка, відкрий її: це нова збірка. Стара копія залишилася. Не видаляй її, доки не перевіриш свої дані в новій.",
         "Проверяю доступ к версии": "Перевіряю доступ до версії",
         "Не удалось проверить доступ к версии": "Не вдалося перевірити доступ до версії",
         "У вас нет доступа к этой версии": "У вас немає доступу до цієї версії",
@@ -71,6 +75,8 @@ extension I18n {
     ]
 
     static let updateES: [String: String] = [
+        "Новая копия Sonar": "Una nueva copia de Sonar",
+        "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS recibió una actualización para una copia separada de Sonar. Si aparece otro icono en la pantalla de inicio, ábrelo: es la nueva versión. La copia anterior sigue ahí. No la borres hasta comprobar tus datos en la nueva.",
         "Проверяю доступ к версии": "Comprobando el acceso a esta versión",
         "Не удалось проверить доступ к версии": "No se pudo comprobar el acceso a esta versión",
         "У вас нет доступа к этой версии": "No tienes acceso a esta versión",
@@ -104,6 +110,8 @@ extension I18n {
     ]
 
     static let updateDE: [String: String] = [
+        "Новая копия Sonar": "Eine neue Kopie von Sonar",
+        "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS hat ein Update für eine separate Kopie von Sonar erhalten. Wenn auf deinem Home-Bildschirm ein weiteres Symbol erscheint, öffne es: Das ist die neue Version. Die alte Kopie bleibt erhalten. Lösche sie erst, wenn du deine Daten in der neuen Kopie geprüft hast.",
         "Проверяю доступ к версии": "Zugriff auf diese Version wird geprüft",
         "Не удалось проверить доступ к версии": "Der Zugriff auf diese Version konnte nicht geprüft werden",
         "У вас нет доступа к этой версии": "Du hast keinen Zugriff auf diese Version",
@@ -137,6 +145,8 @@ extension I18n {
     ]
 
     static let updatePL: [String: String] = [
+        "Новая копия Sonar": "Nowa kopia Sonar",
+        "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS odebrał aktualizację dla osobnej kopii Sonar. Jeśli na ekranie początkowym pojawiła się druga ikona, otwórz ją: to nowa wersja. Stara kopia nadal tam jest. Nie usuwaj jej, dopóki nie sprawdzisz swoich danych w nowej.",
         "Проверяю доступ к версии": "Sprawdzam dostęp do tej wersji",
         "Не удалось проверить доступ к версии": "Nie udało się sprawdzić dostępu do tej wersji",
         "У вас нет доступа к этой версии": "Nie masz dostępu do tej wersji",

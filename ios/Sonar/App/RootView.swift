@@ -17,6 +17,7 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var showUpdate = false
+    @State private var showPersonalInstallNotice = false
     @State private var account = AccountStore.shared
     @State private var buildAccess = InstalledBuildAccess.shared
     /// Нижний системный отступ (полоска «домой»): панели во всю ширину заходят под него.
@@ -48,6 +49,12 @@ struct RootView: View {
             SelfUpdater.shared.invalidateRestrictedPayload()
             if !on { Task { await account.checkServer() } }
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            guard phase == .active else { return }
+            if SelfUpdater.shared.personalInstallNotice?.acknowledged == false {
+                showPersonalInstallNotice = true
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             buildAccess.refresh()
@@ -56,6 +63,11 @@ struct RootView: View {
                 await account.checkServer()
                 if account.signedIn, account.reachable { try? await account.refreshMe() }
             }
+        }
+        .alert(t(PersonalInstallCopy.title), isPresented: $showPersonalInstallNotice) {
+            Button(t("Понятно")) { SelfUpdater.shared.acknowledgePersonalInstallNotice() }
+        } message: {
+            Text(t(PersonalInstallCopy.detail))
         }
     }
 

@@ -40,6 +40,32 @@ enum SelfUpdateStage: Equatable, Sendable {
     }
 }
 
+/// A handed-off IPA is not proof of installation. Keep the notice in the source app only.
+struct PersonalInstallNotice: Codable, Equatable, Sendable {
+    private static let key = "sonar.update.personalInstallHandoff"
+    let sourceID: String
+    let targetID: String
+    var acknowledged = false
+
+    static func record(sourceID: String?, targetID: String, in defaults: UserDefaults) -> Self? {
+        guard let sourceID, !sourceID.isEmpty, !targetID.isEmpty, sourceID != targetID else { return nil }
+        let notice = Self(sourceID: sourceID, targetID: targetID)
+        notice.save(in: defaults)
+        return notice
+    }
+
+    static func load(sourceID: String?, from defaults: UserDefaults) -> Self? {
+        guard let data = defaults.data(forKey: key),
+              let notice = try? JSONDecoder().decode(Self.self, from: data),
+              notice.sourceID == sourceID, notice.sourceID != notice.targetID else { return nil }
+        return notice
+    }
+
+    func save(in defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+    }
+}
+
 /// «Обновить»: качает объявленную IPA, делает её похожей на установленную копию (`BundlePreparer`),
 /// подписывает на устройстве парой из «Обновлений» (zsign), упаковывает и отдаёт iOS через
 /// `itms-services` с локального сервера. iOS заменяет приложение; контейнер с данными остаётся, потому что
@@ -59,6 +85,16 @@ final class SelfUpdater {
     private(set) var stage: SelfUpdateStage = .idle
     private(set) var build: Int?
     private(set) var version: String?
+    private(set) var personalInstallNotice = PersonalInstallNotice.load(
+        sourceID: Bundle.main.bundleIdentifier, from: .standard
+    )
+
+    func acknowledgePersonalInstallNotice() {
+        guard var notice = personalInstallNotice else { return }
+        notice.acknowledged = true
+        notice.save(in: .standard)
+        personalInstallNotice = notice
+    }
     /// Подписанная IPA — поделиться и поставить через ESign, если системная установка не стартовала.
     private(set) var signedIPA: URL?
     private(set) var diagnostics: InstallDiagnostics?
@@ -432,6 +468,11 @@ final class SelfUpdater {
             Task { @MainActor in
                 guard let self, let server, self.isCurrent(server, run: run) else { return }
                 InstallPage.shared.hide()
+                if let notice = PersonalInstallNotice.record(
+                    sourceID: Bundle.main.bundleIdentifier, targetID: item.bundleId, in: .standard
+                ) {
+                    self.personalInstallNotice = notice
+                }
                 // сервер не гасим: iOS может запросить IPA ещё раз
                 self.finish(.installing)
             }

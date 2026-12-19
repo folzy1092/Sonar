@@ -20,3 +20,25 @@ final class SelfUpdateStageTests: XCTestCase {
         XCTAssertFalse(SelfUpdateStage.failed("x").blocksAudio)
     }
 }
+
+final class PersonalInstallNoticeTests: XCTestCase {
+    func testOnlyDifferentBundleHandoffCreatesSourceLocalNotice() throws {
+        let suite = "PersonalInstallNoticeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertNil(PersonalInstallNotice.load(sourceID: "com.example.old", from: defaults))
+        XCTAssertNil(PersonalInstallNotice.record(sourceID: "com.example.old", targetID: "com.example.old", in: defaults))
+        XCTAssertNil(PersonalInstallNotice.record(sourceID: nil, targetID: "com.example.new", in: defaults))
+        var notice = try XCTUnwrap(PersonalInstallNotice.record(
+            sourceID: "com.example.old", targetID: "com.example.new", in: defaults
+        ))
+        XCTAssertFalse(notice.acknowledged)
+        XCTAssertEqual(PersonalInstallNotice.load(sourceID: "com.example.old", from: defaults), notice)
+        XCTAssertNil(PersonalInstallNotice.load(sourceID: "com.example.new", from: defaults))
+
+        notice.acknowledged = true
+        notice.save(in: defaults)
+        XCTAssertEqual(PersonalInstallNotice.load(sourceID: "com.example.old", from: defaults), notice)
+    }
+}
