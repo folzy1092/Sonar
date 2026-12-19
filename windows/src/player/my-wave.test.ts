@@ -375,6 +375,34 @@ describe('Sonar Mix: серия ранних пропусков', () => {
     expect(api.wavePortion).toHaveBeenCalledTimes(1)
   })
 
+  it('перестройка, запланированная старой сессией, не убирает строки нового Mix из кэша', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('old', 8)).mockResolvedValueOnce(batch('new', 8))
+    await wave.start()
+    await wave.prefetch(true)
+    skip()
+    skip()
+    await wave.start()
+    await flush()
+    expect(refs()).toEqual(['new0', 'new1', 'new2', 'new3', 'new4', 'new5', 'new6', 'new7'])
+    expect(api.wavePortion).toHaveBeenCalledTimes(2)
+  })
+
+  it('перестройка старой сессии не отменяет новый Mix, пока тот ждет ответа', async () => {
+    let finish!: (result: unknown) => void
+    api.wavePortion.mockResolvedValueOnce(batch('old', 8))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await wave.start()
+    skip()
+    skip()
+    const next = wave.start()
+    await flush()
+    expect(refs()).toEqual(['old0', 'old1', 'old2', 'old3'])
+    finish(batch('new', 3))
+    await next
+    expect(refs()).toEqual(['new0', 'new1', 'new2'])
+    expect(api.wavePortion).toHaveBeenCalledTimes(2)
+  })
+
   it('свои «В очередь» (не из волны) пересборка не убирает', async () => {
     api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 2))
     await wave.start()

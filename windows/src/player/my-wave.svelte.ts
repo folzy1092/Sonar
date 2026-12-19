@@ -123,9 +123,10 @@ class Wave {
   private started = false
   /** Серия ранних пропусков: две подряд пересобирают «Далее» (docs/WAVE.md, этап 5). */
   private series = new SkipSeries()
-  /** Растёт, когда очередь пересобрана или волна началась заново: порция, запрошенная до этого,
-   *  устарела и выбрасывается. */
+  /** Новая сессия или уход в офлайн прекращают прежний подбор. */
   private epoch = 0
+  /** Перестройка «Далее» отменяет только догрузку старого хвоста, не явный старт новой сессии. */
+  private refillEpoch = 0
   // A slow request must not publish its error or release a newer request's spinner.
   private loadId = 0
   private loadKind: 'preview' | 'start' | 'more' | null = null
@@ -400,10 +401,11 @@ class Wave {
   }
 
   private async loadMore() {
-    const epoch = this.epoch
+    const epoch = this.epoch, refill = this.refillEpoch
     const key = this.preferencesKey()
     const id = this.beginLoad('more')
-    const current = () => !offline.on && player.context === WAVE_CONTEXT && epoch === this.epoch && key === this.preferencesKey()
+    const current = () => !offline.on && player.context === WAVE_CONTEXT &&
+      epoch === this.epoch && refill === this.refillEpoch && key === this.preferencesKey()
     try {
       // If the user edits or reorders the queue during the request, use only a
       // batch picked for the new join. At most one retry per refill.
@@ -477,7 +479,7 @@ class Wave {
     if (!gone.length) return
     const remaining = new Set(player.entryIds)
     for (const id of this.generatedEntries) if (!remaining.has(id)) this.generatedEntries.delete(id)
-    this.epoch++
+    this.refillEpoch++
     // убранные не звучали — вернуть их в пул, иначе до конца сессии они выпадут из волны
     for (const t of gone) this.unserve(t)
     void this.refill()
@@ -578,7 +580,10 @@ class Wave {
     }
     // два ранних пропуска подряд — пересобрать «Далее». Хук зовётся до смены трека (`next`, `jumpTo`),
     // поэтому очередь трогаем после: микрозадача идёт, когда плеер уже переключил позицию.
-    if (this.series.push(r, skipped, Date.now())) queueMicrotask(() => this.rebuild())
+    if (this.series.push(r, skipped, Date.now())) {
+      const session = this.sid
+      queueMicrotask(() => { if (this.sid === session) this.rebuild() })
+    }
   }
 }
 
