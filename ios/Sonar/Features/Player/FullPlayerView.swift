@@ -293,10 +293,7 @@ struct FullPlayerView: View {
         }
         .sheet(isPresented: $soundPanel.isPresented) {
             PlayerSoundPanel(selection: $soundPanel.selection)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(PlayerMetrics.Sheets.equalizerCornerRadius)
-                .presentationBackground(Theme.background)
+                .soundPanelPresentation()
         }
         .playerToast()
         .animation(.easeInOut(duration: 0.45), value: style)

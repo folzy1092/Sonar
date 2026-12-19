@@ -43,3 +43,23 @@ struct PlayerSoundPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
+
+/// Как у «Сведения» и «Скорости»: матовое стекло, виден экран за листом, есть возможность растянуть.
+private struct SoundPanelPresentation: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func body(content: Content) -> some View {
+        content
+            .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.fraction(0.8), .large])
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(PlayerMetrics.Sheets.equalizerCornerRadius)
+            .presentationBackground(.ultraThinMaterial)
+    }
+}
+
+extension View {
+    func soundPanelPresentation() -> some View {
+        modifier(SoundPanelPresentation())
+    }
+}

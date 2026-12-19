@@ -130,10 +130,7 @@ struct AudioSettingsView: View {
         }
         .sheet(isPresented: $showEqualizer) {
             EqualizerSheet()
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
+                .soundPanelPresentation()
         }
     }
 
@@ -236,14 +233,12 @@ struct EqualizerSheet: View {
     private var userPresets: [Equalizer.Preset] { EqualizerUserPresets.parse(settings.string(EqualizerUserPresets.key)) }
 
     var body: some View {
-        Group {
-            if embeddedInSoundPanel {
-                // На низком экране подсказки не отнимают место у полос: под вкладками прокручивается весь EQ.
-                verticalScroll { contents }
-            } else {
-                contents
-            }
+        // Обе шторки открываются не на весь экран. Прокручивается весь EQ, иначе подсказки могут закрыть полосы.
+        ScrollView {
+            contents
         }
+        .scrollIndicators(.hidden)
+        .scrollDisabled(dragging != nil)
         .animation(Motion.spring, value: enabled)
         .onAppear { gains = engine.eqGains }
         .onDisappear { handle(gate.cancel(), nil) }
@@ -261,28 +256,9 @@ struct EqualizerSheet: View {
         }
     }
 
-    private func verticalScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ScrollView { content() }
-            .scrollIndicators(.hidden)
-            .scrollDisabled(dragging != nil)
-    }
-
     private var contents: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text(t("Эквалайзер"))
-                    .accessibilityHidden(true)
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Theme.text)
-                Spacer()
-                Toggle(t("Эквалайзер"), isOn: Binding(get: { enabled }, set: { value in
-                    withAnimation(Motion.spring) { settings.set(Equalizer.enabledKey, value) }
-                    Haptics.select()
-                }))
-                .labelsHidden()
-                .tint(Theme.accent)
-            }
-            .padding(.horizontal, 8)
+            profileCard
 
             if engine.hasTrackSound {
                 HintCard(icon: .sliders, text: t("У этого трека свой звук: кривая сохранится только для него"))
@@ -293,24 +269,40 @@ struct EqualizerSheet: View {
                     + "Треки Яндекса, SoundCloud через Яндекс и скачанные звучат с ним.")
             }
 
+            bands
+        }
+        .padding(.horizontal, Theme.gutter)
+        .padding(.top, embeddedInSoundPanel ? 16 : 22)
+        .padding(.bottom, 24)
+    }
+
+    private var profileCard: some View {
+        VStack(spacing: 12) {
+            Toggle(isOn: Binding(get: { enabled }, set: { value in
+                withAnimation(Motion.spring) { settings.set(Equalizer.enabledKey, value) }
+                Haptics.select()
+            })) {
+                Text(t("Эквалайзер"))
+                    .sonarFont(.body, weight: .semibold)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .tint(Theme.accent)
+            .padding(.horizontal, 14)
+
+            Divider()
+                .overlay(Theme.line)
+                .padding(.horizontal, 14)
+
             EqualizerCurveView(gains: shown, active: dragging, enabled: enabled)
+                .padding(.horizontal, 14)
 
             presets
                 .opacity(enabled ? 1 : 0.4)
                 .allowsHitTesting(enabled)
-
-            Group {
-                if embeddedInSoundPanel {
-                    bands
-                } else {
-                    verticalScroll { bands }
-                }
-            }
-            .opacity(enabled ? 1 : 0.4)
-            .allowsHitTesting(enabled)
         }
-        .padding(.horizontal, Theme.gutter)
-        .padding(.top, embeddedInSoundPanel ? 16 : 30)
+        .padding(.vertical, 14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
     /// Полосы сверху вниз (владелец, 2026-11-17): у каждой частоты — строка с горизонтальным ползунком,
@@ -323,7 +315,9 @@ struct EqualizerSheet: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
-        .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .opacity(enabled ? 1 : 0.4)
+        .allowsHitTesting(enabled)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
     private func row(_ i: Int) -> some View {
@@ -338,13 +332,13 @@ struct EqualizerSheet: View {
                 let w = proxy.size.width
                 let x: (Double) -> CGFloat = { db in w * CGFloat((db + Equalizer.maxDb) / (2 * Equalizer.maxDb)) }
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.08)).frame(height: 4)
+                    Capsule().fill(Theme.text.opacity(0.16)).frame(height: 4)
                     // заливка от нуля к значению
                     Capsule()
                         .fill(Theme.accent.opacity(0.7))
                         .frame(width: abs(x(gain) - x(0)), height: 4)
                         .offset(x: min(x(gain), x(0)))
-                    Rectangle().fill(Theme.line).frame(width: 1, height: 14).offset(x: x(0))
+                    Rectangle().fill(Theme.textSecondary.opacity(0.5)).frame(width: 1, height: 14).offset(x: x(0))
                     Circle()
                         .fill(active ? Theme.accent : Theme.text)
                         .frame(width: active ? 24 : 18, height: active ? 24 : 18)
@@ -378,7 +372,7 @@ struct EqualizerSheet: View {
             .frame(height: 36)
             Text(gain == 0 ? "0" : String(format: "%+.1f", gain))
                 .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                .foregroundStyle(active ? Theme.text : Theme.textTertiary)
+                .foregroundStyle(active ? Theme.text : Theme.textSecondary)
                 .contentTransition(.numericText(value: gain))
                 .frame(width: 44, alignment: .trailing)
         }
@@ -396,8 +390,8 @@ struct EqualizerSheet: View {
                 } label: {
                     SonarIcon(.plus, size: 18)
                         .foregroundStyle(Theme.text)
-                        .frame(width: 40, height: 40)
-                        .background(Theme.raised.opacity(0.8), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .background(Theme.plate, in: Circle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.9))
                 .accessibilityLabel(t("Сохранить текущий"))
@@ -415,10 +409,9 @@ struct EqualizerSheet: View {
                     presetChip(preset, on: preset.name == current, builtin: true)
                 }
             }
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, 14)
         }
         .scrollIndicators(.hidden)
-        .padding(.horizontal, -Theme.gutter)
         .animation(Motion.spring, value: current)
         .animation(Motion.spring, value: mine.map(\.name))
     }
@@ -460,8 +453,10 @@ struct EqualizerSheet: View {
             .sonarFont(.small, weight: .semibold)
             .foregroundStyle(on ? Theme.accentInk : Theme.text)
             .padding(.horizontal, 16)
-            .frame(height: 40)
-            .background(on ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.raised.opacity(0.8)), in: Capsule())
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(on ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.plate), in: Capsule())
     }
 
     private func apply(_ preset: Equalizer.Preset) {
