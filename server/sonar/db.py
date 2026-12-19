@@ -258,7 +258,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   closed_at     INTEGER,
   topic         TEXT,                    -- error | payment | account | question; NULL у бота и у баг / идея
   source        TEXT NOT NULL DEFAULT 'bot',   -- bot | web
-  log_code      TEXT                     -- код журнала SN-XXXXX, названный в обращении
+  log_code      TEXT,                    -- код журнала SN-XXXXX, названный в обращении
+  verdict       TEXT
 );
 CREATE TABLE IF NOT EXISTS support_messages (
   id            INTEGER PRIMARY KEY,
@@ -797,6 +798,7 @@ COLUMNS = [
     ("tickets", "topic", "TEXT"),
     ("tickets", "source", "TEXT NOT NULL DEFAULT 'bot'"),
     ("tickets", "log_code", "TEXT"),
+    ("tickets", "verdict", "TEXT"),
     ("support_messages", "files", "TEXT"),
 ]
 
@@ -870,7 +872,7 @@ SUPPORT_INDEXES = [
     ("support_files_expires", "support_files(expires_at)"),
 ]
 TICKET_COLUMNS = ("id, user_id, tg_id, kind, platform, topic_id, status, app_version, os, created_at, closed_at,"
-                  " topic, source, log_code")
+                  " topic, source, log_code, verdict")
 
 
 def _tickets_tg_id_nullable(con: sqlite3.Connection) -> None:

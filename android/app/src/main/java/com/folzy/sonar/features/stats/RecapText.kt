@@ -63,8 +63,8 @@ object RecapText {
         DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(locale())
             .format(Instant.ofEpochMilli(ms).atZone(zone).toLocalDate())
 
-    fun duration(ms: Int): String {
-        val hours = ms / MS_PER_HOUR
+    fun duration(ms: Long): String {
+        val hours = (ms / MS_PER_HOUR).toInt()
         if (hours > 0) return "${number(hours)} ${tn(hours, "час", "часа", "часов")}"
         val minutes = Math.round(ms / MS_PER_MINUTE).toInt()
         return "$minutes ${tn(minutes, "минута", "минуты", "минут")}"

@@ -14,6 +14,12 @@ on:
     branches: [main, dev]
     paths:
       - 'ios/**'
+      - 'windows/src/i18n/**'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'windows/src/i18n/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
     inputs:
@@ -34,6 +40,17 @@ permissions:
   contents: read
 
 jobs:
+  translations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node ios/scripts/gen-i18n.mjs && git diff --exit-code -- 'ios/Sonar/Core/I18n/Strings+Windows*.swift'
+
   # тесты и IPA — параллельно (ждать вдвое меньше); релиз — только когда прошли оба
   test:
     runs-on: macos-15

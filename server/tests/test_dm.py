@@ -232,3 +232,28 @@ def test_bot_push_respects_notify_setting(client, con, tok):
     send(client, tok, "mira", thread(client, tok), text="тихо")
     settle(client, lambda: calls, tries=10)
     assert calls == []
+
+
+@pytest.mark.parametrize("count", [51, 101])
+def test_message_page_flags_unread_gap_until_oldest_page(client, con, tok, count):
+    tid = thread(client, tok)
+    uid = con.execute("SELECT id FROM users WHERE username = 'kostya'").fetchone()[0]
+    at = now_ms() - 10
+    con.executemany("INSERT INTO dm_messages (id, thread_id, from_id, text, sent_at, deleted) VALUES (?, ?, ?, ?, ?, 0)",
+                    [(f"m_{i:04d}", tid, uid, str(i), at) for i in range(count)])
+    route = f"/api/dm/threads/{tid}"
+    headers = h(tok["mira"])
+    params = {}
+    seen = []
+    while True:
+        page = client.get(route + "/messages", headers=headers, params=params).json()
+        seen = page["messages"] + seen
+        assert page["has_older"] == page["unread_before"]
+        if not page["has_older"]:
+            break
+        first = page["messages"][0]
+        params = {"before": first["sent_at"], "before_id": first["id"]}
+        assert client.get("/api/dm/threads", headers=headers).json()["threads"][0]["unread"] == count
+    assert [int(m["text"]) for m in seen] == list(range(count))
+    assert client.post(route + "/read", headers=headers, json={"at": seen[-1]["sent_at"]}).json()["at"] == at
+    assert client.get("/api/dm/threads", headers=headers).json()["threads"][0]["unread"] == 0

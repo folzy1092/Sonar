@@ -106,6 +106,7 @@ const toTicket = (d: TicketDetail): Ticket => ({
   status: d.status,
   createdAt: d.createdAt,
   updatedAt: d.updatedAt,
+  lastMessageId: d.lastMessageId,
   preview: d.preview,
 })
 
@@ -148,6 +149,8 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   const ticketHead = q('[data-sup-ticket-head]')
   const scrollBox = q('[data-sup-scroll]')
   const msgs = q('[data-sup-msgs]')
+  const olderButton = q<HTMLButtonElement>('[data-sup-older]')
+  const olderError = q('[data-sup-older-error]')
   const closed = q('[data-sup-closed]')
   const reply = q<HTMLFormElement>('[data-sup-reply]')
   const replyTextError = q('[data-sup-reply-text-error]')
@@ -166,7 +169,20 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   /** С какого момента ответы считаются новыми, если обращение ещё не открывали. */
   let since = 0
   /** Что показано в открытой переписке: чтобы прокручивать вниз только когда пришло новое. */
-  let shown = { id: '', count: 0 }
+  let shown: TicketDetail | null = null
+  let loadingOlder = false
+  let replySending = false
+  let selection = 0
+
+  function invalidateDetail(): void {
+    selection++
+    detailRun++
+    shown = null
+    loadingOlder = false
+    replySending = false
+    if (olderButton) olderButton.disabled = false
+    setText(olderError, '')
+  }
   let shownClosed = false
   /** Номера запросов: ответ устаревшего (выход, другое обращение) ничего не рисует. */
   let run = 0
@@ -367,7 +383,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   /** «Назад» и «Отмена»: правая часть снова пустая (на телефоне — виден список). */
   function toIdle(): void {
     openId = null
-    detailRun++
+    invalidateDetail()
     writeHash(null)
     setView('idle')
     renderList()
@@ -397,7 +413,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     ;[textError, codeError, formError].forEach((e) => setText(e, ''))
     pending = null
     openId = null
-    detailRun++
+    invalidateDetail()
     writeHash(null)
     setKind(null, false)
     setView('compose', q('[data-sup-kind]'), true)
@@ -437,8 +453,8 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   function syncReply(): void {
     if (!replySubmit) return
     const waiting = pending === 'reply' && replyFiles?.busy()
-    replySubmit.disabled = sending || !!waiting
-    replySubmit.textContent = sending ? s.sending : waiting ? s.waitingFiles : s.send
+    replySubmit.disabled = replySending || !!waiting
+    replySubmit.textContent = replySending ? s.sending : waiting ? s.waitingFiles : s.send
   }
 
   /** Файлы поменялись: если форма ждала загрузок и они кончились — отправляем. */
@@ -518,16 +534,26 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   // ---- переписка ----
 
-  function renderTicket(t: TicketDetail): void {
+  function renderTicket(t: TicketDetail, prepend = false): void {
+    const oldHeight = scrollBox?.scrollHeight ?? 0
+    const oldTop = scrollBox?.scrollTop ?? 0
+    const previousLast = shown?.messages.at(-1)
+    const last = t.messages.at(-1)
+    const atBottom = !scrollBox || oldHeight - oldTop - scrollBox.clientHeight < 24
+    if (olderButton) olderButton.hidden = t.nextBefore === null
     ticketHead?.replaceChildren(...ticketHeader(t, s, icon))
     msgs?.replaceChildren(...t.messages.map((m) => messageItem(m, s)))
     const isClosed = t.status === 'closed'
     shownClosed = isClosed
     setText(closed, isClosed ? s.closedNote : '')
     if (reply) reply.hidden = isClosed
-    // вниз — при открытии и когда пришло новое сообщение; читающему старое ничего не двигаем
-    if (scrollBox && (shown.id !== t.id || t.messages.length > shown.count)) scrollBox.scrollTop = scrollBox.scrollHeight
-    shown = { id: t.id, count: t.messages.length }
+    if (scrollBox) {
+      if (prepend) scrollBox.scrollTop = oldTop + scrollBox.scrollHeight - oldHeight
+      else if (shown?.id !== t.id || (atBottom && (last?.id !== previousLast?.id || last?.createdAt !== previousLast?.createdAt))) {
+        scrollBox.scrollTop = scrollBox.scrollHeight
+      }
+    }
+    shown = t
   }
 
   function detailState(state: 'loading' | 'failed' | 'ticket'): void {
@@ -538,7 +564,12 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   /** Ответ человек уже видел: запоминаем время просмотра и гасим точку в списке. */
   function rememberSeen(t: TicketDetail): void {
-    seen = markSeen(seen, t.id, t.updatedAt)
+    const last = t.messages.at(-1)
+    if (!last || !scrollBox || document.visibilityState !== 'visible') return
+    if (scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight >= 24) return
+    const next = markSeen(seen, t.id, last.createdAt, undefined, last.id)
+    if (next === seen) return
+    seen = next
     writeSeenStore({ since, seen })
   }
 
@@ -560,9 +591,15 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (!detail) throw new Error(`support: карточка ${res.status}`)
       // сначала показать блок: у скрытого нет высоты, и прокрутка вниз не сработает
       detailState('ticket')
-      renderTicket(detail)
-      rememberSeen(detail)
+      const first = detail.messages[0]?.id
+      const overlap = first === undefined ? -1 : shown?.messages.findIndex((m) => m.id === first) ?? -1
+      if (shown?.id === id && overlap > 0) {
+        renderTicket({ ...detail, nextBefore: shown.nextBefore, messages: [...shown.messages.slice(0, overlap), ...detail.messages] })
+      } else {
+        renderTicket(detail)
+      }
       syncListFrom(detail)
+      rememberSeen(detail)
       renderList()
     } catch (err) {
       if (me !== detailRun) return
@@ -574,9 +611,39 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     }
   }
 
+  async function loadOlder(): Promise<void> {
+    if (!shown?.nextBefore || loadingOlder || !openId) return
+    const id = openId
+    const cursor = shown.nextBefore
+    const generation = selection
+    detailRun++
+    loadingOlder = true
+    if (olderButton) olderButton.disabled = true
+    setText(olderError, '')
+    try {
+      const res = await call(`/tickets/${encodeURIComponent(id)}?before=${encodeURIComponent(cursor)}`)
+      if (generation !== selection || shown?.id !== id) return
+      if (!res.ok && supportErrorKind(res.status, res.data) === 'unauthorized') return onSessionLost()
+      const older = res.ok ? readTicketDetail(res.data) : null
+      if (!older) throw new Error(`support: история ${res.status}`)
+      const loaded = new Set(shown.messages.map((m) => m.id))
+      const messages = [...older.messages.filter((m) => m.id === undefined || !loaded.has(m.id)), ...shown.messages]
+      renderTicket({ ...shown, nextBefore: older.nextBefore, messages }, true)
+    } catch (err) {
+      if (generation !== selection) return
+      console.warn('account: история не загрузилась', err)
+      setText(olderError, s.errors.network)
+    } finally {
+      if (generation === selection) {
+        loadingOlder = false
+        if (olderButton) olderButton.disabled = false
+      }
+    }
+  }
+
   async function openTicket(id: string, userAction = true): Promise<void> {
+    invalidateDetail()
     openId = id
-    shown = { id: '', count: 0 }
     reply?.reset()
     replyFiles?.clear()
     ;[replyTextError, replyError].forEach((e) => setText(e, ''))
@@ -591,19 +658,21 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   /** Раз в 20 с: открытое незакрытое обращение, пока вкладка браузера и вкладка кабинета видны. */
   function poll(): void {
     if (document.visibilityState !== 'visible' || !panel || panel.hidden) return
-    if (view !== 'detail' || openId === null || shownClosed || sending) return
+    if (view !== 'detail' || openId === null || shownClosed || replySending || loadingOlder) return
     void loadTicket(openId, true)
   }
 
   async function sendReply(): Promise<void> {
-    if (!reply || sending || openId === null) return
+    if (!reply || replySending || openId === null) return
     ;[replyTextError, replyError].forEach((e) => setText(e, ''))
     const text = field(reply, 'text')
     const problem = formProblem({ text, files: replyFiles?.count() ?? 0, filesFailed: replyFiles?.failed() ?? 0, logCode: '' })
     if (problem) return showProblem(problem, { text: replyTextError, code: null, form: replyError })
 
     const id = openId
-    sending = true
+    const generation = selection
+    const isCurrent = () => selection === generation && view === 'detail' && openId === id
+    replySending = true
     syncReply()
     try {
       const ids = replyFiles?.ids() ?? []
@@ -611,6 +680,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
         method: 'POST',
         body: { text: text.trim(), ...(ids.length > 0 ? { files: ids } : {}) },
       })
+      if (!isCurrent()) return
       if (res.ok) {
         reply.reset()
         replyFiles?.clear()
@@ -622,11 +692,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (kind === 'closed') void loadTicket(id, true)
       setText(replyError, s.errors[kind === 'blocked' || kind === 'too_many' || kind === 'closed' ? kind : 'generic'])
     } catch (err) {
+      if (!isCurrent()) return
       console.warn('account: ответ не отправился', err)
       setText(replyError, s.errors.network)
     } finally {
-      sending = false
-      syncReply()
+      if (isCurrent()) {
+        replySending = false
+        syncReply()
+      }
     }
   }
 
@@ -644,6 +717,13 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   q('[data-sup-cancel]')?.addEventListener('click', toIdle)
   q('[data-sup-retry]')?.addEventListener('click', () => void load())
   q('[data-sup-detail-retry]')?.addEventListener('click', () => openId && void loadTicket(openId, false))
+  scrollBox?.addEventListener('scroll', () => {
+    if (view !== 'detail' || !shown) return
+    const previous = seen
+    rememberSeen(shown)
+    if (previous !== seen) renderList()
+  }, { passive: true })
+  olderButton?.addEventListener('click', () => void loadOlder())
   moreBtn?.addEventListener('click', () => void loadMore())
   form?.querySelector('textarea')?.addEventListener('input', () => {
     if (faqTimer !== null) clearTimeout(faqTimer)
@@ -661,7 +741,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   // Вернулись на вкладку браузера: сразу свежая переписка и список, не дожидаясь таймера.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !ready || !panel || panel.hidden) return
-    if (view === 'detail' && openId !== null && !shownClosed && !sending) void loadTicket(openId, true)
+    if (view === 'detail' && openId !== null && !shownClosed && !replySending && !loadingOlder) void loadTicket(openId, true)
     void refreshList()
   })
 
@@ -681,14 +761,13 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   /** Сессии нет: из памяти уходит всё, что относилось к прошлому человеку. */
   function reset(): void {
     run++
-    detailRun++
+    invalidateDetail()
     tickets = []
     nextBefore = null
     moreFailedOnce = false
     ready = false
     openId = null
     composeKind = null
-    shown = { id: '', count: 0 }
     shownClosed = false
     sending = false
     pending = null

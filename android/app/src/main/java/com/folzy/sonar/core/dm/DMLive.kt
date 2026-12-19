@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Dispatcher
@@ -298,11 +300,36 @@ class DMLive(
         _state.update { it.copy(loaded = true, loadFailed = false) }
     }
 
-    /** Лента одного треда (последняя страница). */
-    suspend fun loadThread(id: String) {
-        if (!available) return
-        val page = fetch { api.send("GET", "dm/threads/${DMWire.pathId(id)}/messages", DMMessagesBody.serializer()) } ?: return
-        _state.update { DMReducer.pageLoaded(it, page.messages) }
+    private val pageLock = Mutex()
+
+    suspend fun loadThread(id: String, older: Boolean = false) = pageLock.withLock {
+        if (!available) return@withLock
+        resetIfOtherAccount()
+        val session = token()
+        val previous = _state.value.history[id]
+        if (older && previous?.more != true) return@withLock
+        val query = if (older && previous != null) {
+            listOf("before" to previous.first.sentAt.toString(), "before_id" to previous.first.id)
+        } else emptyList()
+        val page = fetch {
+            api.send("GET", "dm/threads/${DMWire.pathId(id)}/messages", DMMessagesBody.serializer(), query = query)
+        } ?: return@withLock
+        if (session != token()) return@withLock
+        val first = page.messages.firstOrNull()?.toModel()
+        val last = page.messages.lastOrNull()?.toModel()
+        val history = if (first != null && last != null) {
+            val more = page.hasOlder ?: (page.messages.size == 50)
+            val unreadBefore = page.unreadBefore ?: more
+            if (!older && previous != null && page.messages.any { it.id == previous.last.id }) {
+                previous.copy(last = last, unreadBefore = previous.unreadBefore && unreadBefore)
+            } else {
+                DMHistory(first, if (older && previous != null) previous.last else last, more, unreadBefore)
+            }
+        } else if (older) previous?.copy(more = false, unreadBefore = false) else null
+        if (history != null) _state.update {
+            DMReducer.pageLoaded(it, page.messages).copy(history = it.history + (id to history))
+        }
+        if (openThread == id) read(id)
     }
 
     /** Личный тред с другом: есть — тот же, нет — новый. Не друг или закрыл — [ApiError] `403 not_allowed`. → id треда. */
@@ -361,19 +388,21 @@ class DMLive(
         change { api.send("DELETE", "dm/messages/${DMWire.pathId(msg.id)}", DMWireMessage.serializer()) }
     }
 
-    /** Прочитал тред: курсор — «сейчас» (но не раньше последнего сообщения), число с сервера — в ноль, сервер узнаёт запросом. */
-    suspend fun read(thread: String) {
-        if (!available) return
-        val at = maxOf(now(), _state.value.timeline(thread).lastOrNull()?.sentAt ?: 0L)
-        _state.update { DMReducer.markRead(it, thread, at) }
-        fetch {
+    private suspend fun read(thread: String) {
+        val state = _state.value
+        val page = state.history[thread] ?: return
+        val at = page.last.sentAt
+        if (!available || page.unreadBefore || at <= (state.threads.firstOrNull { it.id == thread }?.myReadAt ?: 0L)) return
+        val session = token()
+        val result = fetch {
             api.send(
                 "POST",
                 "dm/threads/${DMWire.pathId(thread)}/read",
                 DMReadReply.serializer(),
                 body = ApiClient.encode(DMReadBody.serializer(), DMReadBody(at)),
             )
-        }
+        } ?: return
+        if (session == token()) _state.update { DMReducer.markRead(it, thread, result.at) }
     }
 
     private suspend fun change(request: suspend () -> DMWireMessage) {
@@ -504,7 +533,9 @@ class DMLive(
                     reload = reduced.reloadThreads
                     reduced.state
                 }
-                if (reload) requestReload()
+                if (reload || (event is LiveEvent.Message && event.type == "dm.message" &&
+                    event.message.threadId == openThread && event.message.from != myName)
+                ) requestReload()
             }
         }
     }

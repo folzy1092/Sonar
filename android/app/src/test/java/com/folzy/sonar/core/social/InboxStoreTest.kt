@@ -35,7 +35,7 @@ class InboxStoreTest {
         var gate: CompletableDeferred<Unit>? = null
         var answered: InboxAnswered? = null
 
-        override suspend fun list(since: Long): List<InboxItem> {
+        override suspend fun list(since: Long, sinceId: String?): List<InboxItem> {
             calls += "list:$since"
             failing?.let { throw it }
             return inbox
@@ -78,6 +78,30 @@ class InboxStoreTest {
         store.consumeToast()
         assertNull(store.toast.value)
         assertEquals(listOf("list:0", "list:${now - 1000}"), api.calls)
+    }
+
+    @Test
+    fun liveEventDoesNotAdvanceThePageCursorPastAMissedEvent() = runBlocking {
+        var requests = 0
+        val paged = object : InboxApi by api {
+            override suspend fun list(since: Long, sinceId: String?): List<InboxItem> {
+                requests++
+                return when (requests) {
+                    1 -> listOf(item("101", updated = 101))
+                    else -> {
+                        assertEquals(101L, since)
+                        assertEquals("101", sinceId)
+                        listOf(item("102", updated = 102), item("103", updated = 103))
+                    }
+                }
+            }
+        }
+        val caughtUp = InboxStore(paged, { false }, { true }, { me }, { true }, { now })
+        caughtUp.load()
+        caughtUp.receive(item("103", updated = 103))
+        caughtUp.load()
+        assertEquals(setOf("101", "102", "103"), caughtUp.items.value.map { it.id }.toSet())
+        assertEquals(3, caughtUp.items.value.size)
     }
 
     @Test
@@ -221,7 +245,7 @@ class InboxStoreTest {
         api.inbox = listOf(question.copy(answer = "queue", updatedAt = now))
         // `load()` после 409 не должен упасть на том же сбое: подмена ответа списком
         val loading = object : InboxApi by api {
-            override suspend fun list(since: Long): List<InboxItem> = api.inbox
+            override suspend fun list(since: Long, sinceId: String?): List<InboxItem> = api.inbox
         }
         val withReload = InboxStore(loading, { offline }, { session }, { me }, clock = { time })
         withReload.receive(question)

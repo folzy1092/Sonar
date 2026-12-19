@@ -137,6 +137,7 @@ final class InboxStore {
     var toast: InboxItem?
     private var owner = ""
     private var loading = false
+    private var pageAfter: InboxItem?
     /// Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю, без тостов).
     private var primed = false
     /// Предложения, на которые ответ уже ушёл: второй тап не ставит трек в очередь ещё раз.
@@ -174,6 +175,7 @@ final class InboxStore {
         sent = [:]
         toast = nil
         primed = false
+        pageAfter = nil
         answering = []
     }
 
@@ -184,11 +186,20 @@ final class InboxStore {
         resetIfOtherAccount()
         loading = true
         defer { loading = false }
-        if let r = try? await client.send("GET", "inbox", query: [("since", String(InboxCore.cursor(items)))], as: ListBody.self) {
+        let startedOwner = owner
+        while !Task.isCancelled {
+            var query = [("since", String(pageAfter?.updatedAt ?? 0))]
+            if let pageAfter { query.append(("since_id", pageAfter.id)) }
+            guard let r = try? await client.send("GET", "inbox", query: query, as: ListBody.self),
+                  startedOwner == owner, startedOwner == AccountStore.shared.user?.username else { return }
+            if let after = r.items.last { pageAfter = after }
             let fresh = InboxCore.newReactions(items, r.items)
             items = InboxCore.merge(items, r.items)
             if primed, let last = fresh.last, SettingsStore.shared.bool(Self.notifyKey) { toast = last }
-            primed = true
+            if r.items.count < 200 {
+                primed = true
+                return
+            }
         }
     }
 

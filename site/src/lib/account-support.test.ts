@@ -492,3 +492,13 @@ describe('ошибки сервера', () => {
     expect(supportErrorKind(500, null)).toBe('generic')
   })
 })
+
+it('последний показанный ответ различает сообщения одной миллисекунды', () => {
+  const ticket = { id: '7', status: 'answered', updatedAt: NOW, lastMessageId: 501 } as const
+  const older = markSeen({}, ticket.id, NOW, undefined, 500)
+  expect(hasNewReply(ticket, older)).toBe(true)
+  const latest = markSeen(older, ticket.id, NOW, undefined, 501)
+  const restored = parseSeenStore(packSeenStore({ since: NOW - 1, seen: latest }), NOW)
+  expect(hasNewReply(ticket, restored.seen)).toBe(false)
+  expect(markSeen(restored.seen, ticket.id, NOW, undefined, 500)).toEqual(latest)
+})

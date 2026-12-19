@@ -70,6 +70,7 @@ class DMLiveTest {
 
     @Volatile
     private var threadsReply = threadsJson()
+    private var messagesReply = """{"messages":[]}"""
 
     /** Пока ворота закрыты, GET /api/dm/threads висит (запрос уже записан в `requests`); открыл — ответ уходит. */
     @Volatile
@@ -93,7 +94,8 @@ class DMLiveTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 requests += "${request.method} ${request.url.encodedPath}"
-                bodies += request.body?.utf8().orEmpty()
+                val body = request.body?.utf8().orEmpty()
+                bodies += body
                 val path = request.url.encodedPath
                 if (path == "/api/dm/threads" && request.method == "GET") threadsGate?.await(GATE_TIMEOUT_S, TimeUnit.SECONDS)
                 return when {
@@ -101,9 +103,9 @@ class DMLiveTest {
                         if (threadsReply.isEmpty()) MockResponse.Builder().code(500).body("{}").build()
                         else MockResponse.Builder().code(200).body(threadsReply).build()
                     path == "/api/dm/threads" -> MockResponse.Builder().code(200).body("""{"id":"t_9"}""").build()
-                    path.endsWith("/messages") && request.method == "GET" -> MockResponse.Builder().code(200).body("""{"messages":[]}""").build()
+                    path.endsWith("/messages") && request.method == "GET" -> MockResponse.Builder().code(200).body(messagesReply).build()
                     path.endsWith("/messages") -> sendReply
-                    path.endsWith("/read") -> MockResponse.Builder().code(200).body("""{"at":1}""").build()
+                    path.endsWith("/read") -> MockResponse.Builder().code(200).body(body).build()
                     else -> MockResponse.Builder().code(404).body("{}").build()
                 }
             }
@@ -565,10 +567,17 @@ class DMLiveTest {
         threadsReply = threadsJson(unread = 3)
         live.load()
         assertEquals(3, live.state.value.totalUnread)
-        live.read("t_1")
+        live.setOpenThread("t_1")
+        val message = messageJson("m_last", "t_1", "mira", 5, "было")
+        messagesReply = """{"messages":[$message],"has_older":true,"unread_before":true}"""
+        live.loadThread("t_1")
+        assertEquals(3, live.state.value.totalUnread)
+        assertFalse(requests.contains("POST /api/dm/threads/t_1/read"))
+        messagesReply = """{"messages":[${messageJson("m_older", "t_1", "mira", 4, "раньше")}],"has_older":false,"unread_before":false}"""
+        live.loadThread("t_1", older = true)
         assertEquals(0, live.state.value.totalUnread)
-        assertEquals(clock.get(), live.state.value.threads.single().myReadAt)
-        assertTrue(bodies[requests.indexOf("POST /api/dm/threads/t_1/read")].contains("\"at\":${clock.get()}"))
+        assertEquals(5L, live.state.value.threads.single().myReadAt)
+        assertTrue(bodies[requests.indexOf("POST /api/dm/threads/t_1/read")].contains("\"at\":5"))
     }
 
     @Test

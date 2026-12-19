@@ -167,13 +167,14 @@ def answer(con: sqlite3.Connection, me: str, item_id: str, action, now: int | No
     return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone()), r["from_id"]
 
 
-def listing(con: sqlite3.Connection, me: str, since: int = 0, now: int | None = None) -> list[dict]:
+def listing(con: sqlite3.Connection, me: str, since: int = 0, now: int | None = None,
+            *, since_id: str | None = None) -> list[dict]:
     """Входящие за 7 дней, изменённые после `since`, по возрастанию `updated_at`; от заблокированных — нет."""
     now = now or now_ms()
     rows = con.execute(
-        "SELECT * FROM inbox WHERE to_id = ? AND updated_at > ? AND created_at > ?"
+        "SELECT * FROM inbox WHERE to_id = ? AND (updated_at > ? OR (updated_at = ? AND id > ?)) AND created_at > ?"
         " AND from_id NOT IN (SELECT blocked_id FROM user_blocks WHERE user_id = ?)"
-        " ORDER BY updated_at, id LIMIT ?", (me, since, now - RETENTION_MS, me, LIST_MAX)).fetchall()
+        " ORDER BY updated_at, id LIMIT ?", (me, since, since, since_id, now - RETENTION_MS, me, LIST_MAX)).fetchall()
     return [item(con, r) for r in rows]
 
 

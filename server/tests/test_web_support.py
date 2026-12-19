@@ -874,8 +874,12 @@ def test_verdict_and_close_without_tg_id_skip_the_user_message(con, settings):
     bot = FakeBot()
     sup = Support(bot, con, settings)
     web_ticket(con)
+    con.execute("UPDATE tickets SET kind = 'idea' WHERE id = 'w1'")
 
-    assert asyncio.run(sup.verdict("w1", True)) is True
+    assert asyncio.run(sup.verdict("w1", True)) == bot_support.REPLY_SITE_ONLY
+    assert asyncio.run(sup.verdict("w1", False)) == "already"
+    assert con.execute("SELECT status FROM tickets WHERE id = 'w1'").fetchone()[0] == "open"
+    assert [row["text"] for row in con.execute("SELECT text FROM support_messages")] == ["Твоя идея #w1 принята."]
     asyncio.run(sup.close("w1", notify_user=True))
 
     assert all(kw.get("chat_id") != 555 and kw.get("chat_id") is not None for kw in bot.named("send_message"))
@@ -903,3 +907,53 @@ def test_bot_create_still_works_with_new_schema(con, settings):
 
     row = con.execute("SELECT * FROM tickets WHERE id = ?", (tid,)).fetchone()
     assert (row["tg_id"], row["source"], row["topic"]) == (7, "bot", None)
+
+
+@pytest.mark.parametrize("count", [499, 500, 501])
+def test_ticket_card_starts_with_newest_page_and_preserves_equal_timestamps(client, cookie, con, count):
+    tid = new_ticket(client, cookie).json()["id"]
+    con.execute("UPDATE support_messages SET created_at = ?, text = '0' WHERE ticket_id = ?", (T0, tid))
+    con.executemany(
+        "INSERT INTO support_messages (ticket_id, author, text, created_at, file_kind) VALUES (?, 'admin', ?, ?, ?)",
+        [(tid, str(i), T0, "photo" if i == count - 1 else None) for i in range(1, count)],
+    )
+    route = f"/api/web/support/tickets/{tid}"
+    head = client.get(route, headers=cookie).json()
+    assert len(head["messages"]) == min(count, 500)
+    assert head["messages"][-1]["text"] == str(count - 1)
+    assert head["messages"][-1]["file_kind"] == "photo"
+    assert head["messages"][-1]["id"] == head["last_message_id"]
+    cursor = head["next_before"]
+    if count > 500:
+        assert cursor
+        tail = client.get(route, headers=cookie, params={"before": cursor}).json()
+        assert [m["text"] for m in tail["messages"]] == ["0"]
+        assert tail["next_before"] is None
+        assert head["messages"][0]["text"] == "1"
+    else:
+        assert cursor is None
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("delivery", ["site_only", "sent", "failed"])
+def test_verdict_is_recorded_once_even_when_telegram_fails(con, settings, accepted, delivery):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMessage
+
+    class VerdictBot(FakeBot):
+        async def send_message(self, chat_id, text, **kwargs):
+            assert con.execute("SELECT COUNT(*) FROM support_messages WHERE ticket_id = 'w1'").fetchone()[0] == 1
+            if delivery == "failed":
+                raise TelegramBadRequest(SendMessage(chat_id=chat_id, text=text), "blocked")
+            return await super().send_message(chat_id, text, **kwargs)
+
+    bot = VerdictBot()
+    sup = Support(bot, con, settings)
+    web_ticket(con, tg_id=None if delivery == "site_only" else 555)
+    con.execute("UPDATE tickets SET kind = 'idea' WHERE id = 'w1'")
+    assert asyncio.run(sup.verdict("w1", accepted)) == delivery
+    assert asyncio.run(sup.verdict("w1", accepted)) == "already"
+    assert len(bot.named("send_message")) == int(delivery == "sent")
+    rows = con.execute("SELECT author, text FROM support_messages").fetchall()
+    assert [tuple(row) for row in rows] == [("admin", f"Твоя идея #w1 {'принята' if accepted else 'отклонена'}.")]
+    assert con.execute("SELECT status FROM tickets WHERE id = 'w1'").fetchone()[0] == "open"

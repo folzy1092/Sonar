@@ -21,11 +21,10 @@ import {
   type PlanId,
 } from '../lib/plans'
 import {
-  POLL_MS,
-  POLL_TRIES,
   orderBody,
   orderFromQuery,
   pickUsername,
+  pollOrder,
   readOrder,
   readPayments,
   type OrderView,
@@ -217,7 +216,11 @@ async function initLive(
   viewer: () => AccountSession | null,
   order: string,
 ): Promise<void> {
-  if (order) void watchOrder(root, strings, order)
+  if (order) {
+    const retry = root.querySelector<HTMLButtonElement>('[data-pay-recheck]')
+    retry?.addEventListener('click', () => void watchOrder(root, strings, order, retry))
+    void watchOrder(root, strings, order, retry)
+  }
   let live: PaymentsLive
   try {
     live = readPayments((await getJson('/api/config')).data)
@@ -322,13 +325,12 @@ function enableForm(
   }
 }
 
-function resultText(strings: PayStrings, view: OrderView, slow: boolean): string {
+function resultText(strings: PayStrings, view: OrderView): string {
   if (view.state === 'paid') {
     if (!view.until) return strings.result.paidNoDate.replace('{u}', view.username)
     const date = new Date(view.until).toLocaleDateString(strings.locale, { day: 'numeric', month: 'long', year: 'numeric' })
     return fillDate(strings.result.paid.replace('{u}', view.username), date)
   }
-  if (view.state === 'pending') return slow ? strings.result.slow : strings.result.pending
   return strings.result[view.state]
 }
 
@@ -339,27 +341,28 @@ function showResult(box: HTMLElement, state: string, text: string): void {
 }
 
 /** Вернулись с формы Platega (`?order=`): показываем статус и опрашиваем, пока не решится. */
-async function watchOrder(root: HTMLElement, strings: PayStrings, order: string): Promise<void> {
+async function watchOrder(root: HTMLElement, strings: PayStrings, order: string, retry: HTMLButtonElement | null): Promise<void> {
   const box = root.querySelector<HTMLElement>('[data-pay-result]')
-  if (!box) return
-  for (let i = 0; i < POLL_TRIES; i++) {
-    let view: OrderView | null = null
-    try {
-      const { ok, data } = await getJson(`/api/pay/orders/${encodeURIComponent(order)}`)
-      view = ok ? readOrder(data) : null
-    } catch (err) {
-      console.warn('pay: статус заказа недоступен', err)
-    }
-    if (!view && i === 0) {
-      // сервер не ответил или заказа нет — не молчим: человек только что заплатил и ждёт ответа
-      showResult(box, 'support', strings.result.unknown.replace('{order}', order))
+  if (!box || retry?.disabled) return
+  if (retry) retry.disabled = true
+  show(retry, false)
+  showResult(box, 'pending', strings.result.pending)
+  try {
+    const view = await pollOrder(async () => {
+      const { ok, data } = await getJson(`/api/pay/orders/${encodeURIComponent(order)}`, {
+        signal: AbortSignal.timeout(10_000),
+      })
+      return ok ? readOrder(data) : null
+    })
+    if (view && view.state !== 'pending') {
+      showResult(box, view.state, resultText(strings, view).replace('{order}', order))
       return
     }
-    if (view) {
-      showResult(box, view.state, resultText(strings, view, i >= POLL_TRIES - 1).replace('{order}', order))
-      if (view.state !== 'pending') return
-    }
-    await new Promise((done) => setTimeout(done, POLL_MS))
+    const text = view ? strings.result.slow + ' #' + order : strings.result.unknown.replace('{order}', order)
+    showResult(box, view ? 'pending' : 'support', text)
+    show(retry, true)
+  } finally {
+    if (retry) retry.disabled = false
   }
 }
 

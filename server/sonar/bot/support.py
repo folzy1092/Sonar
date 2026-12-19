@@ -16,7 +16,7 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 from .. import bans, log_codes
 from ..accounts import User
 from ..config import Settings
-from ..db import kv_get, kv_set, now_ms
+from ..db import kv_get, kv_set, now_ms, tx
 from .emoji import e, h, icon
 from .screens import PLATFORMS, code, quote
 
@@ -135,20 +135,31 @@ class Support:
             await self.bot.copy_message(chat_id=tg_id, from_chat_id=msg.chat.id, message_id=msg.message_id,
                                         caption=cap, parse_mode="HTML")
 
-    async def verdict(self, tid: str, accepted: bool) -> bool:
-        """«Принять» / «Отклонить»: сообщить пользователю. Обращение остаётся открытым до «Закрыть»."""
-        t = self.ticket(tid)
-        if not t:
-            return False
-        what = "Твоя идея" if t["kind"] == "idea" else "Твой баг-репорт"
-        idea = t["kind"] == "idea"
-        if accepted:
-            text = f"{e('success')} {what} {code('#' + tid)} {e('confirm')} {'принята' if idea else 'принят'}"
-        else:
-            text = f"{e('cancel')} {what} {code('#' + tid)} {'отклонена' if idea else 'отклонён'}"
-        if t["tg_id"]:
-            await self.bot.send_message(t["tg_id"], text, parse_mode="HTML")
-        return True
+    async def verdict(self, tid: str, accepted: bool) -> str:
+        """Записать решение один раз и затем уведомить автора. Статус обращения не меняется."""
+        with tx(self.con):
+            t = self.ticket(tid)
+            if not t or t["kind"] not in ("idea", "bug"):
+                return "missing"
+            if t["verdict"] is not None:
+                return "already"
+            idea = t["kind"] == "idea"
+            what = "Твоя идея" if idea else "Твой баг-репорт"
+            word = ("принята" if idea else "принят") if accepted else ("отклонена" if idea else "отклонён")
+            self.con.execute("UPDATE tickets SET verdict = ? WHERE id = ?", ("accepted" if accepted else "rejected", tid))
+            self.con.execute(
+                "INSERT INTO support_messages (ticket_id, author, text, created_at) VALUES (?, 'admin', ?, ?)",
+                (tid, f"{what} #{tid} {word}.", now_ms()),
+            )
+        if not t["tg_id"]:
+            return REPLY_SITE_ONLY
+        try:
+            badge = e("success") if accepted else e("cancel")
+            await self.bot.send_message(t["tg_id"], f"{badge} {what} {code('#' + tid)} {word}", parse_mode="HTML")
+        except TelegramAPIError as err:
+            log.warning("решение по обращению %s не дошло в Telegram: %s", tid, type(err).__name__)
+            return REPLY_FAILED
+        return REPLY_SENT
 
     async def close(self, tid: str, notify_user: bool) -> None:
         from .screens import ticket_closed

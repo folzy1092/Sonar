@@ -143,7 +143,7 @@ export function replyPreview(msg: DMMessage | undefined, max = 80): string | nul
 export function timeline(messages: readonly DMMessage[], threadId: string): DMMessage[] {
   const byId = new Map<string, DMMessage>()
   for (const m of messages) if (m.thread_id === threadId) byId.set(m.id, m)
-  return [...byId.values()].sort((a, b) => a.sent_at - b.sent_at || a.id.localeCompare(b.id))
+  return [...byId.values()].sort((a, b) => a.sent_at - b.sent_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
 /** Разбить ленту на группы «одного автора подряд» (аватар — один раз на группу, как в мессенджерах). */

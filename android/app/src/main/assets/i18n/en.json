@@ -821,6 +821,7 @@
  "Завершить сессию на «{name}»?": "End the session on “{name}”?",
  "Загружаю…": "Loading…",
  "Загрузить из облака": "Load from cloud",
+ "Загрузить предыдущие сообщения": "Load older messages",
  "Загрузка {percent}%": "Downloading {percent}%",
  "Загрузка обновления · {percent}": "Downloading update · {percent}",
  "Загрузка обновления…": "Downloading update…",

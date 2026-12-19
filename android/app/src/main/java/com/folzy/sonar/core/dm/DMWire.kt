@@ -76,7 +76,11 @@ data class DMWireThread(
 internal data class DMThreadsBody(val threads: List<DMWireThread> = emptyList())
 
 @Serializable
-internal data class DMMessagesBody(val messages: List<DMWireMessage> = emptyList())
+internal data class DMMessagesBody(
+    val messages: List<DMWireMessage> = emptyList(),
+    @SerialName("has_older") val hasOlder: Boolean? = null,
+    @SerialName("unread_before") val unreadBefore: Boolean? = null,
+)
 
 @Serializable
 internal data class DMOpenBody(val username: String)
@@ -198,6 +202,8 @@ sealed interface LiveEvent {
     }
 }
 
+data class DMHistory(val first: DMMessage, val last: DMMessage, val more: Boolean, val unreadBefore: Boolean)
+
 /** Всё, что ядро ЛС знает: треды, ленты, имена, непрочитанные. Неизменяемое — меняют чистые функции ниже. */
 data class DMState(
     /** Чьё это состояние (ник вошедшего): ленты прошлого аккаунта чужому не показываем. */
@@ -211,6 +217,7 @@ data class DMState(
     val loaded: Boolean = false,
     /** Запрос списка тредов не ответил, а списка ещё нет: вместо «Загружаю…» — «Нет связи с сервером Sonar». */
     val loadFailed: Boolean = false,
+    val history: Map<String, DMHistory> = emptyMap(),
 ) {
     fun unread(thread: DMThread): Int = DMCore.unread(thread, messages, me, serverUnread)
 
@@ -254,7 +261,7 @@ object DMReducer {
 
     /** Мы прочитали тред до `at`: свой курсор вперёд, число с сервера — в ноль. */
     fun markRead(state: DMState, thread: String, at: Long): DMState = state.copy(
-        threads = state.threads.map { if (it.id == thread) it.copy(myReadAt = at) else it },
+        threads = state.threads.map { if (it.id == thread) it.copy(myReadAt = maxOf(at, it.myReadAt)) else it },
         serverUnread = state.serverUnread + (thread to 0),
     )
 

@@ -81,7 +81,7 @@ class ListeningStatsTest {
         assertEquals(3, s.streakDays) // сегодня не слушал — серия от вчера: 3 дня
         assertEquals(7, s.buckets.size)
         assertEquals(LocalDate.of(2026, 11, 17).atStartOfDay(utc).toInstant().toEpochMilli(), s.buckets.last().start)
-        assertEquals(600_000, s.buckets.sumOf { it.ms })
+        assertEquals(600_000L, s.buckets.sumOf { it.ms })
     }
 
     @Test
@@ -112,12 +112,12 @@ class ListeningStatsTest {
 
         val all = compute(rows, StatsPeriod.All)
         assertEquals(6, all.buckets.size)
-        assertEquals(1000, all.buckets.last().ms)
+        assertEquals(1000L, all.buckets.last().ms)
         assertEquals(StatsBucket.Unit.Month, all.buckets.last().unit)
 
         val year = compute(rows, StatsPeriod.Year)
         assertEquals(12, year.buckets.size)
-        assertEquals(3000, year.buckets.sumOf { it.ms })
+        assertEquals(3000L, year.buckets.sumOf { it.ms })
 
         val longAgo = (0 until 20).map { row("sc:1", "A", it * 30.0, ms = 1) }
         assertEquals(20, compute(longAgo, StatsPeriod.All).buckets.size) // апрель 2025 … ноябрь 2026
@@ -169,6 +169,62 @@ class ListeningStatsTest {
         assertEquals(-1, StatsEngine.roundHalfAway(-0.5))
         assertEquals(-2, StatsEngine.roundHalfAway(-1.5))
         assertEquals(0, StatsEngine.roundHalfAway(0.4))
+    }
+
+    @Test
+    fun chartAndTotalsUseSameLocalBoundaries() {
+        val zone = ZoneId.of("America/New_York")
+        val end = Instant.parse("2026-03-10T12:00:00Z").toEpochMilli()
+        val date = LocalDate.of(2026, 3, 10)
+        for ((period, firstDate) in listOf(
+            StatsPeriod.Week to date.minusDays(6),
+            StatsPeriod.Month to date.minusDays(29),
+            StatsPeriod.Year to LocalDate.of(2025, 4, 1),
+        )) {
+            val first = firstDate.atStartOfDay(zone).toInstant().toEpochMilli()
+            val rows = listOf(
+                PlayRow("sc:1", "A", first - 1, 200),
+                PlayRow("sc:1", "A", first, 100),
+                PlayRow("sc:1", "A", first + 1, 100),
+                PlayRow("sc:1", "A", end, 100),
+                PlayRow("sc:1", "A", end + 1, 200),
+            )
+            val stats = StatsEngine.compute(rows, emptyMap(), period, end, zone)
+            assertEquals(300L, stats.totalMs)
+            assertEquals(300L, stats.buckets.sumOf { it.ms })
+            assertEquals(first, stats.buckets.first().start)
+            assertEquals(50, stats.deltaPct)
+        }
+    }
+
+    @Test
+    fun intBoundaryAndSixHundredHoursUseLongAcrossTheStats() {
+        val track = makeTrack("sc:1", "A")
+        for (total in listOf(Int.MAX_VALUE - 1L, Int.MAX_VALUE + 1L, 2_160_000_000L)) {
+            val fullPlays = (total / 180_000).toInt()
+            val rows = List(fullPlays) { row(track.ref, "A", 0.0) } +
+                listOfNotNull((total % 180_000).toInt().takeIf { it > 0 }?.let { row(track.ref, "A", 0.0, ms = it) })
+            val stats = compute(rows, StatsPeriod.All, mapOf(track.ref to track))
+            assertEquals(total, stats.artists.single().ms)
+            assertEquals(total, stats.tracks.single().ms)
+            assertEquals(total, stats.buckets.last().ms)
+        }
+    }
+
+    @Test
+    fun namesakesNeverContributeEachOthersProfile() {
+        val a = makeTrack("sc:1", "Artist")
+        val original = a.artists.single()
+        val b = a.copy(ref = "sc:2", artists = listOf(original.copy(ref = "sca:2", avatarUrl = "https://a/b.png")))
+        for (tracks in listOf(listOf(a, b), listOf(b, a))) {
+            val stats = compute(listOf(row(a.ref, "Artist", 0.0)), StatsPeriod.Week, tracks.associateBy { it.ref })
+            assertNull(stats.artists.single().ref)
+            assertNull(stats.artists.single().avatarUrl)
+        }
+        val picture = a.copy(ref = "sc:3", artists = listOf(original.copy(avatarUrl = "https://a/a.png")))
+        val secondPicture = picture.copy(ref = "sc:4", artists = listOf(original.copy(avatarUrl = "https://a/z.png")))
+        assertEquals(ArtistFace(original.ref, "https://a/a.png"),
+            StatsEngine.artistFaces(listOf(secondPicture, picture, a).associateBy { it.ref })["artist"])
     }
 
     @Test

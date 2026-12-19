@@ -198,16 +198,26 @@ def test_malformed_youtube_answer_is_not_a_crash(search, videos):
 def test_result_is_cached_even_if_every_waiter_left():
     yt = FakeYouTube([video("abcdefghijk")])
 
-    async def slow(url, params):
-        await asyncio.sleep(0.02)
-        return await yt(url, params)
-
     async def run():
         s = clips.Searcher()
-        waiter = asyncio.ensure_future(s.search("q", api_key="k", get=slow))
-        await asyncio.sleep(0.005)
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def slow(url, params):
+            started.set()
+            await resume.wait()
+            return await yt(url, params)
+
+        waiter = asyncio.create_task(s.search("q", api_key="k", get=slow))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task = s.running[clips.cache_key("q")]
+        stored = asyncio.Event()
+        task.add_done_callback(lambda _: stored.set())
         waiter.cancel()
-        await asyncio.sleep(0.06)
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        resume.set()
+        await asyncio.wait_for(stored.wait(), timeout=2)
         return s.cached("q")
     assert asyncio.run(run())[0]["id"] == "abcdefghijk" and len(yt.calls) == 2
 

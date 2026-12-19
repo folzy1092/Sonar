@@ -355,5 +355,13 @@ async def staff_button(q: CallbackQuery, ctx: Ctx):
         await ctx.support.close(tid, notify_user=True)
         await q.answer("Закрыто")
     else:
-        ok = await ctx.support.verdict(tid, accepted=action == "acc")
-        await q.answer(("Принято" if action == "acc" else "Отклонено") if ok else "Обращение не найдено")
+        result = await ctx.support.verdict(tid, accepted=action == "acc")
+        decision = "Принято" if action == "acc" else "Отклонено"
+        message = {
+            "missing": "Обращение не найдено",
+            "already": "Решение уже записано",
+            "site_only": f"{decision}. Решение видно в кабинете.",
+            "failed": f"{decision}. Записано в обращении, Telegram не доставил уведомление.",
+            "sent": f"{decision}. Автор получил уведомление.",
+        }
+        await q.answer(message[result])

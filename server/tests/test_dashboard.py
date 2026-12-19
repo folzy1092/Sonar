@@ -335,5 +335,5 @@ def test_dashboard_page_renders_new_panels(con):
 
 
 def test_live_window_matches_oauth_now():
-    from sonar.api.integrations import STALE_MS
+    from sonar.now_playing import STALE_MS
     assert D.LIVE_MS == STALE_MS

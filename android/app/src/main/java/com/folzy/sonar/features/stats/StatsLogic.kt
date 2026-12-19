@@ -60,7 +60,7 @@ object StatsLogic {
     }
 
     /** Доля столбика от самого высокого (0–1); `top` ≤ 0 — пусто. */
-    fun fraction(value: Int, top: Int): Float = if (top <= 0) MIN_BAR else (value.toFloat() / top).coerceIn(0f, 1f)
+    fun fraction(value: Long, top: Long): Float = if (top <= 0) MIN_BAR else (value.toFloat() / top).coerceIn(0f, 1f)
 
     /**
      * Подпись под столбиком: неделя — день недели, месяц — число через 5 (считая от последнего), год — месяц

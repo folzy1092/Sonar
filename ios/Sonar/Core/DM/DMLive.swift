@@ -135,7 +135,29 @@ final class DMStore {
     }
 
     private struct ThreadsBody: Decodable { var threads: [ThreadWire] }
-    private struct MessagesBody: Decodable { var messages: [DMWireMessage] }
+    private struct MessagesBody: Decodable {
+        var messages: [DMWireMessage]
+        var hasOlder: Bool?
+        var unreadBefore: Bool?
+        enum CodingKeys: String, CodingKey {
+            case messages
+            case hasOlder = "has_older"
+            case unreadBefore = "unread_before"
+        }
+    }
+
+    private struct History {
+        var first: DMMessage
+        var last: DMMessage
+        var more: Bool
+        var unreadBefore: Bool
+    }
+
+    private var history: [String: History] = [:]
+    @ObservationIgnored private var fetching: Set<String> = []
+    @ObservationIgnored private var refreshPending: Set<String> = []
+
+    func hasOlder(_ id: String) -> Bool { history[id]?.more ?? false }
     private struct OpenBody: Encodable { var username: String }
     private struct OpenReply: Decodable { var id: String }
     private struct SendBody: Encodable {
@@ -176,6 +198,7 @@ final class DMStore {
         messages = []
         names = [:]
         serverUnread = [:]
+        history = [:]
         listLoad.reset()
     }
 
@@ -200,17 +223,42 @@ final class DMStore {
         if let open = openThread { await loadThread(open) }
     }
 
-    /// Лента одного треда (последняя страница).
-    func loadThread(_ id: String) async {
+    func loadThread(_ id: String, older: Bool = false) async {
         resetIfOtherAccount()
-        let account = owner
-        // Этот запрос отдельный от списка; смена аккаунта (в том числе A → B → A) его отменяет.
+        let previous = history[id]
+        if older && previous?.more != true { return }
+        guard let client else { return }
+        guard fetching.insert(id).inserted else {
+            if !older { refreshPending.insert(id) }
+            return
+        }
+        defer {
+            fetching.remove(id)
+            if refreshPending.remove(id) != nil, openThread == id {
+                Task { await loadThread(id) }
+            }
+        }
         let epoch = accountEpoch
-        guard let client, let page = try? await client.send("GET", "dm/threads/\(path(id))/messages", as: MessagesBody.self),
-              !Task.isCancelled, available, account == me, epoch == accountEpoch else { return }
-        var all = messages
-        for m in page.messages { all = DMWire.upsert(all, m.model) }
-        messages = all
+        let query = older ? previous.map { [("before", String($0.first.sentAt)), ("before_id", $0.first.id)] } ?? [] : []
+        guard let page = try? await client.send("GET", "dm/threads/\(path(id))/messages", query: query, as: MessagesBody.self),
+              !Task.isCancelled, available, owner == me, epoch == accountEpoch else { return }
+        if let first = page.messages.first?.model, let last = page.messages.last?.model {
+            let more = page.hasOlder ?? (page.messages.count == 50)
+            let unreadBefore = page.unreadBefore ?? more
+            if !older, var previous, page.messages.contains(where: { $0.model.id == previous.last.id }) {
+                previous.last = last
+                previous.unreadBefore = previous.unreadBefore && unreadBefore
+                history[id] = previous
+            } else {
+                history[id] = History(first: first, last: older ? previous?.last ?? last : last, more: more, unreadBefore: unreadBefore)
+            }
+            messages = page.messages.reduce(messages) { DMWire.upsert($0, $1.model) }
+        } else if older, var previous {
+            previous.more = false
+            previous.unreadBefore = false
+            history[id] = previous
+        }
+        if openThread == id { await read(id) }
     }
 
     func open(_ username: String) async throws -> String {
@@ -258,11 +306,14 @@ final class DMStore {
     }
 
     func read(_ thread: String) async {
-        guard let client else { return }
-        let at = max(Int(Date().timeIntervalSince1970 * 1000), DMCore.timeline(messages, thread: thread).last?.sentAt ?? 0)
-        threads = threads.map { var th = $0; if th.id == thread { th.myReadAt = at }; return th }
-        serverUnread[thread] = 0
-        _ = try? await client.send("POST", "dm/threads/\(path(thread))/read", body: ReadBody(at: at), as: ReadReply.self)
+        guard let client, let page = history[thread], !page.unreadBefore,
+              page.last.sentAt > (threads.first { $0.id == thread }?.myReadAt ?? 0) else { return }
+        let epoch = accountEpoch
+        guard let result = try? await client.send("POST", "dm/threads/\(path(thread))/read",
+                                                  body: ReadBody(at: page.last.sentAt), as: ReadReply.self),
+              owner == me, epoch == accountEpoch else { return }
+        threads = threads.map { var th = $0; if th.id == thread { th.myReadAt = max(th.myReadAt, result.at) }; return th }
+        serverUnread[thread] = messages.lazy.filter { $0.threadID == thread && $0.from != self.me && !$0.deleted && $0.sentAt > result.at }.count
     }
 
     // MARK: живые события
@@ -404,7 +455,10 @@ final class DMStore {
             guard let m = ev.message?.model else { return }
             let known = threads.contains(where: { $0.id == m.threadID })
             messages = DMWire.upsert(messages, m)
-            if ev.type == "dm.message", m.from != me, openThread != m.threadID { serverUnread[m.threadID, default: 0] += 1 }
+            if ev.type == "dm.message", m.from != me {
+                serverUnread[m.threadID, default: 0] += 1
+                if known, openThread == m.threadID { Task { await loadThread(m.threadID) } }
+            }
             if !known { Task { await load() } }
         case "dm.read":
             guard let id = ev.threadID, ev.user != me, let at = ev.at else { return }

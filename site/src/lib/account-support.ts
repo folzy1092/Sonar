@@ -40,9 +40,11 @@ export interface Ticket {
   readonly createdAt: number
   readonly updatedAt: number
   readonly preview: string
+  readonly lastMessageId?: number
 }
 
 export interface TicketMessage {
+  readonly id?: number
   readonly author: 'user' | 'admin'
   readonly text: string
   readonly createdAt: number
@@ -53,6 +55,7 @@ export interface TicketMessage {
 
 export interface TicketDetail extends Ticket {
   readonly messages: readonly TicketMessage[]
+  readonly nextBefore: string | null
   /** Код журнала `SN-XXXXX`, если обращение с ним. */
   readonly logCode: string | null
 }
@@ -88,7 +91,11 @@ export const SEEN_KEY = 'sonar.support.seen'
 /** Сколько обращений помним: старые отбрасываются, карта не растёт вечно. */
 export const SEEN_LIMIT = 300
 
-export type SeenMap = Readonly<Record<string, number>>
+type SeenMessage = { at: number; id: number }
+export type SeenMap = Readonly<Record<string, number | SeenMessage>>
+const seenTime = (seen: number | SeenMessage | undefined): number => typeof seen === 'number' ? seen : seen?.at ?? 0
+const messageId = (id: unknown): number | undefined =>
+  typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined
 
 /** Читает карту из строки хранилища; кривое и чужое выбрасывается, пустая строка и мусор — пустая карта. */
 export function parseSeen(raw: string | null): SeenMap {
@@ -100,9 +107,14 @@ export function parseSeen(raw: string | null): SeenMap {
     return {}
   }
   if (!isObj(data)) return {}
-  const out: Record<string, number> = {}
-  for (const [id, at] of Object.entries(data)) {
-    if (ID_RE.test(id) && typeof at === 'number' && Number.isFinite(at) && at > 0 && at < MAX_TIME) out[id] = at
+  const out: Record<string, number | SeenMessage> = {}
+  for (const [id, entry] of Object.entries(data)) {
+    if (!ID_RE.test(id)) continue
+    if (validTime(entry)) out[id] = entry
+    else if (isObj(entry) && validTime(entry.at)) {
+      const mid = messageId(entry.id)
+      if (mid !== undefined) out[id] = { at: entry.at, id: mid }
+    }
   }
   return out
 }
@@ -136,19 +148,24 @@ export function packSeenStore(store: Pick<SeenStore, 'since' | 'seen'>): string 
 }
 
 /** Отмечает обращение просмотренным в момент `at`; больше `limit` записей — отбрасываются самые давние. Время не откатывается назад. */
-export function markSeen(seen: SeenMap, id: string, at: number, limit = SEEN_LIMIT): SeenMap {
-  if (!ID_RE.test(id) || !Number.isFinite(at) || at <= 0) return seen
-  const next: Record<string, number> = { ...seen, [id]: Math.max(at, seen[id] ?? 0) }
+export function markSeen(seen: SeenMap, id: string, at: number, limit = SEEN_LIMIT, mid?: number): SeenMap {
+  if (!ID_RE.test(id) || !validTime(at)) return seen
+  const previous = seen[id]
+  if (at < seenTime(previous) || (at === seenTime(previous) && typeof previous === 'object' && previous.id >= (mid ?? 0))) return seen
+  const next = { ...seen, [id]: mid === undefined ? at : { at, id: mid } }
   const ids = Object.keys(next)
   if (ids.length <= limit) return next
-  const keep = ids.sort((a, b) => next[b] - next[a]).slice(0, limit)
+  const keep = ids.sort((a, b) => seenTime(next[b]) - seenTime(next[a])).slice(0, limit)
   return Object.fromEntries(keep.map((k) => [k, next[k]]))
 }
 
 /** Точка «новый ответ»: ответили и это позже, чем человек открывал обращение; не открывал — позже `since` (первого
  *  захода сюда). Время и там и там серверное (`updatedAt`), часы устройства в сравнении не участвуют, кроме `since`. */
-export function hasNewReply(t: Pick<Ticket, 'id' | 'status' | 'updatedAt'>, seen: SeenMap, since = 0): boolean {
-  return t.status === 'answered' && t.updatedAt > (seen[t.id] ?? since)
+export function hasNewReply(t: Pick<Ticket, 'id' | 'status' | 'updatedAt' | 'lastMessageId'>, seen: SeenMap, since = 0): boolean {
+  if (t.status !== 'answered') return false
+  const entry = seen[t.id]
+  const at = entry === undefined ? since : seenTime(entry)
+  return t.updatedAt > at || (t.updatedAt === at && typeof entry === 'object' && (t.lastMessageId ?? 0) > entry.id)
 }
 
 // ---- вложения в сообщении ----
@@ -192,6 +209,7 @@ function readTicket(raw: unknown): Ticket | null {
     status: oneOf(STATUSES, raw.status) ?? 'waiting',
     createdAt,
     updatedAt: readTime(raw.updated_at) ?? createdAt,
+    ...(messageId(raw.last_message_id) === undefined ? {} : { lastMessageId: messageId(raw.last_message_id) }),
     preview: typeof raw.preview === 'string' ? raw.preview.trim() : '',
   }
 }
@@ -215,6 +233,7 @@ function readMessage(raw: unknown): TicketMessage | null {
   const files = Array.isArray(raw.files) ? raw.files.flatMap((f) => readSupportFile(f) ?? []) : []
   const kind = typeof raw.file_kind === 'string' && raw.file_kind !== ''
   return {
+    ...(messageId(raw.id) === undefined ? {} : { id: messageId(raw.id) }),
     author,
     text: typeof raw.text === 'string' ? raw.text : '',
     createdAt,
@@ -230,6 +249,7 @@ export function readTicketDetail(raw: unknown): TicketDetail | null {
   const code = typeof raw.log_code === 'string' ? parseLogCode(raw.log_code) : null
   return {
     ...ticket,
+    nextBefore: typeof raw.next_before === 'string' ? raw.next_before : null,
     messages: raw.messages.flatMap((m) => readMessage(m) ?? []),
     logCode: code?.state === 'ok' ? code.code : null,
   }

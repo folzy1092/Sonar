@@ -8,15 +8,6 @@ enum StatsPeriod: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    /// Длина периода, дней (nil — всё время).
-    var days: Int? {
-        switch self {
-        case .week: 7
-        case .month: 30
-        case .year: 365
-        case .all: nil
-        }
-    }
 }
 
 /// Столбик графика: день (неделя, месяц) или месяц (год, всё время).
@@ -83,13 +74,12 @@ enum StatsEngine {
     static func compute(rows: [PlayRow], tracks: [String: Track], period: StatsPeriod, now: Date,
                         calendar: Calendar = .current) -> ListeningStats {
         var stats = ListeningStats(period: period)
-        let from = period.days.map { now.addingTimeInterval(-Double($0) * 86_400) }
-        let inPeriod = rows.filter { row in row.at <= now && from.map { row.at >= $0 } ?? true }
         let today = calendar.startOfDay(for: now)
+        let from = periodStart(period, today: today, calendar: calendar)
+        let inPeriod = rows.filter { row in row.at <= now && (from.map { row.at >= $0 } ?? true) }
 
         stats.totalMs = inPeriod.reduce(0) { $0 + $1.ms }
-        if let from, let days = period.days {
-            let prevFrom = from.addingTimeInterval(-Double(days) * 86_400)
+        if let from, let prevFrom = periodStart(period, today: today, calendar: calendar, previous: true) {
             let prev = rows.lazy.filter { $0.at >= prevFrom && $0.at < from }.reduce(0) { $0 + $1.ms }
             if prev > 0 { stats.deltaPct = Int(((Double(stats.totalMs - prev) / Double(prev)) * 100).rounded()) }
         }
@@ -166,7 +156,8 @@ enum StatsEngine {
         switch period {
         case .week, .month:
             let n = period == .week ? 7 : 30
-            let starts = (0 ..< n).compactMap { calendar.date(byAdding: .day, value: $0 - (n - 1), to: today) }
+            guard let first = periodStart(period, today: today, calendar: calendar) else { return [] }
+            let starts = (0 ..< n).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
             var ms = [Int](repeating: 0, count: starts.count)
             let index = Dictionary(uniqueKeysWithValues: starts.enumerated().map { ($1, $0) })
             for row in rows {
@@ -176,7 +167,9 @@ enum StatsEngine {
         case .year, .all:
             let n = period == .year ? 12 : 24
             let month = calendar.dateInterval(of: .month, for: today)?.start ?? today
-            let starts = (0 ..< n).compactMap { calendar.date(byAdding: .month, value: $0 - (n - 1), to: month) }
+            guard let first = periodStart(period, today: today, calendar: calendar)
+                ?? calendar.date(byAdding: .month, value: 1 - n, to: month) else { return [] }
+            let starts = (0 ..< n).compactMap { calendar.date(byAdding: .month, value: $0, to: first) }
             var ms = [Int](repeating: 0, count: starts.count)
             let index = Dictionary(uniqueKeysWithValues: starts.enumerated().map { ($1, $0) })
             for row in rows {
@@ -191,14 +184,36 @@ enum StatsEngine {
         }
     }
 
-    /// Артист → ref и аватар — из сохранённых треков (первый с аватаром).
+    private static func periodStart(_ period: StatsPeriod, today: Date, calendar: Calendar, previous: Bool = false) -> Date? {
+        let windows = previous ? 2 : 1
+        switch period {
+        case .week, .month:
+            let days = period == .week ? 7 : 30
+            return calendar.date(byAdding: .day, value: 1 - windows * days, to: today)
+        case .year:
+            guard let month = calendar.dateInterval(of: .month, for: today)?.start else { return nil }
+            return calendar.date(byAdding: .month, value: 1 - windows * 12, to: month)
+        case .all:
+            return nil
+        }
+    }
+
+    /// Артист → ref и аватар. Два разных ref с одним именем оставляют имя без ссылки.
     static func artistFaces(_ tracks: [String: Track]) -> [String: (ref: String, avatarURL: String?)] {
         var out: [String: (ref: String, avatarURL: String?)] = [:]
+        var ambiguous = Set<String>()
         for track in tracks.values {
             for artist in track.artists {
                 let key = artist.name.lowercased()
-                if let known = out[key], known.avatarURL != nil { continue }
-                if out[key] == nil || artist.avatarURL != nil { out[key] = (artist.ref, artist.avatarURL) }
+                guard !ambiguous.contains(key), !artist.ref.isEmpty else { continue }
+                let known = out[key]
+                if let known, known.ref != artist.ref {
+                    out.removeValue(forKey: key)
+                    ambiguous.insert(key)
+                    continue
+                }
+                let avatar = [known?.avatarURL, artist.avatarURL].compactMap { $0 }.filter { !$0.isEmpty }.min()
+                out[key] = (artist.ref, avatar)
             }
         }
         return out

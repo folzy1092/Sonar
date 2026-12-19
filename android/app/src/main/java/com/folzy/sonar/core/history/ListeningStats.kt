@@ -13,13 +13,8 @@ import kotlin.math.floor
 // местный пояс; тесты передают UTC); начало дня и месяца у столбика — мс Unix.
 
 /** Период «Статистики». */
-enum class StatsPeriod(val days: Int?) {
-    Week(7),
-    Month(30),
-    Year(365),
-
-    /** Всё время. */
-    All(null),
+enum class StatsPeriod {
+    Week, Month, Year, All,
 }
 
 /** Столбик графика: день (неделя, месяц) или месяц (год, всё время). */
@@ -27,7 +22,7 @@ data class StatsBucket(
     /** Начало дня / месяца (местное время), мс Unix. */
     val start: Long,
     val unit: Unit,
-    val ms: Int,
+    val ms: Long,
 ) {
     enum class Unit { Day, Month }
 }
@@ -36,13 +31,13 @@ data class ArtistStat(
     val name: String,
     val ref: String?,
     val avatarUrl: String?,
-    val ms: Int,
+    val ms: Long,
     val plays: Int,
 ) {
     val id: String get() = name.lowercase()
 }
 
-data class TrackStat(val track: Track, val plays: Int, val ms: Int) {
+data class TrackStat(val track: Track, val plays: Int, val ms: Long) {
     val id: String get() = track.ref
 }
 
@@ -81,7 +76,6 @@ data class ListeningStats(
 object StatsEngine {
     const val TOP_ARTISTS = 10
     const val TOP_TRACKS = 10
-    private const val DAY_MS = 86_400_000L
     private const val WEEK_DAYS = 7
     private const val MONTH_DAYS = 30
     private const val YEAR_MONTHS = 12
@@ -89,13 +83,13 @@ object StatsEngine {
     private const val ALL_MIN_MONTHS = 6
 
     private class ArtistAcc(val name: String) {
-        var ms = 0
+        var ms = 0L
         var plays = 0
     }
 
     private class TrackAcc(var last: Long) {
         var plays = 0
-        var ms = 0
+        var ms = 0L
     }
 
     /** Посчитать статистику за период. [now] — мс Unix; [zone] — местный пояс (тесты передают UTC). */
@@ -106,15 +100,15 @@ object StatsEngine {
         now: Long,
         zone: ZoneId = ZoneId.systemDefault(),
     ): ListeningStats {
-        val periodMs = period.days?.let { it * DAY_MS }
-        val from = periodMs?.let { now - it }
-        val inPeriod = rows.filter { it.at <= now && (from == null || it.at >= from) }
         val today = dayOf(now, zone)
+        val from = periodStart(period, today, previous = false)?.let { startMs(it, zone) }
+        val inPeriod = rows.filter { it.at <= now && (from == null || it.at >= from) }
 
         val totalMs = inPeriod.sumOf { it.ms.toLong() }
         var deltaPct: Int? = null
-        if (from != null && periodMs != null) {
-            val prevFrom = from - periodMs
+        val previous = periodStart(period, today, previous = true)
+        if (from != null && previous != null) {
+            val prevFrom = startMs(previous, zone)
             val prev = rows.filter { it.at >= prevFrom && it.at < from }.sumOf { it.ms.toLong() }
             if (prev > 0) deltaPct = roundHalfAway((totalMs - prev).toDouble() / prev * 100)
         }
@@ -200,16 +194,18 @@ object StatsEngine {
     fun buckets(period: StatsPeriod, rows: List<PlayRow>, today: LocalDate, zone: ZoneId): List<StatsBucket> {
         if (period == StatsPeriod.Week || period == StatsPeriod.Month) {
             val n = if (period == StatsPeriod.Week) WEEK_DAYS else MONTH_DAYS
-            val starts = (0 until n).map { today.minusDays((n - 1 - it).toLong()) }
-            val ms = IntArray(n)
+            val first = requireNotNull(periodStart(period, today, previous = false))
+            val starts = (0 until n).map { first.plusDays(it.toLong()) }
+            val ms = LongArray(n)
             val index = starts.withIndex().associate { (i, d) -> d to i }
             for (row in rows) index[dayOf(row.at, zone)]?.let { ms[it] += row.ms }
             return starts.mapIndexed { i, d -> StatsBucket(startMs(d, zone), StatsBucket.Unit.Day, ms[i]) }
         }
         val n = if (period == StatsPeriod.Year) YEAR_MONTHS else ALL_MONTHS
-        val month = YearMonth.from(today)
-        val starts = (0 until n).map { month.minusMonths((n - 1 - it).toLong()) }
-        val ms = IntArray(n)
+        val first = periodStart(period, today, previous = false)?.let(YearMonth::from)
+            ?: YearMonth.from(today).minusMonths((n - 1).toLong())
+        val starts = (0 until n).map { first.plusMonths(it.toLong()) }
+        val ms = LongArray(n)
         val index = starts.withIndex().associate { (i, m) -> m to i }
         for (row in rows) index[YearMonth.from(dayOf(row.at, zone))]?.let { ms[it] += row.ms }
         val out = starts.mapIndexed { i, m -> StatsBucket(startMs(m.atDay(1), zone), StatsBucket.Unit.Month, ms[i]) }
@@ -218,15 +214,33 @@ object StatsEngine {
         return out.drop(minOf(firstFilled, maxOf(0, out.size - ALL_MIN_MONTHS)))
     }
 
-    /** Артист → ref и аватар — из сохранённых треков (первый с аватаром). */
+    private fun periodStart(period: StatsPeriod, today: LocalDate, previous: Boolean): LocalDate? {
+        val windows = if (previous) 2L else 1L
+        return when (period) {
+            StatsPeriod.Week -> today.minusDays(windows * WEEK_DAYS - 1)
+            StatsPeriod.Month -> today.minusDays(windows * MONTH_DAYS - 1)
+            StatsPeriod.Year -> YearMonth.from(today).minusMonths(windows * YEAR_MONTHS - 1).atDay(1)
+            StatsPeriod.All -> null
+        }
+    }
+
+    /** Артист → ref и аватар. Два разных ref с одним именем оставляют имя без ссылки. */
     fun artistFaces(tracks: Map<String, Track>): Map<String, ArtistFace> {
         val out = HashMap<String, ArtistFace>()
+        val ambiguous = HashSet<String>()
         for (track in tracks.values) {
             for (artist in track.artists) {
                 val key = artist.name.lowercase()
+                if (key in ambiguous || artist.ref.isBlank()) continue
                 val known = out[key]
-                if (known != null && known.avatarUrl != null) continue
-                if (known == null || artist.avatarUrl != null) out[key] = ArtistFace(artist.ref, artist.avatarUrl)
+                if (known != null && known.ref != artist.ref) {
+                    out.remove(key)
+                    ambiguous.add(key)
+                    continue
+                }
+                val avatar = artist.avatarUrl?.takeIf { it.isNotBlank() }
+                val preferred = listOfNotNull(known?.avatarUrl, avatar).minOrNull()
+                out[key] = ArtistFace(artist.ref, preferred)
             }
         }
         return out

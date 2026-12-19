@@ -104,7 +104,7 @@ class RecapTest {
         assertEquals(listOf("sc:1", "ym:3", "sc:2"), r.topTracks.map { it.track.ref })
         assertEquals(3, r.topTracks.first().plays)
         assertEquals(listOf("Alpha", "Gamma", "Beta"), r.topArtists.map { it.name })
-        assertEquals(700_000, r.topArtists.first().ms)
+        assertEquals(700_000L, r.topArtists.first().ms)
         assertNotNull(r.topArtists.first().ref) // лицо артиста — из сохранённых треков
         assertNull(r.topArtists[1].ref) // Gamma нет среди сохранённых
     }

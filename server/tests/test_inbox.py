@@ -272,3 +272,24 @@ def test_reaction_screen_escapes_html():
     s = screens.reaction({"emoji": "🔥", "from": {"username": "mira", "display_name": "<b>M</b>"},
                           "track": {"title": "<i>T</i>", "artist": "A"}})
     assert "&lt;b&gt;M&lt;/b&gt;" in s.html and "&lt;i&gt;T&lt;/i&gt; — A" in s.html
+
+
+def test_inbox_pair_cursor_keeps_equal_timestamps_at_page_boundary(client, con, tok):
+    first = suggest(client, tok).json()
+    con.execute("""
+        INSERT INTO inbox (id, kind, from_id, to_id, body_json, answer, created_at, updated_at)
+        SELECT ?, kind, from_id, to_id, body_json, answer, created_at, updated_at FROM inbox WHERE id = ?
+        """, ("bulk-000", first["id"]))
+    con.executemany("""
+        INSERT INTO inbox (id, kind, from_id, to_id, body_json, answer, created_at, updated_at)
+        SELECT ?, kind, from_id, to_id, body_json, answer, created_at, updated_at FROM inbox WHERE id = 'bulk-000'
+        """, [(f"bulk-{i:03d}",) for i in range(1, 200)])
+    headers = h(tok["kostya"])
+    page = client.get("/api/inbox", headers=headers).json()["items"]
+    assert len(page) == 200
+    last = page[-1]
+    params = {"since": last["updated_at"], "since_id": last["id"]}
+    tail = client.get("/api/inbox", headers=headers, params=params).json()["items"]
+    assert len(tail) == 1
+    assert len({item["id"] for item in page + tail}) == 201
+    assert not client.get("/api/inbox", headers=headers, params={"since": last["updated_at"]}).json()["items"]

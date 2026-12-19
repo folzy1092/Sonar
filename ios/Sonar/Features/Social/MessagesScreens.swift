@@ -74,6 +74,7 @@ struct ThreadScreen: View {
     @State private var store = DMStore.shared
     @State private var draft = ""
     @State private var attachCurrent = false
+    @State private var loadingOlder = false
 
     var body: some View {
         let feed = DMCore.timeline(store.messages, thread: threadID)
@@ -88,6 +89,18 @@ struct ThreadScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Sp.s2) {
+                        if store.hasOlder(threadID) {
+                            Button(t("Загрузить предыдущие сообщения")) {
+                                let anchor = feed.first?.id
+                                loadingOlder = true
+                                Task {
+                                    await store.loadThread(threadID, older: true)
+                                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                    loadingOlder = false
+                                }
+                            }
+                            .disabled(loadingOlder)
+                        }
                         ForEach(feed) { m in bubble(m).id(m.id) }
                     }
                     .padding(Sp.s4)
@@ -104,11 +117,9 @@ struct ThreadScreen: View {
             // свой цикл живых событий: экран списка при переходе сюда уходит и свой отменяет, а из профиля списка нет
             store.openThread = threadID
             await store.loadThread(threadID)
-            await store.read(threadID)
             await store.run()
         }
         .onDisappear { if store.openThread == threadID { store.openThread = nil } }
-        .onChange(of: feed.count) { _, _ in Task { await store.read(threadID) } }
     }
 
     private var composer: some View {
