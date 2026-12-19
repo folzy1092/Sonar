@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use crate::commands::Db;
 
@@ -62,9 +62,15 @@ fn public_cached(path: &Path, tag: &str) -> bool {
     && std::fs::read_to_string(path).is_ok_and(|cached| cached == tag)
 }
 
+fn official_session(app: &AppHandle) -> Option<String> {
+  // Read Tauri state synchronously: no borrow of the IPC request or DB guard crosses an await.
+  let db = app.try_state::<Db>()?;
+  (crate::account::base(&db.0) == crate::account::DEFAULT_API).then(crate::account::token).flatten()
+}
+
 /// The renderer cannot pick an identity or origin. No token, private grant, or borrowed custom sync URL is stored.
 #[tauri::command]
-pub(crate) async fn installed_build_access(app: AppHandle, db: State<'_, Db>) -> Access {
+pub(crate) async fn installed_build_access(app: AppHandle) -> Access {
   if option_env!("SONAR_ENFORCE_BUILD_ACCESS") != Some("1") {
     return Access::state("disabled");
   }
@@ -80,8 +86,7 @@ pub(crate) async fn installed_build_access(app: AppHandle, db: State<'_, Db>) ->
   if crate::offline::guard().is_err() { return Access::state("unavailable"); }
 
   // Never send a token belonging to a configured custom account server to the official origin.
-  let official_session = || (crate::account::base(&db.0) == crate::account::DEFAULT_API).then(crate::account::token).flatten();
-  let session = official_session();
+  let session = official_session(&app);
   let request = crate::net::update_client().get(format!("{ORIGIN}/api/updates/access/windows/{build}"))
     .query(&[("tag", &tag)]).timeout(Duration::from_secs(8));
   let request = if let Some(token) = session.as_deref() { request.bearer_auth(token) } else { request };
@@ -90,7 +95,7 @@ pub(crate) async fn installed_build_access(app: AppHandle, db: State<'_, Db>) ->
   let mut body = Vec::new();
   while let Ok(chunk) = response.chunk().await {
     let Some(chunk) = chunk else {
-      if crate::offline::guard().is_err() || session != official_session() { return Access::state("unavailable"); }
+      if crate::offline::guard().is_err() || session != official_session(&app) { return Access::state("unavailable"); }
       let Ok(d) = serde_json::from_slice::<Decision>(&body) else { break; };
       let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else { return Access::state("unavailable"); };
       let now = clock.as_millis() as u64;
