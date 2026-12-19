@@ -714,6 +714,14 @@ final class MyWave {
     private(set) var sessionId = UUID().uuidString.lowercased()
     /// Обезличенная суточная сводка (`privacy.improve_mix`); nil — не пишем (подбор впрок, тесты).
     private let telemetry: TelemetryLive?
+    private typealias ServedTrack = (track: Track, source: String, seedRef: String?)
+    private struct ServedBatch {
+        let count: Int
+        let items: [ServedTrack]
+    }
+    /// Есть буфер только у ещё не применённого старта. Брошенная или пересланная на ПК очередь
+    /// не попадает в локальные выдачи; для победившей порядок записей остаётся прежним.
+    private var stagedServes: [ServedBatch]?
 
     init(source: MusicSource, library: LibraryStore, history: PlayHistory, log: WaveEventLog? = .shared,
          telemetry: TelemetryLive? = nil, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
@@ -723,6 +731,31 @@ final class MyWave {
         self.log = log
         self.telemetry = telemetry
         self.random = random
+    }
+
+    /// Подбор может изменить seed, причины и историю повторов ещё до ответа сервиса.
+    /// Берём только кэш новинок; сессия играющей очереди продолжает жить сама по себе.
+    func stagingStart() -> MyWave {
+        let candidate = MyWave(source: source, library: library, history: history, log: log,
+                               telemetry: telemetry, random: random)
+        candidate.freshCache = freshCache
+        candidate.stagedServes = []
+        return candidate
+    }
+
+    func commitStagedStart() {
+        guard let batches = stagedServes else { return }
+        stagedServes = nil
+        for batch in batches { recordServed(batch.items, count: batch.count) }
+    }
+
+    private func recordServed(_ items: [ServedTrack], count: Int) {
+        if stagedServes != nil {
+            stagedServes?.append(ServedBatch(count: count, items: items))
+            return
+        }
+        if count > 0 { telemetry?.mixServed(mode: statMode, n: count) }
+        log?.served(sessionId: sessionId, mode: session.mode.rawValue, items: items)
     }
 
     /// Режим для суточной сводки: «волна по треку» — своим режимом `seed`, иначе настроение.
@@ -736,6 +769,7 @@ final class MyWave {
         sessionId = UUID().uuidString.lowercased()
         reasons = [:]
         freshNoted = false
+        stagedServes?.removeAll()
         var list = try await portion()
         if let seed {
             list.removeAll { $0.ref == seed.ref }
@@ -746,8 +780,7 @@ final class MyWave {
                 let entry = session.repeatHistory.remove(at: i)
                 session.repeatHistory.insert(entry, at: 0)
             }
-            telemetry?.mixServed(mode: statMode)
-            log?.served(sessionId: sessionId, mode: mode.rawValue, items: [(seed, "seed", nil)])
+            recordServed([(seed, "seed", nil)], count: 1)
             reasons[seed.ref] = "С него началась волна"
         }
         guard !list.isEmpty else { throw ServiceError(message: "Sonar Mix пока нечего предложить") }
@@ -755,8 +788,8 @@ final class MyWave {
     }
 
     /// Следующая порция в конец очереди.
-    func more() async throws -> [Track] {
-        try await portion()
+    func more(ifCurrent: @MainActor () -> Bool = { true }) async throws -> [Track] {
+        try await portion(ifCurrent: ifCurrent)
     }
 
     /// Исход трека волны. true — пора пересобрать «Далее».
@@ -820,7 +853,7 @@ final class MyWave {
         }
     }
 
-    private func portion() async throws -> [Track] {
+    private func portion(ifCurrent: @MainActor () -> Bool = { true }) async throws -> [Track] {
         let startSession = sessionId
         let accountID = AccountStore.shared.user?.id
         let starter = FirstArtistsStore.shared
@@ -942,7 +975,7 @@ final class MyWave {
             }
             filter.evidence = evidence
         }
-        guard !Task.isCancelled, sessionId == startSession, accountID == AccountStore.shared.user?.id,
+        guard !Task.isCancelled, ifCurrent(), sessionId == startSession, accountID == AccountStore.shared.user?.id,
               choiceRevision == settings.waveOptionsRevision, starterKey == starter.selectedKey,
               style == WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre)),
               discovery == WaveDiscovery(settings.string(MixOptions.discovery))
@@ -957,11 +990,10 @@ final class MyWave {
         repeatStats = stats
         if out.isEmpty, style.active { throw ServiceError(message: MixOptions.noMatch) }
         for track in out { session.serve(track) }
-        if !out.isEmpty { telemetry?.mixServed(mode: statMode, n: out.count) }
         let forgottenRefs = Set(forgotten.map(\.ref))
-        log?.served(sessionId: sessionId, mode: mode.rawValue, items: out.map { track in
+        recordServed(out.map { track in
             forgottenRefs.contains(track.ref) ? (track, "liked", nil) : (track, "similar", origin.seedOf[track.ref])
-        })
+        }, count: out.count)
         explain(out, origin: origin, taste: taste, liked: liked, candidates: candidates, forgotten: forgotten)
         if mode == .fresh {
             let freshRefs = Set(fresh.map(\.ref))

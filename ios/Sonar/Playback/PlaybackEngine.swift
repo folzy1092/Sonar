@@ -243,7 +243,8 @@ final class PlaybackEngine {
     // Собирается функцией со всеми аргументами явно: Swift 6.1 падал в SILGen на ленивом инициализаторе с умолчаниями
     // `MyWave.init` (CI 4537cf9).
     @ObservationIgnored private lazy var wave: MyWave = makeWave()
-    @ObservationIgnored private var waveMoreLoading = false
+    @ObservationIgnored private var waveMoreSource: MyWave?
+    private var waveMoreLoading: Bool { waveMoreSource.map { $0 === wave } ?? false }
 
     private func makeWave() -> MyWave {
         let log: WaveEventLog? = WaveEventLog.shared
@@ -502,39 +503,32 @@ final class PlaybackEngine {
     /// Трек, для которого сейчас идёт подбор «В темпе трека» (`nil` — не идёт): по нему лист трека рисует «Ищу…» и «Отменить».
     private(set) var tempoSearchRef: String?
     /// Подбор живёт здесь, а не в листе трека: закрыли меню — подбор идёт дальше, итог придёт тостом.
-    @ObservationIgnored private var tempoSearchTask: Task<Void, Never>?
-    @ObservationIgnored private var tempoSearchToken: UUID?
+    @ObservationIgnored private let modeStart = PlaybackModeStart()
 
-    /// Запустить подбор. Идёт другой — нового не запускаем (отменить его можно из меню любого трека, как на ПК).
-    /// Итог всегда уходит в `message` — тост приложения, кроме отмены самим человеком («Отменить подбор по темпу»).
+    /// Запустить подбор. Уже идущий поиск по темпу не дублировать. Более старому старту Mix нельзя
+    /// менять очередь с момента нажатия (не только после успешной подготовки темпа).
     func startFixedTempo(from seed: Track) {
         guard tempoSearchRef == nil else { return }
-        let token = UUID()
-        tempoSearchToken = token
+        cancelWaveStart()
         tempoSearchRef = seed.ref
-        tempoSearchTask = Task { @MainActor [weak self] in
+        modeStart.begin(.tempo) { [weak self] ticket in
             guard let self else { return }
-            let result = await self.prepareFixedTempo(from: seed)
-            // отменили или заменили новым запуском — итог не наш
-            guard self.tempoSearchToken == token else { return }
-            self.tempoSearchToken = nil
-            self.tempoSearchTask = nil
+            let result = await self.prepareFixedTempo(from: seed, ticket: ticket)
+            guard self.modeStart.finish(ticket) else { return }
             self.tempoSearchRef = nil
             if let text = result.text { self.message = text }
         }
     }
 
-    /// «Отменить подбор по темпу»: молча.
+    /// «Отменить подбор по темпу»: молча. Идущий Mix остаётся нетронутым.
     func cancelFixedTempo() {
-        tempoSearchTask?.cancel()
-        tempoSearchTask = nil
-        tempoSearchToken = nil
+        modeStart.cancel(.tempo)
         tempoSearchRef = nil
     }
 
     /// Prepare a separate seed radio: unplayed candidates never count as listens or impressions.
     /// Молчит только отмена задачи; всё остальное — с текстом (`FixedTempoGuard`).
-    private func prepareFixedTempo(from seed: Track) async -> FixedTempoResult {
+    private func prepareFixedTempo(from seed: Track, ticket: PlaybackModeStart.Ticket) async -> FixedTempoResult {
         let hub = BlendAnalysisHub.shared
         func snapshot() -> FixedTempoSnapshot {
             FixedTempoSnapshot(account: snapAccount, ref: current?.ref, context: contextTitle, inRoom: inRoom,
@@ -542,7 +536,7 @@ final class PlaybackEngine {
         }
         let start = snapshot()
         func verdict() -> FixedTempoVerdict {
-            FixedTempoGuard.check(start: start, now: snapshot(), cancelled: Task.isCancelled, offline: OfflineFlag.isOn)
+            FixedTempoGuard.check(start: start, now: snapshot(), cancelled: Task.isCancelled || !modeStart.owns(ticket), offline: OfflineFlag.isOn)
         }
         func stillCurrent() -> Bool { verdict() == .ok }
         func stopped() -> FixedTempoResult { FixedTempoResult(text: FixedTempoGuard.message(for: verdict()).map { t($0) }) }
@@ -1742,7 +1736,11 @@ final class PlaybackEngine {
         if wave.ended(track, reward: reward, manualSkip: skipped, listenedMs: listened) {
             // два ранних пропуска подряд — «Далее» подобрано не то; позицию плеер сменит сразу после
             // этого вызова, поэтому пересборка — следующим шагом главной очереди
-            Task { self.rebuildWave() }
+            let source = wave, id = queueId
+            Task {
+                guard self.wave === source, self.queueId == id else { return }
+                self.rebuildWave()
+            }
         }
     }
 
@@ -1751,8 +1749,15 @@ final class PlaybackEngine {
     /// Sonar Mix: сиды из Любимых и недавнего, похожие SoundCloud и Яндекса, учится на лайках и
     /// пропусках, без 👎, бесконечно догружается. Уже играет — пауза / продолжить.
     func playMyWave() {
-        if RemoteControl.shared.forwardWave() { return }
+        if RemoteControl.shared.forwardWave() {
+            cancelWaveStart()
+            cancelFixedTempo()
+            return
+        }
         if isWave, waveSeed == nil, current != nil {
+            // Отдельная кнопка Mix выбирает текущую волну; общая пауза поиск по темпу не отменяет.
+            cancelFixedTempo()
+            cancelWaveStart()
             toggle()
             return
         }
@@ -1771,70 +1776,66 @@ final class PlaybackEngine {
         waveMode = mode
         SettingsStore.shared.set("wave.mode", .string(mode.rawValue))
         // грузящийся старт важнее играющего: «Волна по треку X» не подменяется обычным Mix старым сидом
-        if waveLoading { startWave(seed: waveStartSeed) } else if isWave { startWave(seed: waveSeed) }
+        if waveLoading { startWave(seed: waveStartSeed) } else if isWave, tempoSearchRef == nil { startWave(seed: waveSeed) }
     }
 
-    /// Задача идущего старта и его токен: последнее нажатие побеждает, отменённый старт не гасит индикатор нового.
-    @ObservationIgnored private var waveStartTask: Task<Void, Never>?
-    @ObservationIgnored private var waveStartToken = 0
     /// Сид идущего старта (`nil` — Sonar Mix): смена режима во время загрузки перезапускает старт по тому же треку.
     @ObservationIgnored private var waveStartSeed: Track?
 
     /// Отменить идущий старт волны / Sonar Mix молча и погасить индикатор (токен — чтобы `defer` отменённой задачи не мешал).
     private func cancelWaveStart() {
-        waveStartTask?.cancel()
-        waveStartTask = nil
-        waveStartToken &+= 1
+        modeStart.cancel(.wave)
         waveStartSeed = nil
         waveLoading = false
     }
 
     private func startWave(seed: Track?) {
-        // последнее нажатие побеждает: идущий старт (Mix или «Волна по треку») отменяется молча
+        // Последнее явное нажатие забирает старт, даже если его собственная подготовка не удастся.
+        cancelFixedTempo()
         cancelWaveStart()
         // офлайн: волне нужна сеть (виджет, Siri) — честно сказать, а не ждать отказа сторожа
         guard !OfflineFlag.isOn else {
             message = t("Нет доступа к сети: включён офлайн-режим")
             return
         }
-        let token = waveStartToken
         waveStartSeed = seed
         waveLoading = true
-        waveStartTask = Task { @MainActor [weak self] in
+        modeStart.begin(.wave) { [weak self] ticket in
             guard let self else { return }
             defer {
-                if self.waveStartToken == token {
+                if self.modeStart.finish(ticket) {
                     self.waveLoading = false
-                    self.waveStartTask = nil
+                    self.waveStartSeed = nil
                 }
             }
             var restartsLeft = WaveStartPolicy.maxRestarts
             // MyWave отбраковывает порцию при смене аккаунта: это не смена настроек, перезапускать нельзя
             let startAccount = AccountStore.shared.user?.id
+            let candidate = self.wave.stagingStart()
             while true {
                 do {
-                    let list = try await self.wave.start(seed: seed, mode: self.waveMode)
-                    guard !Task.isCancelled else { return }
-                    // старт дошёл до конца: отпускаем задачу и индикатор до play / forward — они зовут `cancelWaveStart`,
-                    // и он не должен отменить сам себя (токен совпадает, пока нас не заменили)
-                    if self.waveStartToken == token {
-                        self.waveStartTask = nil
-                        self.waveStartSeed = nil
-                        self.waveLoading = false
-                    }
+                    let list = try await candidate.start(seed: seed, mode: self.waveMode)
+                    // Проверка и передача очереди на MainActor без await: поздний ответ не играет и не уходит на ПК.
+                    guard !Task.isCancelled, self.modeStart.finish(ticket) else { return }
+                    self.waveStartSeed = nil
+                    self.waveLoading = false
                     // волна по треку при пульте: список собран здесь, играет ПК
                     if RemoteControl.shared.forward(list, from: 0) { return }
                     if self.shuffle { self.shuffle = false }
+                    let before = self.queueId
                     self.play(list, at: 0, context: seed.map { "Sonar Mix по «\($0.title)»" } ?? "Sonar Mix")
+                    guard self.queueId != before else { return }
+                    self.wave = candidate
                     self.isWave = true
                     self.isMix = false
                     self.waveSeed = seed
-                    self.waveReasons = self.wave.reasons
+                    self.waveReasons = candidate.reasons
+                    candidate.commitStagedStart()
                     self.refreshWaveCache()
                     if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
                     return
                 } catch is CancellationError {
-                    switch WaveStartPolicy.cancelOutcome(taskCancelled: Task.isCancelled, restartsLeft: restartsLeft,
+                    switch WaveStartPolicy.cancelOutcome(taskCancelled: Task.isCancelled || !self.modeStart.owns(ticket), restartsLeft: restartsLeft,
                                                          accountChanged: AccountStore.shared.user?.id != startAccount) {
                     case .restart:
                         // настройки волны сменились, пока шёл подбор: заново с новыми, индикатор не гасим
@@ -1847,7 +1848,7 @@ final class PlaybackEngine {
                     }
                 } catch {
                     // отменённый старт (его заменили новым) ошибкой не говорит
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.modeStart.owns(ticket) else { return }
                     self.message = t(error.localizedDescription)
                     return
                 }
@@ -1858,24 +1859,22 @@ final class PlaybackEngine {
     /// Волна: до конца очереди меньше трёх — следующая порция.
     private func topUpWave() {
         guard !OfflineFlag.isOn, !waveMoreLoading, order.count - pos - 1 < Autoplay.left else { return }
-        let id = queueId
-        waveMoreLoading = true
+        let id = queueId, source = wave
+        waveMoreSource = source
         Task {
-            defer { self.waveMoreLoading = false }
-            guard let fresh = try? await self.wave.more() else { return }
-            guard id == self.queueId, self.isWave else {
-                // очередь пересобрана, пока шёл запрос, — порция подобрана под старое: вернуть в пул
-                // и (если волна ещё играет) попросить заново
-                self.wave.unserve(fresh)
-                if self.isWave { Task { self.topUpWave() } }
-                return
+            func stillCurrent() -> Bool { self.isWave && self.wave === source && self.queueId == id }
+            defer {
+                if self.waveMoreSource === source { self.waveMoreSource = nil }
+                // Если текущую волну пересобрали, её устаревшую порцию не выдавали. Запросить новую.
+                if self.isWave, self.wave === source, self.queueId != id { self.topUpWave() }
             }
+            guard stillCurrent(), let fresh = try? await source.more(ifCurrent: stillCurrent), stillCurrent() else { return }
             for track in fresh {
                 self.tracks.append(track)
                 self.order.append(self.tracks.count - 1)
             }
-            self.waveReasons = self.wave.reasons
-            if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
+            self.waveReasons = source.reasons
+            if source.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
             self.refreshWaveCache()
         }
     }
@@ -2378,6 +2377,7 @@ final class PlaybackEngine {
     private func dropQueueInMemory() {
         // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
         cancelWaveStart()
+        cancelFixedTempo()
         fixedTempo = nil
         restoredUntouched = false
         loadToken += 1

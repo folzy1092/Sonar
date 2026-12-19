@@ -27,6 +27,7 @@ func tempDirectory() -> URL {
 final class FakeSource: MusicSource, @unchecked Sendable {
     private let lock = NSLock()
     var similarByRef: [String: [Track]] = [:]
+    var beforeSimilar: (@Sendable (String) async -> Void)?
     var topByArtist: [String: [Track]] = [:]
     var albumsByArtist: [String: [Album]] = [:]
     var releases: [Album] = []
@@ -50,6 +51,7 @@ final class FakeSource: MusicSource, @unchecked Sendable {
 
     func similar(to ref: String, limit: Int) async throws -> [Track] {
         try hit("similar")
+        await beforeSimilar?(ref)
         return Array((similarByRef[ref] ?? []).prefix(limit))
     }
 
