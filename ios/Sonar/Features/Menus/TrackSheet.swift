@@ -62,7 +62,7 @@ struct TrackSheet: View {
     }
 
     var body: some View {
-        ScrollView {
+        scrollingMenu {
             VStack(alignment: .leading, spacing: 0) {
                 banner
                 VStack(alignment: .leading, spacing: 0) {
@@ -177,7 +177,6 @@ struct TrackSheet: View {
                 .padding(.horizontal, Theme.gutter)
             }
             .padding(.bottom, 30)
-            .trackSheetContentBacking(Theme.background)
         }
         .onChange(of: engine.tempoSearchRef) { old, new in
             // идущий подбор кончился (любой трек: лист B показывал подбор, запущенный из листа A): тост приложения лежит
@@ -189,8 +188,6 @@ struct TrackSheet: View {
             // меню закрыли, а подбор идёт: он живёт в движке и не обрывается, итог придёт тостом
             if engine.tempoSearchRef == track.ref { engine.message = t("Ищу треки в этом темпе…") }
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
         .presentationDetents([.fraction(0.86), .large])
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(30)
@@ -280,6 +277,17 @@ struct TrackSheet: View {
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
+        }
+    }
+
+    private func scrollingMenu<Content: View>(@ViewBuilder content: @escaping () -> Content) -> some View {
+        GeometryReader { viewport in
+            ScrollView {
+                content()
+                    .trackSheetContentBacking(Theme.background, viewportHeight: viewport.size.height)
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -512,12 +520,10 @@ private struct ShareItem: Identifiable {
 extension View {
     /// Заливка едет вместе с содержимым, не закрывая плеер/список в просвете сверху.
     /// Дополнительная высота снизу заполняет лист, даже когда его содержимое короткое.
-    func trackSheetContentBacking(_ fill: Color) -> some View {
-        background(alignment: .bottom) {
-            fill.overlay(alignment: .bottom) {
-                fill
-                    .containerRelativeFrame(.vertical)
-                    .alignmentGuide(.bottom) { $0[.top] }
+    func trackSheetContentBacking(_ fill: Color, viewportHeight: CGFloat) -> some View {
+        background {
+            GeometryReader { content in
+                fill.frame(width: content.size.width, height: content.size.height + viewportHeight)
             }
             .allowsHitTesting(false)
         }

@@ -33,14 +33,18 @@ final class PlayerLayerTests: XCTestCase {
     func testTrackSheetShortContentFillsBottomButRevealsTopDuringPull() throws {
         for page in [Color.green, Color.blue] {
             func render(offset: CGFloat, showSheet: Bool = true) throws -> CGImage {
-                let view = ScrollView {
-                    Color.clear.frame(height: 20)
-                        .trackSheetContentBacking(.red)
-                        .offset(y: offset)
+                let viewportHeight: CGFloat = 100
+                // ImageRenderer не отрисовывает содержимое системного ScrollView в этом тесте.
+                // Сдвигаем тот же backing в чистой композиции SwiftUI.
+                let view = page.overlay(alignment: .top) {
+                    if showSheet {
+                        Color.clear.frame(height: 20)
+                            .trackSheetContentBacking(.red, viewportHeight: viewportHeight)
+                            .offset(y: offset)
+                    }
                 }
-                .opacity(showSheet ? 1 : 0)
-                .frame(width: 80, height: 100)
-                .background(page)
+                .frame(width: 80, height: viewportHeight)
+                .clipped()
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 1
                 return try XCTUnwrap(renderer.cgImage)
