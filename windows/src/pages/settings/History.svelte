@@ -2,13 +2,14 @@
   // Sonar → История версий: что менялось в каждой версии, новые сверху, «У вас» — у установленной.
   // Пункты каждой версии — по разделам Добавлено, Исправлено, Изменено, Удалено (lib/update-core.ts `entryGroups`).
   // Записи — `changelog.json` + заметки релизов `windows-v*` без служебных коммитов (update-core `mergeReleases`).
-  import { onMount } from 'svelte'
+  import { untrack } from 'svelte'
   import { updater } from '../../lib/updater.svelte'
   import { cascade } from '../../lib/cascade'
   import { lang, t } from '../../lib/i18n.svelte'
   import { entryGroups, kindTitle, stripBuild } from '../../lib/update-core'
 
-  onMount(() => void updater.loadChangelog())
+  $effect(() => { if (updater.historyAllowed) untrack(() => void updater.loadChangelog()) })
+  const history = $derived(updater.historyAllowed ? updater.changelog ?? [] : [])
 
   const LOCALES = { ru: 'ru-RU', en: 'en-US', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   const dateText = (d: string) => {
@@ -17,13 +18,13 @@
   }
 </script>
 
-  {#if updater.changelog === null}
+  {#if updater.historyAllowed && updater.historyPending}
     <div class="skel ph"></div>
-  {:else if updater.changelog.length === 0}
+  {:else if history.length === 0}
     <p class="empty">{t('Здесь появятся изменения каждой версии, начиная с первого обновления.')}</p>
   {:else}
     <div class="history" use:cascade>
-      {#each updater.changelog as e (e.version)}
+      {#each history as e (e.version)}
         <article class:current={e.version === updater.current}>
           <header>
             <b>{stripBuild(e.version)}</b>

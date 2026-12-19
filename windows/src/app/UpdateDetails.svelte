@@ -3,22 +3,22 @@
   // накопительно: все версии между установленной и найденной слиты в четыре раздела (Добавлено, Исправлено, Изменено, Удалено),
   // новые пункты выше (lib/update-core.ts `whatsNew`, то же правило у iPhone). Записей нет — блока нет.
   // Закрывается только кликом: крестик или клик мимо окна.
-  import { onMount } from 'svelte'
+  import { untrack } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import LogoMark from '../components/LogoMark.svelte'
   import { pop } from '../lib/motion'
   import { cascade } from '../lib/cascade'
   import { updater } from '../lib/updater.svelte'
-  import { displayGroups, kindTitle, whatsNew } from '../lib/update-core'
+  import { kindTitle } from '../lib/update-core'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { t, lang } from '../lib/i18n.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
-  onMount(() => void updater.loadChangelog())
+  $effect(() => { if (updater.historyAllowed) untrack(() => void updater.loadChangelog()) })
 
   const p = $derived(updater.phase)
-  const sections = $derived(updater.changelog ? displayGroups(whatsNew(updater.changelog, updater.current, updater.version, updater.notes)) : [])
+  const sections = $derived(updater.detailSections)
 
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
@@ -47,7 +47,7 @@
       <button class="x" aria-label={t('Закрыть')} onclick={onclose}><Icon name="x" size={16} /></button>
     </header>
 
-    {#if updater.changelog === null}
+    {#if !sections.length && updater.historyAllowed && updater.historyPending}
       <div class="body app-scroll"><div class="skel ph"></div></div>
     {:else if sections.length}
       <div class="body app-scroll">

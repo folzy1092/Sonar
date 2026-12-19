@@ -13,7 +13,7 @@ import { offline } from './offline.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
 import { allowedChannels, channelSource, knownRights, updateChannel, type Channel as BuildChannel } from './beta'
-import { stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
+import { displayGroups, whatsNew, stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
@@ -40,6 +40,14 @@ class Updater {
   error = $state('')
   checkedAt = $state<number | null>(null)
   changelog = $state<ChangelogEntry[] | null>(null)
+  historyPending = $state(false)
+  get historyAllowed() {
+    return !offline.on && !reviewedAccount() && selectedChannel() !== 'dev'
+  }
+  get detailSections() {
+    const history = this.historyAllowed ? this.changelog ?? [] : []
+    return displayGroups(whatsNew(history, this.current, this.version, this.notes))
+  }
   /** Всплывашка «Доступно обновление»: показывается сама, закрывается только кликом. */
   popup = $state(false)
   /** Обязательное обновление (версия ниже `minimum_version` сервера): без «Позже», скачивается само. */
@@ -209,6 +217,7 @@ class Updater {
     this.phase = 'idle'
     this.releaseVersion = ''
     this.changelog = null
+    this.historyPending = false
     this.notes = []
     this.notice = null
     this.mandatory = false
@@ -232,26 +241,35 @@ class Updater {
   }
 
   async loadChangelog() {
-    if (this.changelog || offline.on || reviewedAccount() || selectedChannel() === 'dev') return
+    if (this.changelog || this.historyPending || !this.historyAllowed) return
+    const epoch = this.sourceEpoch
+    const channel = selectedChannel()
+    const user = account.signedIn ? account.user?.id : null
+    const stillCurrent = () => epoch === this.sourceEpoch && this.historyAllowed &&
+      channel === selectedChannel() && user === (account.signedIn ? account.user?.id : null)
+    this.historyPending = true
     try {
-      // сначала наш сервер (репо закроют — GitHub пропадёт); не ответил или записей нет — прежний путь через GitHub.
-      const fromServer = await serverHistory()
-      if (fromServer) {
-        this.changelog = fromServer
+      // Не смешиваем приватную историю со стабильной при отказе сервера.
+      const fromServer = await withTimeout(serverHistory(channel), 10_000, 'update history timeout').catch(() => null)
+      if (!stillCurrent()) return
+      if (fromServer || channel !== 'release') {
+        this.changelog = fromServer ?? []
         return
       }
-      // changelog.json — версии с названием; релизы GitHub — все авто-патчи (0.1.42, 0.1.55 …)
+      const signal = AbortSignal.timeout(10_000)
       const [log, rel] = await Promise.all([
-        fetch(CHANGELOG_URL, { cache: 'no-store' })
+        fetch(CHANGELOG_URL, { cache: 'no-store', signal })
           .then((r) => (r.ok ? r.json() : []))
           .catch(() => []),
-        fetch(RELEASES_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } })
+        fetch(RELEASES_URL, { cache: 'no-store', signal, headers: { Accept: 'application/vnd.github+json' } })
           .then((r) => (r.ok ? r.json() : []))
           .catch(() => []),
       ])
-      this.changelog = mergeReleases(parseChangelog(log), Array.isArray(rel) ? rel : [])
+      if (stillCurrent()) this.changelog = mergeReleases(parseChangelog(log), Array.isArray(rel) ? rel : [])
     } catch {
-      this.changelog = []
+      if (stillCurrent()) this.changelog = []
+    } finally {
+      if (epoch === this.sourceEpoch) this.historyPending = false
     }
   }
 
@@ -379,10 +397,9 @@ async function find(r: Route | null): Promise<Found | null> {
 
 /** История версий с нашего сервера (Rust-команда `update_history`: общий клиент, офлайн-ворота, вход — для беты). Весь
  *  хранимый список без `since`: тот же ответ кормит и «Историю версий», и «Что нового» (она режет по версии сама). */
-async function serverHistory(): Promise<ChangelogEntry[] | null> {
+async function serverHistory(channel: BuildChannel): Promise<ChangelogEntry[] | null> {
   if (!isTauri) return null
   try {
-    const channel = selectedChannel()
     const raw = await invoke<unknown>('update_history', { since: '', channel, lang: lang().slice(0, 2).toLowerCase() })
     return parseServerHistory(raw)
   } catch {

@@ -55,24 +55,26 @@ export function parseChangelog(raw: unknown): ChangelogEntry[] {
   const list: ChangelogEntry[] = []
   for (const r of raw) {
     if (!r || typeof r !== 'object') continue
-    const e = r as ChangelogEntry & { new?: unknown; fixed?: unknown }
+    const e = r as ChangelogEntry & { new?: unknown; fixed?: unknown; removed?: unknown }
     if (typeof e.version !== 'string' || (e.platform && e.platform !== 'windows')) continue
     const added = strings(e.new)
     const fixed = strings(e.fixed)
-    if (!Array.isArray(e.changes) && !added.length && !fixed.length) continue
+    const removed = strings(e.removed)
+    if (!Array.isArray(e.changes) && !added.length && !fixed.length && !removed.length) continue
     const plain = strings(e.changes)
     list.push({
       version: e.version,
       ...(e.platform ? { platform: e.platform } : {}),
       ...(typeof e.title === 'string' ? { title: e.title } : {}),
       date: typeof e.date === 'string' ? e.date : '',
-      changes: [...added, ...plain, ...fixed],
-      ...(added.length || fixed.length
+      changes: [...added, ...plain, ...fixed, ...removed],
+      ...(added.length || fixed.length || removed.length
         ? {
             sections: [
               { name: 'added', items: added },
               { name: 'changes', items: plain },
               { name: 'fixed', items: fixed },
+              { name: 'removed', items: removed },
             ],
           }
         : {}),

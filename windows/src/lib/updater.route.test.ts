@@ -9,7 +9,8 @@ const store = vi.hoisted(() => new Map<string, unknown>())
 vi.mock('./settings.svelte', () => ({
   settings: { get: (key: string) => store.get(key), set: (key: string, value: unknown) => store.set(key, value), load: async () => {} },
 }))
-vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
+const offline = vi.hoisted(() => ({ on: false }))
+vi.mock('./offline.svelte', () => ({ offline }))
 const account = vi.hoisted(() => ({
   user: null as { id: string; build_channels?: unknown } | null,
   signedIn: true,
@@ -34,8 +35,8 @@ beforeEach(() => {
   store.clear()
   store.set('update.auto_download', false)
   store.set('update.known_channels', [])
-  updater.phase = 'idle'
-  updater.notice = null
+  updater.clearChoice()
+  offline.on = false
 })
 
 describe('«Только мне» — подписанный выбор владельца', () => {
@@ -217,5 +218,52 @@ describe('reviewed subscriber beta is a separate opt-in', () => {
     await updater.download()
     expect(called()).not.toContain('signed_update_download')
     expect(updater.phase).toBe('error')
+  })
+})
+
+describe('история обновлений не оставляет пустую загрузку', () => {
+  it.each(['dev', 'reviewed', 'offline'])('показывает заметки сборки в режиме %s без запроса публичной истории', async (mode) => {
+    account.user = { id: 'me', build_channels: ALL }
+    if (mode === 'dev') store.set('update.channel', 'dev')
+    if (mode === 'reviewed') store.set('update.reviewed_account', 'me')
+    offline.on = mode === 'offline'
+    updater.current = '1.1.1'
+    updater.releaseVersion = '1.2.0+446'
+    updater.notes = ['Заметка проверочной сборки']
+    await updater.loadChangelog()
+    expect(updater.historyAllowed).toBe(false)
+    expect(updater.historyPending).toBe(false)
+    expect(invoke).not.toHaveBeenCalled()
+    expect(updater.detailSections.flatMap((s) => s.items)).toEqual(['Заметка проверочной сборки'])
+  })
+
+  it('не применяет историю от старого аккаунта после смены канала', async () => {
+    account.user = { id: 'me', build_channels: ALL }
+    store.set('update.channel', 'beta')
+    let answer!: (result: unknown) => void
+    invoke.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const loading = updater.loadChangelog()
+    expect(updater.historyPending).toBe(true)
+    updater.clearChoice()
+    account.user = { id: 'another' }
+    store.set('update.channel', 'release')
+    answer({ items: [{ version: '1.2.1', notes: 'Чужая закрытая заметка' }] })
+    await loading
+    expect(updater.historyPending).toBe(false)
+    expect(updater.changelog).toBeNull()
+  })
+
+  it('при отказе бета-истории завершает загрузку без запасного GitHub', async () => {
+    account.user = { id: 'me', build_channels: ALL }
+    store.set('update.channel', 'beta')
+    invoke.mockRejectedValueOnce('нет доступа')
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      await updater.loadChangelog()
+      expect(updater.historyPending).toBe(false)
+      expect(updater.changelog).toEqual([])
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
   })
 })

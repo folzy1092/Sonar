@@ -85,6 +85,13 @@ describe('parseChangelog', () => {
     expect(list.map((e) => e.version)).toEqual(['0.1.1', '0.1.0'])
     expect(list[0].changes).toEqual(['Фикс'])
   })
+  it('возвращает выпуски, в которых есть только раздел «Удалено»', () => {
+    const [entry] = parseChangelog([
+      { version: '1.2.0', platform: 'windows', removed: ['Старая кнопка', null, ''] },
+    ])
+    expect(entry.changes).toEqual(['Старая кнопка'])
+    expect(whatsNew([entry], '1.1.1', '1.2.0')).toEqual([{ kind: 'removed', items: ['Старая кнопка'] }])
+  })
   it('не массив — пусто', () => {
     expect(parseChangelog({})).toEqual([])
   })
