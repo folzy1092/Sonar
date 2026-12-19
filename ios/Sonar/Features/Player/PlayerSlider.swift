@@ -11,6 +11,7 @@ struct PlayerSlider: View {
     /// Для «Волнового»: столбики свои у каждого трека.
     var seed = ""
     var scrubbing = false
+    var extraThickness: CGFloat = 0
     let onScrub: @MainActor (Double) -> Void
     let onCommit: @MainActor () -> Void
 
@@ -40,21 +41,21 @@ struct PlayerSlider: View {
         let done = width * min(1, max(0, fraction))
         switch style {
         case .normal:
-            line(width: width, done: done, height: scrubbing ? 8 : 4)
+            line(width: width, done: done, height: (scrubbing ? 8 : 4) + extraThickness)
         case .thin:
             ZStack(alignment: .leading) {
-                line(width: width, done: done, height: scrubbing ? 4 : 2)
+                line(width: width, done: done, height: (scrubbing ? 4 : 2) + extraThickness)
                 knob(size: scrubbing ? 14 : 0, at: done)
             }
         case .smooth:
             ZStack(alignment: .leading) {
-                line(width: width, done: done, height: scrubbing ? 8 : 6)
+                line(width: width, done: done, height: (scrubbing ? 8 : 6) + extraThickness)
                     .animation(.linear(duration: 0.25), value: fraction)
                 knob(size: scrubbing ? 20 : 14, at: done)
                     .animation(.linear(duration: 0.25), value: fraction)
             }
         case .wavy:
-            WavyLine(done: done, width: width, playing: playing, thick: scrubbing)
+            WavyLine(done: done, width: width, playing: playing, thick: scrubbing, extraThickness: extraThickness)
         case .wave_bars:
             bars(width: width)
         }
@@ -98,6 +99,7 @@ private struct WavyLine: View {
     let width: CGFloat
     let playing: Bool
     var thick = false
+    var extraThickness: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -105,7 +107,7 @@ private struct WavyLine: View {
             let phase = playing && !reduceMotion ? context.date.timeIntervalSinceReferenceDate * 4 : 0
             Canvas { canvas, size in
                 let mid = size.height / 2
-                let lineWidth: CGFloat = thick ? 4 : 3
+                let lineWidth: CGFloat = (thick ? 4 : 3) + extraThickness
                 var rest = Path()
                 rest.move(to: CGPoint(x: done, y: mid))
                 rest.addLine(to: CGPoint(x: size.width, y: mid))

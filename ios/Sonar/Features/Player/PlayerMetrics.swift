@@ -44,6 +44,8 @@ enum PlayerMetrics {
         static let timeToBar: CGFloat = 7 // PLAYER_D4 §2.1
         /// Высота полосы прогресса.
         static let barHeight: CGFloat = 4 // PLAYER_D4 §2.1
+        static let coverBarExtra: CGFloat = 2
+        static let coverTransportExtra: CGFloat = 4
         /// Нижний край капсулы значков ниже нижней безопасной зоны (в макете 812 при зоне 810).
         static let capsuleBelowSafeArea: CGFloat = 2 // PLAYER_D4 §2.1
         /// Нижний край капсулы значков ниже безопасной зоны: не больше самой зоны (на экране без неё, iPhone SE, — 0).

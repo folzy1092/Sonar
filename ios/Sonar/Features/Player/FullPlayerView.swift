@@ -142,12 +142,16 @@ struct FullPlayerView: View {
                     titleBlock(track)
                         .padding(.horizontal, titleSideInset)
                         .layoutPriority(1)
-                    // строка текста, которая звучит сейчас, — тихо под названием; тап открывает текст (2026-11-30:
-                    // «интерфейс голодает»). Место под неё занято с первого кадра трека при любом исходе (грузится, нет
-                    // текста, ошибка, текст без времени) — ничего не прыгает; строка проявляется внутри него (`LyricPeek`)
-                    lyricPeek(track)
-                        .padding(.horizontal, titleSideInset)
-                        .padding(.top, Sp.s1) // тот же шаг, что название → артист → плашка
+                    // До первой непустой синхронной строки место не занимаем.
+                    let peek = peekState(track)
+                    if peek.isVisible {
+                        LyricPeekLine(peek: peek) { Haptics.tap(); showLyrics = true }
+                            .padding(.horizontal, titleSideInset)
+                            .padding(.top, Sp.s1)
+                            .id(peek.ref)
+                            .transition(.identity)
+                            .layoutPriority(1)
+                    }
                 }
                 Group {
                     if showLyrics, LyricPick.shared.on {
@@ -1143,14 +1147,16 @@ struct FullPlayerView: View {
         let fraction = engine.duration > 0 ? min(1, max(0, value / engine.duration)) : 0
         return PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying,
                             seed: engine.current?.ref ?? "", scrubbing: scrubbing != nil,
+                            extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
                             onScrub: { part in withAnimation(Motion.quick) { scrubbing = part * engine.duration } },
                             onCommit: {
                                 if let scrubbing { engine.seek(to: scrubbing) }
                                 withAnimation(Motion.quick) { scrubbing = nil }
                             })
-            // ползунок рисует линию 4 pt по центру своей рамки; слой — ровно 4, касание шире (PLAYER_D4 §2.1).
+            // В режиме обложки линия и её рамка на 2 pt толще, касание остаётся шире.
             // «Волновой» выше линии и держит свою высоту
-            .frame(height: SliderStyle.current(settings) == .wave_bars ? nil : PlayerMetrics.Bottom.barHeight)
+            .frame(height: SliderStyle.current(settings) == .wave_bars ? nil : PlayerMetrics.Bottom.barHeight
+                   + (showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra))
             .animation(Motion.spring, value: SliderStyle.current(settings))
     }
 
@@ -1172,8 +1178,7 @@ struct FullPlayerView: View {
         .frame(height: PlayerMetrics.Bottom.timeRowHeight)
     }
 
-    /// Низ экрана (PLAYER_D4 §2.1), сверху вниз: полоса 4 · 7 · время 16 · 4 · транспорт 64 · 16 · капсула 48. Над полосой
-    /// зазор 27 до блока названия; нижний край капсулы на 2 pt ниже нижней безопасной зоны. Одинаков на обложке и в тексте.
+    /// На обложке полоса толще, а до транспорта больше воздуха; в полном тексте геометрия прежняя.
     private var bottomBlock: some View {
         let m = PlayerMetrics.Bottom.self
         return VStack(spacing: 0) {
@@ -1183,7 +1188,7 @@ struct FullPlayerView: View {
                 .padding(.top, m.timeToBar)
                 .padding(.horizontal, m.edgeInset)
             transport
-                .padding(.top, m.transportToTime)
+                .padding(.top, m.transportToTime + (showLyrics ? 0 : m.coverTransportExtra))
                 .padding(.horizontal, m.edgeInset)
             iconCapsule
                 .padding(.top, m.capsuleToTransport)
@@ -1448,10 +1453,6 @@ struct FullPlayerView: View {
         return LyricPeek.resolve(
             currentRef: track.ref, storeRef: lyricsStore.trackRef, loading: lyricsStore.loading, failed: failure,
             lyrics: lyricsStore.lyrics, time: engine.position + lyricsStore.offset(for: track.ref))
-    }
-
-    private func lyricPeek(_ track: Track) -> some View {
-        LyricPeekLine(peek: peekState(track)) { Haptics.tap(); showLyrics = true }
     }
 
     static func time(_ seconds: Double) -> String {

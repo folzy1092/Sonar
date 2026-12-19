@@ -3,8 +3,7 @@ import UIKit
 import XCTest
 @testable import Sonar
 
-/// Строка текста под названием в плеере (`LyricPeek`): место занято при любом исходе поиска, текст — только
-/// синхронный и только для трека, который играет сейчас.
+/// Пустая строка не занимает место; виден только синхронный текст текущего трека.
 final class LyricPeekReserveTests: XCTestCase {
     private func lyrics(synced: Bool = true, _ texts: [String] = ["Первая", "Вторая", "Третья"]) -> Lyrics {
         Lyrics(lines: texts.enumerated().map { i, text in
@@ -17,53 +16,32 @@ final class LyricPeekReserveTests: XCTestCase {
         LyricPeek.resolve(currentRef: current, storeRef: store, loading: loading, failed: failed, lyrics: lyrics, time: time)
     }
 
-    /// Рамка строки (`LyricPeekLine`) берёт число рядов и высоту только из этих функций: при любом исходе поиска —
-    /// загрузка, синхронный текст, текст без времени, не найден, ошибка — они одинаковы, раскладка не прыгает.
-    func testReservedFrameIsSameInEveryPhase() {
-        XCTAssertEqual(Set(LyricPeek.Phase.allCases), [.loading, .none, .error, .unsynced, .synced], "новая фаза — проверить резерв")
-        for scaled: CGFloat in [44, 56, 88] {
-            let heights = LyricPeek.Phase.allCases.map { LyricPeek.reservedHeight(for: $0, scaledMinHeight: scaled) }
-            XCTAssertEqual(Set(heights), [scaled], "высота резерва не зависит от фазы и растёт с Dynamic Type")
-        }
-        let lines = LyricPeek.Phase.allCases.map { LyricPeek.reservedLines(for: $0) }
-        XCTAssertEqual(Set(lines), [2], "два ряда во всех фазах")
-    }
-
-    /// Фаза, которую считает `resolve`, при любом исходе поиска даёт один и тот же резерв.
-    func testReservedFrameForEveryResolvedOutcome() {
-        let outcomes: [LyricPeek] = [
-            resolve(store: nil), // ещё не искали
-            resolve(loading: true),
-            resolve(failed: .notFound),
-            resolve(failed: .other),
-            resolve(lyrics: lyrics(synced: false)),
-            resolve(lyrics: lyrics(), time: 7),
-            resolve(lyrics: lyrics(), time: 500), // песня закончилась
-        ]
-        let heights = outcomes.map { LyricPeek.reservedHeight(for: $0.phase, scaledMinHeight: 44) }
-        XCTAssertEqual(Set(heights), [44])
-        XCTAssertEqual(Set(outcomes.map { LyricPeek.reservedLines(for: $0.phase) }), [2])
-    }
-
-    /// Native SwiftUI layout, not just the constant returned by the reservation helper.
     @MainActor
-    func testHostedLineFitsSameReserveWithAndWithoutUnusualGlyphs() {
-        let lyrics = "🧑🏽‍🚀 دعا ꧁ ቃል 文字 ⚡️ " + String(repeating: "Звучит 🎶 сейчас ", count: 6)
+    func testHostedLineOnlyTakesSpaceForNonemptySyncedText() {
         for size in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
-            for width: CGFloat in [280, 335] {
-                func height(_ phase: LyricPeek.Phase, _ line: String = "") -> CGFloat {
-                    let peek = LyricPeek(ref: "sc:1", phase: phase, line: line)
-                    let host = UIHostingController(rootView: LyricPeekLine(peek: peek, onTap: {})
-                        .dynamicTypeSize(size))
-                    return host.sizeThatFits(in: CGSize(width: width, height: 600)).height
-                }
-                let empty = height(.loading)
-                XCTAssertGreaterThan(empty, 0)
-                for phase in [LyricPeek.Phase.none, .error, .unsynced] {
-                    XCTAssertEqual(height(phase), empty, accuracy: 0.5)
-                }
-                XCTAssertEqual(height(.synced, lyrics), empty, accuracy: 0.5)
+            func height(_ peek: LyricPeek) -> CGFloat {
+                let host = UIHostingController(rootView: LyricPeekLine(peek: peek, onTap: {})
+                    .dynamicTypeSize(size))
+                return host.sizeThatFits(in: CGSize(width: 280, height: 600)).height
             }
+
+            let hidden = [
+                resolve(store: nil),
+                resolve(failed: .notFound),
+                resolve(failed: .other),
+                resolve(lyrics: lyrics(synced: false)),
+                resolve(lyrics: lyrics(), time: 500),
+                resolve(current: "sc:2", store: "sc:1", lyrics: lyrics(), time: 7),
+                LyricPeek(ref: "sc:1", phase: .synced, line: " \n "),
+            ]
+            for peek in hidden {
+                XCTAssertFalse(peek.isVisible)
+                XCTAssertEqual(height(peek), 0, accuracy: 0.5)
+            }
+            let valid = resolve(lyrics: lyrics(), time: 7)
+            let long = LyricPeek(ref: "sc:1", phase: .synced, line: String(repeating: "Звучит сейчас ", count: 10))
+            XCTAssertGreaterThan(height(valid), 0)
+            XCTAssertEqual(height(long), height(valid), accuracy: 0.5)
         }
     }
 
@@ -100,7 +78,7 @@ final class LyricPeekReserveTests: XCTestCase {
     func testSyncedEmptyAtSongEnd() {
         let end = resolve(lyrics: lyrics(), time: 500)
         XCTAssertEqual(end.phase, .synced)
-        XCTAssertEqual(end.line, "", "после последней строки — пусто, но место на месте")
+        XCTAssertEqual(end.line, "", "после последней строки — пусто")
     }
 
     func testTimeOffsetShiftsLine() {

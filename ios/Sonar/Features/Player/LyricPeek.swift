@@ -1,10 +1,6 @@
 import SwiftUI
 
-/// Что показывает строка текста под названием в обычном плеере (FullPlayerView). Чистое вычисление без UI:
-/// состояние поиска текста + ref трека, который сейчас играет, → фаза и строка. Место под строку занято
-/// всегда (`reservedLines`, `reservedHeight` — от фазы не зависят), поэтому обложка, название, «Далее» и кнопки
-/// не двигаются, когда текст нашёлся, не нашёлся или пришёл без времени (докс — SONAR_PARALLEL_PLAYER_MIX_DEEP.md,
-/// раздел B).
+/// Состояние строки в плеере с обложкой. Только непустая синхронная строка текущего трека занимает место.
 struct LyricPeek: Equatable, Sendable {
     enum Phase: Equatable, Sendable, CaseIterable {
         /// Трек ещё не искали (хранилище текста стоит на другом треке) или поиск идёт.
@@ -28,15 +24,7 @@ struct LyricPeek: Equatable, Sendable {
     /// Чем закончился поиск (из `LyricsStore.failed`; `LyricsStore` на главном акторе, а чистая функция — нет).
     enum Failure: Equatable, Sendable { case notFound, other }
 
-    /// Сколько рядов текста занято под строку — при любом исходе поиска одно и то же.
-    nonisolated static func reservedLines(for phase: Phase) -> Int { 2 }
-
-    /// Высота места под строку: `scaledMinHeight` (минимум, растущий с Dynamic Type) при любом исходе поиска. Рамка
-    /// `LyricPeekLine` берёт высоту только отсюда — от фазы она не зависит.
-    nonisolated static func reservedHeight(for phase: Phase, scaledMinHeight: CGFloat) -> CGFloat { scaledMinHeight }
-
-    /// Строка видна (есть что показать).
-    var isVisible: Bool { !line.isEmpty }
+    var isVisible: Bool { phase == .synced && !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// - Parameters:
     ///   - currentRef: трек, который играет сейчас (`engine.current`).
@@ -58,48 +46,26 @@ struct LyricPeek: Equatable, Sendable {
     }
 }
 
-/// Строка под названием: два ряда текста зарезервированы по текущему шрифту и Dynamic Type (невидимый «Ag / Ag»
-/// той же типографики плюс минимальная высота, растущая вместе с «Крупным текстом»). Синхронная строка
-/// проявляется внутри этого места прозрачностью, ничего не сдвигая.
+/// Одна компактная строка под названием; сам родитель добавляет её только когда есть текст.
 struct LyricPeekLine: View {
     let peek: LyricPeek
     let onTap: @MainActor () -> Void
 
-    /// Прежние 44 pt при обычном размере текста; растут вместе с Dynamic Type.
-    @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 44
-
     var body: some View {
-        // The current string can contain taller emoji or fallback glyphs. An overlay draws it inside
-        // the reserved size instead of letting the string participate in the VStack's layout.
-        let lines = LyricPeek.reservedLines(for: peek.phase)
-        Text(verbatim: Array(repeating: "Ag", count: lines).joined(separator: "\n"))
-            .sonarFont(.body, weight: .semibold)
-            .lineLimit(lines)
-            .hidden()
-            .accessibilityHidden(true)
-            .frame(maxWidth: .infinity,
-                   minHeight: LyricPeek.reservedHeight(for: peek.phase, scaledMinHeight: minHeight))
-            .overlay {
-                Button(action: onTap) {
-                    Text(verbatim: peek.line)
-                        .sonarFont(.body, weight: .semibold)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(lines)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .contentTransition(.opacity)
-                }
-                .buttonStyle(.plain)
-                .opacity(peek.isVisible ? 1 : 0)
-                .animation(.easeInOut(duration: 0.3), value: peek.line)
-                .accessibilityHidden(!peek.isVisible)
-                .accessibilityHint(t("Текст песни"))
-                .allowsHitTesting(peek.isVisible)
-                // Never crossfade the old track's lyrics into a new track's empty placeholder.
-                .id(peek.ref)
-                .transition(.identity)
+        if peek.isVisible {
+            Button(action: onTap) {
+                Text(verbatim: peek.line)
+                    .sonarFont(.body, weight: .semibold)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
-            .clipped()
+            .buttonStyle(.plain)
+            .accessibilityHint(t("Текст песни"))
+            .id(peek.ref)
+            .transition(.identity)
+        }
     }
 }
