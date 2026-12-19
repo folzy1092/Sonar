@@ -1,8 +1,8 @@
 import Foundation
 
 /// Что должно остаться неизменным, пока идёт подбор «В темпе трека» (`PlaybackEngine.prepareFixedTempo`).
-/// Только трек, откуда он играет (контекст: плейлист, «Любимые»…), аккаунт и режимы. Очередь, позиция, перемотка, пауза и shuffle / repeat сюда не входят: «Авто похожие» дописывает хвост очереди, пауза — воля человека,
-/// а запуск режима очередь всё равно заменяет. Контекст нужен, чтобы увидеть другой плейлист с тем же первым треком. Сверено с ПК (`fixed-tempo-wave.svelte.ts`) и Android (`FixedTempoGuard.kt`).
+/// Трек, контекст, аккаунт, режимы и поколение ручной правки очереди. Автодогрузка, пауза, seek и shuffle / repeat
+/// не забирают запуск. Но более поздний явный выбор списка или добавление, удаление и перемещение трека нельзя затереть.
 struct FixedTempoSnapshot: Equatable, Sendable {
     let account: String
     let ref: String?
@@ -12,6 +12,7 @@ struct FixedTempoSnapshot: Equatable, Sendable {
     let isRecap: Bool
     let remote: Bool
     let rate: Double
+    let queueRevision: UInt64
 }
 
 enum FixedTempoVerdict: Equatable, Sendable {
@@ -23,6 +24,8 @@ enum FixedTempoVerdict: Equatable, Sendable {
     case offline
     /// Сменился трек, аккаунт или режим (комната, итоги, пульт).
     case changed
+    /// Человек явно изменил состав или порядок очереди.
+    case queueEdited
     /// Скорость исходного трека поменяли руками.
     case unsafe
 }
@@ -35,6 +38,7 @@ enum FixedTempoGuard {
         if offline { return .offline }
         if start.account != now.account || start.ref != now.ref || start.context != now.context
             || now.inRoom || now.isRecap || now.remote { return .changed }
+        if start.queueRevision != now.queueRevision { return .queueEdited }
         if abs(start.rate - now.rate) >= rateEpsilon { return .unsafe }
         return .ok
     }
@@ -45,7 +49,7 @@ enum FixedTempoGuard {
         case .ok, .cancelled: nil
         case .offline: "Нет сети для подбора по темпу"
         case .changed: "Подбор по темпу отменён: сменился трек"
-        case .unsafe: "Сейчас режим не включился. Попробуй ещё раз."
+        case .queueEdited, .unsafe: "Сейчас режим не включился. Попробуй ещё раз."
         }
     }
 }

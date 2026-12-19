@@ -248,6 +248,8 @@ final class PlaybackEngine {
             if let tempoRefill, tempoRefill.queue != queueId { clearTempoRefill() }
         }
     }
+    /// Ручная правка списка должна пережить запоздавший старт подбора. Обычная догрузка, пауза и seek сюда не входят.
+    @ObservationIgnored private var tempoQueueRevision: UInt64 = 0
     @ObservationIgnored private var autoplayLoading = false
     /// Очередь, для которой похожих не нашлось, — не долбить сервис, пока она не изменится.
     @ObservationIgnored private var deadQueue = ""
@@ -487,6 +489,7 @@ final class PlaybackEngine {
         if !RoomContext.isRoom(context), RemoteControl.shared.forward(list, from: index) { return }
         // новая очередь — прошлая волна (если была) закончилась, её сессии исход уже не нужен
         finishPlay(skipped: true, toWave: false)
+        tempoQueueRevision &+= 1
         // флаг — до load: сохранение очереди и «Авто похожие» уже знают, что это итоги
         isRecapQueue = recap
         lastFailedRef = nil
@@ -523,9 +526,10 @@ final class PlaybackEngine {
         guard tempoSearchRef == nil else { return }
         cancelWaveStart()
         tempoSearchRef = seed.ref
+        let start = fixedTempoSnapshot(for: seed.ref)
         modeStart.begin(.tempo) { [weak self] ticket in
             guard let self else { return }
-            let result = await self.prepareFixedTempo(from: seed, ticket: ticket)
+            let result = await self.prepareFixedTempo(from: seed, ticket: ticket, start: start)
             guard self.modeStart.finish(ticket) else { return }
             self.tempoSearchRef = nil
             if let text = result.text { self.message = text }
@@ -538,17 +542,20 @@ final class PlaybackEngine {
         tempoSearchRef = nil
     }
 
-    /// Prepare a separate seed radio: unplayed candidates never count as listens or impressions.
+    private func fixedTempoSnapshot(for ref: String) -> FixedTempoSnapshot {
+        FixedTempoSnapshot(account: snapAccount, ref: current?.ref, context: contextTitle, inRoom: inRoom,
+                           isRecap: isRecapQueue, remote: RemoteControl.shared.isActive,
+                           rate: tempoSeedRate(ref), queueRevision: tempoQueueRevision)
+    }
+
+    /// Отдельный подбор не пишет несыгранные треки в статистику обычной волны.
     /// Молчит только отмена задачи; всё остальное — с текстом (`FixedTempoGuard`).
-    private func prepareFixedTempo(from seed: Track, ticket: PlaybackModeStart.Ticket) async -> FixedTempoResult {
+    private func prepareFixedTempo(from seed: Track, ticket: PlaybackModeStart.Ticket,
+                                   start: FixedTempoSnapshot) async -> FixedTempoResult {
         let hub = BlendAnalysisHub.shared
-        func snapshot() -> FixedTempoSnapshot {
-            FixedTempoSnapshot(account: snapAccount, ref: current?.ref, context: contextTitle, inRoom: inRoom,
-                               isRecap: isRecapQueue, remote: RemoteControl.shared.isActive, rate: tempoSeedRate(seed.ref))
-        }
-        let start = snapshot()
         func verdict() -> FixedTempoVerdict {
-            FixedTempoGuard.check(start: start, now: snapshot(), cancelled: Task.isCancelled || !modeStart.owns(ticket), offline: OfflineFlag.isOn)
+            FixedTempoGuard.check(start: start, now: fixedTempoSnapshot(for: seed.ref),
+                                  cancelled: Task.isCancelled || !modeStart.owns(ticket), offline: OfflineFlag.isOn)
         }
         func stillCurrent() -> Bool { verdict() == .ok }
         func stopped() -> FixedTempoResult { FixedTempoResult(text: FixedTempoGuard.message(for: verdict()).map { t($0) }) }
@@ -1070,6 +1077,7 @@ final class PlaybackEngine {
     func enqueue(_ track: Track, next: Bool) {
         if RemoteControl.shared.forwardEnqueue(track, next: next) { return }
         touch()
+        tempoQueueRevision &+= 1
         tracks.append(track)
         order = QueueMath.enqueue(order: order, pos: pos, newIndex: tracks.count - 1, next: next)
         if next { dropPreload() }
@@ -1085,6 +1093,7 @@ final class PlaybackEngine {
         let next = QueueMath.removeUpcoming(order: order, pos: pos, offset: offset)
         guard next != order else { return }
         touch()
+        tempoQueueRevision &+= 1
         dropPreload()
         order = next
         saveSnapshot(force: true)
@@ -1095,6 +1104,7 @@ final class PlaybackEngine {
         let next = QueueMath.moveUpcoming(order: order, pos: pos, offset: offset, toEnd: toEnd)
         guard next != order else { return }
         touch()
+        tempoQueueRevision &+= 1
         dropPreload()
         order = next
         saveSnapshot(force: true)

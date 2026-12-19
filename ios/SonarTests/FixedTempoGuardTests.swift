@@ -5,15 +5,15 @@ import XCTest
 // Баг: подбор находил темп и треки, но итог не говорился. Автоплей дописывал хвост, человек ставил паузу — и подбор
 // молча бросался; отмена шита тоже убивала его без слова.
 final class FixedTempoGuardTests: XCTestCase {
-    private let start = FixedTempoSnapshot(account: "u1", ref: "sc:1", context: "Любимые", inRoom: false, isRecap: false, remote: false, rate: 1)
+    private let start = FixedTempoSnapshot(account: "u1", ref: "sc:1", context: "Любимые", inRoom: false, isRecap: false, remote: false, rate: 1, queueRevision: 7)
 
     private func verdict(_ now: FixedTempoSnapshot, cancelled: Bool = false, offline: Bool = false) -> FixedTempoVerdict {
         FixedTempoGuard.check(start: start, now: now, cancelled: cancelled, offline: offline)
     }
 
     private func changed(account: String? = nil, ref: String?? = nil, context: String? = nil, inRoom: Bool = false,
-                         isRecap: Bool = false, remote: Bool = false, rate: Double? = nil) -> FixedTempoSnapshot {
-        FixedTempoSnapshot(account: account ?? start.account, ref: ref ?? start.ref, context: context ?? start.context, inRoom: inRoom, isRecap: isRecap, remote: remote, rate: rate ?? start.rate)
+                         isRecap: Bool = false, remote: Bool = false, rate: Double? = nil, queueRevision: UInt64? = nil) -> FixedTempoSnapshot {
+        FixedTempoSnapshot(account: account ?? start.account, ref: ref ?? start.ref, context: context ?? start.context, inRoom: inRoom, isRecap: isRecap, remote: remote, rate: rate ?? start.rate, queueRevision: queueRevision ?? start.queueRevision)
     }
 
     func testSameStateContinues() {
@@ -21,17 +21,16 @@ final class FixedTempoGuardTests: XCTestCase {
         XCTAssertNil(FixedTempoGuard.message(for: .ok))
     }
 
-    /// Дописанный хвост, другая позиция или очередь, перемотка, пауза, shuffle / repeat — на подбор не влияют:
-    /// в снимке только трек, контекст и аккаунт (счётчика «ручных действий» в нём нет). Пока трек тот же — продолжаем.
+    /// Автодогрузка, позиция, перемотка, пауза и shuffle / repeat не меняют поколение ручной правки списка.
     func testQueuePositionSeekPauseDoNotChangeVerdict() {
         XCTAssertEqual(verdict(changed()), .ok)
         XCTAssertEqual(verdict(changed(ref: "sc:1")), .ok)
     }
 
-    /// Поля снимка — ровно те, что нужны; счётчик действий с плеером обратно не пролезет.
-    func testSnapshotHoldsOnlyTrackContextAccount() {
+    /// Вместо счётчика всех действий с плеером в снимок входит только узкое поколение ручной правки очереди.
+    func testSnapshotHoldsNarrowQueueRevision() {
         let labels = Mirror(reflecting: start).children.compactMap(\.label)
-        XCTAssertEqual(labels, ["account", "ref", "context", "inRoom", "isRecap", "remote", "rate"])
+        XCTAssertEqual(labels, ["account", "ref", "context", "inRoom", "isRecap", "remote", "rate", "queueRevision"])
     }
 
     func testCancelledTaskIsSilentEvenIfEverythingChanged() {
@@ -69,6 +68,12 @@ final class FixedTempoGuardTests: XCTestCase {
         XCTAssertEqual(verdict(changed(remote: true)), .changed)
     }
 
+    func testManualQueueEditCancelsEvenIfTrackContextAndRateAreTheSame() {
+        let afterEdit = changed(queueRevision: 8)
+        XCTAssertEqual(verdict(afterEdit), .queueEdited)
+        XCTAssertEqual(FixedTempoGuard.message(for: .queueEdited), "Сейчас режим не включился. Попробуй ещё раз.")
+    }
+
     func testManualRateChangeIsUnsafeWithRetryText() {
         XCTAssertEqual(verdict(changed(rate: 1.1)), .unsafe)
         XCTAssertEqual(verdict(changed(rate: 1.00005)), .ok)
@@ -76,7 +81,7 @@ final class FixedTempoGuardTests: XCTestCase {
     }
 
     func testEveryVerdictExceptOkAndCancelledHasText() {
-        for verdict in [FixedTempoVerdict.offline, .changed, .unsafe] {
+        for verdict in [FixedTempoVerdict.offline, .changed, .queueEdited, .unsafe] {
             XCTAssertNotNil(FixedTempoGuard.message(for: verdict), "\(verdict)")
         }
     }
