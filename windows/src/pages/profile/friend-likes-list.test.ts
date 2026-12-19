@@ -18,14 +18,16 @@ describe('Любимые из профиля друга', () => {
     expect(list.tracks.map((t) => t.ref)).toEqual(['sc:1', 'sc:2', 'sc:3', 'sc:4', 'sc:5'])
   })
 
-  it('прячет уже видимые строки, когда доступ отозван на следующей странице', async () => {
-    const list = new FriendLikesList()
-    const read = vi.fn().mockResolvedValueOnce(page(4, 2, 1, 2)).mockRejectedValueOnce('not_found')
-    await list.read(read, current)
-    expect(await list.read(read, current, true)).toBe(false)
-    expect(list.status).toBe('missing')
-    expect(list.tracks).toEqual([])
-  })
+  it.each(['Раздел закрыт', 'Такого профиля нет', 'signed_out', 'not_found'])(
+    'прячет уже видимые строки при отказе на следующей странице: %s', async (failure) => {
+      const list = new FriendLikesList()
+      const read = vi.fn().mockResolvedValueOnce(page(4, 2, 1, 2)).mockRejectedValueOnce(failure)
+      await list.read(read, current)
+      expect(await list.read(read, current, true)).toBe(false)
+      expect(list.status).toBe('missing')
+      expect(list.tracks).toEqual([])
+    },
+  )
 
   it('при выходе и повторном входе старый запрос не меняет ни данные, ни индикатор', async () => {
     const list = new FriendLikesList()

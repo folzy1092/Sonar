@@ -19,7 +19,7 @@ const requests: Array<[string | undefined, string, number]> = []
 const plays: unknown[] = []
 friends.likes = async (username, after) => {
   requests.push([account.user?.id, username, after])
-  if (denied.has(account.user?.id ?? '')) throw 'not_found'
+  if (denied.has(account.user?.id ?? '')) throw 'Раздел закрыт'
   if (hold) {
     hold = false
     return new Promise((resolve) => { delayed = resolve })

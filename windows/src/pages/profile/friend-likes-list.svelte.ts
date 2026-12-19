@@ -1,4 +1,5 @@
 import type { Track } from '../../lib/api'
+import { sessionEnded } from '../../lib/account-ban'
 import { publicTrack, type PublicTrack } from '../../lib/public-profile'
 
 interface LikesPage {
@@ -8,6 +9,12 @@ interface LikesPage {
 }
 
 type ReadPage = (after: number) => Promise<LikesPage>
+
+function hidesLikes(error: unknown): boolean {
+  // account_api передаёт текст сервера для 404, а не его JSON-код.
+  const text = error instanceof Error ? error.message : String(error)
+  return sessionEnded(error) || ['not_found', 'Раздел закрыт', 'Такого профиля нет'].includes(text)
+}
 
 /** Страницы принадлежат конкретному просмотру, а не аккаунту друга или локальной медиатеке. */
 export class FriendLikesList {
@@ -66,7 +73,7 @@ export class FriendLikesList {
         if (!all || (page.next !== null && page.next >= ceiling)) break
       } catch (error) {
         if (!live()) return false
-        if (String(error) === 'not_found') {
+        if (hidesLikes(error)) {
           this.tracks = []
           this.count = 0
           this.next = null
