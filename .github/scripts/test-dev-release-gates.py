@@ -93,7 +93,7 @@ class ReleaseGateTests(unittest.TestCase):
                     with self.assertRaisesRegex(GateError, "main writer guard"):
                         check(cfg)
 
-    def test_push_to_main_never_publishes_any_client(self):
+    def test_unapproved_push_to_main_never_publishes_any_client(self):
         eligible = POLICY["_eligible"]
         main = POLICY["MAIN"]
         for label in POLICY["CLIENTS"]:
@@ -114,6 +114,36 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertTrue(eligible(preview, "push", main))
         self.assertTrue(eligible(preview, "workflow_dispatch", main, False))
         self.assertFalse(eligible(preview, "workflow_dispatch", main, True))
+
+    def test_verified_owner_push_stages_only_windows_without_any_release_side_effects(self):
+        main = POLICY["MAIN"]
+        jobs = self.workflows["windows"]["jobs"]
+        writer = jobs["build"]
+        preview = jobs["preview"]
+        latest = next(step for step in writer["steps"] if "gh release upload windows-latest" in step.get("run", ""))
+        announce = POLICY["_client_announcement"]("windows", writer)
+        for route in ("automatic", "request"):
+            with self.subTest(route=route):
+                self.assertTrue(POLICY["_eligible"](writer, "push", main, route=route))
+                self.assertFalse(POLICY["_eligible"](preview, "push", main, route=route))
+                self.assertFalse(POLICY["_eligible"](writer, "push", POLICY["DEV"], route=route))
+                self.assertFalse(POLICY["_windows_latest_eligible"](writer, latest, "push", main, True, True, True, route))
+                self.assertFalse(POLICY["_announcement_eligible"]("windows", writer, announce, "push", main, True, True, True, route))
+                for label in ("ios", "android"):
+                    self.assertFalse(POLICY["_eligible"](self.workflows[label]["jobs"]["release"], "push", main, route=route))
+        self.assertFalse(POLICY["_eligible"](writer, "push", main, route="not-a-route"))
+
+    def test_automatic_windows_candidate_requires_both_rollout_checkpoint_guards(self):
+        cfg = self.mutated()
+        cfg["windows"]["jobs"]["request"]["steps"][1]["env"]["AUTO_CANDIDATE"] = "1"
+        with self.assertRaisesRegex(GateError, "explicit rollout"):
+            check(cfg)
+
+        cfg = self.mutated()
+        signed = next(step for step in cfg["windows"]["jobs"]["build"]["steps"] if "npx tauri build" in step.get("run", ""))
+        signed["run"] = signed["run"].replace('[[ "$SONAR_ENFORCE_BUILD_ACCESS" == "1" ]]', 'true')
+        with self.assertRaisesRegex(GateError, "compile with build access enabled"):
+            check(cfg)
 
     def test_announce_without_publish_is_never_eligible(self):
         eligible = POLICY["_announcement_eligible"]

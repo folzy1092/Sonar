@@ -28,13 +28,13 @@ MANUAL_PUBLISH = f"github.event_name == 'workflow_dispatch' && {MAIN_ONLY} && in
 CLIENT_RELEASE = "${{ " + MANUAL_PUBLISH + " }}"
 WINDOWS_REQUEST = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'folzy1092/Sonar' && github.actor_id == github.repository_owner_id && github.event.sender.id == fromJSON(github.repository_owner_id) }}"
 WINDOWS_REQUEST_SCRIPT = """set -euo pipefail
-# Before executing a tracked helper, prove that the push did not change it.
-parent="$(git rev-parse --verify HEAD^ 2>/dev/null)" || exit 0
-[[ "$parent" == "$EVENT_BEFORE" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 0
-[[ "$(git diff-tree --no-commit-id -r --no-renames --name-only "$parent" HEAD)" == '.github/release-requests/windows.txt' ]] || exit 0
+# Run the gate only against a fast-forward with unchanged action and gate code.
+[[ "$EVENT_BEFORE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 0
+git merge-base --is-ancestor "$EVENT_BEFORE" HEAD || exit 0
+git diff --quiet "$EVENT_BEFORE" HEAD -- .github/workflows/windows.yml .github/scripts/windows-candidate-request.py || exit 0
 python3 .github/scripts/windows-candidate-request.py
 """
-WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '')) }}"
+WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '' && (needs.request.outputs.route == 'request' || needs.request.outputs.route == 'automatic'))) }}"
 WINDOWS_PREVIEW = "${{ !cancelled() && (needs.request.result == 'success' || needs.request.result == 'skipped') && needs.request.outputs.approved != 'true' && !(" + MANUAL_PUBLISH + ") }}"
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' && "
 ALLOW_ANNOUNCE = "inputs.announce == true"
@@ -111,11 +111,15 @@ def _windows(workflow: dict) -> None:
     gate = jobs["request"]
     require(gate.get("if") == WINDOWS_REQUEST and gate.get("permissions") == READ
             and gate.get("outputs") == {"approved": "${{ steps.request.outputs.approved }}",
-                                        "source": "${{ steps.request.outputs.source }}"}
+                                        "source": "${{ steps.request.outputs.source }}",
+                                        "route": "${{ steps.request.outputs.route }}"}
             and gate.get("steps") == [
-                {"uses": "actions/checkout@v5", "with": {"fetch-depth": "2", "persist-credentials": "false"}},
-                {"id": "request", "shell": "bash", "env": {"EVENT_BEFORE": "${{ github.event.before }}"}, "run": WINDOWS_REQUEST_SCRIPT},
-            ], "Windows request must validate an explicit trusted push with read-only permissions")
+                {"uses": "actions/checkout@v5", "with": {"fetch-depth": "0", "persist-credentials": "false"}},
+                {"id": "request", "shell": "bash",
+                 "env": {"EVENT_BEFORE": "${{ github.event.before }}",
+                         "AUTO_CANDIDATE": "${{ vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}"},
+                 "run": WINDOWS_REQUEST_SCRIPT},
+            ], "Windows candidate gate must validate trusted pushes with read-only permissions and explicit rollout")
     _checks_only("windows/request", workflow, gate)
     require("concurrency" not in workflow
             and jobs["build"].get("concurrency") == {"group": "windows-release-main", "cancel-in-progress": "false"}
@@ -155,6 +159,11 @@ def _windows(workflow: dict) -> None:
             and "secrets.TAURI_SIGNING_PRIVATE_KEY" in signed[0].get("env", {}).get("TAURI_SIGNING_PRIVATE_KEY", "")
             and 'test -n "$SONAR_UPDATE_CI_PUBLIC_KEYS" && test -n "$SONAR_UPDATE_DECISION_PUBLIC_KEYS"' in signed[0]["run"],
             "Windows main build needs signing and both trust-key sets")
+    require(signed[0].get("env", {}).get("CANDIDATE_ROUTE") == "${{ needs.request.outputs.route }}" and
+            'if [[ "$CANDIDATE_ROUTE" == "automatic" ]]; then' in signed[0]["run"] and
+            '[[ "$SONAR_ENFORCE_BUILD_ACCESS" == "1" ]]' in signed[0]["run"].split("fi", 1)[0] and
+            "exit 1" in signed[0]["run"].split("fi", 1)[0],
+            "Windows automatic candidate must compile with build access enabled")
     publish = [s for s in main_steps if PUBLISH.search(s.get("run", ""))]
     require(len(publish) == 3 and all("steps.ver.outputs.release == 'true'" in s.get("if", "") for s in publish),
             "Windows GitHub release, optional latest and server announcement must retain the release output gate")
@@ -171,9 +180,9 @@ def _windows(workflow: dict) -> None:
 
 
 def _windows_latest_eligible(job: dict, step: dict, event: str, ref: str, publish: bool,
-                             refresh_latest: bool, release_ready: bool) -> bool:
+                             refresh_latest: bool, release_ready: bool, route: str | None = None) -> bool:
     require(step.get("if") == WINDOWS_REFRESH, "Windows latest alias requires its own explicit opt-in")
-    return _eligible(job, event, ref, publish) and refresh_latest and release_ready
+    return event == "workflow_dispatch" and _eligible(job, event, ref, publish, route) and refresh_latest and release_ready
 
 
 def _build_access_opt_in(label: str, workflow: dict) -> None:
@@ -256,7 +265,7 @@ def _triggers(workflow: dict, event: str, ref: str, path: str) -> bool:
     return any(fnmatchcase(path, pattern) for pattern in event_settings["paths"])
 
 
-def _eligible(job: dict, event: str, ref: str, publish: bool = False) -> bool:
+def _eligible(job: dict, event: str, ref: str, publish: bool = False, route: str | None = None) -> bool:
     condition = job.get("if")
     if condition is None:
         return True
@@ -268,17 +277,21 @@ def _eligible(job: dict, event: str, ref: str, publish: bool = False) -> bool:
         return event == "push" and ref == MAIN
     if condition in (CLIENT_RELEASE, WINDOWS_SIGN, WINDOWS_PREVIEW):
         manual_release = event == "workflow_dispatch" and ref == MAIN and publish
-        return not manual_release if condition == WINDOWS_PREVIEW else manual_release
+        verified_push = event == "push" and ref == MAIN and route in ("request", "automatic")
+        if condition == WINDOWS_PREVIEW:
+            return not (manual_release or verified_push)
+        return manual_release or (condition == WINDOWS_SIGN and verified_push)
     raise GateError(f"unrecognized job guard: {condition}")
 
 
 def _announcement_eligible(
     label: str, job: dict, step: dict, event: str, ref: str,
-    publish: bool, announce: bool, release_ready: bool,
+    publish: bool, announce: bool, release_ready: bool, route: str | None = None,
 ) -> bool:
     condition = step.get("if")
     require(condition == ANNOUNCE_GUARDS[label], f"{label}: unrecognized announcement guard: {condition}")
-    return _eligible(job, event, ref, publish) and announce and (condition == ALLOW_ANNOUNCE or release_ready)
+    return (event == "workflow_dispatch" and _eligible(job, event, ref, publish, route) and announce
+            and (condition == ALLOW_ANNOUNCE or release_ready))
 
 
 def check(workflows: dict[str, dict]) -> int:
