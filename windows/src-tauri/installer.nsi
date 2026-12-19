@@ -882,7 +882,14 @@ Function .onInstSuccess
   ${OrIf} ${Silent}
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
-      ${GetOptions} $CMDLINE "/ARGS" $R0
+      ; Sonar only installs an in-app update after the user presses Install.
+      ; Tauri's /ARGS includes the old process arguments (e.g. --autostart
+      ; or a deep link). Reopen like a fresh, interactive launch instead.
+      ${If} $UpdateMode = 1
+        StrCpy $R0 ""
+      ${Else}
+        ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${EndIf}
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}
