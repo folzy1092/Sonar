@@ -130,7 +130,7 @@
         ? t('Скорость и тональность: {rate}', { rate: fmtRate(shownRate) })
         : t('Скорость и тональность')}
     aria-label={t('Скорость и тональность')}
-    aria-expanded={open}
+    aria-haspopup="dialog" aria-expanded={open}
     onclick={toggle}
   >
     {#key shownBadge === ''}
@@ -142,7 +142,7 @@
 
   {#if open}
     <div class="pop" class:down bind:this={panel} style:max-height="{room}px" style:width="{wide}px" style:right="{edge}px"
-      role="dialog" aria-label={t('Скорость и тональность')} tabindex="-1" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
+      data-local-menu="speed" role="dialog" aria-label={t('Скорость и тональность')} tabindex="-1" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
       <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
         {#each SPEED_PRESETS as p (p)}
           <button class:on={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>

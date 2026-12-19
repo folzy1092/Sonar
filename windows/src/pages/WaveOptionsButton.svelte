@@ -76,17 +76,17 @@
 </script>
 
 <svelte:window onpointerdown={pointer} onkeydown={keyboard} />
-<button bind:this={moodTrigger} class="trigger press" class:on={active === 'mood'} type="button" aria-expanded={active === 'mood'}
+<button bind:this={moodTrigger} class="trigger press" class:on={active === 'mood'} type="button" aria-haspopup="dialog" aria-expanded={active === 'mood'}
   aria-label={t('Настроение Sonar Mix')} title={t('Настроение Sonar Mix')} onclick={() => toggle('mood')}>
   <Icon name="adjustments" size={18} />
 </button>
-<button bind:this={musicTrigger} class="trigger press" class:on={active === 'music' || activeFilters} type="button" aria-expanded={active === 'music'}
+<button bind:this={musicTrigger} class="trigger press" class:on={active === 'music' || activeFilters} type="button" aria-haspopup="dialog" aria-expanded={active === 'music'}
   aria-label={t('Новые артисты')} title={t('Новые артисты') + ' · ' + t(selection.title)} onclick={() => toggle('music')}>
   <Icon name="sparkles" size={18} />
 </button>
 {#if active}
   {#key active}
-  <div bind:this={panel} class="panel" role="dialog" aria-label={active === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:pop>
+  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={active === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:pop>
     {#if active === 'mood'}
       <h3>{t('Какое настроение?')}</h3>
       <div class="chips">

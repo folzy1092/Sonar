@@ -5,6 +5,7 @@
   // 0). Правки звучат сразу (пресет можно только послушать — удержать), «Сохранить» делает кривую общей для всех треков; закрыл без сохранения —
   // вернулась сохранённая. Включён и не ровный — кнопка подсвечена. Открывается и закрывается только кликом.
   import { onMount } from 'svelte'
+  import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import { pop } from '../lib/motion'
   import { indicator } from '../lib/indicator'
@@ -14,19 +15,6 @@
   import { EQ_FREQS, EQ_GROUPS, EQ_MAX_DB, PRESET_GROUPS, eq, freqLabel, type EqGroup } from './eq.svelte'
 
   let open = $state(false)
-  let down = $state(false)
-  /** Сколько места до края окна со стороны, куда открываемся, — всплывашка не вылезает за окно. */
-  let room = $state(600)
-
-  /** Открываемся туда, где места больше (страница плеера — кнопка высоко, нижний плеер — низко). */
-  function place() {
-    if (!root) return
-    const r = root.getBoundingClientRect()
-    const above = r.top - 16
-    const below = window.innerHeight - r.bottom - 16
-    down = below > above
-    room = Math.max(220, down ? below : above)
-  }
   let root: HTMLDivElement | undefined = $state()
   let group = $state<EqGroup>('enhance')
   let naming = $state(false)
@@ -50,6 +38,15 @@
     if (before) eq.set(before)
     before = null
   }
+
+  let bounds = $state({ down: false, room: 0, width: 340, inset: -8, gap: 10 })
+  function place() {
+    if (root) bounds = boundsFor(root, 340)
+  }
+  $effect(() => {
+    if (!open || !root) return
+    return watchMenuAnchor(root, place)
+  })
 
   function toggle() {
     if (open) return close()
@@ -105,12 +102,12 @@
 </script>
 
 <div class="eq" bind:this={root}>
-  <button class="icon-btn" class:active class:open aria-label={t('Эквалайзер')} title={t('Эквалайзер')} aria-expanded={open} onclick={toggle}>
+  <button class="icon-btn" class:active class:open aria-label={t('Эквалайзер')} title={t('Эквалайзер')} aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
     <Icon name="adjustments" size={18} />
   </button>
 
   {#if open}
-    <div class="pop" class:down style:max-height="{room}px" role="dialog" aria-label={t('Эквалайзер')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
+    <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
       <button class="head" role="switch" aria-checked={eq.enabled} onclick={() => eq.setEnabled(!eq.enabled)}>
         <span class="ht"><b>{t('Эквалайзер')}</b><small>{t('Настройка звука по частотам')}</small></span>
         <i class="switch" class:on={eq.enabled} aria-hidden="true"></i>
@@ -224,10 +221,8 @@
   }
   .pop {
     position: absolute;
-    right: -8px;
-    bottom: calc(100% + 10px);
+    bottom: calc(100% + var(--menu-gap));
     z-index: 20;
-    width: 340px;
     padding: 14px;
     border-radius: 20px;
     background: color-mix(in srgb, var(--surface-1) 92%, var(--tint));
@@ -238,7 +233,7 @@
     scrollbar-width: thin;
   }
   .pop.down {
-    top: calc(100% + 10px);
+    top: calc(100% + var(--menu-gap));
     bottom: auto;
     transform-origin: top right;
   }

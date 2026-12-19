@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hotkeys } from './hotkeys.svelte'
 import { player } from '../player/player.svelte'
 
-/** Узел с атрибутами и родителем; `closest` понимает только `[a="v"]` и `tag[a="v"]` через запятую — этого хватает для MODAL. */
+/** Узел с атрибутами и родителем; `closest` понимает тег и атрибут с необязательным значением. */
 class FakeElement {
   constructor(public tagName: string, public attrs: Record<string, string> = {}, public parent: FakeElement | null = null) {}
   isContentEditable = false
   private is(sel: string): boolean {
-    const m = /^([a-z]*)\[([a-z-]+)="([^"]*)"\]$/i.exec(sel.trim())
+    const m = /^([a-z]*)\[([a-z-]+)(?:="([^"]*)")?\]$/i.exec(sel.trim())
     if (!m) return false
-    return (!m[1] || this.tagName.toLowerCase() === m[1]) && this.attrs[m[2]] === m[3]
+    return (!m[1] || this.tagName.toLowerCase() === m[1]) && (m[3] === undefined ? m[2] in this.attrs : this.attrs[m[2]] === m[3])
   }
   closest(selector: string): FakeElement | null {
     const parts = selector.split(',')
@@ -57,9 +57,9 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).not.toHaveBeenCalled()
   })
 
-  it('в немодальном «Вид и текст» оба обработчика оставляют пробел локальным кнопкам', () => {
+  it.each(['lyrics', 'blend', 'eq', 'speed', 'sleep', 'wave'])('пробел внутри локальной панели %s обрабатывает сама кнопка', (kind) => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
-    const menu = new FakeElement('DIV', { role: 'dialog', 'data-local-menu': 'lyrics' })
+    const menu = new FakeElement('DIV', { role: 'dialog', 'data-local-menu': kind })
     const button = new FakeElement('BUTTON', {}, menu)
     const { e, handled } = space(button)
     expect(handled).toBe(false)
@@ -68,9 +68,18 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).not.toHaveBeenCalled()
   })
 
-  it('обычная кнопка в окне — «Играть / пауза» (и клик пробелом гасится)', () => {
+  it.each(['dialog', 'menu', 'listbox'])('пробел открывает локальное меню %s вместо паузы', (kind) => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
-    const { e, handled } = space(new FakeElement('BUTTON'))
+    const { e, handled } = space(new FakeElement('BUTTON', { 'aria-haspopup': kind }))
+    expect(handled).toBe(false)
+    expect(hotkeys.handleKey(e as unknown as KeyboardEvent)).toBe(false)
+    expect(e.preventDefault).not.toHaveBeenCalled()
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
+  it('обычная кнопка полноэкранного плеера — «Играть / пауза» (клик пробелом гасится)', () => {
+    const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
+    const { e, handled } = space(new FakeElement('BUTTON', {}, new FakeElement('DIV', { role: 'dialog' })))
     expect(handled).toBe(true)
     expect(e.preventDefault).toHaveBeenCalled()
     expect(toggle).toHaveBeenCalledTimes(1)

@@ -3,6 +3,7 @@
   // тональность и карточка «Следующий переход» с «Другой момент» / «К переходу». Включено — кнопка
   // подсвечена, на ней короткое имя вида. Открывается и закрывается только кликом, как SpeedButton.
   import { onMount } from 'svelte'
+  import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
   import Ruler from '../components/Ruler.svelte'
@@ -27,8 +28,6 @@
   const uid = $props.id()
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
-  let down = $state(false)
-  let room = $state(600)
 
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): кнопка неактивна, настройка `audio.blend` не трогается. */
   const blendOff = $derived(remoteFlags.off('blend'))
@@ -118,14 +117,14 @@
   )
   const clampSec = (v: number, min: number) => Math.min(CUT_MAX_SEC, Math.max(min, Math.round(v)))
 
+  let bounds = $state({ down: false, room: 0, width: 340, inset: -8, gap: 10 })
   function place() {
-    if (!root) return
-    const r = root.getBoundingClientRect()
-    const above = r.top - 16
-    const below = window.innerHeight - r.bottom - 16
-    down = below > above
-    room = Math.max(220, down ? below : above)
+    if (root) bounds = boundsFor(root, 340)
   }
+  $effect(() => {
+    if (!open || !root) return
+    return watchMenuAnchor(root, place)
+  })
 
   function toggle() {
     if (blendOff) return
@@ -163,7 +162,7 @@
     disabled={blendOff}
     title={blendOff ? offNote : on ? t('Сведение: {kind}', { kind: t(KIND_TEXT[opts.type].name) }) : t('Сведение')}
     aria-label={blendOff ? offNote : t('Сведение')}
-    aria-expanded={open && !blendOff}
+    aria-haspopup="dialog" aria-expanded={open && !blendOff}
     onclick={toggle}
   >
     {#key label}
@@ -177,7 +176,7 @@
   {/if}
 
   {#if open && !blendOff}
-    <div class="pop" class:down style:max-height="{room}px" role="dialog" aria-label={t('Сведение')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
+    <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="blend" role="dialog" aria-label={t('Сведение')} in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
       <Switch
         title={t('Сведение')}
         hint={blendLocked
@@ -374,11 +373,8 @@
   }
   .pop {
     position: absolute;
-    right: -8px;
-    bottom: calc(100% + 10px);
+    bottom: calc(100% + var(--menu-gap));
     z-index: 20;
-    width: 340px;
-    max-width: calc(100vw - 24px);
     padding: 6px 14px 14px;
     border-radius: var(--radius-xl);
     background: color-mix(in srgb, var(--surface-1) 92%, var(--tint));
@@ -390,7 +386,7 @@
     scrollbar-width: thin;
   }
   .pop.down {
-    top: calc(100% + 10px);
+    top: calc(100% + var(--menu-gap));
     bottom: auto;
     transform-origin: top right;
   }

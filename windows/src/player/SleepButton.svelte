@@ -85,7 +85,7 @@
     class:open
     title={sleep.active ? t('Таймер сна: {left}', { left: sleep.endOfTrack ? t('до конца трека') : t('{n} мин', { n: leftLabel(sleep.left) }) }) : t('Таймер сна')}
     aria-label={t('Таймер сна')}
-    aria-expanded={open}
+    aria-haspopup="dialog" aria-expanded={open}
     onclick={toggle}
   >
     {#key badge === ''}
@@ -96,7 +96,7 @@
   </button>
 
   {#if open}
-    <div class="pop" class:down role="dialog" aria-label={t('Таймер сна')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
+    <div class="pop" class:down data-local-menu="sleep" role="dialog" aria-label={t('Таймер сна')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
       <b class="title">{t('Таймер сна')}</b>
       <small class="sub">{t('Музыка плавно стихнет и встанет на паузу')}</small>
       {#key editor}
