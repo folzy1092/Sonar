@@ -131,7 +131,7 @@ struct FullPlayerView: View {
                 }
                 // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
                 if let track = engine.current, !showLyrics {
-                    if let next = engine.upNext.first {
+                    if style != .large, let next = engine.upNext.first {
                         upNextChip(next)
                             .padding(.bottom, PlayerMetrics.Title.chipToTitle)
                             .layoutPriority(1)
@@ -909,12 +909,16 @@ struct FullPlayerView: View {
     /// Ширина по содержимому, не больше экрана минус 56 с каждой стороны; тап — очередь.
     private var contextCapsule: some View {
         let m = PlayerMetrics.CoverHeader.self
+        let context = engine.contextLabel
+        let queue = t("Очередь")
+        // На большой обложке это единственная кнопка очереди: действие видно до потенциального усечения источника.
+        let title = style == .large && context != queue ? "\(queue) · \(context)" : context
         return Button { showQueue = true } label: {
             CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
                 HStack(spacing: m.contextGap) {
                     SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true,
                               size: m.contextIcon)
-                    Text(engine.contextLabel)
+                    Text(verbatim: title)
                         .font(.system(size: m.contextFont, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1072,7 +1076,7 @@ struct FullPlayerView: View {
     }
 
     /// Чип «Далее» над названием, по центру экрана (PLAYER_D4 §2.3): обложка следующего · «Далее: название». В последние
-    /// 10 с (`queue.preview`) — «через N с: название» и подсветка акцентом. Тап — очередь. Только на экране обложки.
+    /// 10 с (`queue.preview`) — «через N с: название» и подсветка акцентом. Тап — очередь. Без большой обложки.
     private func upNextChip(_ next: Track) -> some View {
         let m = PlayerMetrics.Title.self
         let left = engine.duration - (scrubbing ?? engine.position)
