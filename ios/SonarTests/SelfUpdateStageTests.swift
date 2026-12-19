@@ -22,6 +22,37 @@ final class SelfUpdateStageTests: XCTestCase {
 }
 
 final class PersonalInstallNoticeTests: XCTestCase {
+    func testPreparedCopiesHaveDistinctLaunchRoutesAndPreserveSharedScheme() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let infoURL = root.appendingPathComponent("Info.plist")
+        let canonical = "com.folzy.sonar"
+        let custom = "example.owner.sonar"
+        let shared = ["CFBundleURLSchemes": ["sonar"]]
+        let input: [String: Any] = ["CFBundleIdentifier": canonical, "CFBundleURLTypes": [shared]]
+        try PropertyListSerialization.data(fromPropertyList: input, format: .xml, options: 0).write(to: infoURL)
+
+        func prepare(from source: String, to target: String) throws -> [String] {
+            _ = try BundlePreparer.prepare(app: root, installed: .init(bundleId: source, plugIns: [], hasWatch: false),
+                                           profileURL: nil, targetBundleId: target)
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: infoURL), format: nil)
+            let info = try XCTUnwrap(plist as? [String: Any])
+            let types = try XCTUnwrap(info["CFBundleURLTypes"] as? [[String: Any]])
+            return types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        }
+
+        let canonicalRoute = try XCTUnwrap(BundlePreparer.personalLaunchURL(bundleID: canonical)?.scheme)
+        let customRoute = try XCTUnwrap(BundlePreparer.personalLaunchURL(bundleID: custom)?.scheme)
+        XCTAssertNotEqual(canonicalRoute, customRoute)
+        XCTAssertNil(BundlePreparer.personalLaunchURL(bundleID: "example/invalid"))
+        XCTAssertNil(PersonalInstallNotice(sourceID: custom.uppercased(), targetID: custom).launchURL)
+        // The downloaded plist already has the default ID; custom → default still needs the target route.
+        XCTAssertEqual(try prepare(from: custom, to: canonical), ["sonar", canonicalRoute])
+        XCTAssertEqual(try prepare(from: canonical, to: custom), ["sonar", customRoute])
+        XCTAssertEqual(try prepare(from: custom, to: custom), ["sonar", customRoute])
+    }
+
     func testOnlyDifferentBundleHandoffCreatesSourceLocalNotice() throws {
         let suite = "PersonalInstallNoticeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -38,6 +69,7 @@ final class PersonalInstallNoticeTests: XCTestCase {
         XCTAssertNil(PersonalInstallNotice.load(sourceID: "com.example.new", from: defaults))
 
         notice.acknowledged = true
+        notice.userConfirmedNewCopy = true
         notice.save(in: defaults)
         XCTAssertEqual(PersonalInstallNotice.load(sourceID: "com.example.old", from: defaults), notice)
     }

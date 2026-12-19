@@ -48,7 +48,7 @@ private struct HomeHintOverlay: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.clear
-            if let hint = HomeScreenHint.text(for: updater.stage) {
+            if !updater.hidesPersonalHandoffHint, let hint = HomeScreenHint.text(for: updater.stage) {
                 HomeScreenHint(title: hint.title, text: hint.text)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }

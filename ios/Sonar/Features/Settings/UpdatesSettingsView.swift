@@ -1,8 +1,83 @@
 import SwiftUI
+import UIKit
 
 enum PersonalInstallCopy {
     static let title = "Новая копия Sonar"
     static let detail = "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой."
+}
+
+/// The system can tell us whether it handled the URL, not whether a particular app is installed.
+struct PersonalInstallScreen: View {
+    let close: () -> Void
+    @State private var updater = SelfUpdater.shared
+    @State private var unavailable = false
+    @State private var opening = false
+
+    private var confirmed: Bool { updater.personalInstallNotice?.userConfirmedNewCopy == true }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Image(systemName: "square.on.square")
+                    .font(.largeTitle.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .accessibilityHidden(true)
+                Text(t(confirmed ? "Переход на новую копию" : PersonalInstallCopy.title))
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text(t(PersonalInstallCopy.detail))
+                    .foregroundStyle(Theme.textSecondary)
+                Text(t("Сделай резервную копию данных, которые хранятся только в старом Sonar."))
+                    .foregroundStyle(Theme.textSecondary)
+                PrimaryButton(title: t("Открыть новую копию"), icon: "arrow.up.forward.app") {
+                    openNewCopy()
+                }
+                .disabled(opening)
+                if unavailable {
+                    Text(t("Не получилось открыть новую копию. Проверь вторую иконку Sonar на экране «Домой»."))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                if confirmed {
+                    Text(t("Старую копию можно удалить вручную, если все нужные данные уже в новой или в резервной копии."))
+                        .foregroundStyle(Theme.textSecondary)
+                } else {
+                    Button(t("Я открыл новую копию")) {
+                        updater.acknowledgePersonalInstallNotice(confirmed: true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                Button(t("Продолжить здесь")) {
+                    updater.continueInOldCopy()
+                    close()
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .foregroundStyle(Theme.text)
+            .padding(28)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+        }
+        .background { AppBackdrop().ignoresSafeArea() }
+        .onAppear { unavailable = false }
+    }
+
+    private func openNewCopy() {
+        guard let url = SelfUpdater.shared.personalInstallNotice?.launchURL else {
+            unavailable = true
+            return
+        }
+        opening = true
+        unavailable = false
+        Task { @MainActor in
+            let opened = await UIApplication.shared.open(url)
+            opening = false
+            if !opened {
+                unavailable = true
+                return
+            }
+            // A successful dispatch is not confirmation. The user can confirm after returning.
+        }
+    }
 }
 
 /// Система → «Обновления» (SETTINGS.md «Автообновление», как вкладка «Обновления» в Windows): версия и
@@ -12,6 +87,7 @@ struct UpdatesSettingsView: View {
     @Environment(SelfUpdater.self) private var updater
     @Environment(SigningModel.self) private var signing
     @Environment(SettingsStore.self) private var settings
+    @State private var showPersonalInstall = false
     @State private var account = AccountStore.shared
 
     /// Каналы из кэша последнего /me (`AccountStore.buildChannels`): переключатель виден и без связи с сервером.
@@ -37,6 +113,14 @@ struct UpdatesSettingsView: View {
     }
 
     var body: some View {
+        updatesContent
+            .fullScreenCover(isPresented: $showPersonalInstall) {
+                PersonalInstallScreen { showPersonalInstall = false }
+                    .interactiveDismissDisabled()
+            }
+    }
+
+    private var updatesContent: some View {
         SettingsScreen(title: "Обновления") {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
@@ -91,6 +175,10 @@ struct UpdatesSettingsView: View {
                         Text(t(PersonalInstallCopy.detail))
                             .sonarFont(.meta)
                             .foregroundStyle(Theme.textSecondary)
+                        Button(t("Открыть новую копию")) { showPersonalInstall = true }
+                            .disabled(checker.available?.isRequired == true ||
+                                      (!updater.hidesPersonalHandoffHint && HomeScreenHint.text(for: updater.stage) != nil))
+                            .frame(minHeight: 44)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }

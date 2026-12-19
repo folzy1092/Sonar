@@ -60,6 +60,34 @@ enum BundlePreparer {
         return identifier
     }
 
+    static let personalURLType = "com.folzy.sonar.personal-copy"
+
+    /// This routes to the bundle-specific registration, not to the shared sonar:// handler.
+    /// No credentials or user data belong in this URL.
+    static func personalLaunchURL(bundleID: String) -> URL? {
+        guard !bundleID.isEmpty, bundleID.utf8.count <= 255,
+              bundleID.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || $0 == 45 || $0 == 46
+              }) else { return nil }
+        return URL(string: "sonar-personal-" + bundleID.lowercased() + "://open")
+    }
+
+    static func registerPersonalLaunchURL(in info: inout [String: Any], bundleID: String) {
+        var urlTypes = info["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        urlTypes.removeAll { $0["CFBundleURLName"] as? String == personalURLType }
+        if let scheme = personalLaunchURL(bundleID: bundleID)?.scheme {
+            urlTypes.append([
+                "CFBundleURLName": personalURLType,
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": [scheme],
+            ])
+        }
+        if !urlTypes.isEmpty || info["CFBundleURLTypes"] != nil {
+            info["CFBundleURLTypes"] = urlTypes
+        }
+    }
+
     @discardableResult
     static func prepare(app: URL, installed: Installed, profileURL: URL?, keepNewPlugIns: Bool = false,
                         targetBundleId: String? = nil) throws -> Summary {
@@ -72,6 +100,8 @@ enum BundlePreparer {
         }
         var info = mainInfo
         info["CFBundleIdentifier"] = target
+        // Normal updates of an already personalized copy retain its launch address too.
+        registerPersonalLaunchURL(in: &info, bundleID: target)
         if let tasks = info["BGTaskSchedulerPermittedIdentifiers"] as? [String] {
             info["BGTaskSchedulerPermittedIdentifiers"] = tasks.map { rebase($0, from: previous, to: target) }
         }

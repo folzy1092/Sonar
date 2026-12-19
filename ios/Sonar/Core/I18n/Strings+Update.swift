@@ -5,6 +5,13 @@ import Foundation
 
 extension I18n {
     static let updateEN: [String: String] = [
+        "Переход на новую копию": "Switch to the new copy",
+        "Открыть новую копию": "Open the new copy",
+        "Не получилось открыть новую копию. Проверь вторую иконку Sonar на экране «Домой».": "Could not open the new copy. Look for a second Sonar icon on your Home Screen.",
+        "Продолжить здесь": "Keep using this copy",
+        "Сделай резервную копию данных, которые хранятся только в старом Sonar.": "Back up any data stored only in the old Sonar.",
+        "Старую копию можно удалить вручную, если все нужные данные уже в новой или в резервной копии.": "You can remove the old copy manually if all the data you need is in the new copy or in a backup.",
+        "Я открыл новую копию": "I opened the new copy",
         "Новая копия Sonar": "A new copy of Sonar",
         "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS received an update for a separate copy of Sonar. If another icon appeared on your Home Screen, open it: that is the new build. The old copy is still there. Do not remove it until you have checked your data in the new one.",
         "Проверяю доступ к версии": "Checking access to this version",
@@ -40,6 +47,13 @@ extension I18n {
     ]
 
     static let updateUK: [String: String] = [
+        "Переход на новую копию": "Перехід до нової копії",
+        "Открыть новую копию": "Відкрити нову копію",
+        "Не получилось открыть новую копию. Проверь вторую иконку Sonar на экране «Домой».": "Не вдалося відкрити нову копію. Перевір, чи є друга іконка Sonar на початковому екрані.",
+        "Продолжить здесь": "Продовжити тут",
+        "Сделай резервную копию данных, которые хранятся только в старом Sonar.": "Зроби резервну копію даних, які зберігаються лише у старому Sonar.",
+        "Старую копию можно удалить вручную, если все нужные данные уже в новой или в резервной копии.": "Стару копію можна видалити вручну, якщо всі потрібні дані вже в новій копії або в резервній копії.",
+        "Я открыл новую копию": "Я відкрив нову копію",
         "Новая копия Sonar": "Нова копія Sonar",
         "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS отримала оновлення для окремої копії Sonar. Якщо на початковому екрані з’явилася друга іконка, відкрий її: це нова збірка. Стара копія залишилася. Не видаляй її, доки не перевіриш свої дані в новій.",
         "Проверяю доступ к версии": "Перевіряю доступ до версії",
@@ -75,6 +89,13 @@ extension I18n {
     ]
 
     static let updateES: [String: String] = [
+        "Переход на новую копию": "Cambiar a la nueva copia",
+        "Открыть новую копию": "Abrir la nueva copia",
+        "Не получилось открыть новую копию. Проверь вторую иконку Sonar на экране «Домой».": "No se pudo abrir la nueva copia. Busca otro icono de Sonar en la pantalla de inicio.",
+        "Продолжить здесь": "Seguir aquí",
+        "Сделай резервную копию данных, которые хранятся только в старом Sonar.": "Haz una copia de seguridad de los datos que solo están en el Sonar anterior.",
+        "Старую копию можно удалить вручную, если все нужные данные уже в новой или в резервной копии.": "Puedes eliminar la copia anterior manualmente si todos los datos que necesitas están en la nueva copia o en una copia de seguridad.",
+        "Я открыл новую копию": "He abierto la nueva copia",
         "Новая копия Sonar": "Una nueva copia de Sonar",
         "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS recibió una actualización para una copia separada de Sonar. Si aparece otro icono en la pantalla de inicio, ábrelo: es la nueva versión. La copia anterior sigue ahí. No la borres hasta comprobar tus datos en la nueva.",
         "Проверяю доступ к версии": "Comprobando el acceso a esta versión",
@@ -110,6 +131,13 @@ extension I18n {
     ]
 
     static let updateDE: [String: String] = [
+        "Переход на новую копию": "Zur neuen Kopie wechseln",
+        "Открыть новую копию": "Neue Kopie öffnen",
+        "Не получилось открыть новую копию. Проверь вторую иконку Sonar на экране «Домой».": "Die neue Kopie ließ sich nicht öffnen. Suche auf dem Home-Bildschirm nach einem zweiten Sonar-Symbol.",
+        "Продолжить здесь": "Hier weitermachen",
+        "Сделай резервную копию данных, которые хранятся только в старом Sonar.": "Sichere Daten, die nur in der alten Sonar-Kopie gespeichert sind.",
+        "Старую копию можно удалить вручную, если все нужные данные уже в новой или в резервной копии.": "Du kannst die alte Kopie manuell löschen, wenn alle benötigten Daten in der neuen Kopie oder in einer Sicherung vorhanden sind.",
+        "Я открыл новую копию": "Ich habe die neue Kopie geöffnet",
         "Новая копия Sonar": "Eine neue Kopie von Sonar",
         "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS hat ein Update für eine separate Kopie von Sonar erhalten. Wenn auf deinem Home-Bildschirm ein weiteres Symbol erscheint, öffne es: Das ist die neue Version. Die alte Kopie bleibt erhalten. Lösche sie erst, wenn du deine Daten in der neuen Kopie geprüft hast.",
         "Проверяю доступ к версии": "Zugriff auf diese Version wird geprüft",
@@ -145,6 +173,13 @@ extension I18n {
     ]
 
     static let updatePL: [String: String] = [
+        "Переход на новую копию": "Przejście do nowej kopii",
+        "Открыть новую копию": "Otwórz nową kopię",
+        "Не получилось открыть новую копию. Проверь вторую иконку Sonar на экране «Домой».": "Nie udało się otworzyć nowej kopii. Sprawdź, czy na ekranie początkowym jest druga ikona Sonar.",
+        "Продолжить здесь": "Kontynuuj tutaj",
+        "Сделай резервную копию данных, которые хранятся только в старом Sonar.": "Utwórz kopię zapasową danych dostępnych tylko w starym Sonarze.",
+        "Старую копию можно удалить вручную, если все нужные данные уже в новой или в резервной копии.": "Możesz ręcznie usunąć starą kopię, jeśli wszystkie potrzebne dane są już w nowej kopii lub w kopii zapasowej.",
+        "Я открыл новую копию": "Nowa kopia została przeze mnie otwarta",
         "Новая копия Sonar": "Nowa kopia Sonar",
         "iOS получила обновление для отдельной копии Sonar. Если на экране «Домой» появилась вторая иконка, открой её: это новая сборка. Старая копия осталась на месте. Не удаляй её, пока не проверишь свои данные в новой.": "iOS odebrał aktualizację dla osobnej kopii Sonar. Jeśli na ekranie początkowym pojawiła się druga ikona, otwórz ją: to nowa wersja. Stara kopia nadal tam jest. Nie usuwaj jej, dopóki nie sprawdzisz swoich danych w nowej.",
         "Проверяю доступ к версии": "Sprawdzam dostęp do tej wersji",

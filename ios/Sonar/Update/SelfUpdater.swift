@@ -46,6 +46,12 @@ struct PersonalInstallNotice: Codable, Equatable, Sendable {
     let sourceID: String
     let targetID: String
     var acknowledged = false
+    var userConfirmedNewCopy: Bool?
+
+    var launchURL: URL? {
+        guard sourceID.caseInsensitiveCompare(targetID) != .orderedSame else { return nil }
+        return BundlePreparer.personalLaunchURL(bundleID: targetID)
+    }
 
     static func record(sourceID: String?, targetID: String, in defaults: UserDefaults) -> Self? {
         guard let sourceID, !sourceID.isEmpty, !targetID.isEmpty, sourceID != targetID else { return nil }
@@ -85,13 +91,38 @@ final class SelfUpdater {
     private(set) var stage: SelfUpdateStage = .idle
     private(set) var build: Int?
     private(set) var version: String?
+    /// The old app was reopened after handing off a separate installation.
+    private(set) var hidesPersonalHandoffHint = false
+
+    func hidePersonalHandoffHintOnReturn() {
+        guard stage == .installing, didHandOffPersonalCopy else { return }
+        hidesPersonalHandoffHint = true
+    }
+
+    func continueInOldCopy() {
+        acknowledgePersonalInstallNotice()
+        guard stage == .installing, didHandOffPersonalCopy, hidesPersonalHandoffHint else { return }
+        // No in-place replacement is expected. Keep serving the handed-off payload if iOS retries.
+        finish(.idle)
+    }
+
+    @ObservationIgnored var visibleUpdateScreens: Set<UUID> = []
+
+    var canPresentPersonalInstallNotice: Bool {
+        !isRunning && personalInstallNotice?.acknowledged == false &&
+        (hidesPersonalHandoffHint || HomeScreenHint.text(for: stage) == nil)
+    }
+
+    @ObservationIgnored private var didHandOffPersonalCopy = false
+
     private(set) var personalInstallNotice = PersonalInstallNotice.load(
         sourceID: Bundle.main.bundleIdentifier, from: .standard
     )
 
-    func acknowledgePersonalInstallNotice() {
+    func acknowledgePersonalInstallNotice(confirmed: Bool = false) {
         guard var notice = personalInstallNotice else { return }
         notice.acknowledged = true
+        if confirmed { notice.userConfirmedNewCopy = true }
         notice.save(in: .standard)
         personalInstallNotice = notice
     }
@@ -472,6 +503,7 @@ final class SelfUpdater {
                     sourceID: Bundle.main.bundleIdentifier, targetID: item.bundleId, in: .standard
                 ) {
                     self.personalInstallNotice = notice
+                    self.didHandOffPersonalCopy = true
                 }
                 // сервер не гасим: iOS может запросить IPA ещё раз
                 self.finish(.installing)
@@ -698,6 +730,8 @@ final class SelfUpdater {
     }
 
     private func cleanUp() {
+        didHandOffPersonalCopy = false
+        hidesPersonalHandoffHint = false
         payloadAuthorization?.cancel()
         payloadAuthorization = nil
         payloadSession = nil

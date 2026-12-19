@@ -56,6 +56,10 @@ struct UpdateView: View {
     @Environment(SelfUpdater.self) private var updater
     @Environment(SigningModel.self) private var signing
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var updateScreenID = UUID()
+    @State private var showPersonalInstallNotice = false
+
 
     var body: some View {
         SettingsScreen(title: "Обновление") {
@@ -78,6 +82,26 @@ struct UpdateView: View {
                 WhatsNewCard(sections: release.whatsNew)
                     .cascade(2)
             }
+        }
+        .onAppear { updater.visibleUpdateScreens.insert(updateScreenID) }
+        .onDisappear { updater.visibleUpdateScreens.remove(updateScreenID) }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            updater.hidePersonalHandoffHintOnReturn()
+            if InstalledBuildAccess.shared.permitsUse, checker.available?.isRequired != true,
+               updater.canPresentPersonalInstallNotice {
+                showPersonalInstallNotice = true
+            }
+        }
+        .onChange(of: checker.available?.isRequired) { _, required in
+            if required == true { showPersonalInstallNotice = false }
+        }
+        .onChange(of: InstalledBuildAccess.shared.permitsUse) { _, allowed in
+            if !allowed { showPersonalInstallNotice = false }
+        }
+        .fullScreenCover(isPresented: $showPersonalInstallNotice) {
+            PersonalInstallScreen { showPersonalInstallNotice = false }
+                .interactiveDismissDisabled()
         }
         .animation(Motion.spring, value: updater.stage)
         .task {

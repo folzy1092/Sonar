@@ -46,6 +46,10 @@ struct SonarApp: App {
 
     /// Держим только последнюю ссылку до первого ответа и только в её исходной сессии.
     private func receive(_ url: URL) {
+        // Navigation-only alias: foreground the app without replacing pending authorized deep links.
+        if let ownID = Bundle.main.bundleIdentifier, url == BundlePreparer.personalLaunchURL(bundleID: ownID) {
+            return
+        }
         waitingForBuildAccess?.cancel()
         let access = InstalledBuildAccess.shared
         if access.permitsUse {

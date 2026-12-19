@@ -51,10 +51,11 @@ struct RootView: View {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
-            if SelfUpdater.shared.personalInstallNotice?.acknowledged == false {
-                showPersonalInstallNotice = true
-            }
+            SelfUpdater.shared.hidePersonalHandoffHintOnReturn()
+            offerPersonalInstallIfPossible()
         }
+        .onChange(of: buildAccess.permitsUse) { _, _ in offerPersonalInstallIfPossible() }
+        .onChange(of: checker.available?.isRequired) { _, _ in offerPersonalInstallIfPossible() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             buildAccess.refresh()
@@ -64,11 +65,21 @@ struct RootView: View {
                 if account.signedIn, account.reachable { try? await account.refreshMe() }
             }
         }
-        .alert(t(PersonalInstallCopy.title), isPresented: $showPersonalInstallNotice) {
-            Button(t("Понятно")) { SelfUpdater.shared.acknowledgePersonalInstallNotice() }
-        } message: {
-            Text(t(PersonalInstallCopy.detail))
+        .fullScreenCover(isPresented: $showPersonalInstallNotice) {
+            PersonalInstallScreen { showPersonalInstallNotice = false }
+                .interactiveDismissDisabled()
         }
+    }
+
+    private func offerPersonalInstallIfPossible() {
+        guard buildAccess.permitsUse, checker.available?.isRequired != true else {
+            showPersonalInstallNotice = false
+            return
+        }
+        let updater = SelfUpdater.shared
+        guard scenePhase == .active, updater.visibleUpdateScreens.isEmpty,
+              updater.canPresentPersonalInstallNotice else { return }
+        showPersonalInstallNotice = true
     }
 
     private var blockedBuild: some View {
