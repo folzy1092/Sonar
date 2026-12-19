@@ -1,4 +1,6 @@
 export default {
+  'Внешний вид': 'Apariencia',
+  'Действия с текстом': 'Acciones de la letra',
   'Вид и текст': 'Vista y letra',
   'Вместе': 'Ambas',
   'Другой текст не найден': 'No se encontró otra letra',

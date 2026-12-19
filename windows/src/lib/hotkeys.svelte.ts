@@ -36,6 +36,11 @@ function typing(target: EventTarget | null): boolean {
 /** Окна, где пробел — «нажать выбранное» (подтверждение, меню): пауза там была бы сюрпризом. */
 const MODAL = '[role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], button[aria-haspopup="listbox"]'
 
+/** «Вид и текст» не модален: пробел управляет его кнопками как в обычной форме. */
+function localMenu(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[data-local-menu="lyrics"]')
+}
+
 class Hotkeys {
   /** Действия, чьё сочетание не встало (занято другой программой). */
   failed = $state<string[]>([])
@@ -75,7 +80,7 @@ class Hotkeys {
   handleKey(e: KeyboardEvent): boolean {
     if (this.suspended || e.defaultPrevented || e.isComposing) return false
     const combo = comboFrom(e, true)
-    if (!combo) return false
+    if (!combo || (combo === 'Space' && localMenu(e.target))) return false
     if (typing(e.target) && !hasCommandMod(combo)) return false
     const action = actionFor(effectiveMap(), combo)
     if (!action || this.global[action] === combo) return false
@@ -93,7 +98,7 @@ class Hotkeys {
     if (this.suspended || e.isComposing || e.code !== 'Space') return false
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false
     const t = e.target
-    if (typing(t) || (t instanceof Element && t.closest(MODAL))) return false
+    if (typing(t) || localMenu(t) || (t instanceof Element && t.closest(MODAL))) return false
     e.preventDefault()
     e.stopPropagation()
     this.eatUp = e.code

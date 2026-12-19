@@ -1,4 +1,6 @@
 export default {
+  'Внешний вид': 'Appearance',
+  'Действия с текстом': 'Lyrics actions',
   'Вид и текст': 'View and lyrics',
   'Вместе': 'Both',
   'Другой текст не найден': 'No other lyrics found',

@@ -57,6 +57,17 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).not.toHaveBeenCalled()
   })
 
+  it('в немодальном «Вид и текст» оба обработчика оставляют пробел локальным кнопкам', () => {
+    const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
+    const menu = new FakeElement('DIV', { role: 'dialog', 'data-local-menu': 'lyrics' })
+    const button = new FakeElement('BUTTON', {}, menu)
+    const { e, handled } = space(button)
+    expect(handled).toBe(false)
+    expect(hotkeys.handleKey(e as unknown as KeyboardEvent)).toBe(false)
+    expect(e.preventDefault).not.toHaveBeenCalled()
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
   it('обычная кнопка в окне — «Играть / пауза» (и клик пробелом гасится)', () => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
     const { e, handled } = space(new FakeElement('BUTTON'))

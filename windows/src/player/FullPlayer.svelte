@@ -147,7 +147,7 @@
   )
   const moreTitle = $derived(dlNote ? `${t('Меню трека')} · ${dlNote}` : t('Меню трека'))
 
-  let menuAt = $state<{ x: number; y: number } | null>(null)
+  let menuAt = $state<{ x: number; y: number } | 'button' | null>(null)
   let menuTrigger = $state<HTMLElement | null>(null)
   let root = $state<HTMLDivElement>()
 
@@ -159,9 +159,8 @@
 
   function showMenuButton(e: MouseEvent & {currentTarget: HTMLButtonElement}) {
     if (menuAt) { closeMenu(); return }
-    const rect = e.currentTarget.getBoundingClientRect()
     menuTrigger = e.currentTarget
-    menuAt = {x:rect.left, y:rect.bottom+4}
+    menuAt = 'button'
   }
 
   /** Кнопка скорости в углу — плашка «Свой звук» открывает её всплывашку. */
@@ -179,7 +178,8 @@
     if (e.defaultPrevented) return
     e.preventDefault()
     if (!track || ignoreClick) return
-    menuTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const active = document.activeElement
+    menuTrigger = active instanceof HTMLElement && root?.contains(active) && !active.closest('[inert]') ? active : root ?? null
     menuAt = { x: e.clientX, y: e.clientY }
   }
 
@@ -604,7 +604,7 @@
     <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
   {/if}
   {#if menuAt}
-    <LyricsMenu trackRef={track?.ref} x={menuAt.x} y={menuAt.y} opener={menuTrigger} onclose={closeMenu} />
+    <LyricsMenu trackRef={track?.ref} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />

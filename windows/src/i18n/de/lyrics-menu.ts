@@ -1,4 +1,6 @@
 export default {
+  'Внешний вид': 'Aussehen',
+  'Действия с текстом': 'Songtext-Aktionen',
   'Вид и текст': 'Ansicht und Songtext',
   'Вместе': 'Beides',
   'Другой текст не найден': 'Kein anderer Songtext gefunden',
