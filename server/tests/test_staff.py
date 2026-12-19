@@ -137,6 +137,14 @@ def test_server_right_opens_server_page(site):
     assert client.get("/admin/server").status_code == 200 and "Сервер" in client.get("/admin/").text
 
 
+def test_server_helper_cannot_read_owner_monitoring(site):
+    client = helper(site, "server")
+    assert client.get("/admin/server").status_code == 200
+    response = client.get("/admin/monitor?period=week")
+    assert response.status_code == 403
+    assert "доля 5xx" not in response.text
+
+
 def test_moderation_needs_its_right(site, con):
     client = helper(site)
     assert user_action(client, "u_kolya", "ban").status_code == 403

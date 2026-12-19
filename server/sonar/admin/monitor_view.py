@@ -22,22 +22,38 @@ def _number(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
-def _chart(samples, start, end, label, unit, value):
-    readings = [(row["at"], _number(value(row))) for row in samples]
-    top = max((val for _, val in readings if val is not None), default=0) or 1
-    points = []
-    runs = []
-    for at, val in readings:
-        if val is None:
-            if points:
-                runs.append(" ".join(points))
-                points = []
-            continue
-        x = max(0, min(360, 360 * (at - start) / max(end - start, 1)))
-        points.append(f"{x:.1f},{94 - 90 * val / top:.1f}")
-    if points:
-        runs.append(" ".join(points))
+def _chart(samples, start, end, label, unit, value, *, gap_aware=False, ceiling=None):
+    readings = [(row, _number(value(row))) for row in samples]
+    top = ceiling or max((val for _, val in readings if val is not None), default=0) or 1
+    points, runs = [], []
+    previous_at = None
+
+    def split():
+        if points:
+            runs.append(" ".join(points))
+            points.clear()
+
+    for row, val in readings:
+        at = row["at"]
+        # A compacted batch can have missing slots inside it. Still show its observed value,
+        # but as a separate point, not a continuous line spanning the outage.
+        incomplete = gap_aware and at - row["first_at"] != (row["sample_count"] - 1) * monitoring.INTERVAL_S
+        between = gap_aware and previous_at is not None and row["first_at"] - previous_at > monitoring.INTERVAL_S
+        if val is None or incomplete or between:
+            split()
+        if val is not None:
+            x = max(0, min(360, 360 * (at - start) / max(end - start, 1)))
+            points.append(f"{x:.1f},{94 - 90 * val / top:.1f}")
+        if incomplete:
+            split()
+        previous_at = at
+    split()
     return {"label": label, "unit": unit, "runs": runs, "peak": round(top, 1), "last": readings[-1][1] if readings else None}
+
+
+def _error_rate(total):
+    requests = total["requests"]
+    return 100 * total["errors"] / requests if requests else None
 
 
 def _backup_info(con, now):
@@ -61,7 +77,7 @@ def _backup_info(con, now):
 def data(con, period: str, now: int | None = None):
     now = int(time.time()) if now is None else now
     start = now - PERIODS[period][1]
-    samples = monitoring.history(con, start, max_points=180)
+    samples = monitoring.history(con, start, max_points=180, until=now)
     latest = samples[-1] if samples else None
     charts = [
         _chart(samples, start, now, "CPU процесса", "%", lambda s: s["resources"].get("cpu_process_pct")),
@@ -69,6 +85,13 @@ def data(con, period: str, now: int | None = None):
         _chart(samples, start, now, "RSS процесса", "МиБ", lambda s: _mib(s["resources"].get("rss_bytes"))),
         _chart(samples, start, now, "API p95", "мс", lambda s: s["totals"]["api"].get("p95_ms")),
     ]
+    for kind, label in (("api", "API"), ("download", "Загрузки файлов")):
+        charts.extend([
+            _chart(samples, start, now, f"{label} · число запросов", "за 30 с",
+                   lambda s, k=kind: s["totals"][k]["requests"] / s["sample_count"], gap_aware=True),
+            _chart(samples, start, now, f"{label} · доля 5xx", "%",
+                   lambda s, k=kind: _error_rate(s["totals"][k]), gap_aware=True, ceiling=100),
+        ])
     for key, label in (("db", "Свободно на томе БД"), ("files", "Свободно на томе файлов"), ("backups", "Свободно на томе копий")):
         charts.append(_chart(samples, start, now, label, "%", lambda s: s["resources"].get("volumes", {}).get(key, {}).get("free_pct")))
     return {"last": latest, "charts": charts, "backup": _backup_info(con, now), "periods": PERIODS, "period": period}

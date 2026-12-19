@@ -280,6 +280,8 @@ def _fold_samples(batch: list[tuple[int, dict, list]]) -> dict:
             routes.setdefault((item["kind"], item["route"]), []).append(item)
     return {
         "at": batch[-1][0],
+        "first_at": batch[0][0],
+        "sample_count": len(batch),
         "resources": _fold_resources([resources for _, resources, _ in batch]),
         "totals": {kind: _fold_summaries(items) for kind, items in totals.items()},
         "routes": [{"kind": kind, "route": route, **_fold_summaries(items)}
@@ -287,16 +289,18 @@ def _fold_samples(batch: list[tuple[int, dict, list]]) -> dict:
     }
 
 
-def history(con: sqlite3.Connection, since: int | float, max_points: int = 240) -> list[dict]:
+def history(con: sqlite3.Connection, since: int | float, max_points: int = 240, *,
+            until: int | float | None = None) -> list[dict]:
     """Точки графика: в каждом интервале пики CPU, памяти и задержек, суммы запросов и ошибок.
     Периоды без замеров не подменяются нулями."""
     max_points = max(1, min(max_points, MAX_HISTORY_POINTS))
-    start, end = con.execute("SELECT MIN(at), MAX(at) FROM monitoring_samples WHERE at >= ?", (since,)).fetchone()
+    bounds = (since, until if until is not None else 2**63 - 1)
+    start, end = con.execute("SELECT MIN(at), MAX(at) FROM monitoring_samples WHERE at BETWEEN ? AND ?", bounds).fetchone()
     if start is None:
         return []
     width = max(INTERVAL_S, (end - start + INTERVAL_S + max_points - 1) // max_points)
     rows = con.execute(
-        "SELECT at, resources_json, traffic_json FROM monitoring_samples WHERE at >= ? ORDER BY at", (since,))
+        "SELECT at, resources_json, traffic_json FROM monitoring_samples WHERE at BETWEEN ? AND ? ORDER BY at", bounds)
     snapshots = []
     batch: list[tuple[int, dict, list]] = []
     group = None

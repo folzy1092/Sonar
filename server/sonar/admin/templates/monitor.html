@@ -40,6 +40,7 @@
 </div>
 <div class="panel">
   <h2>Графики за выбранный период</h2>
+  <p class="note">Трафик: среднее за 30 с по имеющимся замерам Sonar. Доля 5xx: ошибки из всех учтённых запросов. Без запросов доля не считается. Сбои до Sonar в этих графиках не видны.</p>
   <div class="monitor-grid">
     {% for chart in monitor.charts %}
     <figure>
@@ -47,9 +48,12 @@
       {% if chart.runs %}
       <svg viewBox="0 0 360 96" role="img" aria-label="{{ chart.label }}, верхняя граница {{ chart.peak }} {{ chart.unit }}">
         <path d="M0 94H360" stroke="currentColor" opacity=".3"/>
-        {% for points in chart.runs %}<polyline points="{{ points }}" stroke="currentColor" stroke-width="2" fill="none"/>{% endfor %}
+        {% for points in chart.runs %}
+          {% if ' ' in points %}<polyline points="{{ points }}" stroke="currentColor" stroke-width="2" fill="none"/>
+          {% else %}{% set point = points.split(',') %}<circle cx="{{ point[0] }}" cy="{{ point[1] }}" r="2" fill="currentColor"/>{% endif %}
+        {% endfor %}
       </svg>
-      {% else %}<p class="note">Нет замеров за период.</p>{% endif %}
+      {% else %}<p class="note">Нет данных для графика.</p>{% endif %}
     </figure>
     {% endfor %}
   </div>
