@@ -187,3 +187,17 @@ def test_private_notes_only_remove_foreign_registry_items():
     assert release_notes.private_notes("windows", "1.2.0", "windows-v1.2.0+445", notes) == {
         "ru": f"Добавлено:\n- {desktop}\n{manual}"
     }
+
+
+def test_mix_note_from_legacy_120_uses_common_wording_on_windows():
+    notes = {
+        "ru": ("Добавлено:\n- В Sonar Mix на телефоне можно выбрать, сколько нового слушать, "
+               "а также язык и жанр треков.\n- Уникальная заметка этой сборки"),
+        "en": ("Added:\n- On your phone, Sonar Mix now lets you choose how much new music to hear, "
+               "plus the language and genre of tracks."),
+    }
+    out = release_notes.private_notes("windows", "1.2.0", "windows-v1.2.0+445", notes)
+    assert "на телефоне" not in out["ru"] and "можно настроить" in out["ru"]
+    assert out["ru"].endswith("- Уникальная заметка этой сборки")
+    assert out["en"].startswith("Added:\n- In Sonar Mix, you can choose")
+    assert release_notes.private_notes("ios", "1.2.0", "ios-build-2030", notes) == notes

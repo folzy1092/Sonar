@@ -99,6 +99,12 @@ _OLD_HOME = {
     "Home greets you using your device’s local time. On Windows, ": (
         "Home greets you using your device’s local time.", "windows"),
 }
+_OLD_MIX = {
+    "В Sonar Mix на телефоне можно выбрать, сколько нового слушать, а также язык и жанр треков.":
+        "В Sonar Mix можно настроить, сколько новой музыки включать, а также выбрать язык и жанр треков.",
+    "On your phone, Sonar Mix now lets you choose how much new music to hear, plus the language and genre of tracks.":
+        "In Sonar Mix, you can choose how much new music to hear and set the language and genre of tracks.",
+}
 _BULLET = re.compile(r"^(\s*[-–—•*]\s+)(.+)$")
 
 
@@ -129,6 +135,9 @@ def private_notes(platform: str, version: str, tag: str, raw: dict[str, str]) ->
                 if words.startswith(prefixes) or words in foreign:
                     changed = True
                     continue
+                if platform == "windows" and version == "1.2.0" and words in _OLD_MIX:
+                    line = item[1] + _OLD_MIX[words]
+                    changed = True
                 for starts, (common, target) in _OLD_HOME.items():
                     if platform != target and words.startswith(starts):
                         line = item[1] + common
