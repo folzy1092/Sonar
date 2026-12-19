@@ -23,6 +23,8 @@ struct FullPlayerView: View {
     @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
+    @State private var pendingCoverTaps = 0
+    @State private var coverTapTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Где обложка — свайп вбок считается, только если начат на ней.
     @State private var coverFrame: CGRect = .zero
@@ -236,8 +238,14 @@ struct FullPlayerView: View {
             lastTouch = Date()
         }
         // другой трек — выбранные строки уже не его
-        .onChange(of: engine.current?.ref) { _, _ in LyricPick.shared.cancel() }
-        .onDisappear { LyricPick.shared.cancel() }
+        .onChange(of: engine.current?.ref) { _, _ in
+            cancelCoverTaps()
+            LyricPick.shared.cancel()
+        }
+        .onDisappear {
+            cancelCoverTaps()
+            LyricPick.shared.cancel()
+        }
         // простой ~2,5 с в тексте — по таймеру, а не только по смене строки: в проигрыше и у текста
         // без времени строки не меняются
         .task(id: showLyrics) {
@@ -425,7 +433,7 @@ struct FullPlayerView: View {
         .padding(.vertical, style == .large ? 0 : 18)
         .contentShape(Rectangle())
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
-        .gesture(coverTaps)
+        .gesture(TapGesture().onEnded { coverTap() })
         .overlay { likeBurstView }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
     }
@@ -451,26 +459,43 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Одиночный тап — пауза / играть (COMMUNITY Э9 п.2); двойной / тройной — из `gestures.cover.*`. Каждый
-    /// следующий ждёт, не окажется ли тап частью более длинного: тройной выключен — двойной без ожидания,
-    /// оба выключены — одиночный сразу.
-    private var coverTaps: AnyGesture<Void> {
+    /// Одно окно от первого тапа, без вложенных системных таймаутов тройного и двойного жестов.
+    private func coverTap() {
+        guard let ref = engine.current?.ref else { return }
         let double = Gestures.action(settings, .double_tap)
         let triple = Gestures.action(settings, .triple_tap)
-        let single = TapGesture().onEnded { coverToggle() }
-        let doubleTap = TapGesture(count: 2).onEnded { coverTapped(double) }
-        if triple != .off {
-            return AnyGesture(
-                TapGesture(count: 3).onEnded { coverTapped(triple) }
-                    .exclusively(before: doubleTap)
-                    .exclusively(before: single)
-                    .map { _ in () }
-            )
+        pendingCoverTaps += 1
+        if let result = CoverTapSequence.result(count: pendingCoverTaps, double: double != .off,
+                                                triple: triple != .off, expired: false) {
+            finishCoverTaps(result, double: double, triple: triple)
+        } else if coverTapTask == nil {
+            coverTapTask = Task { @MainActor in
+                do { try await Task.sleep(for: CoverTapSequence.window) } catch { return }
+                guard engine.current?.ref == ref, !showLyrics, !RemoteControl.shared.isActive else {
+                    cancelCoverTaps()
+                    return
+                }
+                if let result = CoverTapSequence.result(count: pendingCoverTaps, double: double != .off,
+                                                        triple: triple != .off, expired: true) {
+                    finishCoverTaps(result, double: double, triple: triple)
+                }
+            }
         }
-        if double != .off {
-            return AnyGesture(doubleTap.exclusively(before: single).map { _ in () })
+    }
+
+    private func finishCoverTaps(_ result: CoverTapSequence.Result, double: GestureAction, triple: GestureAction) {
+        cancelCoverTaps()
+        switch result {
+        case .toggle: coverToggle()
+        case .double: coverTapped(double)
+        case .triple: coverTapped(triple)
         }
-        return AnyGesture(single)
+    }
+
+    private func cancelCoverTaps() {
+        coverTapTask?.cancel()
+        coverTapTask = nil
+        pendingCoverTaps = 0
     }
 
     /// Тап по обложке: пауза / играть и короткая отдача — сжатие и возврат (≈150 мс); «Меньше движения» — без сжатия.
@@ -1350,7 +1375,10 @@ struct FullPlayerView: View {
             Spacer(minLength: 0)
             Button { engine.previous() } label: { skipIcon(.prev) }
             Spacer(minLength: 0)
-            Button { engine.toggle() } label: {
+            Button {
+                cancelCoverTaps()
+                engine.toggle()
+            } label: {
                 playButton
                     .frame(width: m.playCircle, height: m.playCircle)
             }

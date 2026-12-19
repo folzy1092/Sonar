@@ -94,3 +94,17 @@ final class PlayerCompactTests: XCTestCase {
         XCTAssertEqual(PlayerContextIcon.of(context: "Мой плейлист", isWave: false), .queue)
     }
 }
+
+
+extension PlayerCompactTests {
+    func testCoverTapSequenceUsesOneBoundedWindowForConfiguredGestures() {
+        XCTAssertEqual(CoverTapSequence.window, .milliseconds(420))
+        XCTAssertEqual(CoverTapSequence.result(count: 1, double: false, triple: false, expired: false), .toggle)
+        XCTAssertNil(CoverTapSequence.result(count: 1, double: true, triple: true, expired: false))
+        XCTAssertEqual(CoverTapSequence.result(count: 1, double: true, triple: true, expired: true), .toggle)
+        XCTAssertEqual(CoverTapSequence.result(count: 2, double: true, triple: false, expired: false), .double)
+        XCTAssertNil(CoverTapSequence.result(count: 2, double: true, triple: true, expired: false))
+        XCTAssertEqual(CoverTapSequence.result(count: 2, double: true, triple: true, expired: true), .double)
+        XCTAssertEqual(CoverTapSequence.result(count: 3, double: false, triple: true, expired: false), .triple)
+    }
+}

@@ -126,3 +126,19 @@ enum CoverTapFeedback {
     static let pressDuration: Double = 0.06
     static let releaseDuration: Double = 0.09
 }
+
+
+/// Все тапы в одной последовательности; более длинный распознаватель не добавляет второго окна ожидания.
+enum CoverTapSequence {
+    enum Result { case toggle, double, triple }
+    static let window: Duration = .milliseconds(420)
+
+    static func result(count: Int, double: Bool, triple: Bool, expired: Bool) -> Result? {
+        switch count {
+        case 1 where expired || (!double && !triple): .toggle
+        case 2 where expired || !triple: .double
+        case 3 where triple: .triple
+        default: nil
+        }
+    }
+}
