@@ -1,7 +1,7 @@
 name: Windows
 
 # Push и обычный ручной запуск: тесты и проверочный NSIS-установщик только в Actions.
-# Подписанный кандидат Releases — только при ручном запуске из main с publish.
+# Подписанный кандидат Releases: ручной publish или отдельный запрос владельца в main.
 # Кандидат не меняет windows-latest без отдельного refresh_latest; каналы выбираются в Sonar.
 # Номер запуска N используется в версии сборки X.Y.Z+N. Каналы выпуска выбирает владелец.
 on:
@@ -11,6 +11,7 @@ on:
       - 'windows/**'
       - 'shared/settings-profile*.ts'
       - '.github/workflows/windows.yml'
+      - '.github/release-requests/windows.txt'
   workflow_dispatch:
     inputs:
       publish:
@@ -31,19 +32,46 @@ on:
         required: false
         default: ''
 
-concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
 jobs:
+  request:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'folzy1092/Sonar' && github.actor_id == github.repository_owner_id && github.event.sender.id == fromJSON(github.repository_owner_id) }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    outputs:
+      approved: ${{ steps.request.outputs.approved }}
+      source: ${{ steps.request.outputs.source }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: request
+        shell: bash
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # Before executing a tracked helper, prove that the push did not change it.
+          parent="$(git rev-parse --verify HEAD^ 2>/dev/null)" || exit 0
+          [[ "$parent" == "$EVENT_BEFORE" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 0
+          [[ "$(git diff-tree --no-commit-id -r --no-renames --name-only "$parent" HEAD)" == '.github/release-requests/windows.txt' ]] || exit 0
+          python3 .github/scripts/windows-candidate-request.py
+
   build:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
+    needs: request
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '')) }}
+    concurrency:
+      group: windows-release-main
+      cancel-in-progress: false
     permissions:
       contents: write
     runs-on: windows-latest
+    env:
+      SOURCE_SHA: ${{ needs.request.outputs.source || github.sha }}
     # ключ подписи обновлений лежит в секретах окружения `default`
     environment: default
     defaults:
@@ -54,6 +82,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           # вся история и теги — для заметок «что изменилось с прошлого релиза»
+          ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -63,8 +92,9 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || exit 1
           if [[ -n "$EXPECTED_SHA" ]]; then
-            [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] \
+            [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA" == "$SOURCE_SHA" ]] \
               || { echo "::error::main изменился, проверь выбранный SHA"; exit 1; }
           fi
 
@@ -166,7 +196,7 @@ jobs:
           existing="$(git ls-remote --tags origin "$tag_ref" "$tag_ref^{}")"
           if [[ -n "$existing" ]]; then
             resolved="$(awk -v ref="$tag_ref" '$2 == ref { head = $1 } $2 == ref "^{}" { peeled = $1 } END { print peeled ? peeled : head }' <<<"$existing")"
-            [[ "$resolved" == "$GITHUB_SHA" ]] \
+            [[ "$resolved" == "$SOURCE_SHA" ]] \
               || { echo "::error::Тег кандидата уже указывает на другой коммит"; exit 1; }
           fi
           python -X utf8 ../server/sonar/release_notes.py windows "${V%%+*}" "$TAG" > notes.md
@@ -182,11 +212,11 @@ jobs:
           ASSETS=("$EXE" Sonar-setup.exe "$EXE.sig" sonar-artifact.jws)
           SONAR_RELEASE_AT="${{ steps.ver.outputs.released }}" node scripts/latest-json.mjs "$TAG" notes.md > latest.json
           # Обычный кандидат для кнопок владельца. Он не становится текущим обновлением Sonar.
-          gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
+          gh release create "$TAG" "${ASSETS[@]}" --target "$SOURCE_SHA" \
             --title "Sonar ${{ steps.ver.outputs.product }} для Windows (сборка $N)" --notes-file notes.md --prerelease --latest=false
 
       - name: Обновить запасную ссылку windows-latest
-        if: steps.ver.outputs.release == 'true' && inputs.refresh_latest == true
+        if: github.event_name == 'workflow_dispatch' && steps.ver.outputs.release == 'true' && inputs.refresh_latest == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -201,7 +231,7 @@ jobs:
         # WEB_ACCOUNT Э9: сервер сам скачает сборку в канал dev (видят только аккаунты разработчиков); в бету и всем её
         # выпускает владелец в админке «Сборки» или в боте /builds. Без секрета SONAR_CI_TOKEN шаг молча пропускается;
         # сервер недоступен — предупреждение, не ошибка. Только из main: ручной запуск с ветки dev на сервер не объявляем.
-        if: steps.ver.outputs.release == 'true' && inputs.announce == true
+        if: github.event_name == 'workflow_dispatch' && steps.ver.outputs.release == 'true' && inputs.announce == true
         env:
           HAS_TAURI_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
@@ -216,7 +246,11 @@ jobs:
 
   preview:
     # Не используем environment: default: там находятся секреты выпуска main.
-    if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true) }}
+    needs: request
+    if: ${{ !cancelled() && (needs.request.result == 'success' || needs.request.result == 'skipped') && needs.request.outputs.approved != 'true' && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true) }}
+    concurrency:
+      group: windows-preview-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
     runs-on: windows-latest

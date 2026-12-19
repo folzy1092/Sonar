@@ -26,13 +26,23 @@ SITE_GROUP = "${{ github.ref == 'refs/heads/main' && 'site' || format('site-{0}'
 CLIENTS = ("ios", "android", "windows")
 MANUAL_PUBLISH = f"github.event_name == 'workflow_dispatch' && {MAIN_ONLY} && inputs.publish == true"
 CLIENT_RELEASE = "${{ " + MANUAL_PUBLISH + " }}"
-WINDOWS_PREVIEW = "${{ !(" + MANUAL_PUBLISH + ") }}"
+WINDOWS_REQUEST = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'folzy1092/Sonar' && github.actor_id == github.repository_owner_id && github.event.sender.id == fromJSON(github.repository_owner_id) }}"
+WINDOWS_REQUEST_SCRIPT = """set -euo pipefail
+# Before executing a tracked helper, prove that the push did not change it.
+parent="$(git rev-parse --verify HEAD^ 2>/dev/null)" || exit 0
+[[ "$parent" == "$EVENT_BEFORE" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 0
+[[ "$(git diff-tree --no-commit-id -r --no-renames --name-only "$parent" HEAD)" == '.github/release-requests/windows.txt' ]] || exit 0
+python3 .github/scripts/windows-candidate-request.py
+"""
+WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '')) }}"
+WINDOWS_PREVIEW = "${{ !cancelled() && (needs.request.result == 'success' || needs.request.result == 'skipped') && needs.request.outputs.approved != 'true' && !(" + MANUAL_PUBLISH + ") }}"
+DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' && "
 ALLOW_ANNOUNCE = "inputs.announce == true"
-WINDOWS_REFRESH = "steps.ver.outputs.release == 'true' && inputs.refresh_latest == true"
+WINDOWS_REFRESH = DISPATCH_ONLY + "steps.ver.outputs.release == 'true' && inputs.refresh_latest == true"
 ANNOUNCE_GUARDS = {
     "ios": ALLOW_ANNOUNCE,
     "android": f"env.HAS_KEY == 'true' && {ALLOW_ANNOUNCE}",
-    "windows": f"steps.ver.outputs.release == 'true' && {ALLOW_ANNOUNCE}",
+    "windows": DISPATCH_ONLY + f"steps.ver.outputs.release == 'true' && {ALLOW_ANNOUNCE}",
 }
 READ = {"contents": "read"}
 WRITE = {"contents": "write"}
@@ -40,7 +50,7 @@ WRITE = {"contents": "write"}
 PUSH_PATHS = {
     "ios": ("ios/**", ".github/workflows/ios.yml"),
     "android": ("android/**", "windows/src/i18n/**", ".github/workflows/android.yml"),
-    "windows": ("windows/**", "shared/settings-profile*.ts", ".github/workflows/windows.yml"),
+    "windows": ("windows/**", "shared/settings-profile*.ts", ".github/workflows/windows.yml", ".github/release-requests/windows.txt"),
     "site": ("site/**", "shared/settings-profile*.ts", "updates/**", "brand/**", "windows/src/lib/subscription.ts",
              "windows/src/lib/share-link.ts", ".github/workflows/site.yml"),
     "server": ("server/**", ".github/workflows/server.yml"),
@@ -87,6 +97,23 @@ def _checks_only(label: str, workflow: dict, job: dict) -> None:
 
 def _windows(workflow: dict) -> None:
     jobs = workflow["jobs"]
+    gate = jobs["request"]
+    require(gate.get("if") == WINDOWS_REQUEST and gate.get("permissions") == READ
+            and gate.get("outputs") == {"approved": "${{ steps.request.outputs.approved }}",
+                                        "source": "${{ steps.request.outputs.source }}"}
+            and gate.get("steps") == [
+                {"uses": "actions/checkout@v5", "with": {"fetch-depth": "2", "persist-credentials": "false"}},
+                {"id": "request", "shell": "bash", "env": {"EVENT_BEFORE": "${{ github.event.before }}"}, "run": WINDOWS_REQUEST_SCRIPT},
+            ], "Windows request must validate an explicit trusted push with read-only permissions")
+    _checks_only("windows/request", workflow, gate)
+    require("concurrency" not in workflow
+            and jobs["build"].get("concurrency") == {"group": "windows-release-main", "cancel-in-progress": "false"}
+            and jobs["preview"].get("concurrency") == {"group": "windows-preview-${{ github.ref }}", "cancel-in-progress": "false"},
+            "Windows previews and releases cannot replace pending jobs in each other's queue")
+    require(all(jobs[job].get("needs") == "request" for job in ("build", "preview")),
+            "Windows jobs must depend on the request validation")
+    require(jobs["build"].get("env") == {"SOURCE_SHA": "${{ needs.request.outputs.source || github.sha }}"},
+            "Windows release source must come from the verified request or manual ref")
     main_steps = jobs["build"]["steps"]
     preview_steps = jobs["preview"]["steps"]
     stop = next(i for i, step in enumerate(main_steps) if step.get("id") == "ver")
@@ -95,10 +122,13 @@ def _windows(workflow: dict) -> None:
     # Keep setup and tests the same; only manual publication validates an optional SHA.
     prefix = [step for step in main_steps[:stop] if step.get("id") != "target"]
     target = [step for step in main_steps[:stop] if step.get("id") == "target"]
-    require(prefix == preview_steps[:preview_steps.index(preview_ver)], "Windows preview must run the same checks/tests as main")
+    checkout = copy.deepcopy(prefix[0])
+    require(checkout["with"].pop("ref", None) == "${{ env.SOURCE_SHA }}",
+            "Windows signed checkout must use the verified source")
+    require([checkout, *prefix[1:]] == preview_steps[:preview_steps.index(preview_ver)], "Windows preview must run the same checks/tests as main")
     require(len(target) == 1 and target[0].get("env", {}).get("EXPECTED_SHA") == "${{ inputs.expected_sha }}" and
-            '&& "$EXPECTED_SHA" == "$GITHUB_SHA"' in target[0].get("run", "") and
-            '"$(git rev-parse HEAD)" == "$GITHUB_SHA"' in target[0].get("run", "") and
+            '&& "$EXPECTED_SHA" == "$SOURCE_SHA"' in target[0].get("run", "") and
+            '"$(git rev-parse HEAD)" == "$SOURCE_SHA"' in target[0].get("run", "") and
             all(step.get("with", {}).get("persist-credentials") == "false" for step in prefix[:1]),
             "Windows candidate: validate SHA before setup and don't persist GitHub credentials")
     deny = re.search(r'if \[ "\$\{\{ github\.ref \}\}" != "([^"]+)" \]; then\s+'
@@ -124,8 +154,8 @@ def _windows(workflow: dict) -> None:
     require(len(candidates) == 1 and "--latest=false" in candidates[0]["run"] and
             "--prerelease" in candidates[0]["run"] and "sonar-artifact.jws" in candidates[0]["run"] and
             '$EXE.sig' in candidates[0]["run"] and
-            'git ls-remote --tags origin "$tag_ref" "$tag_ref^{}"' in candidates[0]["run"] and
-            '[[ "$resolved" == "$GITHUB_SHA" ]]' in candidates[0]["run"],
+            'git ls-remote --tags origin "$tag_ref" "$tag_ref^{}"' in candidates[0]["run"] and '--target "$SOURCE_SHA"' in candidates[0]["run"] and
+            '[[ "$resolved" == "$SOURCE_SHA" ]]' in candidates[0]["run"],
             "Windows candidate must contain both signatures and never become GitHub Latest")
 
 
@@ -183,9 +213,11 @@ def _eligible(job: dict, event: str, ref: str, publish: bool = False) -> bool:
         return ref == MAIN
     if condition == PREVIEW_ONLY:
         return ref != MAIN
-    if condition in (CLIENT_RELEASE, WINDOWS_PREVIEW):
+    if condition == WINDOWS_REQUEST:
+        return event == "push" and ref == MAIN
+    if condition in (CLIENT_RELEASE, WINDOWS_SIGN, WINDOWS_PREVIEW):
         manual_release = event == "workflow_dispatch" and ref == MAIN and publish
-        return manual_release if condition == CLIENT_RELEASE else not manual_release
+        return not manual_release if condition == WINDOWS_PREVIEW else manual_release
     raise GateError(f"unrecognized job guard: {condition}")
 
 
@@ -222,7 +254,7 @@ def check(workflows: dict[str, dict]) -> int:
         jobs = workflow["jobs"]
         writer = WRITERS.get(label)
         previews = PREVIEWS[label]
-        require(set(jobs) == set(previews) | ({writer} if writer else set()), f"{label}: unexpected job")
+        require(set(jobs) == set(previews) | ({writer} if writer else set()) | ({"request"} if label == "windows" else set()), f"{label}: unexpected job")
         for job_name in previews:
             job = jobs[job_name]
             need = {"windows": WINDOWS_PREVIEW, "site": PREVIEW_ONLY}.get(label)
@@ -230,7 +262,7 @@ def check(workflows: dict[str, dict]) -> int:
             _checks_only(f"{label}/{job_name}", workflow, job)
         if writer:
             job = jobs[writer]
-            need = CLIENT_RELEASE if label in CLIENTS else MAIN_ONLY
+            need = WINDOWS_SIGN if label == "windows" else CLIENT_RELEASE if label in CLIENTS else MAIN_ONLY
             require(job.get("if") == need and job.get("permissions") == WRITE, f"{label}: main writer guard/permission")
             require(any(PUBLISH.search(s.get("run", "")) for s in job["steps"]), f"{label}: old main publish path absent")
             require(job.get("environment") == (None if label == "site" else "default"),
