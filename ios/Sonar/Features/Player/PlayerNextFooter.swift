@@ -55,7 +55,6 @@ struct PlayerNextFooter: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: accessLabel))
         .accessibilityHint(t("Очередь"))
         .accessibilityIdentifier("player.next-in-queue")

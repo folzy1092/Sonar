@@ -45,6 +45,23 @@ final class PlayerTimeRowLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testRealNextFooterStaysWithinItsSingleLineTouchRowForLongTrack() {
+        let width: CGFloat = 188
+        let names = ["Один", String(repeating: "Очень длинное название следующего трека ", count: 8)]
+        for (offset, title) in names.enumerated() {
+            let footer = PlayerNextFooter(title: title, artist: "Исполнитель", coverURL: nil,
+                                          countdown: offset == 0 ? nil : 9, openQueue: {})
+            // Геометрия именно боевой кнопки, включая обложку, строку и отсчет.
+            let host = UIHostingController(rootView: footer)
+            let size = host.sizeThatFits(in: CGSize(width: width, height: 300))
+            XCTAssertGreaterThan(size.width, 23)
+            XCTAssertLessThanOrEqual(size.width, width + 1)
+            XCTAssertGreaterThanOrEqual(size.height, 44)
+            XCTAssertLessThanOrEqual(size.height, 52)
+        }
+    }
+
+    @MainActor
     private func view(in root: UIView, withID id: String) -> UIView? {
         if root.accessibilityIdentifier == id { return root }
         for child in root.subviews {
