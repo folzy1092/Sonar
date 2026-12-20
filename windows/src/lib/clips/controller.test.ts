@@ -375,7 +375,7 @@ describe('звук: одна дорожка за раз', () => {
     if (active.kind === 'video' && retry.kind === 'video') expect(retry.instance).not.toBe(active.instance)
     s.ctl.videoReady(A.ref, id)
     expect(s.ctl.view).toMatchObject({ phase: 'starting' })
-    expect(s.state.pauses).toBe(2)
+    expect(s.state.pauses).toBe(1) // пока второй iframe не подтвердил PLAYING
   })
 
   it('ручная ссылка — тот же плеер, выбор запоминается; чужой трек — отказ', async () => {
@@ -503,12 +503,27 @@ describe('один явный запуск клипа и поиск в меню'
     s.calls[0].resolve({items:[ok(A,'clipAAAAAA1')]}); await flush()
     s.ctl.confirm(); s.ctl.videoReady(A.ref,'clipAAAAAA1'); s.ctl.videoReady(A.ref,'clipAAAAAA1')
     expect(s.state.commands).toEqual(['playVideo'])
-    expect(s.ctl.driving).toBe(false); expect(s.state.pauses).toBe(1)
+    expect(s.ctl.driving).toBe(false); expect(s.state.pauses).toBe(0)
     s.ctl.videoBlocked(A.ref,'clipAAAAAA1')
-    expect(s.state.playing).toBe(true); expect(s.state.resumes).toBe(1)
+    expect(s.state.playing).toBe(true); expect(s.state.resumes).toBe(0)
     expect(s.ctl.view).toMatchObject({phase:'blocked'})
     s.ctl.videoState(A.ref,'clipAAAAAA1',YT_PLAYING)
     expect(s.ctl.driving).toBe(true); expect(s.state.playing).toBe(false)
+  })
+  it('пауза пока ожидаем YouTube: отменяет попытку, запоздалый PLAYING не забирает звук', async () => {
+    const s = setup(); await open(s,A)
+    s.calls[0].resolve({items:[]}); await flush()
+    s.ctl.playManual(A.ref,'clipAAAAAA1'); s.ctl.videoReady(A.ref,'clipAAAAAA1')
+    expect(s.state.playing).toBe(true)
+    const old = s.ctl.view
+    expect(s.ctl.cancelStarting(true)).toBe(true)
+    expect(s.state.playing).toBe(false)
+    expect(s.ctl.view).toMatchObject({phase:'loading'})
+    if (old.kind === 'video' && s.ctl.view.kind === 'video') expect(s.ctl.view.instance).not.toBe(old.instance)
+    s.ctl.videoState(A.ref,'clipAAAAAA1',YT_PLAYING)
+    expect(s.ctl.driving).toBe(false)
+    s.ctl.videoReady(A.ref,'clipAAAAAA1')
+    expect(s.ctl.view).toMatchObject({phase:'cued'})
   })
   it('«Смотреть» из меню для уже готового кадра: одна попытка после закрытия, не при каждом наведении', async () => {
     const s = setup(); await open(s,A)

@@ -1,5 +1,6 @@
 // Режим «Клипы» (SONAR_1_2_0 §3): экран клипа, причины и действия.
 export default {
+  "Открыть поиск на YouTube": "YouTube-Suche öffnen",
   "Нет сети — клип не ищу, играет Sonar": "Offline — kein Clip wird gesucht, Sonar spielt weiter",
   "Поиск клипов не настроен": "Die Clipsuche ist nicht eingerichtet",
   "Поиск клипов на сегодня исчерпан": "Die Clipsuchen für heute sind aufgebraucht",

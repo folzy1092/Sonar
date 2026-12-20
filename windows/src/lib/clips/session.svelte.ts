@@ -74,6 +74,7 @@ class ClipSession {
   })
 
   constructor() {
+    let lastInstance: number | null = null
     // медиаклавиши, пульт, мини-плеер и быстрое окно спрашивают режим клипа первым (`player.command`)
     player.commandHook = (cmd) => this.handles(cmd)
     // медиапанель Windows показывает состояние видео, иначе её кнопка «играть» при идущем клипе ничего не делает
@@ -81,7 +82,9 @@ class ClipSession {
     this.ctl.subscribe(v => {
       this.view = v
       const key = v.kind === 'video' ? `${v.ref}|${v.video.id}` : null
-      if (key !== this.video.key) {
+      const instance = v.kind === 'video' ? v.instance : null
+      if (key !== this.video.key || instance !== lastInstance) {
+        lastInstance = instance
         this.video.bind(key, v.kind === 'video' ? v.video.startSec : 0)
         this.introSec = key ? this.intro[key] ?? 0 : 0
       }

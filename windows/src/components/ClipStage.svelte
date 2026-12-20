@@ -24,6 +24,7 @@
   let ready = $state(false)
   let showManual = $state(false)
   let query = $state('')
+  let searchOpenError = $state(false)
   let queriedRef = ''
   $effect(() => {
     const ref = 'ref' in view ? view.ref : ''
@@ -31,6 +32,7 @@
     queriedRef = ref
     query = [player.current?.artist, player.current?.title].filter(Boolean).join(' ').slice(0,200)
     showManual = false
+    searchOpenError = false
   })
 
   const video = $derived(view.kind === 'video' ? view : null)
@@ -63,6 +65,13 @@
   }
   const retryable = (r: ClipNone) => r === 'unavailable' || r === 'error' || r === 'limit'
   const duration = (sec?: number) => sec ? `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}` : ''
+  async function openSearch(ref: string) {
+    const term = query.trim()
+    if (offline.on || !term || ref !== player.current?.ref) return
+    searchOpenError = false
+    try { await api.openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(term)) }
+    catch { if (queriedRef === ref && query.trim() === term) searchOpenError = true }
+  }
   function external(id: string) { const url = watchUrl(id); if (url && !offline.on) void api.openUrl(url).catch(() => undefined) }
 
   // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie;
@@ -128,21 +137,26 @@
 
 {#snippet option(o: ClipOption)}
   <li><button type="button" class="option" onclick={() => ctl.pick(o.id)}>
+    {#if !offline.on}<img alt="" width="64" height="36" loading="lazy"
+      src={offline.src('https://i.ytimg.com/vi/' + o.id + '/mqdefault.jpg')} referrerpolicy="no-referrer"
+      onerror={e => e.currentTarget.style.visibility = 'hidden'} />{/if}
     <b>{o.title}</b><small>{o.channel}{#if o.durationSec} · {duration(o.durationSec)}{/if}</small>
   </button></li>
 {/snippet}
 
 {#snippet search(ref: string, unavailable = false)}
-  <form class="find" onsubmit={e => { e.preventDefault(); if (!unavailable) ctl.searchFor(ref, query) }}>
-    <label>{t('Поиск')} · YouTube<input type="search" bind:value={query} maxlength="200" /></label>
-    {#if unavailable}
-      <button type="button" disabled={offline.on || !query.trim()} onclick={() => {
-        void api.openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(query.trim())).catch(() => undefined)
-      }}>{t('Открыть на YouTube')}</button>
-    {:else}
-      <button type="submit" disabled={offline.on || !query.trim()}>{t('Поиск')}</button>
-    {/if}
+  <form class="find" onsubmit={e => {
+    e.preventDefault()
+    if (offline.on || !query.trim()) return
+    if (unavailable) void openSearch(ref)
+    else ctl.searchFor(ref, query)
+  }}>
+    <label>{t('Поиск')} · YouTube<input type="search" bind:value={query} maxlength="200" oninput={() => searchOpenError = false} /></label>
+    {#if !unavailable}<button type="submit" disabled={offline.on || !query.trim()}>{t('Поиск')}</button>{/if}
+    <button type={unavailable ? 'submit' : 'button'} disabled={offline.on || !query.trim()}
+      onclick={() => { if (!unavailable) void openSearch(ref) }}>{t('Открыть поиск на YouTube')}</button>
   </form>
+  {#if searchOpenError}<small role="status">{t('Не удалось открыть ссылку')}</small>{/if}
 {/snippet}
 
 {#snippet back(main = true)}
@@ -187,12 +201,12 @@
   {:else if view.kind === 'none'}
     <div class="screen note list">
       <p role="status">{noneText(view.reason)}</p>
-      {@render search(view.ref, ['unconfigured', 'signed_out', 'quota', 'limit'].includes(view.reason))}
-      {#if showManual || view.reason === 'unconfigured'}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
+      {@render search(view.ref, ['unconfigured', 'signed_out', 'quota', 'limit', 'unavailable', 'error', 'offline'].includes(view.reason))}
+      {#if showManual}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
       <div class="actions">
         {#if retryable(view.reason) && !offline.on}<button type="button" onclick={() => ctl.retry()}>{t('Повторить')}</button>{/if}
         {#if view.options.length}<button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>{/if}
-        {#if view.reason !== 'unconfigured'}<button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>{/if}
+        <button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>
         {@render back()}
       </div>
     </div>
@@ -229,6 +243,8 @@
   .option { display: grid; width: 100%; gap: 2px; padding: 8px 10px; border-radius: var(--radius-s); text-align: left;
     background: rgba(255, 255, 255, 0.06); color: #fff; }
   .option:hover, .option:focus-visible { background: rgba(255, 255, 255, 0.14); }
+  .option:has(img) { grid-template-columns: 64px minmax(0, 1fr); column-gap: 10px; align-items: center; }
+  .option img { grid-row: span 2; border-radius: 4px; object-fit: cover; }
   .option b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .option small { color: rgba(255, 255, 255, 0.65); }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); }
@@ -237,8 +253,8 @@
   .actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
   .actions button.main { background: #fff; color: #000; }
   .actions button:disabled { opacity: 0.45; cursor: default; }
-  .find { display: flex; align-items: end; gap: 8px; }
-  .find label { display: grid; flex: 1; min-width: 0; gap: 4px; font-size: var(--fs-2); }
+  .find { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+  .find label { display: grid; flex: 1; min-width: min(150px, 100%); gap: 4px; font-size: var(--fs-2); }
   .find input, .find button { min-height: 36px; border: 1px solid rgba(255,255,255,.32); border-radius: var(--radius-s); color: #fff; padding: 4px 10px; }
   .find input { width: 100%; background: #141417; }
   .find button:disabled { opacity: .48; }

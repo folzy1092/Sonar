@@ -28,7 +28,7 @@
   import { lyricPick } from '../lyrics/lyric-pick.svelte'
   import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
   import { pop, reducedMotion } from '../lib/motion'
-  import { lyrics } from '../lyrics/lyrics.svelte'
+  import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
   import { player } from './player.svelte'
   import { library } from '../lib/library.svelte'
   import { hasSelection } from '../lib/selection'
@@ -63,15 +63,22 @@
   const title = $derived(shown?.title ?? track?.title ?? '')
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
-  const withText = $derived(lyrics.shown)
+  let clipView = $state<LyricsViewMode>('cover')
+  const withText = $derived(clipStaged ? clipView !== 'cover' && hasLyrics : lyrics.shown)
   const withCover = $derived(lyrics.coverShown)
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
   const clipStaged = $derived(clips.staged)
+  $effect(() => { if (!clipStaged) clipView = 'cover' })
+  const effectiveView = $derived(clipStaged ? clipView : lyrics.view)
+  function changeView(next: LyricsViewMode) {
+    if (clipStaged) clipView = next
+    else lyrics.setView(next)
+  }
   const withCol = $derived(withCover)
   /** «Обложка и текст» — строки под кадром; «только текст» — кадр слева, весь текст справа; «только обложка» — без слов. */
-  const clipSide = $derived(clipStaged && withText && lyrics.view === 'lyrics')
+  const clipSide = $derived(clipStaged && withText && effectiveView === 'lyrics')
   const clipWords = $derived(clipStaged && withText && !clipSide)
   /** Видео — источник: нижние «играть/пауза», время и перемотка управляют им. */
   const driving = $derived(clips.driving)
@@ -207,11 +214,11 @@
   })
   // выбор начали, когда видна только обложка, — показать текст рядом
   $effect(() => {
-    if (lyricPick.on && !withText && hasLyrics) lyrics.setView('both')
+    if (lyricPick.on && !clipStaged && !withText && hasLyrics) changeView('both')
   })
   // в режиме клипа строки для карточки выбирают в колонке всего текста («Только текст»): в двухстрочном виде нечего отмечать
   $effect(() => {
-    if (lyricPick.on && clipStaged && hasLyrics && lyrics.view !== 'lyrics') lyrics.setView('lyrics')
+    if (lyricPick.on && clipStaged && hasLyrics && effectiveView !== 'lyrics') changeView('lyrics')
   })
   function makeCard() {
     const all = lyrics.data?.lines ?? []
@@ -635,7 +642,7 @@
     <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
   {/if}
   {#if menuAt}
-    <LyricsMenu trackRef={track?.ref} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
+    <LyricsMenu currentView={effectiveView} onview={changeView} trackRef={track?.ref} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />

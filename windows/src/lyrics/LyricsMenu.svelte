@@ -18,7 +18,7 @@
   import SonarSelect from '../components/SonarSelect.svelte'
   import { deviceVideo } from '../lib/local-video/device.svelte'
   import { clips } from '../lib/clips/session.svelte'
-  let { at, opener, onclose, trackRef }: { trackRef?: string; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
+  let { at, opener, onclose, trackRef, currentView = lyrics.view, onview = (v: LyricsViewMode) => lyrics.setView(v) }: { currentView?: LyricsViewMode; onview?: (v: LyricsViewMode) => void; trackRef?: string; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
   let el = $state<HTMLDivElement>()
   let videoBody = $state<HTMLDivElement>()
   let down = $state(false)
@@ -132,9 +132,9 @@
   <div class="scroll">
     <section class="section" aria-labelledby="{uid}-appearance">
       <h3 id="{uid}-appearance">{t('Внешний вид')}</h3>
-      <div class="choices views" role="group" aria-label={t('Вид')} use:indicator={{ key: lyrics.view, kind: 'pill' }}>
+      <div class="choices views" role="group" aria-label={t('Вид')} use:indicator={{ key: currentView, kind: 'pill' }}>
         {#each views as v (v.id)}
-          <button class:on={lyrics.view === v.id} aria-pressed={lyrics.view === v.id} aria-label={t(v.label)} title={t(v.label)} onclick={() => lyrics.setView(v.id)}>
+          <button class:on={currentView === v.id} aria-pressed={currentView === v.id} aria-label={t(v.label)} title={t(v.label)} onclick={() => onview(v.id)}>
             <Icon name={v.icon} size={16} /><span>{t(v.short)}</span>
           </button>
         {/each}

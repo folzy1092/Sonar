@@ -107,6 +107,13 @@ with sync_playwright() as pw:
     }''')
     frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{currentTime:16,duration:80}}), '*')")
     strip = page.locator('.clip-lines')
+    # The normal player may already show lyrics. Entering a clip never opts in to Sonar words.
+    expect(strip).to_have_count(0)
+    page.get_by_role('button',name='Вид и текст',exact=True).click()
+    expect(page.get_by_role('button',name='Только обложка',exact=True)).to_have_attribute('aria-pressed','true')
+    page.get_by_role('button',name='Обложка и текст',exact=True).click()
+    page.keyboard.press('Escape')
+
     expect(strip.locator('.prev')).to_have_text('Previous')
     expect(strip.locator('.cur')).to_have_text('Current')
     expect(strip.locator('.next')).to_have_text('Next')
@@ -158,6 +165,14 @@ with sync_playwright() as pw:
     page.wait_for_function('clips.video.ready && clips.ctl.view.phase === "blocked"', timeout=5000)
     assert len(loads) == 3, loads
     assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving')
+    # After the policy rejects play, a click IN the real frame surface takes ownership
+    # without any extra Sonar button. No call to the controller substitutes for this click.
+    iframe.locator('#native').click()
+    page.wait_for_function('clips.driving && rate.audio.paused')
+    page.get_by_title('Вернуться к треку',exact=True).click()
+    page.wait_for_function('fixture.player.playing && !rate.audio.paused && !clips.driving')
+    page.evaluate("clips.ctl.playManual('sc:44','lmnopqrstuv')")
+    page.wait_for_function('clips.video.ready && clips.ctl.view.phase === "blocked"')
     # Simulate rapid consecutive player messages in one task: actual media.paused changes
     # immediately, even while the Sonar store is still waiting for its queued pause event.
     page.evaluate('''() => {

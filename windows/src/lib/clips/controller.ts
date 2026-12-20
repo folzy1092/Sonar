@@ -289,7 +289,7 @@ export class ClipController {
     if (v.kind !== 'video' || !this.current(v.ref, v.video.id) ||
         !['cued', 'blocked', 'yielded'].includes(v.phase) || !this.host.frameAvailable() || this.host.transitioning()) return false
     this.queuedStart = null
-    this.takeOver(v.ref)
+    // Запрос play ещё не подтверждает звук: до PLAYING музыка и ее часы остаются текущими.
     this.set({ ...v, phase: 'starting' })
     this.cancelStart = this.host.later(() => this.videoBlocked(v.ref, v.video.id), 4000)
     this.host.frameCommand('playVideo')
@@ -303,9 +303,10 @@ export class ClipController {
     if (v.kind !== 'video' || v.phase !== 'starting') return false
     this.clearStart()
     this.host.frameCommand('pauseVideo')
-    if (stayPaused) this.userPaused = true
-    this.restore()
-    this.set({ ...v, phase: 'cued' })
+    if (stayPaused && this.host.playing()) this.host.pause()
+    // События YouTube не содержат номера команды. После отмены старый iframe
+    // не должен принять запоздалый PLAYING за новый клик пользователя.
+    this.set({ ...v, video: { ...v.video, playOnReady: false }, instance: ++this.frameInstance, phase: 'loading' })
     return true
   }
 
@@ -346,7 +347,7 @@ export class ClipController {
         return
       }
       this.clearStart()
-      if (v.phase !== 'starting') this.takeOver(ref)
+      this.takeOver(ref)
       this.set({ ...v, phase: 'playing' })
     }
   }
