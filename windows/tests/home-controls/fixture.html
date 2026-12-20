@@ -1,0 +1,26 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Sonar Home</title><div id="app"></div>
+<script type="module">
+import { mount } from 'svelte'
+import App from '/src/App.svelte'
+import {homeServer} from '/src/lib/home-server.svelte.ts'
+import '/src/app.css'
+window.seedHome = async () => {
+  const [{home},{player},{settings},{router}] = await Promise.all([
+    import('/src/pages/home-data.svelte.ts'),import('/src/player/player.svelte.ts'),
+    import('/src/lib/settings.svelte.ts'),import('/src/app/router.svelte.ts')]);
+  const tracks = Array.from({length:42}, (_, i) => ({ref:'sc:'+(i+1),title:'Track '+(i+1),artist:'Artist',artists:[],duration_ms:98000,available:true,cover_url:null}));
+  const pins = ['liked','wave','scu:42','scal:11','scpl:12'].map(ref => ({ref,title:ref,cover:null}));
+  settings.set('tabs.pins', pins);
+  settings.set('general.language','ru');
+  home.load = home.loadSimilar = homeServer.load = async () => {};
+  homeServer.elsewhere = {state:{ref:'sc:999',position_ms:1000,track:{title:'Remote track',artist:'Artist'}},updated_at:Date.now(),device:{name:'Mobile',platform:'ios'}};
+  window.testTracks = n => {
+    home.recent=tracks.slice(0,n); home.similar=tracks.slice(0,n);
+    home.releases=tracks.slice(0,n).map((t,i) => ({ref:'scal:'+(i+1),title:t.title,artist:'Artist',cover_url:null}));
+  };
+  window.testTracks(42); player.tracks = tracks; player.order = tracks.map((_,i)=>i); player.pos=0;
+  window.testTheme = mode => settings.set('appearance.mode',mode);
+  router.go('home');
+}
+mount(App,{target:document.getElementById('app')})
+</script></html>

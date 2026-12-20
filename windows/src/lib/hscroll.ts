@@ -18,17 +18,20 @@ export function hscroll(node: HTMLElement, opts: { wheel?: boolean; trap?: boole
       raf = 0
       return
     }
+    const before = node.scrollLeft
     node.scrollLeft += d * 0.22
+    // WebView can quantize scrollLeft: do not leave a RAF spinning just shy of its target.
+    if (node.scrollLeft === before) { node.scrollLeft = target; raf = 0; return }
     raf = requestAnimationFrame(step)
   }
   const max = () => node.scrollWidth - node.clientWidth
 
   const onWheel = (e: WheelEvent) => {
-    if (e.ctrlKey || (!e.shiftKey && !opts.wheel) || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
+    if (e.ctrlKey || e.metaKey || (!e.shiftKey && !opts.wheel) || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
     if (opts.trap === true || (opts.trap === 'scrollable' && max() > 1)) e.preventDefault()
     if (max() <= 1) return
     if (!raf) target = node.scrollLeft
-    const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY
+    const dy = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? node.clientWidth : 1)
     const next = Math.max(0, Math.min(max(), target + dy * 1.2))
     if (next === target) return
     e.preventDefault()
