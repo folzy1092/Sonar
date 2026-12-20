@@ -488,10 +488,13 @@ class BlendDeckDsp : BaseAudioProcessor() {
         private set
     @Volatile var renderedEpoch = -1
         private set
+    @Volatile var renderedAtNanos = Long.MIN_VALUE
+        private set
 
     private fun noteOutput(frames: Int) {
         if (frames <= 0) return
         renderedEpoch = resets
+        renderedAtNanos = System.nanoTime()
         renderedBlocks += 1
     }
 

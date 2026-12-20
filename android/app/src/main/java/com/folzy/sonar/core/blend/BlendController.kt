@@ -186,8 +186,12 @@ class BlendController(internal val host: BlendHost) {
         if (!l.paused) return
         l.paused = false
         l.lastNow = host.now()
-        if (l.bAwaitingOutput) l.bOutputDeadline = l.lastNow + BLEND_OUTPUT_WAIT_SEC
-        if (l.bWasPlaying) l.deckB?.play()
+        val p = pair
+        if (p != null && !l.promoted && l.bWasPlaying) {
+            // Buffers/position from before pause do not attest output after resuming.
+            waitForBOutput(p, l)
+            l.deckB?.playForOverlap(p.b)
+        }
         loop()
     }
 

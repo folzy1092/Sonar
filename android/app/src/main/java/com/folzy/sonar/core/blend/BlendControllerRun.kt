@@ -123,6 +123,10 @@ private fun BlendController.tick() {
     val deckB = l.deckB ?: return
     if (!l.bPlaying && (p.bStartBar - l.bar) * secPerBar <= PLAY_LEAD_SEC) startB(p, deckB)
     val after = live ?: return
+    if (after.bOutputConfirmed && !after.promoted && !deckB.overlapOutputReady(p.b)) {
+        waitForBOutput(p, after)
+        deckB.playForOverlap(p.b)
+    }
     if (after.bAwaitingOutput) {
         if (now >= after.bOutputDeadline || after.bar >= p.curves.promoteBar) {
             fallbackForOutput(p, after)
@@ -287,13 +291,21 @@ private fun gainB(p: Pairing, bar: Double): Double =
     BlendTimeline.deckValue(p.curves, BlendSide.B, DeckParam.GAIN, bar, p.gainMul)
 
 internal const val BLEND_OUTPUT_WAIT_SEC = 0.65
+private const val BLEND_RESTORE_A_SEC = 0.08
+
+internal fun BlendController.waitForBOutput(p: Pairing, l: Live) {
+    if (l.bOutputConfirmed) p.deckA.blendRamp(BlendRamp.values(p.curves.rest, BLEND_RESTORE_A_SEC))
+    l.bOutputConfirmed = false
+    l.bAwaitingOutput = true
+    l.bOutputDeadline = host.now() + BLEND_OUTPUT_WAIT_SEC
+}
 
 /** Preserve A and leave the queue untouched; the service will advance it normally when A ends. */
 internal fun BlendController.fallbackForOutput(p: Pairing, l: Live, reason: String = "нет_вывода_B") {
     failed = p.pairKey
     failedOutput = p.pairKey
     fail(reason)
-    p.deckA.blendStart(null, 0.0)
+    if (l.bOutputConfirmed) p.deckA.blendRamp(BlendRamp.values(p.curves.rest, BLEND_RESTORE_A_SEC))
     setRate(p.deckA, p.rateA)
     reset()
     l.deckB?.let(host::release)
@@ -307,8 +319,7 @@ private fun BlendController.startB(p: Pairing, deck: BlendDeckControl) {
     if (atMs < 0) return
     l.bPlaying = true
     l.bStartedAt = host.now()
-    l.bAwaitingOutput = true
-    l.bOutputDeadline = l.bStartedAt + BLEND_OUTPUT_WAIT_SEC
+    waitForBOutput(p, l)
     deck.playForOverlap(p.b, atMs / 1000)
     event("TRANSITION_SECOND_DECK_STARTED", "bar=${BlendTrace.fmt("%.2f", l.bar)}")
 }
@@ -342,9 +353,7 @@ private fun BlendController.syncB(p: Pairing, deck: BlendDeckControl, bar: Doubl
             // провал громкости на 10 мс, потом перемотка (дек сам): как на ПК, цель — с запасом на этот провал
             // The corrective seek can reset audio again, even though B was previously proven.
             // Keep A at full gain until the new output epoch has been confirmed.
-            p.deckA.blendStart(null, 0.0)
-            l.bAwaitingOutput = true
-            l.bOutputDeadline = now + BLEND_OUTPUT_WAIT_SEC
+            waitForBOutput(p, l)
             deck.blendSeek((wantMs + base * DIP_SEC * 1000) / 1000)
             return
         }

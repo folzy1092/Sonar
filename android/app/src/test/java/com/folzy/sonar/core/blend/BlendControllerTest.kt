@@ -888,6 +888,40 @@ class BlendControllerTest {
     }
 
     @Test
+    fun previouslyConfirmedBThatStopsRenderingIsNotPromoted() {
+        val s = Rig()
+        var fallbacks = 0
+        s.ctl.onFallback = { fallbacks++ }
+        s.toPreroll()
+        s.until { s.named("TRANSITION_B_OUTPUT_READY").isNotEmpty() }
+        val b = need(s.deckB)
+        b.hasPcm = false
+        s.advance(1.0)
+        assertTrue(s.promoted.isEmpty())
+        assertFalse(s.released.contains(s.deckA))
+        assertEquals(1, fallbacks)
+    }
+
+    @Test
+    fun resumeRequiresNewOutputAndDoesNotReusePrePauseConfirmation() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.named("TRANSITION_B_OUTPUT_READY").isNotEmpty() }
+        val b = need(s.deckB)
+        s.ctl.pause()
+        b.hasPcm = false
+        s.ctl.resume()
+        s.advance(0.20)
+        assertEquals(1, s.named("TRANSITION_B_OUTPUT_READY").size)
+        assertTrue(s.promoted.isEmpty())
+        assertTrue(s.deckA.gain > 0.99)
+        b.hasPcm = true
+        s.advance(0.20)
+        assertEquals(2, s.named("TRANSITION_B_OUTPUT_READY").size)
+        s.until { s.promoted.isNotEmpty() }
+    }
+
+    @Test
     fun stallOfBIsNotedOncePerEpisode() {
         val s = Rig()
         s.toPreroll()

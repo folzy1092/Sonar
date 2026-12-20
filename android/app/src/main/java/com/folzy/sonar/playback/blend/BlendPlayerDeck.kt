@@ -195,7 +195,13 @@ internal class BlendPlayerDeck(
         exo.volume = 0f
         val startMs = startSec?.let { (it * MS_IN_SEC).toLong().coerceAtLeast(0) }
         val seek = startMs != null && kotlin.math.abs(startMs - positionMs) > MIN_EXTRA_SEEK_MS
-        armOutput(if (seek) checkNotNull(startMs) else positionMs, seek)
+        // A paused or newly buffering deck needs a fresh baseline without another seek.
+        // Do not discard an outstanding seek barrier when restarting an existing probe.
+        val waitingOnFlush = outputProbe?.takeIf { it.seek && it.epoch == dsp.resets }
+        if (seek || !outputBlockedUntilSeek) {
+            val baseline = if (seek) checkNotNull(startMs) else maxOf(positionMs, waitingOnFlush?.position ?: 0L)
+            armOutput(baseline, seek || waitingOnFlush != null)
+        }
         if (seek) currentTime = checkNotNull(startMs) / MS_IN_SEC
         exo.play()
     }
@@ -211,7 +217,9 @@ internal class BlendPlayerDeck(
         val probe = outputProbe ?: return false
         val blocks = dsp.renderedBlocks
         val epoch = dsp.resets
-        return !outputBlockedUntilSeek && !dipped && ref == probe.item.mediaId &&
+        val renderedAt = dsp.renderedAtNanos
+        val fresh = renderedAt != Long.MIN_VALUE && System.nanoTime() - renderedAt <= MAX_PCM_AGE_NANOS
+        return fresh && !outputBlockedUntilSeek && !dipped && ref == probe.item.mediaId &&
             exo.currentMediaItem === probe.item && exo.isPlaying &&
             positionMs >= probe.position + MIN_OUTPUT_POSITION_MS && blocks > probe.blocks &&
             (!probe.seek || epoch != probe.epoch) && dsp.renderedEpoch == epoch
@@ -346,6 +354,8 @@ internal class BlendPlayerDeck(
         const val SEEK_SETTLE_MS = 80L
         const val MIN_OUTPUT_POSITION_MS = 12L
         const val MIN_EXTRA_SEEK_MS = 20L
+        // AudioTrack can buffer hundreds of ms, so do not equate time between callbacks with a stall.
+        const val MAX_PCM_AGE_NANOS = 800_000_000L
 
         /** Процессор опережает плеер на буфер вывода: до этого — норма. */
         const val SYNC_AHEAD_MS = 3_000.0
