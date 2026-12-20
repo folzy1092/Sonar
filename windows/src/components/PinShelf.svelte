@@ -16,7 +16,13 @@
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
 
-  let { withHandoff = false }: { withHandoff?: boolean } = $props()
+  let { withHandoff = false, onRestoreFocus }: { withHandoff?: boolean; onRestoreFocus?: () => void } = $props()
+  let heading = $state<HTMLHeadingElement>()
+
+  function restoreFocus() {
+    if (heading?.isConnected) heading.focus({ preventScroll: true })
+    else onRestoreFocus?.()
+  }
   const shown = $derived(withHandoff ? pins.shown.slice(0, 5) : pins.shown)
   const likedCount = $derived([...library.liked].filter(isTrackRef).length)
 
@@ -54,35 +60,41 @@
 
 {#if shown.length || withHandoff}
   <section class="block pins" class:with-handoff={withHandoff}>
-    <h2>{t('Закреплённое')}</h2>
-    <ul use:cascade={shown.map((p) => p.ref).join('|')}>
-      {#each shown as p (p.ref)}
-        {@const kind = pinKind(p.ref)}
-        <li>
-          <button
-            class="pin press"
-            title={t('Открепить правым кликом')}
-            onclick={() => open(p)}
-            oncontextmenu={(e) => {
-              e.preventDefault()
-              pins.toggle(p)
-            }}
-          >
-            {#if kind === 'liked'}
-              <span class="art"><NavIcon name="heart" active size={22} /></span>
-            {:else if kind === 'downloads'}
-              <span class="art"><Icon name="cloudDown" size={22} /></span>
-            {:else if kind === 'wave'}
-              <span class="art" class:on={wave.active}><Icon name="waveform" size={22} /></span>
-            {:else}
-              <Cover url={p.cover} size={48} radius={kind === 'artist' ? '50%' : 'var(--radius-s)'} />
-            {/if}
-            <span class="meta"><b>{title(p)}</b><small>{sub(p)}</small></span>
-          </button>
-        </li>
-      {/each}
-      {#if withHandoff}<li class="handoff"><HomeServer /></li>{/if}
-    </ul>
+    {#if shown.length}
+      <h2 bind:this={heading} tabindex="-1">{t('Закреплённое')}</h2>
+    {/if}
+    <div class="pins-layout">
+      {#if shown.length}
+        <ul style:--pin-cols={Math.min(3, shown.length)} use:cascade={shown.map((p) => p.ref).join('|')}>
+          {#each shown as p (p.ref)}
+            {@const kind = pinKind(p.ref)}
+            <li>
+              <button
+                class="pin press"
+                title={t('Открепить правым кликом')}
+                onclick={() => open(p)}
+                oncontextmenu={(e) => {
+                  e.preventDefault()
+                  pins.toggle(p)
+                }}
+              >
+                {#if kind === 'liked'}
+                  <span class="art"><NavIcon name="heart" active size={22} /></span>
+                {:else if kind === 'downloads'}
+                  <span class="art"><Icon name="cloudDown" size={22} /></span>
+                {:else if kind === 'wave'}
+                  <span class="art" class:on={wave.active}><Icon name="waveform" size={22} /></span>
+                {:else}
+                  <Cover url={p.cover} size={48} radius={kind === 'artist' ? '50%' : 'var(--radius-s)'} />
+                {/if}
+                <span class="meta"><b>{title(p)}</b><small>{sub(p)}</small></span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if withHandoff}<div class="handoff"><HomeServer onRestoreFocus={restoreFocus} /></div>{/if}
+    </div>
   </section>
 {/if}
 
@@ -102,27 +114,36 @@
     grid-template-columns: repeat(auto-fill, minmax(calc(var(--card-w) + var(--sp-7)), 1fr));
     gap: var(--sp-2);
   }
-  .with-handoff { container-type: inline-size; }
-  .with-handoff:not(:has(.pin, .handoff > :global(.resume))) { display: none; }
-  /* Пустое место между полкой и очередью не растягивает закрепы. */
-  .with-handoff ul { --pin-width: 232px; grid-template-columns: repeat(3, minmax(0, var(--pin-width))); }
-  /* Место №6 остаётся в правом краю, даже если на первой строке нет закрепов. */
-  .with-handoff ul:has(.handoff > :global(.resume)) { grid-auto-rows: minmax(calc(max(48px, var(--ctl-l)) + 2 * var(--sp-2)), auto); }
+  .with-handoff {
+    --pin-width: 232px;
+    container: home-pins / inline-size;
+    margin-top: var(--sp-5);
+    padding-bottom: var(--sp-4);
+    border-bottom: 1px solid var(--card-line);
+  }
+  .with-handoff:not(:has(.pin, :global(.resume))) { display: none; }
+  .with-handoff .pins-layout {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--sp-3) var(--sp-4);
+  }
+  .with-handoff ul {
+    flex: none;
+    width: min(100%, calc(var(--pin-cols) * var(--pin-width) + (var(--pin-cols) - 1) * var(--sp-2)));
+    grid-template-columns: repeat(auto-fill, minmax(0, min(100%, var(--pin-width))));
+  }
   .handoff {
-    animation: none;
     display: none;
+    /* Соседа определяет минимальная ширина; свободное место справа расширяет плашку до 404 px. */
+    flex: 1 0 min(100%, 240px);
+    max-width: min(100%, max(240px, min(33%, 404px)));
     min-width: 0;
-    grid-column: 3;
-    grid-row: 2;
   }
-  .handoff:has(> :global(.resume)) { display: block; }
-  @container (width < 712px) {
-    .with-handoff ul { grid-template-columns: repeat(2, minmax(0, var(--pin-width))); }
-    .handoff { grid-column: 2; grid-row: 3; }
-  }
-  @container (width < 472px) {
-    .with-handoff ul { grid-template-columns: minmax(0, var(--pin-width)); }
-    .handoff { grid-column: 1; grid-row: auto; }
+  .handoff:has(:global(.resume)) { display: block; }
+  @container home-pins (width >= 712px) {
+    .pins-layout:not(:has(ul)) { justify-content: flex-end; }
   }
   .pin {
     width: 100%;
@@ -134,6 +155,10 @@
     background: var(--plate);
     text-align: left;
     transition: background var(--fast) var(--ease);
+  }
+  .with-handoff .pin {
+    border-radius: var(--radius-m);
+    box-shadow: inset 0 0 0 1px var(--card-line);
   }
   .pin:hover {
     background: var(--hover);

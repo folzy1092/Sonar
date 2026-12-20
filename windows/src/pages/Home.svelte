@@ -34,6 +34,7 @@
   import { offline } from '../lib/offline.svelte'
   import OfflineHome from './OfflineHome.svelte'
 
+  let listen = $state<HTMLButtonElement>()
   let hour = $state(new Date().getHours())
   const hello = $derived(DAYPART_TEXT[daypart(hour)].hello)
   $effect(() => {
@@ -96,26 +97,29 @@
 <section class="hero" class:on={wave.active}>
   <div class="hero-text">
     <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
-    <span class="kind">
-      {filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
-    </span>
-    <div class="actions" data-onboard-tip="mix">
-      <button
-        class="listen press"
-        class:busy={wave.loading && !wave.active}
-        title={wave.error && !wave.active ? wave.error : undefined}
-        onclick={() => wave.toggle()}
-      >
-        <PlayPause playing={playingWave} size={18} />
-        {playingWave ? t('Пауза') : t('Слушать')}
-      </button>
-      <WaveOptionsButton />
+    <div class="mix-entry">
+      <span class="kind">
+        {filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
+      </span>
+      <div class="actions" data-onboard-tip="mix">
+        <button
+          class="listen press"
+          class:busy={wave.loading && !wave.active}
+          bind:this={listen}
+          title={wave.error && !wave.active ? wave.error : undefined}
+          onclick={() => wave.toggle()}
+        >
+          <PlayPause playing={playingWave} size={18} />
+          {playingWave ? t('Пауза') : t('Слушать')}
+        </button>
+        <WaveOptionsButton />
+      </div>
     </div>
   </div>
   <div class="hero-field"><SonarField playing={playingWave} /></div>
 </section>
 
-<PinShelf withHandoff />
+<PinShelf withHandoff onRestoreFocus={() => listen?.focus({ preventScroll: true })} />
 <FriendsNow />
 
 <!-- «Для тебя»: подборки-карточки; клик открывает страницу подборки (MixPage), а не очередь -->
@@ -204,40 +208,58 @@
 
 <style>
   .hero {
+    --greeting-size: clamp(40px, 5.6vw, 68px);
     position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    align-items: center;
-    gap: 16px;
-    min-height: 300px;
-    padding: 8px 0 0;
+    align-items: start;
+    gap: var(--sp-4);
+    padding: var(--sp-4) var(--sp-4) var(--sp-5);
+    border-radius: var(--radius-m);
+    background: color-mix(in srgb, var(--plate) 60%, transparent);
   }
   .hero-text {
     position: relative;
     z-index: 1;
     /* герой не вылезает из своей колонки: размер заголовка ограничен её шириной (--hero-fit),
        самое длинное слово фраз (~10 букв широким шрифтом, ~9em) влезает при 11cqi */
-    container-type: inline-size;
+    container: home-greeting / inline-size;
     --hero-fit: 11cqi;
     min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 10px;
   }
   .hero h1 {
     margin: 0;
     max-width: 100%;
-    font-size: min(clamp(40px, 5.6vw, 76px), var(--hero-fit));
+    font-size: min(var(--greeting-size), var(--hero-fit));
+    min-block-size: calc(var(--greeting-size) * 0.98);
     overflow-wrap: anywhere;
     line-height: 0.98;
     letter-spacing: -0.02em;
     animation: rise-in calc(var(--normal) * 1.6) var(--ease) both;
   }
+  /* При открытии очереди шрифт может стать меньше, но закрепы не должны подскакивать. */
+  .hero h1:has(em) {
+    min-block-size: calc(var(--greeting-size) * 1.96);
+  }
+  @container home-greeting (width < 360px) {
+    .hero h1, .hero h1:has(em) { min-block-size: 0; }
+  }
   .hero h1 em {
+    display: block;
     font-style: normal;
     color: var(--accent-word);
     transition: color 0.6s var(--ease);
+  }
+  .mix-entry {
+    display: grid;
+    gap: var(--sp-3);
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--card-line);
+    max-width: 100%;
   }
   .kind {
     color: var(--text-3);
@@ -253,8 +275,8 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-top: 12px;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
   }
   .listen {
     display: inline-flex;
@@ -283,16 +305,14 @@
   }
   .hero-field {
     position: relative;
-    height: 300px;
+    align-self: center;
+    height: clamp(170px, 20vw, 226px);
     opacity: 0.9;
   }
   @media (max-width: 760px) {
     .hero {
       grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
       gap: var(--sp-2);
-    }
-    .hero-field {
-      height: 190px;
     }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -311,6 +331,9 @@
     font-size: calc(var(--fs-sub) * var(--fs, 1));
     font-weight: 700;
     margin-bottom: var(--head-gap);
+  }
+  .lead {
+    margin-top: var(--sp-6);
   }
   .lead h2 {
     font-size: calc(var(--fs-h2) * var(--fs, 1));

@@ -40,7 +40,7 @@ with sync_playwright() as pw:
     page.goto(ORIGIN+'/tests/home-controls/fixture.html',wait_until='commit',timeout=90000)
     page.locator('.hero .listen').wait_for(timeout=90000)
     page.evaluate("window.seedHome()")
-    pins=page.locator('.pins .pin, .pins .handoff > .resume')
+    pins=page.locator('.pins .pin')
     expect(page.locator('.handoff .resume')).to_be_visible()
     expect(pins.first).to_be_visible()
     assert pins.count() >= 3

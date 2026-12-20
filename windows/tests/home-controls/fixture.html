@@ -5,21 +5,56 @@ import App from '/src/App.svelte'
 import {homeServer} from '/src/lib/home-server.svelte.ts'
 import '/src/app.css'
 window.seedHome = async () => {
-  const [{home},{player},{settings},{router}] = await Promise.all([
+  const [{home},{player},{settings},{router},{api},{library},{mixes}] = await Promise.all([
     import('/src/pages/home-data.svelte.ts'),import('/src/player/player.svelte.ts'),
-    import('/src/lib/settings.svelte.ts'),import('/src/app/router.svelte.ts')]);
+    import('/src/lib/settings.svelte.ts'),import('/src/app/router.svelte.ts'),import('/src/lib/api.ts'),
+    import('/src/lib/library.svelte.ts'),import('/src/pages/mixes.svelte.ts')]);
   const tracks = Array.from({length:42}, (_, i) => ({ref:'sc:'+(i+1),title:'Track '+(i+1),artist:'Artist',artists:[],duration_ms:98000,available:true,cover_url:null}));
-  const pins = ['liked','wave','scu:42','scal:11','scpl:12'].map(ref => ({ref,title:ref,cover:null}));
-  settings.set('tabs.pins', pins);
-  settings.set('general.language','ru');
+  const pinSeeds=[['liked',''],['wave',''],['sca:42','Волна'],['scalb:11','Ночной эфир'],['scpl:12','В дороге']];
+  window.testPins = n => settings.set('tabs.pins', pinSeeds.slice(0,n).map(([ref,title]) => ({ref,title,cover:null})));
+  window.testLocale = lang => settings.set('general.language', lang);
+  window.testProfile = name => settings.set('profile.name', name);
+  window.testFont = size => settings.set('appearance.font_size', size);
+  window.testPins(5); window.testLocale('ru');
   home.load = home.loadSimilar = homeServer.load = async () => {};
-  homeServer.elsewhere = {state:{ref:'sc:999',position_ms:1000,track:{title:'Remote track',artist:'Artist'}},updated_at:Date.now(),device:{name:'Mobile',platform:'ios'}};
+  let offerAt = Date.now()
+  window.testOffer = ({platform='ios',name='Mobile',title='Линии',artist='Контур',cover_url=null}={}) => {
+    homeServer.elsewhere = {state:{ref:'sc:999',position_ms:18000,track:{title,artist,cover_url}},updated_at:++offerAt,device:{name,platform}};
+  };
+  window.clearOffer = () => { homeServer.elsewhere = null };
+  window.testOffer();
+  window.mockResume = () => {
+    window.resumeCalls=[];
+    window.playbackToggles=0;
+    player.toggle=() => { ++window.playbackToggles };
+    api.cachedTracks = async () => [];
+    api.fillTracks = async () => ({tracks:[]});
+    player.playList = async (tracks, index, source, caption, position) => {
+      window.resumeCalls.push({ref:tracks[index]?.ref,caption,position});
+    };
+  };
   window.testTracks = n => {
     home.recent=tracks.slice(0,n); home.similar=tracks.slice(0,n);
-    home.releases=tracks.slice(0,n).map((t,i) => ({ref:'scal:'+(i+1),title:t.title,artist:'Artist',cover_url:null}));
+    home.releases=tracks.slice(0,n).map((t,i) => ({ref:'scalb:'+(i+1),title:t.title,artist:'Artist',cover_url:null}));
   };
   window.testTracks(42); player.tracks = tracks; player.order = tracks.map((_,i)=>i); player.pos=0;
   window.testTheme = mode => settings.set('appearance.mode',mode);
+  window.sampleHome = () => {
+    // Только фикстура: локальные иллюстрации для каталога и обложки с другого устройства.
+    const cover = i => {
+      const colors=[['#d98d58','#313d54'],['#578f8d','#242c43'],['#b58091','#382f4b'],['#889c56','#32423e'],['#81a6bb','#305665']];
+      const [ink,background]=colors[i%colors.length];
+      return 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160"><rect width="160" height="160" fill="'+background+'"/><path d="M-20 142 102 -20h60L12 170z" fill="'+ink+'"/><circle cx="'+(100-i*3)+'" cy="'+(80+i*9)+'" r="37" fill="none" stroke="#f0ebdd" stroke-opacity=".65" stroke-width="2"/></svg>');
+    };
+    const catalog=tracks.slice(0,5).map((t,i) => ({...t,title:['Море','Линии','Ночной эфир','Луна','До рассвета'][i],artist:['Север','Контур','Волна','Спектр','Эфир'][i],cover_url:cover(i)}));
+    mixes.capsule=catalog.slice(0,2); mixes.newTracks=catalog.slice(1,3); mixes.fresh=catalog.slice(2,4); mixes.like=catalog.slice(3);
+    home.recent=catalog; home.similar=catalog;
+    home.releases=catalog.map((t,i)=>({ref:'scalb:'+(i+1),title:t.title,artist:t.artist,cover_url:t.cover_url}));
+    library.liked=new Set(tracks.slice(0,28).map(t=>t.ref));
+    window.testOffer({cover_url:cover(4)});
+    player.tracks=[...catalog,...tracks.slice(catalog.length)];
+    window.testProfile('folzy');
+  };
   router.go('home');
 }
 mount(App,{target:document.getElementById('app')})

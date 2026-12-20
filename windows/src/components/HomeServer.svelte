@@ -1,6 +1,7 @@
 <script lang="ts">
   // Главная с сервером (этап 8): плашка «Продолжить с iPhone» (только предлагает — сама ничего не включает). Чарты —
   // внизу Главной (`SonarCharts home`). Без входа и в офлайне блока нет.
+  import { tick } from 'svelte'
   import Cover from './Cover.svelte'
   import Icon from './Icon.svelte'
   import { handoffQueue, homeServer, shouldOffer } from '../lib/home-server.svelte'
@@ -8,6 +9,9 @@
   import { player } from '../player/player.svelte'
   import { toast } from '../lib/toast.svelte'
   import { t, tn } from '../lib/i18n.svelte'
+
+  let { onRestoreFocus }: { onRestoreFocus?: () => void } = $props()
+  const uid = $props.id()
 
   $effect(() => {
     void homeServer.load()
@@ -34,7 +38,24 @@
 
   /** Сколько треков в окне очереди там — подпись плашки; выпавшие при сборке не вычитаем, их ещё не знаем. */
   const queueLen = $derived(offer ? handoffPlan(offer.state).refs.length : 0)
+  const detail = $derived([
+    offer?.state.track?.title,
+    offer?.state.track?.artist,
+    queueLen > 1 ? t('{n} {word} в очереди', { n: queueLen, word: tn(queueLen, ['трек', 'трека', 'треков']) }) : null,
+  ].filter(Boolean).join(' · '))
   let busy = $state(false)
+
+  // У скрытой кнопки фокус пропадает. Не перехватываем его, если пользователь уже перешёл к другому контролу.
+  async function restoreFocus() {
+    await tick()
+    if (document.activeElement === document.body) onRestoreFocus?.()
+  }
+
+  function dismiss() {
+    if (!offer) return
+    homeServer.dismissedAt = offer.updated_at
+    void restoreFocus()
+  }
 
   async function resume() {
     if (!offer || busy) return
@@ -48,6 +69,7 @@
       if ((player.current?.ref ?? null) !== playing || homeServer.dismissedAt >= e.updated_at) return
       await player.playList(q.tracks, q.index, null, t('Продолжено с {device}', { device }), e.state.position_ms ?? 0)
       homeServer.dismissedAt = e.updated_at
+      void restoreFocus()
       if (q.more > 0) {
         toast.show(t('Перенесена часть очереди: ещё {n} {word} на {device}', { device, n: q.more, word: tn(q.more, ['трек', 'трека', 'треков']) }))
       }
@@ -59,18 +81,16 @@
 </script>
 
 {#if offer}
-  <div class="resume">
-    <button class="resume-main press" title={t('Продолжить с {device}', { device: deviceName })} onclick={resume} disabled={busy} aria-busy={busy}>
+  <!-- Пробел на этих кнопках выполняет выбранное действие, а не общую паузу приложения. -->
+  <div class="resume" data-local-menu="handoff">
+    <button class="resume-main press" aria-labelledby="{uid}-title" aria-describedby="{uid}-detail" onclick={resume} disabled={busy} aria-busy={busy}>
       <Cover url={offer.state.track?.cover_url ?? null} size={44} />
       <span class="text">
-        <b>{t('Продолжить с {device}', { device: deviceName })}</b>
-        <small>
-          {offer.state.track?.title} · {offer.state.track?.artist}{#if queueLen > 1}
-            · {t('{n} {word} в очереди', { n: queueLen, word: tn(queueLen, ['трек', 'трека', 'треков']) })}{/if}
-        </small>
+        <b id="{uid}-title">{t('Продолжить с {device}', { device: deviceName })}</b>
+        <small id="{uid}-detail" title={detail}>{detail}</small>
       </span>
     </button>
-    <button class="x" title={t('Скрыть')} aria-label={t('Скрыть')} onclick={() => offer && (homeServer.dismissedAt = offer.updated_at)}><Icon name="x" size={15} /></button>
+    <button class="x" title={t('Скрыть')} aria-label={t('Скрыть')} onclick={dismiss}><Icon name="x" size={15} /></button>
   </div>
 {/if}
 
@@ -79,10 +99,10 @@
   .resume {
     display: flex;
     align-items: center;
-    height: 100%;
     padding: 0 var(--sp-1) 0 0;
-    border-radius: var(--radius-l);
+    border-radius: var(--radius-m);
     background: var(--plate);
+    box-shadow: inset 0 0 0 1px var(--card-line);
   }
   .text {
     flex: 1;
@@ -90,23 +110,25 @@
     display: flex;
     flex-direction: column;
   }
-  .text b, .text small {
+  .text b {
+    overflow-wrap: anywhere;
+  }
+  .text small {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .text small {
     color: var(--text-3);
     font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
   .resume-main {
     min-width: 0;
+    min-height: calc(var(--ctl-l) + 2 * var(--sp-2));
     flex: 1;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-2);
-    border-radius: var(--radius-l);
+    border-radius: var(--radius-m);
     text-align: left;
   }
   .resume-main:hover { background: var(--hover); }
