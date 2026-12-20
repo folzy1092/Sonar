@@ -60,15 +60,13 @@ export const FAQ: readonly FaqGroup[] = [
     items: [
       {
         id: 'ios',
-        q: 'Как поставить Sonar на iPhone?',
+        q: 'Как установить Sonar на iPhone?',
         a: [
-          `Нужен iPhone с iOS 18 или новее. Скачай [Sonar.ipa](${LINKS.iosIpa}): кнопка iPhone в блоке «Скачать».`,
-          'Приложения не из App Store iPhone ставит только подписанными, поэтому файл перед установкой нужно подписать. Способ подписи на Sonar не влияет: приложение и Sonar Deep те же.',
-          'Способ 1, бесплатно и без компьютера: [ZeeSigner](https://zeejb.com/zeesigner/).',
-          'Способ 2, бесплатно, через компьютер: [iloader](https://github.com/nab138/iloader) (Windows, macOS, Linux), [Sideloadly](https://sideloadly.io/#download), [AltStore](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) или [SideStore](https://docs.sidestore.io/docs/installation/prerequisites). Бесплатная подпись живёт 7 дней, потом Sonar нужно подписать заново.',
-          'Способ 3, своим сертификатом, на год: купи личный сертификат разработчика, придут файлы .p12, .mobileprovision и пароль. Загрузи их и Sonar.ipa в любой сервис подписи (например, [sign.ipasign.cc](https://sign.ipasign.cc/) или приложение ESign), введи пароль и нажми «Установить».',
-          'После установки (iOS 16+): Настройки → Конфиденциальность и безопасность → Режим разработчика, включи и перезагрузи iPhone. Затем Настройки → Основные → VPN и управление устройством → свой профиль → «Доверять».',
-          'Чтобы Sonar обновлялся сам: в Sonar открой Система → Обновления → Сертификат и добавь те же .p12 и .mobileprovision. Дальше новые версии ставятся из приложения. Перед обновлением поставь музыку на паузу: пока она играет, iOS не может закрыть Sonar.',
+          `Для iPhone с iOS 18 или новее скачай [Sonar.ipa](${LINKS.iosIpa}). Файл один и тот же, ставишь ты его с компьютера или с самого телефона.`,
+          'Если на iPhone уже настроен [ZeeSigner](https://zeejb.com/zeesigner/) или ESign, открой в нем файл Sonar.ipa. Для подписи используй свой действующий сертификат и профиль этого iPhone.',
+          'С компьютера выбери Sonar.ipa в [iloader](https://github.com/nab138/iloader) или [Sideloadly](https://sideloadly.io/#download). Если уже пользуешься [AltStore](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) или [SideStore](https://docs.sidestore.io/docs/installation/prerequisites), открой файл там. При установке с бесплатным аккаунтом Apple подпись нужно обновлять каждые семь дней. С платным аккаунтом разработчика она может действовать до года.',
+          'Когда Sonar появится на экране «Домой», открой его. Если iOS попросит подтвердить разработчика, сначала сверь имя со своим аккаунтом или командой, подписавшей приложение.',
+          'Для следующих версий можно оставить тот же способ установки. Если у тебя есть свои .p12 и .mobileprovision, добавь их в Sonar: «Обновления» → «Сертификат для подписи». Тогда обновление можно установить из плеера; без этих файлов кнопка «Обновить» откроет ссылку на IPA.',
         ],
       },
       {
