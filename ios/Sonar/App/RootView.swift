@@ -16,6 +16,7 @@ struct RootView: View {
     @Environment(OfflineMode.self) private var offline
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @State private var playlistMenu = PlaylistMenuPresenter()
     @State private var showUpdate = false
     @State private var showPersonalInstallNotice = false
     @State private var account = AccountStore.shared
@@ -37,6 +38,7 @@ struct RootView: View {
                 blockedBuild.onboardingFlow()
             }
         }
+        .environment(playlistMenu)
         .onChange(of: buildAccess.session, initial: true) { _, _ in
             buildAccess.refresh()
             SelfUpdater.shared.invalidateRestrictedPayload()
@@ -187,7 +189,7 @@ struct RootView: View {
 
     /// Подсказки первого запуска молчат: панели нет или поверх приложения лист, плеер, вход SoundCloud.
     private var tipsBlocked: Bool {
-        barGone || router.playerOpen || router.trackMenu != nil || showUpdate || SoundCloudRelogin.shared.signingIn
+        barGone || router.playerOpen || router.trackMenu != nil || playlistMenu.entry != nil || showUpdate || SoundCloudRelogin.shared.signingIn
     }
 
     /// Сколько нижняя панель занимает сейчас — по тому же правилу сворачивания, что и сама панель.
@@ -309,6 +311,19 @@ struct RootView: View {
     /// Полный плеер, отчёт о сбое, подтверждение входа.
     private func appPresented(_ content: some View) -> some View {
         content
+        .playerLayer(isPresented: playlistMenu.entry != nil, animations: settings.bool(LookKey.animations)) {
+            if let entry = playlistMenu.entry {
+                let sheet = entry.makeSheet()
+                PlaylistMenuPanel(preferredHeight: PlaylistSheet.height(rows: sheet.rows.count + (sheet.canEdit ? 2 : 1)),
+                                  close: { playlistMenu.close(id: entry.id) }) {
+                    sheet
+                }
+                .id(entry.id)
+            }
+        }
+        .onChange(of: chrome.tab) { _, _ in
+            if let id = playlistMenu.entry?.id { playlistMenu.close(id: id) }
+        }
         .playerLayer(isPresented: router.playerOpen, animations: settings.bool(LookKey.animations)) {
             FullPlayerView()
                 .accessibilityAction(.escape) { router.playerOpen = false }

@@ -57,7 +57,7 @@ struct SmartPlaylistScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PinnedBarSlot(width: nil)
+                topBar
                     .padding(.top, 8)
                 if searching {
                     searchField
@@ -91,8 +91,6 @@ struct SmartPlaylistScreen: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
         }
-        // «‹», название, поиск и «⋯» закреплены поверх списка
-        .pinnedTopBar { topBar }
         .pageBackground()
         .statusBarBackdrop(page: true)
         .animation(Motion.spring, value: searching)

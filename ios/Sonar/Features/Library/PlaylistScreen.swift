@@ -31,7 +31,8 @@ struct PlaylistScreen: View {
     @State private var searching = false
     @State private var query = ""
     @State private var filter: LibraryView.SourceFilter = .all
-    @State private var showMenu = false
+    @Environment(PlaylistMenuPresenter.self) private var playlistMenu
+    @State private var menuID: UUID?
     /// Цвета обложек последних лайков для верха «Любимых» (`systemGlow`); пусто — статичный цвет.
     @State private var likedGlow: [Color] = []
     @State private var glowScroll = GlowScroll()
@@ -201,14 +202,6 @@ struct PlaylistScreen: View {
             glowScroll.update(offset)
             if !editing { chrome.scrolled(to: offset) }
         }
-        // «‹» и «⋯» закреплены поверх списка: на 500 треках не нужно мотать наверх, чтобы выйти
-        .pinnedTopBar(visible: !editing) {
-            HStack(spacing: 12) {
-                CircleButton(icon: .back, label: "Назад") { dismiss() }
-                if isSystemList { Spacer() } else { HeaderTitleCapsule(title: title) }
-                CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
-            }
-        }
         .background { if let glow = systemGlow { ScrollingGlow(colors: glow, covers: meltCovers, scroll: glowScroll) } }
         .pageBackground()
         .statusBarBackdrop(page: true, enabled: systemGlow == nil)
@@ -268,24 +261,9 @@ struct PlaylistScreen: View {
         } message: {
             Text(t("Треки останутся в Любимых и сервисах — удалится только список"))
         }
-        .onDisappear { if editing { finishEditing(apply: false) } }
-        .sheet(isPresented: $showMenu) {
-            PlaylistSheet(
-                title: title,
-                count: tracks.count,
-                canEdit: editable,
-                canDownload: source != .downloaded && !offline.isOn,
-                play: { play(shuffle: false) },
-                shuffle: { play(shuffle: true) },
-                download: downloadAll,
-                edit: startEditing,
-                convert: { showConvert = true },
-                rows: menuRows
-            )
-            .presentationDetents([.height(PlaylistSheet.height(rows: menuRows.count + (editable ? 2 : 1))), .large])
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(30)
-            .presentationBackground(Theme.background)
+        .onDisappear {
+            if let menuID { playlistMenu.close(id: menuID) }
+            if editing { finishEditing(apply: false) }
         }
         .alert(t("Выйти из совместного плейлиста?"), isPresented: Binding(get: { leaveTarget != nil }, set: { if !$0 { leaveTarget = nil } })) {
             Button(t("Выйти"), role: .destructive) {
@@ -363,18 +341,30 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .check, label: "Готово") { finishEditing(apply: true) }
                     .transition(.scale.combined(with: .opacity))
             } else {
-                // «‹» и «⋯» (и название в капсуле у обычного плейлиста) рисует закреплённая панель
-                // (`pinnedTopBar` на ScrollView); здесь — место под них
-                PinnedBarSlot()
-                Spacer()
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
                 if isSystemList {
+                    Spacer()
                     searchButton
                     filterMenu
-                    PinnedBarSlot()
                 } else {
-                    PinnedBarSlot()
+                    HeaderTitleCapsule(title: title)
                 }
+                CircleButton(icon: .more, label: "Меню списка", action: openMenu)
             }
+        }
+    }
+
+    private func openMenu() {
+        let id = UUID()
+        menuID = id
+        playlistMenu.present(id: id) {
+            PlaylistSheet(
+                title: title, count: tracks.count, canEdit: editable,
+                canDownload: source != .downloaded && !offline.isOn,
+                play: { play(shuffle: false) }, shuffle: { play(shuffle: true) },
+                download: downloadAll, edit: startEditing, convert: { showConvert = true },
+                rows: menuRows, menuID: id
+            )
         }
     }
 
@@ -445,7 +435,10 @@ struct PlaylistScreen: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             SonarIcon(.search, size: 20).foregroundStyle(Theme.textSecondary)
-            TextField("Найти в «\(title)»", text: $query)
+            TextField("Найти в «\(title)»", text: Binding(get: { query }, set: { value in
+                // Открытая клавиатура не должна менять список за меню.
+                if playlistMenu.entry == nil { query = value }
+            }))
                 .focused($searchFocused)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -1084,7 +1077,8 @@ struct PlaylistSheet: View {
     let edit: @MainActor () -> Void
     let convert: @MainActor () -> Void
     var rows: [Row] = []
-    @Environment(\.dismiss) private var dismiss
+    let menuID: UUID
+    @Environment(PlaylistMenuPresenter.self) private var presenter
 
     /// Пункт меню сверх встроенных.
     struct Row: Identifiable {
@@ -1132,19 +1126,15 @@ struct PlaylistSheet: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Theme.gutter)
-        .padding(.top, 30)
+        .padding(.top, 6)
         .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
     }
 
-    /// Сначала закрыть лист, потом действие — иначе второй лист не откроется.
-    private func close(_ action: @escaping @MainActor () -> Void) {
-        dismiss()
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            action()
-        }
+    /// Новое действие (включая следующий лист) запускается один раз, без таймера UIKit.
+    private func close(_ action: @MainActor () -> Void) {
+        presenter.close(id: menuID, then: action)
     }
 }
