@@ -1178,7 +1178,7 @@ final class PlaybackEngine {
         }
         // короткая память последних треков (COMMUNITY Э8): «назад» — с телефона; в офлайне тоже играет, если лежит
         if offline || (!fresh && !safe), let recent = RecentCache.shared.localURL(track.ref) {
-            return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? "MP3"), via: nil)
+            return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? ""), via: nil)
         }
         let stitched = blend ? BlendStitchCache.shared.localURL(track.ref, touch: true) : nil
         if let file = BlendStitchPlan.source(ref: track.ref, blendOn: blend, fresh: !offline && (fresh || safe),

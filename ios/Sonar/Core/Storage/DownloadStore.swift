@@ -71,6 +71,8 @@ final class DownloadStore {
         var bytes: Int64
         /// Обложка в `covers/` (nil — не скачалась или у трека её нет).
         var cover: String?
+        /// nil у записей, сохраненных до отделения качества SoundCloud от оценки потока.
+        var hasCurrentQualityMetadata: Bool?
     }
 
     @ObservationIgnored private var entries: [String: Entry] = [:]
@@ -146,7 +148,9 @@ final class DownloadStore {
 
     /// Качество скачанного — для плашки в плеере.
     func quality(_ ref: String) -> String? {
-        entries[ref]?.quality
+        guard let entry = entries[ref] else { return nil }
+        guard ServiceRegistry.service(of: ref) == .sc else { return entry.quality }
+        return SoundCloud.persistedQualityLabel(entry.quality, hasCurrentMetadata: entry.hasCurrentQualityMetadata == true)
     }
 
     /// Сколько места занимают загрузки (для Хранилища).
@@ -287,7 +291,7 @@ final class DownloadStore {
         try FileManager.default.moveItem(at: part, to: target)
         Self.excludeFromBackup(target)
         let bytes = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value ?? 0
-        entries[ref] = Entry(track: track, file: name, quality: quality, bytes: bytes)
+        entries[ref] = Entry(track: track, file: name, quality: quality, bytes: bytes, hasCurrentQualityMetadata: true)
         downloaded.removeAll { $0.ref == ref }
         downloaded.insert(track, at: 0)
         save()

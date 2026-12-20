@@ -248,16 +248,45 @@ struct SoundCloud: Sendable {
 
     // MARK: - Разбор JSON
 
-    /// «aac_160k» → «AAC 160», mp3 → «MP3 128» (битрейт у mp3_* в пресете не пишут).
+    /// Сведения о качестве выбранного потока: не превращаем оценку для сортировки в битрейт для меню.
     static func qualityLabel(_ transcoding: JSONValue) -> String {
-        let codec = (transcoding["format"]["mime_type"].string ?? "").contains("mpeg") ? "MP3" : "AAC"
-        return "\(codec) \(kbps(transcoding["preset"].string ?? ""))"
+        let preset = (transcoding["preset"].string ?? "").lowercased()
+        let presetCodec = preset.split(separator: "_").first.map(String.init)
+        let mime = (transcoding["format"]["mime_type"].string ?? "").lowercased()
+            .split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        let codec: String
+        switch mime.first {
+        case "audio/mpeg": codec = "MP3"
+        case "audio/aac": codec = "AAC"
+        case "audio/mp4":
+            // MP4 — контейнер, сам по себе ничего не говорит об аудиокодеке.
+            if let explicitCodec = mime.dropFirst().first(where: { $0.hasPrefix("codecs=") }) {
+                guard explicitCodec.dropFirst("codecs=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                    .hasPrefix("mp4a.40.") else { return "" }
+            } else if presetCodec != "aac" {
+                return ""
+            }
+            codec = "AAC"
+        default: return ""
+        }
+        guard presetCodec == codec.lowercased(), let bitrate = presetBitrate(preset), bitrate > 0 else { return codec }
+        return "\(codec) \(bitrate)"
     }
 
-    private static func kbps(_ preset: String) -> Int {
+    /// Старые записи на диске не различают явные 128 кбит/с и прежнюю догадку; новые различают.
+    static func persistedQualityLabel(_ quality: String, hasCurrentMetadata: Bool) -> String {
+        guard !hasCurrentMetadata else { return quality }
+        switch quality {
+        case "MP3 128": return "MP3"
+        case "AAC 128": return "AAC"
+        default: return quality
+        }
+    }
+
+    private static func presetBitrate(_ preset: String) -> Int? {
         preset.split(separator: "_").lazy.compactMap { part in
             part.hasSuffix("k") ? Int(part.dropLast()) : nil
-        }.first ?? 128
+        }.first
     }
 
     /// Лучшее, что умеет AVPlayer: AAC HLS (больший битрейт) → mp3 файлом → mp3 HLS. DRM и Opus пропускаем;
@@ -272,7 +301,7 @@ struct SoundCloud: Sendable {
             case ("hls", "audio/mpeg"): base = 1000
             default: return nil
             }
-            let total = base + kbps(t["preset"].string ?? "")
+            let total = base + (presetBitrate(t["preset"].string ?? "") ?? 128)
             return t["snipped"].bool == true ? total - 10_000 : total
         }
         return track["media"]["transcodings"].items

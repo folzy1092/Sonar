@@ -157,10 +157,11 @@ actor TrackCache {
 
     /// Плашка качества по формату файла.
     nonisolated static func quality(_ url: URL) -> String {
-        switch url.pathExtension {
+        switch url.pathExtension.lowercased() {
         case "flac": "FLAC"
         case "m4a": "AAC"
-        default: "MP3"
+        case "mp3": "MP3"
+        default: ""
         }
     }
 

@@ -136,7 +136,7 @@ final class BlendStitchCacheTests: XCTestCase {
         XCTAssertEqual(BlendStitchPlan.label(URL(fileURLWithPath: "/a.m4a")), "AAC")
         XCTAssertEqual(BlendStitchPlan.label(URL(fileURLWithPath: "/a.FLAC")), "FLAC")
         XCTAssertEqual(BlendStitchPlan.label(URL(fileURLWithPath: "/a.mp3")), "MP3")
-        XCTAssertEqual(BlendStitchPlan.label(URL(fileURLWithPath: "/a")), "MP3")
+        XCTAssertEqual(BlendStitchPlan.label(URL(fileURLWithPath: "/a")), "")
     }
 
     // MARK: - склеивать ли заранее

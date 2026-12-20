@@ -44,7 +44,8 @@ enum BlendStitchPlan {
         switch url.pathExtension.lowercased() {
         case "m4a": "AAC"
         case "flac": "FLAC"
-        default: "MP3"
+        case "mp3": "MP3"
+        default: ""
         }
     }
 

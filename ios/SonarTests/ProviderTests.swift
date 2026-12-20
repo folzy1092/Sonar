@@ -44,7 +44,42 @@ final class ProviderTests: XCTestCase {
         ].joined(separator: ",") + "]}}")
         let picked = try XCTUnwrap(SoundCloud.pickTranscoding(track))
         XCTAssertEqual(picked["preset"].string, "mp3_1_0")
-        XCTAssertEqual(SoundCloud.qualityLabel(picked), "MP3 128")
+        XCTAssertEqual(SoundCloud.qualityLabel(picked), "MP3")
+    }
+
+    func testSoundCloudQualityDoesNotGuessBitrateOrCodec() throws {
+        let examples: [(String, String, String)] = [
+            ("audio/mpeg", "mp3_1_0", "MP3"),
+            ("audio/mpeg", "mp3_0k", "MP3"),
+            ("audio/mpeg", "aac_160k", "MP3"),
+            ("audio/mp4; codecs=\"mp4a.40.2\"", "hq", "AAC"),
+            ("audio/mp4", "aac_128k", "AAC 128"),
+            ("audio/mp4", "hq_256k", ""),
+            ("audio/mp4; codecs=\"alac\"", "aac_160k", ""),
+            ("audio/ogg", "opus_0_0", ""),
+        ]
+        for (mime, preset, expected) in examples {
+            let picked = try json(transcoding("hls", mime, preset))
+            XCTAssertEqual(SoundCloud.qualityLabel(picked), expected, "\(mime), \(preset)")
+        }
+        XCTAssertEqual(SoundCloud.qualityLabel(try json("{}")), "")
+    }
+
+    func testSoundCloudLegacyCached128HasNoProvenance() {
+        XCTAssertEqual(SoundCloud.persistedQualityLabel("MP3 128", hasCurrentMetadata: false), "MP3")
+        XCTAssertEqual(SoundCloud.persistedQualityLabel("AAC 128", hasCurrentMetadata: false), "AAC")
+        XCTAssertEqual(SoundCloud.persistedQualityLabel("AAC 128", hasCurrentMetadata: true), "AAC 128")
+        XCTAssertEqual(SoundCloud.persistedQualityLabel("AAC 160", hasCurrentMetadata: false), "AAC 160")
+    }
+
+    func testSoundCloudUnknownBitrateStillHasTheSameSelectionScore() throws {
+        let track = try json(#"{"media": {"transcodings": ["# + [
+            transcoding("hls", "audio/mp4", "aac_96k"),
+            transcoding("hls", "audio/mp4", "aac_1_0"),
+        ].joined(separator: ",") + "]}}")
+        let picked = try XCTUnwrap(SoundCloud.pickTranscoding(track))
+        XCTAssertEqual(picked["preset"].string, "aac_1_0")
+        XCTAssertEqual(SoundCloud.qualityLabel(picked), "AAC")
     }
 
     func testFindsScriptsAndClientId() {

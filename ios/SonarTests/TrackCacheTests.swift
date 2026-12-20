@@ -4,6 +4,13 @@ import XCTest
 // Кэш прослушанных треков (`storage.cache_tracks`) — порт `evict_in` из `windows/src-tauri/src/track_cache.rs`.
 
 final class TrackCacheTests: XCTestCase {
+    func testOnlyLabelsKnownLocalFormats() {
+        XCTAssertEqual(TrackCache.quality(URL(fileURLWithPath: "/track.MP3")), "MP3")
+        XCTAssertEqual(TrackCache.quality(URL(fileURLWithPath: "/track.m4a")), "AAC")
+        XCTAssertEqual(TrackCache.quality(URL(fileURLWithPath: "/track")), "")
+        XCTAssertEqual(TrackCache.quality(URL(fileURLWithPath: "/track.bin")), "")
+    }
+
     private func file(_ key: String, _ bytes: Int64, _ t: TimeInterval) -> TrackCacheFile {
         TrackCacheFile(key: key, bytes: bytes, accessed: Date(timeIntervalSince1970: t))
     }
