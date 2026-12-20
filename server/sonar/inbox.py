@@ -63,13 +63,19 @@ def item(con: sqlite3.Connection, r: sqlite3.Row) -> dict:
             "updated_at": r["updated_at"]}
 
 
+def _next_update(con: sqlite3.Connection, to_id: str, now: int) -> int:
+    """Внутри транзакции: новое событие идёт после любого курсора, уже выданного этому получателю."""
+    last = con.execute("SELECT MAX(updated_at) FROM inbox WHERE to_id = ?", (to_id,)).fetchone()[0]
+    return max(now, (last or 0) + 1)
+
+
 def _insert(con: sqlite3.Connection, kind: str, from_id: str, to_id: str, body: dict, now: int) -> dict:
     maybe_prune(con)
     iid = "i_" + secrets.token_urlsafe(12)
     with tx(con):
         con.execute("INSERT INTO inbox (id, kind, from_id, to_id, body_json, answer, created_at, updated_at)"
                     " VALUES (?,?,?,?,?,NULL,?,?)", (iid, kind, from_id, to_id, json.dumps(body, ensure_ascii=False),
-                                                    now, now))
+                                                    now, _next_update(con, to_id, now)))
     return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (iid,)).fetchone())
 
 
@@ -153,16 +159,16 @@ def answer(con: sqlite3.Connection, me: str, item_id: str, action, now: int | No
     now = now or now_ms()
     if action not in ANSWERS:
         raise InboxError(400, "bad_action", "Ответ — next, queue или no")
-    r = con.execute("SELECT * FROM inbox WHERE id = ? AND to_id = ? AND kind = 'suggestion' AND created_at > ?",
-                    (item_id, me, now - RETENTION_MS)).fetchone()
-    if r is None:
-        raise InboxError(404, "not_found", "Предложения нет")
-    if r["answer"] == action:
-        return {**item(con, r), "repeat": True}, r["from_id"]
-    if r["answer"] is not None:
-        raise InboxError(409, "answered", "На предложение уже ответили")
     with tx(con):
-        con.execute("UPDATE inbox SET answer = ?, updated_at = ? WHERE id = ?", (action, max(now, r["updated_at"] + 1),
+        r = con.execute("SELECT * FROM inbox WHERE id = ? AND to_id = ? AND kind = 'suggestion' AND created_at > ?",
+                        (item_id, me, now - RETENTION_MS)).fetchone()
+        if r is None:
+            raise InboxError(404, "not_found", "Предложения нет")
+        if r["answer"] == action:
+            return {**item(con, r), "repeat": True}, r["from_id"]
+        if r["answer"] is not None:
+            raise InboxError(409, "answered", "На предложение уже ответили")
+        con.execute("UPDATE inbox SET answer = ?, updated_at = ? WHERE id = ?", (action, _next_update(con, me, now),
                                                                                  item_id))
     return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone()), r["from_id"]
 

@@ -293,3 +293,29 @@ def test_inbox_pair_cursor_keeps_equal_timestamps_at_page_boundary(client, con, 
     assert len(tail) == 1
     assert len({item["id"] for item in page + tail}) == 201
     assert not client.get("/api/inbox", headers=headers, params={"since": last["updated_at"]}).json()["items"]
+
+
+@pytest.mark.parametrize("event", ["arrival", "answer"])
+def test_poll_cursor_catches_later_event_in_same_millisecond(client, con, tok, monkeypatch, event):
+    from types import SimpleNamespace
+
+    # The next event's ID sorts behind the cursor. The recipient was disconnected, so only HTTP can recover it.
+    ids = iter(["aaa_old", "zzz_seen", "bbb_late"])
+    monkeypatch.setattr(inbox, "secrets", SimpleNamespace(token_urlsafe=lambda _: next(ids)))
+    tick = now_ms()
+    sender, recipient = uid(con, "mira"), uid(con, "kostya")
+    body = {"to": "kostya", "track": TRACK}
+    old, _ = inbox.suggest(con, sender, body, now=tick - 10)
+    current, _ = inbox.suggest(con, sender, body, now=tick)
+    headers = h(tok["kostya"])
+    items = client.get("/api/inbox", headers=headers).json()["items"]
+    assert items[-1]["id"] == current["id"]
+    cursor = {"since": items[-1]["updated_at"], "since_id": items[-1]["id"]}
+    if event == "arrival":
+        expected, _ = inbox.suggest(con, sender, body, now=tick)
+    else:
+        expected, _ = inbox.answer(con, recipient, old["id"], "queue", now=tick)
+    assert expected["id"] < cursor["since_id"]
+    for params in [cursor, {"since": cursor["since"]}]:
+        newer = client.get("/api/inbox", headers=headers, params=params).json()["items"]
+        assert newer == [expected]
