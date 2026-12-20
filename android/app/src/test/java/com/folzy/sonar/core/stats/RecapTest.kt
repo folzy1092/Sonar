@@ -93,6 +93,22 @@ class RecapTest {
     }
 
     @Test
+    fun sixHundredHoursRemainPositiveAcrossRecapCards() {
+        val plays = List(12_000) { row("sc:1", "Alpha", at(2026, 11, 3, 10), 180_000) }
+        val recap = compute(plays, RecapRef.year(2026))
+        val expected = 2_160_000_000L
+        assertEquals(expected, recap.totalMs)
+        assertEquals(expected, recap.topArtists.single().ms)
+        assertEquals(expected, recap.topTracks.single().ms)
+        assertEquals(expected, recap.hours.sum())
+        assertEquals(expected, recap.longestDay?.ms)
+        assertEquals(expected, recap.repeatTrack?.track?.ms)
+        assertEquals(expected, recap.services.single().ms)
+        assertEquals(100, recap.services.single().pct)
+        assertEquals(10, recap.peakHour)
+    }
+
+    @Test
     fun monthTotalsAndTops() {
         val r = compute(november, RecapRef.month(2026, 11))
         assertEquals(1_360_000L, r.totalMs)
@@ -112,8 +128,8 @@ class RecapTest {
     @Test
     fun monthHourDayRepeatAndServices() {
         val r = compute(november, RecapRef.month(2026, 11))
-        assertEquals(700_000, r.hours[22])
-        assertEquals(660_000, r.hours[9])
+        assertEquals(700_000L, r.hours[22])
+        assertEquals(660_000L, r.hours[9])
         assertEquals(22, r.peakHour)
         // 3 и 6 ноября — по 600 000 мс: при равенстве — более ранний день
         assertEquals(RecapDay(day(2026, 11, 3), 600_000, 3), r.longestDay)

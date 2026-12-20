@@ -43,15 +43,15 @@ object RecapEngine {
     private const val DAY_HOURS = 24
     private const val SEEN_SEPARATOR = ','
 
-    data class TrackTotal(val ref: String, val plays: Int, val ms: Int)
+    data class TrackTotal(val ref: String, val plays: Int, val ms: Long)
 
-    data class ArtistTotal(val name: String, val ms: Int, val plays: Int)
+    data class ArtistTotal(val name: String, val ms: Long, val plays: Int)
 
-    private data class DayTotal(var ms: Int = 0, var plays: Int = 0)
+    private data class PlayTotal(var ms: Long = 0L, var plays: Int = 0)
 
     private data class RepeatKey(val ref: String, val day: LocalDate)
 
-    private data class RepeatTotal(var count: Int = 0, var ms: Int = 0)
+    private data class RepeatTotal(var count: Int = 0, var ms: Long = 0L)
 
     // ---- Подсчёт ----
 
@@ -68,14 +68,14 @@ object RecapEngine {
         val prev = ref.previous.interval(zone)?.let { p -> rows.filter { it.at in p }.sumOf { it.ms.toLong() } } ?: 0L
         val deltaPct = if (prev > 0) StatsEngine.roundHalfAway((totalMs - prev).toDouble() / prev * 100) else null
 
-        val hours = IntArray(Recap.HOURS)
+        val hours = LongArray(Recap.HOURS)
         for (row in inPeriod) hours[localTime(row.at, zone).hour] += row.ms
         val trackList = trackTotals(inPeriod)
         val artistList = artistTotals(inPeriod)
         val faces = StatsEngine.artistFaces(tracks)
         val face = { a: ArtistTotal ->
             val f = faces[a.name.lowercase()]
-            ArtistStat(a.name, f?.ref, f?.avatarUrl, a.ms.toLong(), a.plays)
+            ArtistStat(a.name, f?.ref, f?.avatarUrl, a.ms, a.plays)
         }
         val hourList = hours.toList()
 
@@ -88,7 +88,7 @@ object RecapEngine {
             activeDays = inPeriod.mapTo(HashSet()) { localTime(it.at, zone).toLocalDate() }.size,
             deltaPct = deltaPct,
             topTracks = trackList.take(TOP_CANDIDATES)
-                .mapNotNull { item -> tracks[item.ref]?.let { TrackStat(it, item.plays, item.ms.toLong()) } }
+                .mapNotNull { item -> tracks[item.ref]?.let { TrackStat(it, item.plays, item.ms) } }
                 .take(TOP_N),
             topArtists = artistList.take(TOP_N).map(face),
             newArtist = newArtist(inPeriod, artistList, rows, span.start, zone)?.let { RecapNewArtist(face(it.first), it.second) },
@@ -102,13 +102,13 @@ object RecapEngine {
 
     /** Треки периода по числу прослушиваний (при равенстве — по времени, потом по ref). */
     fun trackTotals(rows: List<PlayRow>): List<TrackTotal> {
-        val by = HashMap<String, IntArray>() // [plays, ms]
+        val by = HashMap<String, PlayTotal>()
         for (row in rows) {
-            val e = by.getOrPut(row.ref) { IntArray(2) }
-            e[0] += 1
-            e[1] += row.ms
+            val e = by.getOrPut(row.ref) { PlayTotal() }
+            e.plays += 1
+            e.ms += row.ms
         }
-        return by.map { (ref, e) -> TrackTotal(ref, e[0], e[1]) }
+        return by.map { (ref, e) -> TrackTotal(ref, e.plays, e.ms) }
             .sortedWith(compareByDescending<TrackTotal> { it.plays }.thenByDescending { it.ms }.thenBy { it.ref })
     }
 
@@ -125,18 +125,21 @@ object RecapEngine {
     }
 
     /** Любимый час — больше всего времени (при равенстве — более ранний); тишина — null. */
-    fun peakHour(hours: List<Int>): Int? = StatsEngine.argmax(hours)
+    fun peakHour(hours: List<Long>): Int? {
+        val max = hours.maxOrNull() ?: return null
+        return if (max > 0) hours.indexOf(max) else null
+    }
 
     /** Самый длинный день по времени (при равенстве — более ранний). */
     fun longestDay(rows: List<PlayRow>, zone: ZoneId): RecapDay? {
-        val by = HashMap<LocalDate, DayTotal>()
+        val by = HashMap<LocalDate, PlayTotal>()
         for (row in rows) {
-            val e = by.getOrPut(localTime(row.at, zone).toLocalDate()) { DayTotal() }
+            val e = by.getOrPut(localTime(row.at, zone).toLocalDate()) { PlayTotal() }
             e.ms += row.ms
             e.plays += 1
         }
         val best = by.entries.filter { it.value.ms > 0 }
-            .maxWithOrNull(compareBy<Map.Entry<LocalDate, DayTotal>> { it.value.ms }.thenByDescending { it.key }) ?: return null
+            .maxWithOrNull(compareBy<Map.Entry<LocalDate, PlayTotal>> { it.value.ms }.thenByDescending { it.key }) ?: return null
         return RecapDay(RecapRef.startOf(best.key, zone), best.value.ms, best.value.plays)
     }
 
@@ -160,7 +163,7 @@ object RecapEngine {
         for (item in best) {
             val track = tracks[item.key.ref] ?: continue
             return RecapRepeat(
-                TrackStat(track, item.value.count, item.value.ms.toLong()),
+                TrackStat(track, item.value.count, item.value.ms),
                 item.value.count,
                 RecapRef.startOf(item.key.day, zone),
             )
@@ -189,20 +192,20 @@ object RecapEngine {
 
     /** Доли сервисов по времени — id из реестра; ref без сервиса не считаем. */
     fun serviceShares(rows: List<PlayRow>): List<RecapServiceShare> {
-        val by = HashMap<ServiceID, Int>()
+        val by = HashMap<ServiceID, Long>()
         for (row in rows) {
             val id = ServiceRegistry.serviceOf(row.ref) ?: continue
-            by[id] = (by[id] ?: 0) + row.ms
+            by[id] = (by[id] ?: 0L) + row.ms
         }
         val list = by.entries.filter { it.value > 0 }
-            .sortedWith(compareByDescending<Map.Entry<ServiceID, Int>> { it.value }.thenBy { it.key.raw })
+            .sortedWith(compareByDescending<Map.Entry<ServiceID, Long>> { it.value }.thenBy { it.key.raw })
         val pct = percents(list.map { it.value })
         return list.zip(pct).map { (e, p) -> RecapServiceShare(e.key, e.value, p) }
     }
 
     /** Проценты методом наибольшего остатка: целые, в сумме ровно 100. */
-    fun percents(values: List<Int>): List<Int> {
-        val total = values.sumOf { it.toLong() }
+    fun percents(values: List<Long>): List<Int> {
+        val total = values.sum()
         if (total <= 0) return values.map { 0 }
         val out = values.map { (it * 100L / total).toInt() }.toMutableList()
         var rest = 100 - out.sum()
@@ -288,7 +291,7 @@ object RecapEngine {
             if (r.topArtists.isEmpty()) null else RecapCard.Artists(r.topArtists),
             r.newArtist?.let { RecapCard.NewArtist(it.artist, it.firstPlayed) },
             r.peakHour?.let { RecapCard.Hour(it, r.hours) },
-            r.longestDay?.let { RecapCard.Day(it.date, minutes(it.ms.toLong()), it.plays) },
+            r.longestDay?.let { RecapCard.Day(it.date, minutes(it.ms), it.plays) },
             r.repeatTrack?.let { RecapCard.OnRepeat(it.track, it.count, it.date) },
             if (r.services.isEmpty()) null else RecapCard.Services(r.services),
         )

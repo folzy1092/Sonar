@@ -225,9 +225,9 @@ private fun RankRow(rank: Int, url: String?, circle: Boolean, title: String, sub
 }
 
 @Composable
-private fun HourChart(peak: Int, hours: List<Int>, colors: RecapPalette) {
+private fun HourChart(peak: Int, hours: List<Long>, colors: RecapPalette) {
     val ink = colors.ink
-    val top = max(1, hours.maxOrNull() ?: 1).toFloat()
+    val top = max(1L, hours.maxOrNull() ?: 1L).toFloat()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             Modifier.fillMaxWidth().height(HourChartHeight),
