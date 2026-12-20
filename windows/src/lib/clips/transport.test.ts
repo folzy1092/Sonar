@@ -143,6 +143,58 @@ describe('видео — источник: команды Sonar уходят в 
     expect(s.sent.at(-1)).toEqual(['seekTo', [0, true]])
   })
 
+  it('после перемотки вперёд старая сводка не отбрасывает часы назад', () => {
+    const s = setup()
+    s.playing(K, 20)
+    s.tv.onDuration(K, 150)
+    s.tv.seek(80)
+    s.tick(200)
+    const stale = s.tv.onTime(K, 20.1)
+    expect(s.tv.positionSec()).toBeCloseTo(80.2)
+    expect(stale).toBe(false)
+    const confirmed = s.tv.onTime(K, 80.1)
+    expect(s.tv.positionSec()).toBeCloseTo(80.1)
+    expect(confirmed).toBe(true)
+  })
+
+  it('старая сводка после перемотки назад или быстрой второй перемотки не блокирует часы', () => {
+    const s = setup()
+    s.playing(K, 80)
+    s.tv.seek(40)
+    s.tv.seek(10)
+    s.tick(200)
+    s.tv.onTime(K, 80.1)
+    s.tv.onTime(K, 40.1)
+    expect(s.tv.positionSec()).toBeCloseTo(10.2)
+    s.tv.onTime(K, 10.1)
+    expect(s.tv.positionSec()).toBeCloseTo(10.1)
+  })
+
+  it('перемотка при паузе не запускает клип и не держит неподтверждённое время бесконечно', () => {
+    const s = setup()
+    s.playing(K, 50)
+    s.tv.toggle()
+    s.tv.onState(K, YT_PAUSED)
+    s.tv.seek(20)
+    s.tv.onTime(K, 50)
+    expect(s.tv.positionSec()).toBe(20)
+    expect(s.tv.playing).toBe(false)
+    s.tick(3_000)
+    s.tv.onTime(K, 50)
+    expect(s.tv.positionSec()).toBe(50)
+    s.tick(500)
+    expect(s.tv.positionSec()).toBe(50)
+  })
+
+  it('сброс источника с тем же ключом исключает ожидание подтверждения старой перемотки', () => {
+    const s = setup()
+    s.playing(K, 50)
+    s.tv.seek(20)
+    s.tv.bind(K, 70)
+    s.tv.onTime(K, 55)
+    expect(s.tv.positionSec()).toBe(55)
+  })
+
   it('доля буфера только от текущего кадра, без выдуманного процента при загрузке или смене трека', () => {
     const s = setup()
     s.tv.bind(K)
