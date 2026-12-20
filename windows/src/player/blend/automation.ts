@@ -95,12 +95,15 @@ export function spanBars(c: BlendCurves, s: Span): number[] {
 }
 
 /** Положить кривые одного дека на окно вперёд. */
-export function scheduleDeck(chain: ChainLike, c: BlendCurves, side: Side, s: Span, gainMul = 1) {
-  const bars = spanBars(c, s)
+export function scheduleDeck(chain: ChainLike, c: BlendCurves, side: Side, s: Span, gainMul = 1, entrySec = 0) {
+  const entryBar = s.bar + entrySec / s.secPerBar
+  const planned = spanBars(c, s)
+  const bars = entrySec > 0 ? [entryBar, ...planned.filter((bar) => bar > entryBar)] : planned
   for (const p of curvedParams(c, side)) {
     const param = paramOf(chain, p)
+    const start = entrySec > 0 ? param.value : deckValue(c, side, p, s.bar, gainMul)
     param.cancelScheduledValues(s.t0)
-    param.setValueAtTime(deckValue(c, side, p, s.bar, gainMul), s.t0)
+    param.setValueAtTime(start, s.t0)
     for (const bar of bars)
       param.linearRampToValueAtTime(deckValue(c, side, p, bar, gainMul), s.t0 + (bar - s.bar) * s.secPerBar)
   }

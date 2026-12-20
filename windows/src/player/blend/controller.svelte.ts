@@ -17,6 +17,8 @@ export interface MediaLike {
   playbackRate: number
   preservesPitch: boolean
   paused: boolean
+  readonly seeking: boolean
+  readonly readyState: number
   play(): Promise<void>
   pause(): void
 }
@@ -116,6 +118,8 @@ const PREROLL_SEC = 8
 /** План годится, если до старта B ещё хотя бы столько. */
 const MIN_LEAD_SEC = 1.5
 const PLAY_LEAD_SEC = 0.15
+const START_TIMEOUT_MS = 750
+const HAVE_CURRENT_DATA = 2 // HTMLMediaElement.HAVE_CURRENT_DATA
 /** На сколько тактов раньше входа B начинает играть молча (синк успевает сойтись). */
 const LEAD_BARS = 2
 /** «К переходу»: столько секунд A до начала перехода. */
@@ -202,10 +206,17 @@ interface Trace<T, D> {
   watch: Partial<Record<'A' | 'B', Watch>>
 }
 
+interface StartAttempt {
+  timer: ReturnType<typeof setTimeout>
+  playResolved: boolean
+  previous: number | null
+}
+
 interface Live<T, D> {
   tr: Trace<T, D>
   deckB: D | null
   bPlaying: boolean
+  bStart: StartAttempt | null
   bStartedAt: number
   promoted: boolean
   aReleased: boolean
@@ -237,6 +248,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private live: Live<T, D> | null = null
   private preparing: string | null = null
   private failed = $state<string | null>(null)
+  // Only for this playback of A: a failed DJ start must not immediately launch another overlap.
+  private straightFallback = $state<string | null>(null)
   private noPlan = $state.raw<{ pair: string; key: string } | null>(null)
   /** Топ планировщика для текущей пары (по нему ходит «Другой момент»). */
   private options: TransitionPlan[] = []
@@ -263,7 +276,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!c.enabled && this.host.disabledRemotely?.() && this.live?.bPlaying) return true
     if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) return this.drop()
     const pairKey = `${c.a.ref}>${c.b.ref}`
-    if (this.failed === pairKey) return false
+    if (this.failed === pairKey || this.straightFallback === pairKey) return false
     const settings = this.host.settings()
     // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
     const vocals = settings.timing && settings.timing.mode !== 'cutLimit' ? this.host.vocals?.(c.a.ref) : undefined
@@ -289,9 +302,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.releaseA(live, deckA)
       setDeck(deckA.chain, curves.rest, this.host.now())
     }
-    this.freeze(this.host.now())
-    live.bWasPlaying = !!live.deckB && !live.promoted && !live.deckB.el.paused
-    if (live.bWasPlaying) live.deckB!.el.pause()
+    if (live.bPlaying) this.freeze(this.host.now())
+    const hadPendingStart = !!live.bStart
+    this.clearStart(live)
+    live.bWasPlaying = live.bPlaying && !!live.deckB && !live.promoted && !live.deckB.el.paused
+    if (hadPendingStart || live.bWasPlaying) live.deckB?.el.pause()
   }
 
   resume() {
@@ -301,7 +316,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     live.lastNow = this.host.now()
     live.tr.watch = {}
     const deckB = live.deckB
-    if (live.bWasPlaying && deckB) void deckB.el.play().catch(() => this.onDeckError(deckB.el))
+    if (live.bWasPlaying && deckB) void deckB.el.play().catch(() => {
+      if (this.live === live && !live.paused) this.onDeckError(deckB.el)
+    })
     this.loop()
   }
 
@@ -349,6 +366,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Плеер грузит другой трек: переход бросить сразу, без хвостов (новый трек играет с чистой цепочки). */
   abort() {
     this.noPlan = null
+    this.straightFallback = null
     const { pair, live } = this
     if (!pair || !live?.promoted) return this.cancelWith('прервано')
     const t = this.host.now()
@@ -366,6 +384,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const { pair, live } = this
     if (!pair || !live) return false
     if (live.deckB?.el === el && !live.promoted) {
+      if (!live.bPlaying) {
+        this.failStart(pair, live, 'ошибка_B')
+        return true
+      }
       this.failed = `${pair.a.ref}>${pair.b.ref}`
       this.cancelWith('ошибка_B')
       return true
@@ -487,9 +509,14 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     return Math.max(0, startMs - PREVIEW_SEC * 1000 * p.rateA)
   }
 
-  /** Для пары не нашлось плана или B не загрузился — будет кроссфейд. */
+  /** Не удалось подготовить сведение для пары (карточка следующего перехода). */
   failedFor(a: string, b: string): boolean {
-    return this.failed === `${a}>${b}` || this.noPlan?.pair === `${a}>${b}`
+    return this.failed === `${a}>${b}` || this.noPlan?.pair === `${a}>${b}` || this.needsStraightHandoff(a, b)
+  }
+
+  /** A plays out; player takes the existing ordinary `ended` → `next` path. */
+  needsStraightHandoff(a: string, b: string): boolean {
+    return this.straightFallback === `${a}>${b}`
   }
 
   private prerollDue(posMs: number): boolean {
@@ -517,6 +544,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       tr,
       deckB: null,
       bPlaying: false,
+      bStart: null,
       bStartedAt: 0,
       promoted: false,
       aReleased: false,
@@ -560,7 +588,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     }
     live.deckB = deck
     const t = this.host.now()
-    setDeck(deck.chain, deckValues(p.curves, 'b', p.bStartBar, p.gainMul), t)
+    setDeck(deck.chain, { ...deckValues(p.curves, 'b', p.bStartBar, p.gainMul), gain: 0 }, t)
     deck.el.preservesPitch = !p.soundB.linked
     setRate(deck.el, this.rateB(Math.max(0, p.bStartBar)))
     void deck.chain.setUserPitch(p.soundB.linked ? 1 : ratioOf(p.soundB.pitch))
@@ -589,13 +617,17 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const now = this.host.now()
     if (live.settleFrom !== null) return this.settle(now)
     const secPerBar = this.advance(now)
-    if (!live.promoted) this.syncA(live.bar)
     const deckB = live.deckB
     if (!deckB) return
-    if (!live.bPlaying && (p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC) this.startB(deckB)
-    if (live.bPlaying && this.phase === 'prerolling' && live.bar >= Math.min(0, p.bStartBar)) this.phase = 'running'
-    if (live.bPlaying && !live.promoted) this.syncB(deckB, now)
-    this.schedule(now, secPerBar)
+    const entering = !live.bPlaying
+    if (entering) {
+      if (!live.bStart && (p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC) this.startB(p, live, deckB)
+      if (!this.confirmStart(live, deckB, now)) return
+    }
+    if (!live.promoted) this.syncA(live.bar)
+    if (this.phase === 'prerolling' && live.bar >= Math.min(0, p.bStartBar)) this.phase = 'running'
+    if (!live.promoted && !entering) this.syncB(deckB, now)
+    this.schedule(now, secPerBar, entering && live.bar > 0 ? TICK_MS / 1000 : 0)
     this.watch(live, now)
     if (live.bPlaying && !live.promoted && live.bar >= p.curves.promoteBar) this.promote()
     if (live.promoted && live.bar >= p.curves.endBar) this.wrapUp(A_REST_SEC)
@@ -689,16 +721,61 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   }
 
   /** B стартует чуть раньше своего такта, сразу с позиции под текущий такт; до начала файла — ждём тик. */
-  private startB(deck: D) {
-    const p = this.pair!
-    const live = this.live!
+  private startB(p: Pair<T, D>, live: Live<T, D>, deck: D) {
     const atMs = expectedB(p.plan, p.anB, live.bar)
     if (atMs < 0) return
-    deck.el.currentTime = atMs / 1000
+    const current = () => this.live === live && live.bStart === attempt
+    const attempt: StartAttempt = {
+      timer: setTimeout(() => { if (current()) this.failStart(p, live, 'таймаут_старта_B') }, START_TIMEOUT_MS),
+      playResolved: false,
+      previous: null,
+    }
+    live.bStart = attempt
+    const reject = () => { if (current()) this.failStart(p, live, 'ошибка_старта_B') }
+    try {
+      deck.el.currentTime = atMs / 1000
+      void deck.el.play().then(() => { if (current()) attempt.playResolved = true }, reject)
+    } catch {
+      reject()
+    }
+  }
+
+  /** Settle the final seek, then observe two transport samples. A single position jump or play() call is not a start. */
+  private confirmStart(live: Live<T, D>, deck: D, now: number): boolean {
+    const start = live.bStart
+    if (!start?.playResolved) return false
+    const el = deck.el
+    if (el.paused || el.seeking || el.readyState < HAVE_CURRENT_DATA || !Number.isFinite(el.currentTime)) {
+      start.previous = null
+      return false
+    }
+    const prev = start.previous
+    if (prev === null || el.currentTime < prev - STALL_EPS_SEC) {
+      start.previous = el.currentTime
+      return false
+    }
+    if (el.currentTime - prev <= STALL_EPS_SEC) return false
+    this.clearStart(live)
     live.bPlaying = true
-    live.bStartedAt = this.host.now()
-    void deck.el.play().catch(() => this.onDeckError(deck.el))
-    this.emit(live, 'TRANSITION_SECOND_DECK_STARTED', `at_ms=${Math.round(atMs)} bar=${live.bar.toFixed(2)}`)
+    live.bStartedAt = now
+    this.emit(live, 'TRANSITION_SECOND_DECK_STARTED', `at_ms=${Math.round(el.currentTime * 1000)} bar=${live.bar.toFixed(2)}`)
+    return true
+  }
+
+  private clearStart(live: Live<T, D>) {
+    if (live.bStart) clearTimeout(live.bStart.timer)
+    live.bStart = null
+  }
+
+  /** Never call next() here: only the player's normal completion or an explicit action advances the queue. */
+  private failStart(p: Pair<T, D>, live: Live<T, D>, reason: string) {
+    this.emit(live, 'TRANSITION_FAILED', `reason=${reason} bar=${live.bar.toFixed(2)}`)
+    this.straightFallback = `${p.a.ref}>${p.b.ref}`
+    const deck = live.deckB
+    this.reset()
+    if (deck) this.host.release(deck)
+    this.phase = 'fallback'
+    this.onFallback?.(statOf(p.plan, p.anA, p.anB))
   }
 
   /** Фаза B к сетке A (§6.3): мелкая ошибка — поправка скорости, большая — перемотка за 10 мс тишины. */
@@ -724,12 +801,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     setRate(deck.el, base * (1 - Math.sign(corr) * Math.max(CORR_MIN, Math.abs(corr))))
   }
 
-  private schedule(now: number, secPerBar: number) {
+  private schedule(now: number, secPerBar: number, entrySec: number) {
     const p = this.pair!
     const live = this.live!
     const span = { bar: live.bar, t0: now, secPerBar, horizonSec: HORIZON_SEC }
-    if (!live.aReleased && live.bar + HORIZON_SEC / secPerBar >= 0) scheduleDeck(p.deckA.chain, p.curves, 'a', span, p.gainMul)
-    if (live.deckB && now >= live.dipUntil) scheduleDeck(live.deckB.chain, p.curves, 'b', span, p.gainMul)
+    if (!live.aReleased && live.bar + HORIZON_SEC / secPerBar >= 0) scheduleDeck(p.deckA.chain, p.curves, 'a', span, p.gainMul, entrySec)
+    if (live.deckB && now >= live.dipUntil) scheduleDeck(live.deckB.chain, p.curves, 'b', span, p.gainMul, entrySec)
   }
 
   /** B стал текущим: плеер принимает играющий дек; A догорает по кривой. Обычно A отпускается через 300 мс,
@@ -863,6 +940,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private reset() {
     const held = !!this.live && this.live.settleFrom === null
     this.token++
+    if (this.live) this.clearStart(this.live)
     this.stopTimer()
     this.setPair(null)
     this.live = null

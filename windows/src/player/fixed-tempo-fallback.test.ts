@@ -3,6 +3,7 @@ import { api, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
 import { player } from './player.svelte'
 import type { BlendAnalysis } from './blend/analysis'
+import type { DeckChain } from './blend/deck-chain'
 import { makeFixedTempoTarget } from './blend/fixed-tempo'
 
 const track = (ref: string): Track => ({ ref, title: ref, artist: 'A', artists: [], album: null, duration_ms: 60_000,
@@ -12,6 +13,8 @@ const analysis = (ref: string) => ({ ref, bpm: 75, bpmConf: 0.9, gridStable: tru
 afterEach(() => {
   player['fixedTempo'] = null
   player['ctx'] = null
+  player['audio'] = null
+  player['chains'].clear()
   player['warmedFor'] = null
   player.context = null
   player.playing = false
@@ -29,8 +32,8 @@ function prepareCrossfade(context: string | null, playbackRate: number) {
   })
   const crossfade = vi.spyOn(player as unknown as { crossfade: (p: number, span: number) => Promise<void> }, 'crossfade')
     .mockResolvedValue(undefined)
-  const audio = { playbackRate, duration: 60 } as HTMLAudioElement
-  return { tick: (mediaMs: number) => player['maybeCrossfade'](audio, mediaMs), crossfade, warm }
+  const audio = { playbackRate, duration: 60, ended: false } as HTMLAudioElement
+  return { audio, tick: (mediaMs: number) => player['maybeCrossfade'](audio, mediaMs), crossfade, warm }
 }
 
 it('uses wall time, not file time, when a fixed-tempo track falls back to crossfade', () => {
@@ -61,4 +64,26 @@ it.each([0, -1, NaN, Infinity])('falls back to 1× when playbackRate is %s', (pl
   expect(crossfade).not.toHaveBeenCalled()
   tick(54_000)
   expect(crossfade).toHaveBeenCalledExactlyOnceWith(1, 6000)
+})
+
+
+it('takes the normal ended → next path once after a failed DJ start instead of restarting overlap', () => {
+  const { audio, tick, crossfade, warm } = prepareCrossfade(null, 1)
+  player['audio'] = audio
+  player['chains'].set(audio, {} as DeckChain)
+  vi.spyOn(player.blend, 'consider').mockReturnValue(false)
+  vi.spyOn(player.blend, 'needsStraightHandoff').mockImplementation((a, b) => a === 'sc:7' && b === 'sc:8')
+  const load = vi.spyOn(player as unknown as { load(autoplay: boolean): Promise<void> }, 'load').mockImplementation(async () => {
+    // Native media stops reporting the old source as ended when the normal load takes ownership.
+    player['audio'] = { ended: false } as HTMLAudioElement
+  })
+  for (const ms of [54_000, 55_000, 59_900]) tick(ms)
+  expect(crossfade).not.toHaveBeenCalled()
+  expect(warm).not.toHaveBeenCalled()
+  expect(load).not.toHaveBeenCalled()
+  Object.defineProperty(audio, 'ended', { value: true })
+  player['onEnded']()
+  player['onEnded']()
+  expect(load).toHaveBeenCalledExactlyOnceWith(true)
+  expect(player.pos).toBe(1)
 })
