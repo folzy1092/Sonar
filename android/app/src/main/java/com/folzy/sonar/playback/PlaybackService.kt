@@ -146,6 +146,7 @@ class PlaybackService : MediaLibraryService() {
 
     // загрузка текущего трека
     private var loadGen = 0
+    private val timelineEpoch = PlaybackTimelineEpoch()
     private var resolveJob: Job? = null
     internal var loading = false
     private var wantPlay = false
@@ -696,6 +697,17 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    internal fun seekTimeline(
+        positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
+    ) {
+        // Read live service state rather than a previously published UI snapshot.
+        val track = currentTrack
+        if (!timelineEpoch.accepts(epoch) || loading || track?.ref != ref || pos != queuePosition ||
+            this.context != context || durationMs <= 0L || playbackDurationMs(track) != durationMs
+        ) return
+        seek(positionMs.coerceIn(0L, durationMs))
+    }
+
     internal fun seek(positionMs: Long) {
         touched()
         if (loading || currentTrack == null) return
@@ -855,6 +867,7 @@ class PlaybackService : MediaLibraryService() {
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
         restoredPositionMs = 0
+        timelineEpoch.replace()
         loadGen += 1
         val gen = loadGen
         resolveJob?.cancel()
@@ -1065,6 +1078,7 @@ class PlaybackService : MediaLibraryService() {
             if (loading) return
             // доиграл сам (в том числе круг повтора одного трека) — не пропуск
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                timelineEpoch.replace()
                 endListening(manualSkip = false)
             }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
@@ -1229,6 +1243,7 @@ class PlaybackService : MediaLibraryService() {
      * новый уже сыграл (сведение): счёт прослушанного идёт от них; прошлый трек к этому моменту уже записан (`finishPlay`).
      */
     internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
+        timelineEpoch.replace()
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
         val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
         if (blendPromote) {
@@ -1312,12 +1327,11 @@ class PlaybackService : MediaLibraryService() {
         // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
         publishHeardRate()
         val track = currentTrack
-        val exoDuration = exo.duration.takeIf { !loading && it != C.TIME_UNSET && it > 0 }
         mutableState.value = PlaybackState(
             current = track,
             isPlaying = isWantingToPlay(),
             positionMs = snapshotPositionMs(),
-            durationMs = exoDuration ?: track?.durationMs?.toLong() ?: 0,
+            durationMs = playbackDurationMs(track),
             queue = queueView,
             pos = pos,
             repeat = ownRepeat,
@@ -1331,10 +1345,14 @@ class PlaybackService : MediaLibraryService() {
             fromSnapshot = fromSnapshot,
             fixedTempoBpm = fixedTempoTarget?.bpm,
             fixedTempoTitle = scopedFixedTempo?.title,
+            timelineEpoch = timelineEpoch.current,
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
         snapshots.onPublish()
     }
+
+    private fun playbackDurationMs(track: Track?): Long =
+        exo.duration.takeIf { !loading && it != C.TIME_UNSET && it > 0 } ?: track?.durationMs?.toLong() ?: 0L
 
     /** Позиция текущего трека: открывается — с какой секунды, поднят из снимка и не открыт — сохранённая, иначе живая. */
     internal fun snapshotPositionMs(): Long = when {
@@ -1386,6 +1404,7 @@ class PlaybackService : MediaLibraryService() {
         recap.takenOver()
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
+        timelineEpoch.replace()
         loadGen += 1
         resolveJob?.cancel()
         invalidatePreload()

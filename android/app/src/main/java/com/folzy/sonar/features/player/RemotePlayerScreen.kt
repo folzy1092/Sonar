@@ -136,12 +136,17 @@ fun RemotePlayerScreen(onClose: () -> Unit, onDevices: () -> Unit, modifier: Mod
             if (progressRef != null && progressDevice != null && RemotePlayerLogic.showsProgress(state)) {
                 PlayerSlider(
                     position = position,
-                    source = PlayerTimelineSource(progressRef, state?.durationMs?.toLong() ?: 0L, deviceId = progressDevice),
+                    source = PlayerTimelineSource(
+                        progressRef, state?.durationMs?.toLong() ?: 0L,
+                        epoch = ui.timelineConnectionEpoch?.toLong(), deviceId = progressDevice,
+                    ),
                     onSeek = { source, ms ->
-                        source.deviceId?.let {
-                            controller.seekTimeline(it, source.trackRef, ms.toInt(), source.durationMs.toInt())
-                        } ?: false
+                        val deviceId = source.deviceId
+                        val epoch = source.epoch?.toInt()
+                        deviceId != null && epoch != null &&
+                            controller.seekTimeline(deviceId, source.trackRef, ms.toInt(), source.durationMs.toInt(), epoch)
                     },
+                    enabled = ui.isConnected && ui.timelineConnectionEpoch != null,
                     modifier = Modifier.padding(top = Sp.s4 + 2.dp),
                 )
             }

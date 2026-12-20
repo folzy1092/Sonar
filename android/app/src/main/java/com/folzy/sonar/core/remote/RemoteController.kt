@@ -150,11 +150,13 @@ class RemoteController(
 
     fun send(command: RemoteCommand): Unit = locked { sendLocked(command) }
 
-    internal fun seekTimeline(deviceId: String, ref: String, positionMs: Int, durationMs: Int): Boolean = locked {
+    internal fun seekTimeline(
+        deviceId: String, ref: String, positionMs: Int, durationMs: Int, epoch: Int,
+    ): Boolean = locked {
         val now = uiFlow.value
         val state = now.state ?: return@locked false
         if (now.target?.id != deviceId || state.track?.ref != ref || durationMs <= 0 || state.durationMs != durationMs ||
-            !now.isConnected || connection == null
+            !now.isConnected || connection == null || epoch != generation || now.timelineConnectionEpoch != epoch
         ) return@locked false
         sendLocked(RemoteCommand.Seek(positionMs.coerceIn(0, state.durationMs)))
         true
@@ -261,7 +263,7 @@ class RemoteController(
         pingJob?.cancel()
         pingJob = null
         pingSentAt = null
-        uiFlow.update { it.copy(rttMs = null) }
+        uiFlow.update { it.copy(rttMs = null, timelineConnectionEpoch = null) }
         connection?.cancel()
         connection = null
         first = null
@@ -295,7 +297,13 @@ class RemoteController(
                 later { notice(t("Привязан к {name}", mapOf("name" to message.pc.name))) }
                 loggedIn(message.pc)
             }
-            is RemoteIncoming.State -> uiFlow.update { it.copy(state = message.state, receivedAtMs = clock()) }
+            is RemoteIncoming.State -> uiFlow.update {
+                it.copy(
+                    state = message.state,
+                    receivedAtMs = clock(),
+                    timelineConnectionEpoch = if (it.isConnected) generation else null,
+                )
+            }
             is RemoteIncoming.Error -> refused(message.code)
             RemoteIncoming.Pong -> pong()
             is RemoteIncoming.Bye -> closedByPC(message.reason)

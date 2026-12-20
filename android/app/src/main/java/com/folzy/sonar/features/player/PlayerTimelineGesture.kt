@@ -6,6 +6,7 @@ import kotlin.math.abs
 internal data class PlayerTimelineSource(
     val trackRef: String,
     val durationMs: Long,
+    val epoch: Long?,
     val queuePosition: Int? = null,
     val context: String? = null,
     val deviceId: String? = null,

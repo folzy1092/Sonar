@@ -40,6 +40,7 @@ data class PlaybackState(
     val fromSnapshot: Boolean = false,
     val fixedTempoBpm: Double? = null,
     val fixedTempoTitle: String? = null,
+    val timelineEpoch: Long = 0,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -211,11 +212,10 @@ object PlaybackCommands {
     fun seek(positionMs: Long) = post { it.seek(positionMs) }
 
     /** The track can advance between the UI's release callback and this main-looper command. */
-    internal fun seekTimeline(positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long) = post {
-        val state = PlaybackService.state.value
-        if (state.current?.ref == ref && state.pos == queuePosition && state.context == context &&
-            durationMs > 0 && state.durationMs == durationMs
-        ) it.seek(positionMs.coerceIn(0L, durationMs))
+    internal fun seekTimeline(
+        positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
+    ) = post {
+        it.seekTimeline(positionMs, ref, queuePosition, context, durationMs, epoch)
     }
 
     fun setRepeat(mode: RepeatMode) = post { it.setRepeat(mode) }

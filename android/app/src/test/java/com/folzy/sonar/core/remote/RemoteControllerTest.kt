@@ -276,14 +276,43 @@ class RemoteControllerTest {
         val rig = rig()
         rig.controller.choose(testPC)
         rig.connector.last.say(stateText())
-        assertFalse(rig.controller.seekTimeline("switched-pc", "sc:1", 80_000, 200_000))
-        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:previous-track", 80_000, 200_000))
-        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 190_000))
+        val epoch = assertNotNull(rig.ui.timelineConnectionEpoch)
+        assertFalse(rig.controller.seekTimeline("switched-pc", "sc:1", 80_000, 200_000, epoch))
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:previous-track", 80_000, 200_000, epoch))
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 190_000, epoch))
         assertEquals(listOf("hello"), rig.connector.last.types())
 
-        assertTrue(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 999_999, 200_000))
+        assertTrue(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 999_999, 200_000, epoch))
         assertEquals(listOf("hello", "seek"), rig.connector.last.types())
         assertEquals(200_000, rig.ui.state?.positionMs)
+    }
+
+    @Test
+    fun reconnectToSamePcAndTrackCannotApplyOldTimelineCommit() = runTest {
+        val rig = rig()
+        rig.controller.choose(testPC)
+        val oldSocket = rig.connector.last
+        oldSocket.say(stateText())
+        val oldEpoch = assertNotNull(rig.ui.timelineConnectionEpoch)
+
+        oldSocket.emit(RemoteEvent.Closed("wifi"))
+        assertEquals("sc:1", rig.ui.state?.track?.ref) // retained for display
+        assertNull(rig.ui.timelineConnectionEpoch)
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 200_000, oldEpoch))
+
+        advanceTimeBy(1_001)
+        runCurrent()
+        val newSocket = rig.connector.last
+        assertEquals(RemotePhase.Connected, rig.ui.phase)
+        assertNull(rig.ui.timelineConnectionEpoch, "welcome is not fresh playback state")
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 200_000, oldEpoch))
+
+        newSocket.say(stateText()) // same ref, duration and device; only the connection changed
+        val newEpoch = assertNotNull(rig.ui.timelineConnectionEpoch)
+        assertTrue(newEpoch > oldEpoch)
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 200_000, oldEpoch))
+        assertTrue(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 200_000, newEpoch))
+        assertEquals(listOf("hello", "seek"), newSocket.types())
     }
 
     @Test

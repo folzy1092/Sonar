@@ -188,8 +188,9 @@ class PlayerController internal constructor(
 
     fun seek(positionMs: Long) = PlaybackService.commands.seek(positionMs)
 
-    internal fun seekTimeline(positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long) =
-        PlaybackService.commands.seekTimeline(positionMs, ref, queuePosition, context, durationMs)
+    internal fun seekTimeline(
+        positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
+    ) = PlaybackService.commands.seekTimeline(positionMs, ref, queuePosition, context, durationMs, epoch)
 
     fun setRepeat(mode: RepeatMode) = PlaybackService.commands.setRepeat(mode)
 

@@ -33,6 +33,8 @@ data class RemoteUiState(
     val measuring: Boolean = false,
     /** Последний замер «туда-обратно» до ПК по ping / pong, мс (для поправки на полпути). */
     val rttMs: Double? = null,
+    /** Session that produced the current timeline; null until fresh state arrives after (re)connect. */
+    val timelineConnectionEpoch: Int? = null,
 ) {
     /** Режим пульта: плеер и мини-плеер показывают ПК, а не этот телефон. */
     val isActive: Boolean get() = target != null && state != null && !measuring

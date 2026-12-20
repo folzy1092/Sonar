@@ -191,12 +191,19 @@ private fun LocalFullPlayerScreen(
             Column(Modifier.padding(horizontal = SideInset)) {
                 PlayerSlider(
                     position = position,
-                    source = PlayerTimelineSource(track.ref, state.durationMs, queuePosition = state.pos, context = state.context),
+                    source = PlayerTimelineSource(
+                        track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
+                    ),
+                    enabled = !state.isLoading,
                     onSeek = { source, ms ->
                         val current = player.state.value
-                        val matches = current.current?.ref == source.trackRef && current.pos == source.queuePosition &&
+                        val epoch = source.epoch
+                        val matches = epoch != null && current.timelineEpoch == epoch && !current.isLoading &&
+                            current.current?.ref == source.trackRef && current.pos == source.queuePosition &&
                             current.context == source.context && current.durationMs == source.durationMs && source.durationMs > 0
-                        if (matches) player.seekTimeline(ms, source.trackRef, current.pos, source.context, source.durationMs)
+                        if (matches && epoch != null) {
+                            player.seekTimeline(ms, source.trackRef, current.pos, source.context, source.durationMs, epoch)
+                        }
                         matches
                     },
                 )

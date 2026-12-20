@@ -62,12 +62,13 @@ internal fun PlayerSlider(
     source: PlayerTimelineSource,
     onSeek: (PlayerTimelineSource, Long) -> Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val durationMs = source.durationMs
-    var scrub by remember(source) { mutableStateOf<Long?>(null) }
-    var held by remember(source) { mutableStateOf<Long?>(null) }
+    var scrub by remember(source, enabled) { mutableStateOf<Long?>(null) }
+    var held by remember(source, enabled) { mutableStateOf<Long?>(null) }
     val currentSeek by rememberUpdatedState(onSeek)
-    LaunchedEffect(source, held) {
+    LaunchedEffect(source, enabled, held) {
         if (held == null) return@LaunchedEffect
         delay(HOLD_AFTER_SEEK_MS)
         held = null
@@ -87,14 +88,14 @@ internal fun PlayerSlider(
                 .semantics {
                     contentDescription = description
                     progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
-                    if (durationMs > 0) setProgress { requested ->
+                    if (enabled && durationMs > 0) setProgress { requested ->
                         if (!requested.isFinite()) return@setProgress false
                         val target = PlayerTime.seekTarget(requested, durationMs)
                         currentSeek(source, target).also { if (it) held = target }
                     }
                 }
-                .pointerInput(source, position) {
-                    if (durationMs <= 0L) return@pointerInput
+                .pointerInput(source, enabled, position) {
+                    if (!enabled || durationMs <= 0L) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val trackWidth = size.width
