@@ -4,6 +4,7 @@
   import { settings } from '../lib/settings.svelte'
   import { t } from '../lib/i18n.svelte'
   import { progressStepper, watchWidth } from '../lib/progress-step'
+  import { seekRange } from './seek-range'
 
   interface Props {
     times?: boolean
@@ -55,6 +56,14 @@
     box?.style.setProperty('--fill', v)
   }
 
+  const source = () => player.current ? `${player.pos}:${player.current.ref}` : null
+  function preview(ms: number | null) {
+    dragging = ms !== null
+    if (ms !== null) dragMs = ms
+    paint(ms ?? player.frameMs())
+    onscrub?.(ms)
+  }
+
   // заливка едет каждый кадр по часам плеера; пока тянешь — стоит под пальцем
   $effect(() => {
     if (!input || bare) return
@@ -84,25 +93,7 @@
     disabled={!player.current}
     aria-label={t('Позиция')}
     bind:this={input}
-    oninput={(e) => {
-      dragging = true
-      dragMs = Number(e.currentTarget.value)
-      paint(dragMs)
-      onscrub?.(dragMs)
-    }}
-    onpointerup={() => {
-      // отпустили на том же месте — `change` не придёт: сбрасываем перетаскивание сами, после `change`, если он будет
-      setTimeout(() => {
-        if (!dragging) return
-        dragging = false
-        onscrub?.(null)
-      }, 0)
-    }}
-    onchange={(e) => {
-      dragging = false
-      onscrub?.(null)
-      player.seek(Number(e.currentTarget.value))
-    }}
+    use:seekRange={{ source: source(), liveSource: source, position: () => player.frameMs(), preview, seek: ms => player.seek(ms) }}
   />
   </div>
   {#if times}<span class="t">{formatTime(duration)}</span>{/if}
