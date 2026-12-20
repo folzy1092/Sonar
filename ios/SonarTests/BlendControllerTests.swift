@@ -1160,9 +1160,41 @@ final class BlendControllerTests: XCTestCase {
         s.advance(6, player: false)
         XCTAssertEqual(s.plainNext.count, 1)
         XCTAssertFalse(s.events.contains { $0.name == "TRANSITION_SECOND_DECK_STARTED" || $0.name == "TRANSITION_CUE_RESULT" })
-        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b"))
-        XCTAssertFalse(s.ctl.needsSingleDeckFallback("a", "another"))
+        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b", on: s.deckA))
+        XCTAssertFalse(s.ctl.needsSingleDeckFallback("a", "another", on: s.deckA))
         XCTAssertTrue(s.promoted.isEmpty)
+    }
+
+    func testRetiredPreloadCannotCommitOrClearANewerRequest() {
+        var lease = PlaybackPreloadLease()
+        let retired = lease.begin()
+        XCTAssertTrue(lease.owns(retired))
+        lease.invalidate()
+        XCTAssertFalse(lease.owns(retired))
+
+        let next = lease.begin()
+        XCTAssertFalse(lease.owns(retired))
+        lease.finish(retired)
+        XCTAssertTrue(lease.owns(next))
+        lease.finish(next)
+        XCTAssertFalse(lease.isActive)
+    }
+
+    func testCueFailureDoesNotSurviveManualReloadOfTheSamePair() throws {
+        let s = Rig(.init(cueFails: true))
+        try s.toPreroll()
+        try s.until { s.ctl.phase == .fallback }
+        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b", on: s.deckA))
+
+        let reloadedA = FakeDeck()
+        reloadedA.currentTime = 60
+        reloadedA.play()
+        XCTAssertFalse(s.ctl.needsSingleDeckFallback("a", "b", on: reloadedA))
+        XCTAssertTrue(s.ctl.consider(BlendConsider(a: "a", b: "b", deckA: reloadedA,
+                                                   posMs: 60_000, durMs: s.durMs, enabled: true,
+                                                   rateA: 1, linkedA: false)))
+        XCTAssertEqual(s.ctl.phase, .planned)
+        XCTAssertFalse(s.ctl.failedFor("a", "b"))
     }
 
     func testCueJustAfterEarlyEstimateStillStartsNormally() throws {

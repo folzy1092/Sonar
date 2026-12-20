@@ -328,6 +328,7 @@ final class BlendController {
     /// События перехода ещё идут: между `TRANSITION_STARTED` и `TRANSITION_COMPLETED` / `TRANSITION_FAILED`.
     @ObservationIgnored private(set) var traceActive = false
     @ObservationIgnored private var failed: String?
+    @ObservationIgnored private weak var failedDeckA: (any BlendDeckControl)?
     /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
     @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings)?
@@ -379,7 +380,14 @@ final class BlendController {
         if !c.enabled, host.blendDisabledRemotely(), live?.bPlaying == true { return true }
         guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { return drop() }
         let pairKey = "\(c.a)>\(b)"
-        if failed == pairKey { return false }
+        // Repeat or direct launch may produce the same refs on a new item.
+        // Only the outgoing item that actually failed gets a plain handoff.
+        if failedDeckA !== c.deckA {
+            failed = nil
+            failedDeckA = nil
+        } else if failed == pairKey {
+            return false
+        }
         let settings = host.settings()
         // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
         let vocals = settings.timing == .cutLimit ? nil : host.vocals(c.a, durationMs: c.durMs)
@@ -486,7 +494,7 @@ final class BlendController {
     func onDeckError(_ deck: any BlendDeckControl) -> Bool {
         guard let pair, let l = live else { return false }
         if let deckB = l.deckB, deckB === deck, !l.promoted {
-            failed = pair.pairKey
+            rememberFailure(pair)
             cancel(reason: "ошибка_B")
             return true
         }
@@ -532,12 +540,18 @@ final class BlendController {
     var generation: Int { token }
 
     /// A failed live handoff must not immediately be retried by ordinary overlap.
-    func needsSingleDeckFallback(_ a: String, _ b: String) -> Bool {
-        failed == "\(a)>\(b)"
+    func needsSingleDeckFallback(_ a: String, _ b: String, on deckA: (any BlendDeckControl)?) -> Bool {
+        guard let deckA else { return false }
+        return failedDeckA === deckA && failed == "\(a)>\(b)"
     }
 
     func failedFor(_ a: String, _ b: String) -> Bool {
-        needsSingleDeckFallback(a, b) || noPlan?.pair == "\(a)>\(b)"
+        (failedDeckA != nil && failed == "\(a)>\(b)") || noPlan?.pair == "\(a)>\(b)"
+    }
+
+    private func rememberFailure(_ pair: Pair) {
+        failed = pair.pairKey
+        failedDeckA = pair.deckA
     }
 
     // MARK: - план
@@ -664,7 +678,7 @@ final class BlendController {
             if let deck { host.release(deck) }
             flushStalls(l)
             fail(late ? "поздняя_загрузка" : "загрузка_B_не_вышла")
-            failed = pair.pairKey
+            rememberFailure(pair)
             reset()
             phase = .fallback
             onFallback?(Self.stat(of: pair.plan, pair.anA, pair.anB))
@@ -1069,7 +1083,7 @@ final class BlendController {
 
     private func fallBackToPlainNext(_ reason: String) {
         guard let pair, let l = live, !l.promoted else { return }
-        failed = pair.pairKey
+        rememberFailure(pair)
         flushStalls(l)
         fail(reason)
         restoreOutgoing(pair, l)
