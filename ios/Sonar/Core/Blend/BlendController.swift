@@ -66,8 +66,9 @@ protocol BlendDeckControl: AnyObject {
     /// `done` — когда перемотка кончилась (на главном акторе): задержка от запроса, с; nil — перемотка не вышла
     /// (элемент не готов или её отменила другая).
     func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
-    /// Поставить молчащий B (на паузе) на `sec` заранее: точная перемотка без провала громкости и, если можно, прогрев
-    /// (`preroll`). `done` — задержка перемотки, с; nil — «cue» не вышел (дек не готов): тогда B ставят перемоткой на старте.
+    /// Confirm the paused B's cue position and completed media preroll. On success
+    /// return seek latency (zero if already positioned); do not include preroll time.
+    /// Nil means readiness could not be established for this item.
     func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
 }
 
@@ -86,7 +87,7 @@ protocol BlendHost: AnyObject {
     func promote(_ deck: any BlendDeckControl, listenedMs: Double)
     /// Дек больше не нужен: остановить (хвост эха уже отзвучал или срезан рампой).
     func release(_ deck: any BlendDeckControl)
-    /// Retire the blend, reusing a ready item at zero when the host can.
+    /// Retire B and let the normal queue path open the next item.
     func preparePlainNext(_ deck: any BlendDeckControl)
     /// Выравниватель громкости не трогает деки, пока идёт переход.
     func hold(_ on: Bool)
@@ -530,8 +531,13 @@ final class BlendController {
     // Async host loading must not install a deck for an abandoned preroll.
     var generation: Int { token }
 
+    /// A failed live handoff must not immediately be retried by ordinary overlap.
+    func needsSingleDeckFallback(_ a: String, _ b: String) -> Bool {
+        failed == "\(a)>\(b)"
+    }
+
     func failedFor(_ a: String, _ b: String) -> Bool {
-        failed == "\(a)>\(b)" || noPlan?.pair == "\(a)>\(b)"
+        needsSingleDeckFallback(a, b) || noPlan?.pair == "\(a)>\(b)"
     }
 
     // MARK: - план
@@ -710,17 +716,28 @@ final class BlendController {
             let untilStart = (pair.bStartBar - l.bar) * secPerBar
             // тик грубый (50 мс): стартуем на тик раньше, если до срока меньше полтика, — иначе опоздание до 50 мс
             let due = untilStart - Self.tickSec / 2 <= startLatencySec
-            if l.cue == .idle && untilStart <= Self.cueLeadSec && !due { cueB(pair, l, deckB) }
-            if due { startB(pair, deckB, secPerBar: secPerBar) }
+            if l.cue == .idle && untilStart <= Self.cueLeadSec { cueB(pair, l, deckB) }
+            if l.cue == .failed {
+                fallBackToPlainNext("подготовка_B_не_вышла")
+                return
+            }
+            // The early-start estimate is not a deadline. Let the cue finish
+            // until the planned start (one timer tick of tolerance), never beyond it.
+            if untilStart < -Self.tickSec || (untilStart <= 0 && l.cue != .ready) {
+                fallBackToPlainNext("таймаут_подготовки_B")
+                return
+            }
+            if due && l.cue == .ready { startB(deckB) }
         }
         guard let after = live else { return }
+        if after.bPlaying && !after.bRolling && !after.seeking { checkRolling(after, deckB, now: now) }
         if after.bPlaying && !after.promoted && !after.outgoingProgramStarted {
             let inTime = now - after.bStartedAt < Self.outputWaitSec && after.bar < pair.curves.promoteBar
             if !inTime {
                 fallBackToPlainNext("нет_вывода_B")
                 return
             }
-            if !after.seeking && deckB.outputConfirmed() {
+            if after.bRolling && !after.seeking && deckB.outputConfirmed() {
                 pair.deckA.blendStart(
                     BlendDeckProgram(curves: pair.curves, side: .a, gainMul: pair.gainMul,
                                      map: .a(pair.plan, pair.anA)),
@@ -745,7 +762,6 @@ final class BlendController {
             after.crossfadeStarted = true
             event("TRANSITION_CROSSFADE_STARTED", "bar=\(String(format: "%.2f", after.bar))")
         }
-        if after.bPlaying && !after.bRolling && !after.seeking { checkRolling(after, deckB, now: now) }
         if after.bPlaying && phase == .prerolling && after.bar >= min(0, pair.bStartBar) { phase = .running }
         if after.outgoingProgramStarted && !after.promoted && after.bRolling {
             syncB(pair, deckB, bar: after.bar, secPerBar: secPerBar)
@@ -854,6 +870,7 @@ final class BlendController {
         deck.blendCue(toSec: sec) { [weak self, weak l] latency in
             guard let self, let l, self.live === l else { return }
             l.cue = latency == nil ? .failed : .ready
+            self.event("TRANSITION_CUE_RESULT", "ok=\(latency == nil ? 0 : 1)")
             guard let pair = self.pair else { return }
             self.noteSeek(pair, l, what: "перемотка B (заранее)", latency: latency)
         }
@@ -874,34 +891,13 @@ final class BlendController {
         }
     }
 
-    /// Старт B. B на месте (cue готов, либо cue не вышел, но `load` уже поставил элемент на нужную секунду) — только
-    /// `play()`. Иначе запасной путь: перемотка с прицелом вперёд на замеренные задержки перемотки и старта, `play()`
-    /// сразу; фазу начинаем мерить, когда перемотка кончилась и время пошло. B при этом ещё тихий.
-    private func startB(_ pair: Pair, _ deck: any BlendDeckControl, secPerBar: Double) {
-        guard let l = live else { return }
+    /// Never overlap playback with a pending or failed initial seek/preroll.
+    private func startB(_ deck: any BlendDeckControl) {
+        guard let l = live, l.cue == .ready else { return }
         let now = host.now()
-        let targetSec = max(0, BlendTimeline.expectedB(pair.plan, pair.anB, bar: pair.bStartBar)) / 1000
-        let inPlace = abs(deck.currentTime - targetSec) < 0.005
-        if l.cue == .ready || (l.cue != .pending && inPlace) {
-            l.cuePos = deck.currentTime
-            l.measuring = true
-            l.playAt = now
-        } else {
-            let lead = seekLatencyEstSec + startLatencySec
-            let aimMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: l.bar + lead / max(1e-3, secPerBar))
-            if aimMs < 0 { return }
-            l.seeking = true
-            l.playAt = now
-            deck.blendSeek(toSec: aimMs / 1000) { [weak self, weak l] latency in
-                guard let self, let l else { return }
-                l.seeking = false
-                // играющий дек после перемотки ещё стартует: считаем время от конца перемотки
-                l.cuePos = l.deckB?.currentTime ?? l.cuePos
-                l.playAt = self.host.now()
-                guard self.live === l, let pair = self.pair else { return }
-                self.noteSeek(pair, l, what: "перемотка B (старт)", latency: latency)
-            }
-        }
+        l.cuePos = deck.currentTime
+        l.measuring = true
+        l.playAt = now
         l.bPlaying = true
         l.bStartedAt = now
         deck.play()

@@ -76,6 +76,10 @@ private final class FakeDeck: BlendDeckControl {
     private(set) var seekGains: [Double] = []
     /// Цели заранее поставленных `blendCue`, с.
     private(set) var cueTargets: [Double] = []
+    private var lastCueCallback: (@MainActor @Sendable (Double?) -> Void)?
+
+    /// Model a completion already queued by AVPlayer when the slot is retired.
+    func deliverStaleCueSuccess() { lastCueCallback?(0) }
     /// Идёт провал громкости перед перемоткой (до её конца дек молчит).
     private(set) var dipped = false
     var preservesPitch = true
@@ -131,6 +135,7 @@ private final class FakeDeck: BlendDeckControl {
 
     func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
         cueTargets.append(sec)
+        lastCueCallback = done
         if cueFails {
             done(nil)
             return
@@ -1139,40 +1144,54 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): запрос → готово 400 мс") })
     }
 
-    /// Cue ещё идёт (5 с), а старт пора: запасной путь — перемотка с прицелом вперёд на задержки перемотки (0,4 с) и
-    /// старта (0,25 с), `play()` сразу. Цель = 0,25 с до такта 0 + 0,65 с = 0,40 с; B идёт в фазу к концу задержек.
-    func testStartFallsBackToAimedSeekWhenCueNotReady() throws {
+    func testCueTimeoutFallsBackOnceWithoutPlayingOrDippingA() throws {
         let s = Rig(.init(seekLatencySec: 0.4, cueLatencySec: 5))
         try s.toPreroll()
-        try s.until { s.bPlaying }
-        let b = try XCTUnwrap(s.deckB)
-        XCTAssertEqual(b.cueTargets.count, 1)
-        XCTAssertEqual(b.seekTargets.count, 1)
-        XCTAssertEqual(try XCTUnwrap(b.seekTargets.first), 0.4, accuracy: 0.01)
-        XCTAssertGreaterThan(b.seeks, 1)
-        XCTAssertLessThan(b.gain, BlendController.audibleGain)
-        // фазу начинаем мерить, только когда перемотка кончилась и время пошло — ложных остановок и ухода нет:
-        // перемотка кончается на 0,15 с, время B идёт с 0,40 с (старт ещё 0,25 с), первый рост — на тике 0,45 с
-        try s.until(maxSec: 5) { b.currentTime > 0.401 }
-        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
-        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): не вышла") })
-        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (старт): запрос → готово 400 мс") })
-        XCTAssertTrue(s.events.filter { $0.name == "DECK_STALL" }.isEmpty)
-    }
-
-    /// `blendCue` сразу (в том же вызове) отвечает nil, а `load` уже поставил B на нужную секунду: старт — только
-    /// `play()`, без перемотки.
-    func testCueFailingSynchronouslyStartsPlayOnlyWhenAlreadyInPlace() throws {
-        let s = Rig(.init(cueFails: true))
-        try s.toPreroll()
-        try s.until { s.bPlaying }
+        try s.until { s.ctl.phase == .fallback }
         let b = try XCTUnwrap(s.deckB)
         XCTAssertEqual(b.cueTargets.count, 1)
         XCTAssertTrue(b.seekTargets.isEmpty)
-        XCTAssertEqual(b.seeks, 1)
-        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): не вышла") })
-        try s.untilRolling(b)
-        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
+        XCTAssertTrue(b.isPaused)
+        XCTAssertEqual(s.deckA.gain, 1)
+        XCTAssertTrue(s.deckA.ramps.isEmpty)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertFalse(s.ctl.finishNow(naturalEnd: true))
+        b.deliverStaleCueSuccess()
+        s.advance(6, player: false)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertFalse(s.events.contains { $0.name == "TRANSITION_SECOND_DECK_STARTED" || $0.name == "TRANSITION_CUE_RESULT" })
+        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b"))
+        XCTAssertFalse(s.ctl.needsSingleDeckFallback("a", "another"))
+        XCTAssertTrue(s.promoted.isEmpty)
+    }
+
+    func testCueJustAfterEarlyEstimateStillStartsNormally() throws {
+        let s = Rig(.init(cueLatencySec: 1.8))
+        try s.toPreroll()
+        try s.until { !(s.deckB?.cueTargets.isEmpty ?? true) }
+        s.advance(1.70)
+        XCTAssertFalse(s.bPlaying)
+        XCTAssertEqual(s.deckA.gain, 1)
+        try s.until { s.bPlaying }
+        let cue = try XCTUnwrap(s.timeline.firstIndex(of: "TRANSITION_CUE_RESULT"))
+        let play = try XCTUnwrap(s.timeline.firstIndex(of: "TRANSITION_SECOND_DECK_STARTED"))
+        XCTAssertLessThan(cue, play)
+        XCTAssertTrue(s.plainNext.isEmpty)
+    }
+
+    /// The load-time position cannot substitute for completed preroll.
+    func testFailedCueStaysSilentWhileAContinuesEvenWhenBIsInPlace() throws {
+        let s = Rig(.init(cueFails: true))
+        try s.toPreroll()
+        try s.until { s.ctl.phase == .fallback }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertEqual(b.cueTargets.count, 1)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        XCTAssertTrue(b.isPaused)
+        XCTAssertEqual(s.deckA.gain, 1)
+        XCTAssertTrue(s.deckA.ramps.isEmpty)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertFalse(s.events.contains { $0.name == "TRANSITION_SECOND_DECK_STARTED" })
     }
 
     /// Слышимого B не перематываем: даже при уходе фазы на 300 мс дыры в громкости B нет, перемотки были только тихие.

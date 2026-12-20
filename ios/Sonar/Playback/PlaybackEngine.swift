@@ -773,6 +773,9 @@ final class PlaybackEngine {
         // перемотка и так перестраивает рендер: запись скорости к цели тонет в ней, отдельного шага не будет
         rateReturn.settle()
         fadeIn = nil
+        if blendOn, !inRoom, let item = currentItem, player.currentItem === item, let ref = current?.ref {
+            CrashLog.note("Аудио: перемотка slot=\(active) ref=\(ref) from=\(String(format: "%.2f", currentSeconds())) to=\(String(format: "%.2f", position))")
+        }
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         nowPlaying.update()
         updateFades()
@@ -1516,14 +1519,16 @@ final class PlaybackEngine {
     /// выключено (и нет кроссфейда) — следующий грузится, когда текущий кончился, с короткой паузой.
     /// Таймер сна «конец трека» — следующий не подгружается.
     private func preloadNext() {
-        let crossfade = overlapSec
-        guard gapless || crossfade > 0, preloaded == nil, !preloading, outgoing == nil, loopMode != .one,
-              Date() >= preloadRetryAt,
-              sleep?.isEndOfTrack != true, let currentItem,
-              let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false), target != pos else { return }
+        guard preloaded == nil, !preloading, outgoing == nil, loopMode != .one,
+              Date() >= preloadRetryAt, sleep?.isEndOfTrack != true, let currentItem,
+              let current, let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
+              target != pos else { return }
         let track = tracks[order[target]]
+        // Do not feed a failed blend back into the same standby slot as
+        // ordinary overlap. Normal gapless inserts a fresh item after A.
+        let overlap = overlapSec > 0 && !blend.needsSingleDeckFallback(current.ref, track.ref)
+        guard gapless || overlap else { return }
         let token = loadToken
-        let overlap = crossfade > 0
         preloading = true
         Task {
             defer { if token == self.loadToken { self.preloading = false } }
@@ -2682,6 +2687,13 @@ extension PlaybackEngine: BlendHost {
             traceReleased = [false, false]
         }
         let split = BlendTrace.splitOp(extra)
+        let detail: String
+        if name == "TRANSITION_STARTED" {
+            let route = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+            detail = "\(split.rest) slotA=\(traceDeckA) slotB=\(1 - traceDeckA) route=\(route.isEmpty ? "-" : route)"
+        } else {
+            detail = split.rest
+        }
         let activeAfter = active == traceDeckA ? "A" : "B"
         let a = blendDeckSnapshot(index: traceDeckA, ref: traceRefA)
         let b = blendDeckSnapshot(index: 1 - traceDeckA, ref: traceRefB)
@@ -2689,7 +2701,7 @@ extension PlaybackEngine: BlendHost {
         CrashLog.note(BlendTrace.line(
             name, id: blend.traceId, sinceMs: sinceMs, opMs: split.op, activeBefore: traceActiveBefore,
             activeAfter: activeAfter, decks: [a, b].filter(\.playing).count, a: BlendTrace.describe(a),
-            b: BlendTrace.describe(b), extra: split.rest
+            b: BlendTrace.describe(b), extra: detail
         ))
         traceActiveBefore = activeAfter
         if name == "TRANSITION_COMPLETED" { startTraceTail() }
@@ -2819,9 +2831,10 @@ extension PlaybackEngine: BlendHost {
                 return
             }
             AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp)
-            await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
-                            toleranceBefore: .zero, toleranceAfter: .zero)
-            guard token == self.loadToken, blendToken == self.blend.generation, self.preloaded?.item === item else {
+            let positioned = await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
+                                             toleranceBefore: .zero, toleranceAfter: .zero)
+            guard positioned, token == self.loadToken, blendToken == self.blend.generation,
+                  self.preloaded?.item === item, standby.currentItem === item else {
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
@@ -2872,26 +2885,6 @@ extension PlaybackEngine: BlendHost {
         }
     }
 
-    func preparePlainNext(_ control: any BlendDeckControl) {
-        guard let deck = control as? BlendPlayerDeck, var next = preloaded,
-              next.forBlend, next.item === deck.item, deck.player === standby,
-              deck.player.currentItem === deck.item, deck.item.status == .readyToPlay else {
-            release(control)
-            return
-        }
-        // Keep the opened asset, but never start ordinary playback at the
-        // cue point or let a stale cue/play callback take ownership again.
-        deck.pause()
-        deck.player.cancelPendingPrerolls()
-        deck.item.cancelPendingSeeks()
-        deck.stop()
-        deck.player.volume = 0
-        deck.item.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
-        next.forBlend = false
-        next.withoutOverlap = true
-        preloaded = next
-    }
-
     func release(_ deck: any BlendDeckControl) {
         guard let deck = deck as? BlendPlayerDeck else { return }
         if preloaded?.item === deck.item {
@@ -2908,7 +2901,7 @@ extension PlaybackEngine: BlendHost {
                 deck.player.pause()
                 if deck.hls { deck.player.volume = 0 }
             }
-            deck.stop()
+            deck.stop(cancelPendingPositioning: true)
             if blend.traceActive, let index, index == traceDeckA {
                 blendEvent("PROMOTE_OLD_DECK_STOPPED", "op=\(Int(((now() - started) * 1000).rounded()))")
             }

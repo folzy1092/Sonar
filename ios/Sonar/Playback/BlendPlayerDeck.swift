@@ -153,20 +153,20 @@ final class BlendPlayerDeck: BlendDeckControl {
         }
     }
 
-    /// Поставить молчащий B на место заранее (дек на паузе): точная перемотка без провала громкости, потом прогрев
-    /// (`preroll`) — к `play()` буфер уже полный. Не `.readyToPlay` — `done(nil)`, старт поставит B перемоткой сам.
+    /// Position the paused item and wait for AVPlayer to finish priming the
+    /// *same* item. Never report readiness based only on the playback clock.
     func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
-        guard item.status == .readyToPlay else {
-            done(nil)
-            return
-        }
         seekToken &+= 1
         let token = seekToken
         renderGate.reset()
-        // `load` уже поставил элемент на эту секунду: перемотка не нужна, только прогрев
+        guard cueIsCurrent(token) else {
+            done(nil)
+            return
+        }
+        // PlaybackEngine.load confirmed the initial seek. Don't repeat it if
+        // the item is still in place after applying the intended tempo.
         if abs(currentTime - sec) < 0.001 {
-            prerollIfPossible()
-            done(0)
+            confirmPreroll(token, seekLatency: 0, done: done)
             return
         }
         let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
@@ -174,20 +174,39 @@ final class BlendPlayerDeck: BlendDeckControl {
         item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             let ready = ProcessInfo.processInfo.systemUptime
             Task { @MainActor in
-                guard let self, self.seekToken == token else {
+                guard let self, finished, self.cueIsCurrent(token) else {
                     done(nil)
                     return
                 }
-                if finished { self.prerollIfPossible() }
-                done(finished ? ready - asked : nil)
+                self.confirmPreroll(token, seekLatency: ready - asked, done: done)
             }
         }
     }
 
-    /// `preroll` бросает исключение, если игрок не `.readyToPlay`, уже играет или элемент уже не его текущий.
-    private func prerollIfPossible() {
-        guard player.status == .readyToPlay, player.rate == 0, player.currentItem === item else { return }
-        player.preroll(atRate: player.defaultRate, completionHandler: nil)
+    private func cueIsCurrent(_ token: Int) -> Bool {
+        token == seekToken && player.currentItem === item && item.status == .readyToPlay &&
+            player.rate == 0 && player.timeControlStatus == .paused
+    }
+
+    private func confirmPreroll(
+        _ token: Int, seekLatency: Double,
+        done: @escaping @MainActor @Sendable (Double?) -> Void
+    ) {
+        // AVPlayer.preroll raises an exception if the player is not ready.
+        guard cueIsCurrent(token), player.status == .readyToPlay else {
+            done(nil)
+            return
+        }
+        let rate = player.defaultRate
+        player.preroll(atRate: rate) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, finished, self.cueIsCurrent(token), self.player.defaultRate == rate else {
+                    done(nil)
+                    return
+                }
+                done(seekLatency)
+            }
+        }
     }
 
     private func setDip(_ down: Bool) {
@@ -207,9 +226,15 @@ final class BlendPlayerDeck: BlendDeckControl {
     }
 
     /// Дек отпущен: обычный звук и никаких шагов громкости.
-    func stop() {
+    func stop(cancelPendingPositioning: Bool = false) {
         renderGate.reset()
         seekToken &+= 1
+        // A retired wrapper might belong to an older item on this slot. Never
+        // cancel the retained current track's manual seek or another item's preroll.
+        if cancelPendingPositioning {
+            if player.currentItem === item { player.cancelPendingPrerolls() }
+            item.cancelPendingSeeks()
+        }
         let wasDipped = dipped
         dipped = false
         stepper?.cancel()
