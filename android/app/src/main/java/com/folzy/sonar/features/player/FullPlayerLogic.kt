@@ -25,8 +25,6 @@ object PlayerTime {
     /** Куда перемотать при пальце на доле [fraction] полоски. */
     fun seekTarget(fraction: Float, durationMs: Long): Long = (fraction.coerceIn(0f, 1f) * durationMs).toLong().coerceAtLeast(0)
 
-    /** Доля по координате пальца на полоске шириной [width]. */
-    fun scrubFraction(x: Float, width: Float): Float = if (width > 0) (x / width).coerceIn(0f, 1f) else 0f
 }
 
 object CoverSwipe {

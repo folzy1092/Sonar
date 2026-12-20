@@ -150,6 +150,16 @@ class RemoteController(
 
     fun send(command: RemoteCommand): Unit = locked { sendLocked(command) }
 
+    internal fun seekTimeline(deviceId: String, ref: String, positionMs: Int, durationMs: Int): Boolean = locked {
+        val now = uiFlow.value
+        val state = now.state ?: return@locked false
+        if (now.target?.id != deviceId || state.track?.ref != ref || durationMs <= 0 || state.durationMs != durationMs ||
+            !now.isConnected || connection == null
+        ) return@locked false
+        sendLocked(RemoteCommand.Seek(positionMs.coerceIn(0, state.durationMs)))
+        true
+    }
+
     private fun sendLocked(command: RemoteCommand) {
         val now = uiFlow.value
         val current = connection

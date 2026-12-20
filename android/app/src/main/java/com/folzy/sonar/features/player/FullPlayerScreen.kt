@@ -189,7 +189,17 @@ private fun LocalFullPlayerScreen(
                 )
             }
             Column(Modifier.padding(horizontal = SideInset)) {
-                PlayerSlider(position = position, durationMs = state.durationMs, onSeek = player::seek)
+                PlayerSlider(
+                    position = position,
+                    source = PlayerTimelineSource(track.ref, state.durationMs, queuePosition = state.pos, context = state.context),
+                    onSeek = { source, ms ->
+                        val current = player.state.value
+                        val matches = current.current?.ref == source.trackRef && current.pos == source.queuePosition &&
+                            current.context == source.context && current.durationMs == source.durationMs && source.durationMs > 0
+                        if (matches) player.seekTimeline(ms, source.trackRef, current.pos, source.context, source.durationMs)
+                        matches
+                    },
+                )
                 PlayerControls(
                     shuffle = state.shuffle,
                     repeat = state.repeat,

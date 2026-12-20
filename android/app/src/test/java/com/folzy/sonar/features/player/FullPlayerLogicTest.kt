@@ -46,13 +46,6 @@ class FullPlayerLogicTest {
     }
 
     @Test
-    fun scrubFractionFollowsFinger() {
-        assertEquals(0.5f, PlayerTime.scrubFraction(100f, 200f))
-        assertEquals(1f, PlayerTime.scrubFraction(500f, 200f))
-        assertEquals(0f, PlayerTime.scrubFraction(10f, 0f))
-    }
-
-    @Test
     fun swipeBelowThirdOfWidthSpringsBack() {
         assertNull(CoverSwipe.direction(dx = -100f, predicted = -120f, width = 400f))
     }

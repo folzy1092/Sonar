@@ -188,6 +188,9 @@ class PlayerController internal constructor(
 
     fun seek(positionMs: Long) = PlaybackService.commands.seek(positionMs)
 
+    internal fun seekTimeline(positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long) =
+        PlaybackService.commands.seekTimeline(positionMs, ref, queuePosition, context, durationMs)
+
     fun setRepeat(mode: RepeatMode) = PlaybackService.commands.setRepeat(mode)
 
     fun setShuffle(on: Boolean) = PlaybackService.commands.setShuffle(on)

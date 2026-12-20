@@ -272,6 +272,21 @@ class RemoteControllerTest {
     }
 
     @Test
+    fun timelineSeekIsBoundToCurrentDeviceAndTrack() = runTest {
+        val rig = rig()
+        rig.controller.choose(testPC)
+        rig.connector.last.say(stateText())
+        assertFalse(rig.controller.seekTimeline("switched-pc", "sc:1", 80_000, 200_000))
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:previous-track", 80_000, 200_000))
+        assertFalse(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 80_000, 190_000))
+        assertEquals(listOf("hello"), rig.connector.last.types())
+
+        assertTrue(rig.controller.seekTimeline(TEST_PC_ID, "sc:1", 999_999, 200_000))
+        assertEquals(listOf("hello", "seek"), rig.connector.last.types())
+        assertEquals(200_000, rig.ui.state?.positionMs)
+    }
+
+    @Test
     fun sendWithoutConnectionShowsNoticeOnlyWhenPcIsChosen() = runTest {
         val rig = rig(withKey = false)
 

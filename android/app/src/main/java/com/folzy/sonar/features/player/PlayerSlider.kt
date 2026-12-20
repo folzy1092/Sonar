@@ -25,11 +25,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.ui.theme.Sp
@@ -52,23 +54,28 @@ private const val HOLD_AFTER_SEEK_MS = 700L
 
 /**
  * @param position позиция воспроизведения, мс; читается только здесь — экран выше от тиков не перерисовывается.
- * @param onSeek палец отпущен: перемотать на позицию, мс.
+ * @param onSeek Применить позицию только для исходного трека; false если трек успел смениться.
  */
 @Composable
-fun PlayerSlider(position: State<Long>, durationMs: Long, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
-    var scrub by remember { mutableStateOf<Float?>(null) }
-    var held by remember { mutableStateOf<Long?>(null) }
-    val currentDuration by rememberUpdatedState(durationMs)
+internal fun PlayerSlider(
+    position: State<Long>,
+    source: PlayerTimelineSource,
+    onSeek: (PlayerTimelineSource, Long) -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val durationMs = source.durationMs
+    var scrub by remember(source) { mutableStateOf<Long?>(null) }
+    var held by remember(source) { mutableStateOf<Long?>(null) }
     val currentSeek by rememberUpdatedState(onSeek)
-    LaunchedEffect(held) {
+    LaunchedEffect(source, held) {
         if (held == null) return@LaunchedEffect
         delay(HOLD_AFTER_SEEK_MS)
         held = null
     }
 
     val scrubbing = scrub != null
-    val shownMs = scrub?.let { PlayerTime.seekTarget(it, durationMs) } ?: held ?: position.value
-    val fraction = scrub ?: PlayerTime.fraction(shownMs, durationMs)
+    val shownMs = scrub ?: held ?: position.value
+    val fraction = PlayerTime.fraction(shownMs, durationMs)
     val barHeight by animateDpAsState(if (scrubbing) BarHeightScrubbing else BarHeight, tween(SCRUB_ANIM_MS), label = "slider-height")
     val description = t("Перемотка")
 
@@ -80,24 +87,58 @@ fun PlayerSlider(position: State<Long>, durationMs: Long, onSeek: (Long) -> Unit
                 .semantics {
                     contentDescription = description
                     progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                    if (durationMs > 0) setProgress { requested ->
+                        if (!requested.isFinite()) return@setProgress false
+                        val target = PlayerTime.seekTarget(requested, durationMs)
+                        currentSeek(source, target).also { if (it) held = target }
+                    }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(source, position) {
+                    if (durationMs <= 0L) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown()
-                        down.consume()
-                        scrub = PlayerTime.scrubFraction(down.position.x, size.width.toFloat())
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            change.consume()
-                            if (!change.pressed) break
-                            scrub = PlayerTime.scrubFraction(change.position.x, size.width.toFloat())
-                        }
-                        val released = scrub
-                        scrub = null
-                        if (released != null) {
-                            val target = PlayerTime.seekTarget(released, currentDuration)
-                            held = target
-                            currentSeek(target)
+                        val trackWidth = size.width
+                        val gesture = PlayerTimelineGesture(
+                            startMs = held ?: position.value,
+                            durationMs = durationMs,
+                            widthPx = trackWidth.toFloat(),
+                            downX = down.position.x,
+                            downY = down.position.y,
+                            touchSlop = viewConfiguration.touchSlop,
+                            longPressMs = viewConfiguration.longPressTimeoutMillis,
+                        )
+                        // DOWN is not consumed: parent vertical scroll / pull-to-close can still win slop.
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                if (event.changes.any { it.id != down.id && it.pressed } || size.width != trackWidth) break
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed) break
+                                val x = change.position.x
+                                val y = change.position.y
+                                if (!change.pressed) {
+                                    val target = gesture.release(x, y, change.uptimeMillis - down.uptimeMillis)
+                                    if (target != null) {
+                                        change.consume()
+                                        if (currentSeek(source, target)) held = target
+                                    }
+                                    break
+                                }
+                                val preview = gesture.move(x, y)
+                                if (gesture.cancelled) break
+                                if (preview != null) {
+                                    change.consume()
+                                    scrub = preview
+                                } else {
+                                    // An ancestor may have taken the movement later in the Main pass.
+                                    val final = awaitPointerEvent(PointerEventPass.Final)
+                                    if (final.changes.any { it.id == down.id && it.isConsumed }) break
+                                }
+                            }
+                        } finally {
+                            // OS cancellation, new pointerInput key (track/duration), or leaving composition.
+                            gesture.cancel()
+                            scrub = null
                         }
                     }
                 },

@@ -210,6 +210,14 @@ object PlaybackCommands {
 
     fun seek(positionMs: Long) = post { it.seek(positionMs) }
 
+    /** The track can advance between the UI's release callback and this main-looper command. */
+    internal fun seekTimeline(positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long) = post {
+        val state = PlaybackService.state.value
+        if (state.current?.ref == ref && state.pos == queuePosition && state.context == context &&
+            durationMs > 0 && state.durationMs == durationMs
+        ) it.seek(positionMs.coerceIn(0L, durationMs))
+    }
+
     fun setRepeat(mode: RepeatMode) = post { it.setRepeat(mode) }
 
     /** Перемешать / вернуть порядок; текущий трек остаётся тем же. */
