@@ -192,6 +192,13 @@ def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int 
         reply = None
     now = now or now_ms()
     with tx(con):
+        # `read_at` у всех версий клиента — одна миллисекунда, не пара (время, id).
+        # Новый входящий не должен совпасть с уже выданной отметкой даже при остановившихся часах.
+        last, receipt = con.execute(
+            "SELECT (SELECT MAX(sent_at) FROM dm_messages WHERE thread_id = ?),"
+            " (SELECT MAX(read_at) FROM dm_members WHERE thread_id = ?)", (thread_id, thread_id),
+        ).fetchone()
+        now = max(now, (last or 0) + 1, (receipt or 0) + 1)
         con.execute("INSERT INTO dm_messages (id, thread_id, from_id, text, reply_to, sent_at, edited_at, deleted)"
                     " VALUES (?,?,?,?,?,?,NULL,0)", (mid, thread_id, me, text, reply, now))
         con.executemany("INSERT INTO dm_attachments (message_id, idx, kind, data) VALUES (?,?,?,?)",
@@ -244,7 +251,10 @@ def delete(con: sqlite3.Connection, me: str, mid: str) -> dict:
 def read(con: sqlite3.Connection, me: str, thread_id: str, at) -> int:
     _member_of(con, thread_id, me)
     at = at if isinstance(at, int) and not isinstance(at, bool) else now_ms()
-    at = min(at, now_ms())
+    # При нескольких отправках за один тик последний выданный sent_at чуть опережает часы.
+    # Нельзя принять произвольное время из будущего, но полученную страницу можно отметить сразу.
+    newest = con.execute("SELECT MAX(sent_at) FROM dm_messages WHERE thread_id = ?", (thread_id,)).fetchone()[0]
+    at = min(at, max(now_ms(), newest or 0))
     con.execute("UPDATE dm_members SET read_at = MAX(read_at, ?) WHERE thread_id = ? AND user_id = ?", (at, thread_id, me))
     return con.execute("SELECT read_at FROM dm_members WHERE thread_id = ? AND user_id = ?", (thread_id, me)).fetchone()[0]
 
