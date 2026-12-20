@@ -130,6 +130,7 @@ private fun LocalFullPlayerScreen(
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
     val openMenu: () -> Unit = { trackMenu?.openPlayer(track) }
+    val togglePlayback = remember(player) { player::toggle }
     val upNext = state.nextTrackPreview
 
     PlayerPullSurface(
@@ -168,6 +169,7 @@ private fun LocalFullPlayerScreen(
                     onMenu = openMenu,
                     modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
                 )
+                val coverEpoch = state.timelineEpoch
                 PlayerCover(
                     ref = track.ref,
                     coverUrl = track.coverUrl,
@@ -177,6 +179,13 @@ private fun LocalFullPlayerScreen(
                             SwipeDirection.Left -> player.next()
                             SwipeDirection.Right -> player.jumpTo(state.pos - 1)
                         }
+                    },
+                    playbackEpoch = coverEpoch,
+                    playing = state.isPlaying,
+                    onToggle = togglePlayback,
+                    isCurrent = {
+                        val live = player.state.value
+                        live.current?.ref == track.ref && live.timelineEpoch == coverEpoch
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(top = CoverTopGap),
                     showCard = false,
@@ -216,7 +225,7 @@ private fun LocalFullPlayerScreen(
                     isPlaying = state.isPlaying,
                     onShuffle = { player.setShuffle(!state.shuffle) },
                     onPrevious = player::previous,
-                    onToggle = player::toggle,
+                    onToggle = togglePlayback,
                     onNext = player::next,
                     onRepeat = { player.setRepeat(state.repeat.next) },
                 )

@@ -3,6 +3,8 @@ package com.folzy.sonar.features.player
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
@@ -24,9 +26,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.ui.components.CoverImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -55,8 +65,9 @@ private const val CHANGE_WAIT_MS = 300L
  * @param ref ссылка играющего трека: сменилась — обложка тут же встаёт на место.
  * @param canGo есть ли трек в эту сторону; нет — обложка тянется с сопротивлением и возвращается.
  * @param onSwipe свайп засчитан.
+ * @param onToggle тот же транспорт, что у кнопки Play/Pause, вызывается сразу после чистого UP.
  * @param showCard рисовать ли карточку-обложку. Вид «Большой»: нет — обложка уже на весь экран (`PlayerLargeBackdrop`), а здесь
- * остаётся только прозрачная область под свайп соседних треков.
+ * остаётся прозрачная область под тап и свайп соседних треков.
  */
 @Composable
 fun PlayerCover(
@@ -64,6 +75,10 @@ fun PlayerCover(
     coverUrl: String?,
     canGo: (SwipeDirection) -> Boolean,
     onSwipe: (SwipeDirection) -> Unit,
+    playbackEpoch: Long,
+    playing: Boolean,
+    onToggle: () -> Unit,
+    isCurrent: () -> Boolean,
     modifier: Modifier = Modifier,
     showCard: Boolean = true,
 ) {
@@ -71,6 +86,11 @@ fun PlayerCover(
     val currentCanGo by rememberUpdatedState(canGo)
     val currentOnSwipe by rememberUpdatedState(onSwipe)
     val currentRef by rememberUpdatedState(ref)
+    val currentEpoch by rememberUpdatedState(playbackEpoch)
+    val currentToggle by rememberUpdatedState(onToggle)
+    val currentIsCurrent by rememberUpdatedState(isCurrent)
+    val coverLabel = t("Обложка")
+    val toggleLabel = if (playing) t("Пауза") else t("Играть")
     var shiftPx by remember { mutableFloatStateOf(0f) }
     // сдвиг принадлежит треку, на котором его начали: трек сменился — сдвиг не показываем уже в этом кадре
     var shiftRef by remember { mutableStateOf<String?>(null) }
@@ -131,7 +151,53 @@ fun PlayerCover(
                             springBack(velocity)
                         }
                     },
-                ),
+                )
+                .pointerInput(ref, playbackEpoch) {
+                    if (ref == null) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        val tap = CoverTapGesture(viewConfiguration.touchSlop, viewConfiguration.longPressTimeoutMillis)
+                        // Do not consume DOWN or motion: swiping the cover or closing the player keeps ownership.
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                val interrupted = change.isConsumed || event.changes.any { it.pressed && it.id != down.id }
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                val heldMs = change.uptimeMillis - down.uptimeMillis
+                                if (!change.pressed) {
+                                    if (tap.release(dx, dy, heldMs, interrupted) && currentRef == ref &&
+                                        currentEpoch == playbackEpoch && currentIsCurrent()
+                                    ) {
+                                        change.consume()
+                                        currentToggle()
+                                    }
+                                    break
+                                }
+                                if (!tap.move(dx, dy, heldMs, interrupted)) break
+                                // A parent may consume a vertical drag later in this event's Main pass.
+                                val final = awaitPointerEvent(PointerEventPass.Final)
+                                if (final.changes.any { it.id == down.id && it.isConsumed }) break
+                            }
+                        } finally {
+                            tap.cancel()
+                        }
+                    }
+                }
+                .semantics {
+                    if (ref != null) {
+                        role = Role.Button
+                        contentDescription = coverLabel
+                        onClick(label = toggleLabel) {
+                            if (currentRef != ref || currentEpoch != playbackEpoch || !currentIsCurrent()) false
+                            else {
+                                currentToggle()
+                                true
+                            }
+                        }
+                    }
+                },
         ) {
             if (showCard) {
                 val shown = if (shiftRef == ref) shiftPx else 0f
