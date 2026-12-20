@@ -170,6 +170,8 @@ def test_cursor_keeps_messages_with_same_millisecond(client, con, tok):
     at = now_ms()
     for i in range(3):
         dm.send(con, mira, tid, {"id": f"m_same{i:04d}", "text": str(i)}, now=at)
+    # Старые базы уже могут содержать совпадающие времена (новые отправки монотонны).
+    con.execute("UPDATE dm_messages SET sent_at = ? WHERE thread_id = ?", (at, tid))
     first = dm.messages(con, mira, tid, limit=2)
     rest = dm.messages(con, mira, tid, before=first[0]["sent_at"], before_id=first[0]["id"], limit=2)
     assert [m["text"] for m in rest + first] == ["0", "1", "2"]
@@ -258,3 +260,29 @@ def test_message_page_flags_unread_gap_until_oldest_page(client, con, tok, count
     assert [int(m["text"]) for m in seen] == list(range(count))
     assert client.post(route + "/read", headers=headers, json={"at": seen[-1]["sent_at"]}).json()["at"] == at
     assert client.get("/api/dm/threads", headers=headers).json()["threads"][0]["unread"] == 0
+
+
+def test_read_of_fetched_page_does_not_read_message_sent_same_tick(client, con, tok, monkeypatch):
+    tid = thread(client, tok)
+    at = now_ms()
+    monkeypatch.setattr(dm, 'now_ms', lambda: at)
+    route = f'/api/dm/threads/{tid}'
+    owner = h(tok['mira'])
+    send(client, tok, 'kostya', tid, text='got page')
+    first = client.get(route + '/messages', headers=owner).json()['messages'][-1]
+    # Another message arrives between the completed GET and the POST /read, with the wall clock frozen.
+    send(client, tok, 'kostya', tid, text='not loaded yet')
+    def mark(at):
+        return client.post(route + '/read', headers=owner, json={'at': at}).json()['at']
+
+    def unread():
+        return client.get('/api/dm/threads', headers=owner).json()['threads'][0]['unread']
+
+    assert mark(first['sent_at']) == first['sent_at']
+    assert unread() == 1
+    last = client.get(route + '/messages', headers=owner).json()['messages'][-1]
+    assert last['text'] == 'not loaded yet'
+    assert mark(last['sent_at']) == last['sent_at']
+    assert unread() == 0
+    send(client, tok, 'kostya', tid, text='after receipt')
+    assert unread() == 1

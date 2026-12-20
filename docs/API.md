@@ -694,7 +694,7 @@ missing, truncated}`.
 | POST | `/dm/threads/{id}/messages` | `{id?, text, attachments, reply_to}` → `201 Message`; тот же клиентский `id` (`m_[A-Za-z0-9_-]{6,40}`) повторно — `200` и то же сообщение |
 | PATCH | `/dm/messages/{id}` | `{text}` → `Message` — только своё, не удалённое, до 48 ч (`409 too_old`) |
 | DELETE | `/dm/messages/{id}` | → `Message` с `deleted: true`, текст и вложения стёрты |
-| POST | `/dm/threads/{id}/read` | `{at}` → `{at}` — прочитано до этого времени |
+| POST | `/dm/threads/{id}/read` | `{at}` → `{at}` — прочитано до `sent_at` последнего загруженного сообщения. Новые отправки одного треда получают строго возрастающий `sent_at` даже в одну миллисекунду; при чтении старых страниц с одинаковым временем по-прежнему нужен `before_id`. |
 
 `Message` = `{id, thread_id, from, text, attachments, reply_to, sent_at, edited_at, deleted}`, вложения — до 4:
 `track {ref, title, artist, cover_url}` · `playlist {id, title, count, cover_url}` · `room {room_id, host, title}`. Текст —
