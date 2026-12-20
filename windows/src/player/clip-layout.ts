@@ -40,6 +40,7 @@ export interface ClipLayoutInput {
   /** Ползунок со временем. */
   seek: number
   /** «Весь текст»: кадр слева, колонка текста справа. */
+  idle?: boolean
   side?: boolean
 }
 
@@ -77,7 +78,7 @@ export function clipLayout(i: ClipLayoutInput): ClipLayout {
 
   const linesH = (rows: ClipRows) => rows === 3 ? i.lineCurrent + i.lineNext * 2 : rows * i.lineCurrent
   const below = (l: Level) =>
-    (l.rows ? GAP_LINES + linesH(l.rows) : 0) + GAP_META + (l.compact ? i.metaCompact : i.metaFull) + GAP_SEEK + i.seek + GAP_FOOTER + i.footer
+    (l.rows ? GAP_LINES + linesH(l.rows) : 0) + GAP_META + (l.compact ? i.metaCompact : i.metaFull) + (i.idle ? 12 : GAP_SEEK + i.seek + GAP_FOOTER + i.footer)
 
   const place = (l: Level) => {
     const frameW0 = i.side ? Math.max(0, Math.floor((availW - GAP_SIDE) * SIDE_SHARE)) : availW

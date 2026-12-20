@@ -19,6 +19,7 @@ export function embedUrl(id: string, origin: string, startSec = 0): string | und
 
 export type YtEvent =
   | { type: 'ready' }
+  | { type: 'blocked' }
   | { type: 'state'; state: number }
   | { type: 'error'; code: number }
   | { type: 'time'; sec: number }
@@ -36,6 +37,7 @@ export function parseYtMessage(data: unknown): YtEvent[] {
   const { event, info } = msg as { event?: unknown; info?: unknown }
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
   switch (event) {
+    case 'onAutoplayBlocked': return [{ type: 'blocked' }]
     case 'onReady': return [{ type: 'ready' }]
     case 'onStateChange': { const s = num(info); return s === undefined ? [] : [{ type: 'state', state: s }] }
     case 'onError': { const c = num(info); return c === undefined ? [] : [{ type: 'error', code: c }] }

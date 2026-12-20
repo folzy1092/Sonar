@@ -23,6 +23,15 @@
   let frame = $state<HTMLIFrameElement>()
   let ready = $state(false)
   let showManual = $state(false)
+  let query = $state('')
+  let queriedRef = ''
+  $effect(() => {
+    const ref = 'ref' in view ? view.ref : ''
+    if (queriedRef === ref) return
+    queriedRef = ref
+    query = [player.current?.artist, player.current?.title].filter(Boolean).join(' ').slice(0,200)
+    showManual = false
+  })
 
   const video = $derived(view.kind === 'video' ? view : null)
   // Кадр живёт всю попытку, независимо от фазы и раскладки. Повтор после ошибки монтирует новый кадр.
@@ -79,9 +88,11 @@
           clearTimeout(giveUp)
           post(commandMessage(BRIDGE, 'addEventListener', ['onStateChange']))
           post(commandMessage(BRIDGE, 'addEventListener', ['onError']))
-          ctl.videoReady(ref, id)
+          post(commandMessage(BRIDGE, 'addEventListener', ['onAutoplayBlocked']))
           tv.onReady(key)
-        } else if (ev.type === 'state') {
+          ctl.videoReady(ref, id)
+        } else if (ev.type === 'blocked') { if (!tv.playing) ctl.videoBlocked(ref, id) }
+        else if (ev.type === 'state') {
           if (ev.state === YT_PLAYING && (covered || document.visibilityState !== 'visible' || player.current?.ref !== ref)) {
             post(commandMessage(BRIDGE, 'pauseVideo'))
             continue
@@ -92,7 +103,7 @@
         } else if (ev.type === 'error') ctl.videoError(ref, id, ev.code)
         else if (ev.type === 'buffered') tv.onBuffered(key, ev.fraction)
         else if (ev.type === 'duration') tv.onDuration(key, ev.sec)
-        else { tv.onTime(key, ev.sec); ctl.videoTime(ref, id, ev.sec) }
+        else if (tv.onTime(key, ev.sec)) ctl.videoTime(ref, id, ev.sec)
       }
     }
     window.addEventListener('message', onMessage)
@@ -107,7 +118,7 @@
     }
   })
   // одна дорожка за раз: видео играет, только когда оно источник, его ничто не закрывает и пользователь не на паузе
-  $effect(() => { const hidden = covered; untrack(() => clips.video.setCovered(hidden)) })
+  $effect(() => { const hidden = covered; untrack(() => { clips.video.setCovered(hidden); if (hidden) ctl.cancelStarting(); else ctl.frameUncovered() }) })
   // громкость Sonar — и для видео (та же кривая, что у музыки)
   $effect(() => {
     const v = player.volume
@@ -119,6 +130,19 @@
   <li><button type="button" class="option" onclick={() => ctl.pick(o.id)}>
     <b>{o.title}</b><small>{o.channel}{#if o.durationSec} · {duration(o.durationSec)}{/if}</small>
   </button></li>
+{/snippet}
+
+{#snippet search(ref: string, unavailable = false)}
+  <form class="find" onsubmit={e => { e.preventDefault(); if (!unavailable) ctl.searchFor(ref, query) }}>
+    <label>{t('Поиск')} · YouTube<input type="search" bind:value={query} maxlength="200" /></label>
+    {#if unavailable}
+      <button type="button" disabled={offline.on || !query.trim()} onclick={() => {
+        void api.openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(query.trim())).catch(() => undefined)
+      }}>{t('Открыть на YouTube')}</button>
+    {:else}
+      <button type="submit" disabled={offline.on || !query.trim()}>{t('Поиск')}</button>
+    {/if}
+  </form>
 {/snippet}
 
 {#snippet back(main = true)}
@@ -152,6 +176,7 @@
   {:else if view.kind === 'choose'}
     <div class="screen note list">
       <p role="status">{view.close ? t('Два похожих клипа — выбери нужный') : view.options.length ? t('Выбери клип') : t('Других клипов не нашлось')}</p>
+      {@render search(view.ref)}
       {#if view.options.length}<ul>{#each view.options as o (o.id)}{@render option(o)}{/each}</ul>{/if}
       {#if showManual}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
       <div class="actions">
@@ -160,9 +185,9 @@
       </div>
     </div>
   {:else if view.kind === 'none'}
-    <div class="screen note" class:list={showManual || view.reason === 'unconfigured'}>
+    <div class="screen note list">
       <p role="status">{noneText(view.reason)}</p>
-      {#if view.reason === 'unconfigured'}<small>{t('Автоматический поиск не проверен — можно вставить ссылку YouTube вручную.')}</small>{/if}
+      {@render search(view.ref, ['unconfigured', 'signed_out', 'quota', 'limit'].includes(view.reason))}
       {#if showManual || view.reason === 'unconfigured'}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
       <div class="actions">
         {#if retryable(view.reason) && !offline.on}<button type="button" onclick={() => ctl.retry()}>{t('Повторить')}</button>{/if}
@@ -212,6 +237,11 @@
   .actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
   .actions button.main { background: #fff; color: #000; }
   .actions button:disabled { opacity: 0.45; cursor: default; }
+  .find { display: flex; align-items: end; gap: 8px; }
+  .find label { display: grid; flex: 1; min-width: 0; gap: 4px; font-size: var(--fs-2); }
+  .find input, .find button { min-height: 36px; border: 1px solid rgba(255,255,255,.32); border-radius: var(--radius-s); color: #fff; padding: 4px 10px; }
+  .find input { width: 100%; background: #141417; }
+  .find button:disabled { opacity: .48; }
   .manual { display: grid; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--radius-s); background: rgba(255, 255, 255, 0.06); }
 
 </style>

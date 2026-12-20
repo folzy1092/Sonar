@@ -28,10 +28,14 @@ with sync_playwright() as pw:
               if (knocks === 2) send({event:'onReady'})
             }
             if (m.func) window.commands.push(m.func)
+            if (m.func === 'playVideo') send(location.pathname.includes('abcdefghijk') ?
+              {event:'onStateChange',info:1} : {event:'onAutoplayBlocked'})
+            if (m.func === 'pauseVideo') send({event:'onStateChange',info:2})
           })
           native.onclick = () => send({event:'onStateChange',info:1})
         </script>""")
     page.route('https://www.youtube-nocookie.com/embed/**', serve_player)
+    page.route('https://i.ytimg.com/**', lambda route: route.abort())
     page.goto(os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5139/tests/clip-entry/smoke.html'))
     page.wait_for_function('!!window.rateFixture')
     page.evaluate('''async (encoded) => {
@@ -61,9 +65,33 @@ with sync_playwright() as pw:
     frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{videoLoadedFraction:0.41}}), '*')")
     expect(page.get_by_text('Буфер видео: 41%', exact=True)).to_be_visible()
     assert page.evaluate('fixture.player.playing && !rate.audio.paused'), 'buffering stole music'
-    assert page.evaluate('clips.ctl.playManual("sc:42","abcdefghijk") && clips.ctl.view.phase === "cued"')
-    frame.click()
+    page.locator('button.play').click()  # a single Sonar click; no click inside the mock iframe
     page.wait_for_function('clips.driving && rate.audio.paused')
+    # Exercise actual FullPlayer layout, not just its numbers. Keep the official frame untouched.
+    page.evaluate('''async () => {
+      await import('/src/app.css')
+      const {settings} = await import('/src/lib/settings.svelte.ts')
+      settings.set('player.visualizer_full', true)
+    }''')
+    page.mouse.move(20,120); page.wait_for_timeout(250)
+    heart = page.locator('button.heart')
+    expect(heart).to_have_attribute('aria-pressed','false')
+    heart.hover(); page.wait_for_timeout(180)
+    assert .35 < heart.locator('.heart-fill').evaluate('e=>Number(getComputedStyle(e).opacity)') < .75
+    page.mouse.move(20,120); page.wait_for_timeout(200)
+    assert heart.locator('.heart-fill').evaluate('e=>Number(getComputedStyle(e).opacity)') == 0
+    before = page.locator('.frame').bounding_box(); origin = page.locator('.group.left').bounding_box()
+    page.wait_for_selector('.clip-body.cinema', timeout=4500)
+    page.wait_for_timeout(300)
+    after = page.locator('.frame').bounding_box(); credits = page.locator('.who').bounding_box()
+    assert after['height'] > before['height']+8, (before,after)
+    assert abs(credits['x']-origin['x']) < 5
+    print('clip geometry:', before, '->', after, 'credits x:', credits['x'])
+    assert credits['y'] > after['y']+after['height']
+    assert page.locator('.viz').evaluate('e=>getComputedStyle(e).opacity') == '1'
+    page.mouse.move(35,120); page.wait_for_timeout(300)
+    assert abs(page.locator('.frame').bounding_box()['height']-before['height']) < 2
+    assert len(loads)==1
     # The lyric strip follows video time, not the held Sonar audio. Browsing does not seek either source.
     page.set_viewport_size({'width': 1920, 'height': 1080})
     page.evaluate('''async () => {
@@ -127,7 +155,7 @@ with sync_playwright() as pw:
         clips.ctl.videoError('sc:44','lmnopqrstuv','timeout');
         if (!clips.ctl.playManual('sc:44','lmnopqrstuv')) throw Error('retry failed');
     }''')
-    page.wait_for_function('clips.video.ready && clips.ctl.view.phase === "cued"', timeout=5000)
+    page.wait_for_function('clips.video.ready && clips.ctl.view.phase === "blocked"', timeout=5000)
     assert len(loads) == 3, loads
     assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving')
     # Simulate rapid consecutive player messages in one task: actual media.paused changes

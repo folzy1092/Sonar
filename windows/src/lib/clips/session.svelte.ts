@@ -39,6 +39,8 @@ class ClipSession {
     // Ошибка видео в этот промежуток всё равно должна вернуть прерванный трек.
     playing: () => player.media ? !player.media.paused : player.playing,
     currentRef: () => player.current?.ref ?? null,
+    frameAvailable: () => !!this.sender && !this.video.covered && document.visibilityState === 'visible',
+    frameCommand: cmd => this.sender?.(cmd),
     pause: () => player.pause(),
     resume: () => { void player.play(false) },
     position: () => player.positionMs,
@@ -120,6 +122,10 @@ class ClipSession {
 
   /** Команда (hotkeys.svelte.ts `run`, `player.command`): пока источник — видео, играть/пауза и перемотка идут ему. */
   handles(action: string): boolean {
+    if (this.view.kind === 'video' && this.view.phase === 'starting') {
+      if (action === 'pause' || action === 'toggle') return this.ctl.cancelStarting(true)
+      if (action === 'play') return true
+    }
     if (!this.driving) return false
     switch (action) {
       case 'toggle': this.toggle(); return true
