@@ -210,6 +210,8 @@ interface StartAttempt {
   timer: ReturnType<typeof setTimeout>
   playResolved: boolean
   previous: number | null
+  readonly began: number
+  rested: boolean
 }
 
 interface Live<T, D> {
@@ -218,6 +220,9 @@ interface Live<T, D> {
   bPlaying: boolean
   bStart: StartAttempt | null
   bStartedAt: number
+  bClock: number
+  bAdvancedAt: number
+  seekCooldownUntil: number
   promoted: boolean
   aReleased: boolean
   bar: number
@@ -302,10 +307,15 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.releaseA(live, deckA)
       setDeck(deckA.chain, curves.rest, this.host.now())
     }
-    if (live.bPlaying) this.freeze(this.host.now())
+    if (live.bPlaying) {
+      const now = this.host.now()
+      if (live.bStart) this.restDuringWait(this.pair!, live, live.bStart, now)
+      else this.freeze(now)
+    }
     const hadPendingStart = !!live.bStart
     this.clearStart(live)
-    live.bWasPlaying = live.bPlaying && !!live.deckB && !live.promoted && !live.deckB.el.paused
+    live.bAdvancedAt = -Infinity
+    live.bWasPlaying = live.bPlaying && !!live.deckB && !live.promoted
     if (hadPendingStart || live.bWasPlaying) live.deckB?.el.pause()
   }
 
@@ -316,9 +326,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     live.lastNow = this.host.now()
     live.tr.watch = {}
     const deckB = live.deckB
-    if (live.bWasPlaying && deckB) void deckB.el.play().catch(() => {
-      if (this.live === live && !live.paused) this.onDeckError(deckB.el)
-    })
+    if (live.bWasPlaying && deckB) this.requestPlay(this.pair!, live, deckB)
     this.loop()
   }
 
@@ -354,7 +362,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   finishNow(): boolean {
     const live = this.live
     if (live?.promoted) return false
-    if (!live?.bPlaying) {
+    if (!live?.bPlaying || live.paused || live.bStart || !this.advancing(live, live.deckB!, this.host.now())) {
       this.cancel()
       return false
     }
@@ -384,12 +392,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const { pair, live } = this
     if (!pair || !live) return false
     if (live.deckB?.el === el && !live.promoted) {
-      if (!live.bPlaying) {
-        this.failStart(pair, live, 'ошибка_B')
-        return true
-      }
-      this.failed = `${pair.a.ref}>${pair.b.ref}`
-      this.cancelWith('ошибка_B')
+      this.failStart(pair, live, 'ошибка_B')
       return true
     }
     if (pair.deckA.el === el && live.promoted) {
@@ -546,6 +549,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       bPlaying: false,
       bStart: null,
       bStartedAt: 0,
+      bClock: 0,
+      bAdvancedAt: -Infinity,
+      seekCooldownUntil: 0,
       promoted: false,
       aReleased: false,
       bar: this.barOfA(),
@@ -619,15 +625,33 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const secPerBar = this.advance(now)
     const deckB = live.deckB
     if (!deckB) return
-    const entering = !live.bPlaying
-    if (entering) {
-      if (!live.bStart && (p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC) this.startB(p, live, deckB)
-      if (!this.confirmStart(live, deckB, now)) return
+    let join = false
+    if (!live.promoted) {
+      if (!live.bPlaying && !live.bStart && (p.bStartBar - live.bar) * secPerBar <= PLAY_LEAD_SEC) this.startB(p, live, deckB)
+      const attempt = live.bStart
+      const recovering = live.bPlaying
+      if (attempt) {
+        join = recovering || live.bar > 0
+        if (!this.confirmStart(live, deckB, now)) {
+          if (live.bPlaying) {
+            // Short phase correction keeps its normal dip; if the transport stays quiet, restore A.
+            if (!attempt.rested && (now - attempt.began) * 1000 >= STALL_MS) this.restDuringWait(p, live, attempt, now)
+            this.watch(live, now, false)
+          }
+          return
+        }
+      } else if (live.bPlaying && !this.advancing(live, deckB, now)) {
+        const recovering = this.armStart(p, live)
+        recovering.playResolved = true // no new play(), but its media clock must prove progress again
+        this.restDuringWait(p, live, recovering, now)
+        this.watch(live, now, false)
+        return
+      } else if (!live.bPlaying) return
+      this.syncA(live.bar)
+      if ((!attempt || recovering) && this.syncB(deckB, now)) return // sync may issue a new seek on the promotion tick
     }
-    if (!live.promoted) this.syncA(live.bar)
     if (this.phase === 'prerolling' && live.bar >= Math.min(0, p.bStartBar)) this.phase = 'running'
-    if (!live.promoted && !entering) this.syncB(deckB, now)
-    this.schedule(now, secPerBar, entering && live.bar > 0 ? TICK_MS / 1000 : 0)
+    this.schedule(now, secPerBar, join ? TICK_MS / 1000 : 0)
     this.watch(live, now)
     if (live.bPlaying && !live.promoted && live.bar >= p.curves.promoteBar) this.promote()
     if (live.promoted && live.bar >= p.curves.endBar) this.wrapUp(A_REST_SEC)
@@ -655,8 +679,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   }
 
   /** `DECK_STALL`: элемент играет (не на паузе), а его время стоит ≥150 мс. Считаем по тикам, а не по `playing`. */
-  private watch(live: Live<T, D>, now: number) {
-    this.progress(live, now)
+  private watch(live: Live<T, D>, now: number, proceeding = true) {
+    if (proceeding) this.progress(live, now)
     const p = this.pair!
     this.watchDeck(live, 'A', live.aReleased ? null : p.deckA.el, now)
     this.watchDeck(live, 'B', live.bPlaying ? (live.deckB?.el ?? null) : null, now)
@@ -723,21 +747,56 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** B стартует чуть раньше своего такта, сразу с позиции под текущий такт; до начала файла — ждём тик. */
   private startB(p: Pair<T, D>, live: Live<T, D>, deck: D) {
     const atMs = expectedB(p.plan, p.anB, live.bar)
-    if (atMs < 0) return
-    const current = () => this.live === live && live.bStart === attempt
+    if (atMs >= 0) this.requestPlay(p, live, deck, atMs / 1000)
+  }
+
+  private armStart(p: Pair<T, D>, live: Live<T, D>): StartAttempt {
+    this.clearStart(live)
+    live.bAdvancedAt = -Infinity
     const attempt: StartAttempt = {
-      timer: setTimeout(() => { if (current()) this.failStart(p, live, 'таймаут_старта_B') }, START_TIMEOUT_MS),
+      timer: setTimeout(() => {
+        if (this.live === live && live.bStart === attempt) this.failStart(p, live, live.bPlaying ? 'потеря_хода_B' : 'таймаут_старта_B')
+      }, START_TIMEOUT_MS),
       playResolved: false,
       previous: null,
+      began: this.host.now(),
+      rested: false,
     }
     live.bStart = attempt
+    return attempt
+  }
+
+  private requestPlay(p: Pair<T, D>, live: Live<T, D>, deck: D, atSec?: number) {
+    const attempt = this.armStart(p, live)
+    const current = () => this.live === live && live.bStart === attempt
     const reject = () => { if (current()) this.failStart(p, live, 'ошибка_старта_B') }
     try {
-      deck.el.currentTime = atMs / 1000
+      if (atSec !== undefined) deck.el.currentTime = atSec
       void deck.el.play().then(() => { if (current()) attempt.playResolved = true }, reject)
     } catch {
       reject()
     }
+  }
+
+  private mediaReady(el: MediaLike): boolean {
+    return !el.paused && !el.seeking && el.readyState >= HAVE_CURRENT_DATA && Number.isFinite(el.currentTime)
+  }
+
+  /** Fresh for this seek/play generation, including when a manual or natural next occurs between ticks. */
+  private advancing(live: Live<T, D>, deck: D, now: number): boolean {
+    const el = deck.el
+    if (!this.mediaReady(el) || el.currentTime < live.bClock - STALL_EPS_SEC) return false
+    if (el.currentTime - live.bClock > STALL_EPS_SEC) {
+      live.bClock = el.currentTime
+      live.bAdvancedAt = now
+    }
+    return (now - live.bAdvancedAt) * 1000 < STALL_MS
+  }
+
+  private restDuringWait(p: Pair<T, D>, live: Live<T, D>, attempt: StartAttempt, now: number) {
+    attempt.rested = true
+    rampDeck(p.deckA.chain, p.curves.rest, now, TICK_MS / 1000)
+    if (live.deckB) rampDeck(live.deckB.chain, { gain: 0 }, now, TICK_MS / 1000)
   }
 
   /** Settle the final seek, then observe two transport samples. A single position jump or play() call is not a start. */
@@ -745,7 +804,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const start = live.bStart
     if (!start?.playResolved) return false
     const el = deck.el
-    if (el.paused || el.seeking || el.readyState < HAVE_CURRENT_DATA || !Number.isFinite(el.currentTime)) {
+    if (!this.mediaReady(el)) {
       start.previous = null
       return false
     }
@@ -756,9 +815,15 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     }
     if (el.currentTime - prev <= STALL_EPS_SEC) return false
     this.clearStart(live)
-    live.bPlaying = true
-    live.bStartedAt = now
-    this.emit(live, 'TRANSITION_SECOND_DECK_STARTED', `at_ms=${Math.round(el.currentTime * 1000)} bar=${live.bar.toFixed(2)}`)
+    live.bClock = el.currentTime
+    live.bAdvancedAt = now
+    if (!live.bPlaying) {
+      live.bPlaying = true
+      live.bStartedAt = now
+      this.emit(live, 'TRANSITION_SECOND_DECK_STARTED', `at_ms=${Math.round(el.currentTime * 1000)} bar=${live.bar.toFixed(2)}`)
+    } else {
+      live.seekCooldownUntil = now + STALL_MS / 1000
+    }
     return true
   }
 
@@ -772,8 +837,16 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.emit(live, 'TRANSITION_FAILED', `reason=${reason} bar=${live.bar.toFixed(2)}`)
     this.straightFallback = `${p.a.ref}>${p.b.ref}`
     const deck = live.deckB
+    if (live.bPlaying) {
+      rampDeck(p.deckA.chain, p.curves.rest, this.host.now(), TICK_MS / 1000)
+      setRate(p.deckA.el, p.rateA)
+      if (deck) {
+        rampDeck(deck.chain, { gain: 0 }, this.host.now(), TICK_MS / 1000)
+        this.later(TICK_MS / 1000, () => this.host.release(deck))
+      }
+    }
     this.reset()
-    if (deck) this.host.release(deck)
+    if (!live.bPlaying && deck) this.host.release(deck)
     this.phase = 'fallback'
     this.onFallback?.(statOf(p.plan, p.anA, p.anB))
   }
@@ -783,22 +856,35 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const p = this.pair!
     const live = this.live!
     const base = this.rateB(live.bar)
-    if (!p.plan.sync) return setRate(deck.el, base)
+    if (!p.plan.sync) {
+      setRate(deck.el, base)
+      return false
+    }
     const wantMs = expectedB(p.plan, p.anB, live.bar)
     const errMs = (deck.el.currentTime * 1000 - wantMs) / (deck.el.playbackRate || 1)
     this.phaseErrMs = errMs
-    if (Math.abs(errMs) > PHASE_SEEK_MS && wantMs >= 0) {
+    if (Math.abs(errMs) > PHASE_SEEK_MS && wantMs >= 0 && now >= live.seekCooldownUntil) {
+      this.armStart(p, live).playResolved = true
       rampDeck(deck.chain, { gain: 0 }, now, DIP_SEC)
-      deck.el.currentTime = (wantMs + base * DIP_SEC * 1000) / 1000
+      try {
+        deck.el.currentTime = (wantMs + base * DIP_SEC * 1000) / 1000
+      } catch {
+        this.failStart(p, live, 'ошибка_перемотки_B')
+        return true
+      }
       // своя перемотка не прерывает остановку времени: если дек стоит, после неё он стоит и дальше
       const w = live.tr.watch.B
       if (w) w.ct = deck.el.currentTime
       live.dipUntil = now + 2 * DIP_SEC
-      return setRate(deck.el, base)
+      setRate(deck.el, base)
+      return true
     }
-    if (Math.abs(errMs) <= PHASE_OK_MS) return setRate(deck.el, base)
-    const corr = clamp(errMs / CORR_FULL_MS, -CORR_MAX, CORR_MAX)
-    setRate(deck.el, base * (1 - Math.sign(corr) * Math.max(CORR_MIN, Math.abs(corr))))
+    if (Math.abs(errMs) <= PHASE_OK_MS) setRate(deck.el, base)
+    else {
+      const corr = clamp(errMs / CORR_FULL_MS, -CORR_MAX, CORR_MAX)
+      setRate(deck.el, base * (1 - Math.sign(corr) * Math.max(CORR_MIN, Math.abs(corr))))
+    }
+    return false
   }
 
   private schedule(now: number, secPerBar: number, entrySec: number) {
