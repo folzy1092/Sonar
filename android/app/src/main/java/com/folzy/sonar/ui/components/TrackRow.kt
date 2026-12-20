@@ -58,6 +58,9 @@ private const val EXPLICIT_SP = 9f
 /** Открыть меню трека: ставит `TrackMenuHost` в корне. [remove] — «Удалить из плейлиста» для строки своего плейлиста. */
 fun interface TrackMenuOpener {
     fun open(track: Track, remove: (() -> Unit)?)
+
+    /** The full player can also show the format currently decoded for this track. */
+    fun openPlayer(track: Track) = open(track, null)
 }
 
 /** Нет хоста (превью) — у строки нет ни «⋯», ни долгого нажатия. */

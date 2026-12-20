@@ -27,6 +27,15 @@ object PlayerTime {
 
 }
 
+internal enum class PlayerFooterLayout { Inline, SeparateFooter, StackedTimes }
+
+/** Leave both marks their full measured width before assigning the center slot. */
+internal fun playerFooterLayout(widthDp: Float, timeReserveDp: Float, footerMinDp: Float): PlayerFooterLayout = when {
+    widthDp < timeReserveDp * 2 -> PlayerFooterLayout.StackedTimes
+    widthDp - timeReserveDp * 2 < footerMinDp -> PlayerFooterLayout.SeparateFooter
+    else -> PlayerFooterLayout.Inline
+}
+
 object CoverSwipe {
     /** Доля ширины обложки, после которой свайп засчитан. */
     const val SHARE = 1f / 3f

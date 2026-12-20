@@ -17,7 +17,8 @@ import com.folzy.sonar.core.share.ShareLinkKind
 // **Менять в обоих местах: iOS `TrackSheet.swift`, Android.**
 
 enum class TrackMenuAction {
-    Like, AddToPlaylist, AddToQueue, PlayNext, GoToArtist, GoToAlbum, Download, SaveCover, Devices, Blend, SleepTimer, RemoveFromPlaylist, Share, CopyLink,
+    Like, AddToPlaylist, AddToQueue, PlayNext, AudioQuality, Tempo, GoToArtist, GoToAlbum,
+    Download, SaveCover, Devices, Blend, SleepTimer, RemoveFromPlaylist, Share, CopyLink,
 }
 
 object TrackMenuLogic {
@@ -35,11 +36,15 @@ object TrackMenuLogic {
         sleepTimer: Boolean = false,
         devices: Boolean = false,
         blend: Boolean = false,
+        audioQuality: Boolean = false,
+        tempo: Boolean = false,
     ): List<TrackMenuAction> = buildList {
         add(TrackMenuAction.Like)
         add(TrackMenuAction.AddToPlaylist)
         add(TrackMenuAction.AddToQueue)
         add(TrackMenuAction.PlayNext)
+        if (audioQuality) add(TrackMenuAction.AudioQuality)
+        if (tempo) add(TrackMenuAction.Tempo)
         if (artist(track) != null) add(TrackMenuAction.GoToArtist)
         if (album(track) != null) add(TrackMenuAction.GoToAlbum)
         if (ServiceRegistry.serviceOf(track.ref) != ServiceID.Local) add(TrackMenuAction.Download)

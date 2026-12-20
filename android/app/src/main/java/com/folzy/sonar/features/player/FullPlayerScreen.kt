@@ -129,8 +129,8 @@ private fun LocalFullPlayerScreen(
     val density = LocalDensity.current
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
-    val openMenu: () -> Unit = { trackMenu?.open(track, null) }
-    val upNext = state.upcoming.firstOrNull()
+    val openMenu: () -> Unit = { trackMenu?.openPlayer(track) }
+    val upNext = state.nextTrackPreview
 
     PlayerPullSurface(
         modifier = modifier,
@@ -195,6 +195,9 @@ private fun LocalFullPlayerScreen(
                         track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
                     ),
                     enabled = !state.isLoading,
+                    timelineCenter = if (upNext == null) null else ({
+                        PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true })
+                    }),
                     onSeek = { source, ms ->
                         val current = player.state.value
                         val epoch = source.epoch
@@ -217,7 +220,6 @@ private fun LocalFullPlayerScreen(
                     onNext = player::next,
                     onRepeat = { player.setRepeat(state.repeat.next) },
                 )
-                if (!lyricsOpen) PlayerUpNext(upNext, onClick = { showQueue = true })
                 PlayerBottomRow(
                     lyricsOpen = lyricsOpen,
                     blendOn = !blendOff && BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),

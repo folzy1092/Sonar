@@ -38,6 +38,19 @@ class TrackMenuLogicTest {
     }
 
     @Test
+    fun qualityIsBetweenPlayNextAndTheExistingTempoActionInFullPlayer() {
+        val actions = TrackMenuLogic.actions(full, canRemove = false, audioQuality = true, tempo = true)
+        val playNext = actions.indexOf(TrackMenuAction.PlayNext)
+        assertEquals(
+            listOf(TrackMenuAction.PlayNext, TrackMenuAction.AudioQuality, TrackMenuAction.Tempo),
+            actions.subList(playNext, playNext + 3),
+        )
+        val unknown = TrackMenuLogic.actions(full, canRemove = false, tempo = true)
+        assertEquals(TrackMenuAction.Tempo, unknown[unknown.indexOf(TrackMenuAction.PlayNext) + 1])
+        assertEquals(false, TrackMenuAction.AudioQuality in unknown)
+    }
+
+    @Test
     fun ownPlaylistRowGetsRemoveBeforeShare() {
         val actions = TrackMenuLogic.actions(full, canRemove = true)
         assertEquals(TrackMenuAction.RemoveFromPlaylist, actions[actions.indexOf(TrackMenuAction.Share) - 1])

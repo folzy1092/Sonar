@@ -40,6 +40,11 @@ object QueueMath {
         return listOf(current) + rest
     }
 
+    /** The next distinct queue entry that will start at natural end, not the next row in the list. */
+    fun nextPreviewPos(pos: Int, length: Int, repeat: RepeatMode, stopAtEnd: Boolean): Int? =
+        if (stopAtEnd || pos !in 0 until length) null
+        else nextPos(pos, length, repeat, manual = false)?.takeIf { it != pos }
+
     /** Следующая позиция в порядке. manual — нажали «вперёд» (повтор трека не держит). null — очередь кончилась. */
     fun nextPos(pos: Int, length: Int, repeat: RepeatMode, manual: Boolean): Int? {
         if (length <= 0) return null

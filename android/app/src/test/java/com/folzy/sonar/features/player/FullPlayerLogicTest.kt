@@ -46,6 +46,14 @@ class FullPlayerLogicTest {
     }
 
     @Test
+    fun footerSharesTimeRowOnlyWhenThereIsRoomAfterBothMarks() {
+        assertEquals(PlayerFooterLayout.Inline, playerFooterLayout(360f, 60f, 204f))
+        assertEquals(PlayerFooterLayout.Inline, playerFooterLayout(324f, 60f, 204f))
+        assertEquals(PlayerFooterLayout.SeparateFooter, playerFooterLayout(323f, 60f, 204f))
+        assertEquals(PlayerFooterLayout.StackedTimes, playerFooterLayout(100f, 60f, 204f))
+    }
+
+    @Test
     fun swipeBelowThirdOfWidthSpringsBack() {
         assertNull(CoverSwipe.direction(dx = -100f, predicted = -120f, width = 400f))
     }

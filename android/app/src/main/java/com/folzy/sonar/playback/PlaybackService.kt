@@ -1346,9 +1346,20 @@ class PlaybackService : MediaLibraryService() {
             fixedTempoBpm = fixedTempoTarget?.bpm,
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
+            audioQuality = actualAudioQuality(track),
+            nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
+                ?.let(queueView::getOrNull),
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
         snapshots.onPublish()
+    }
+
+    private fun actualAudioQuality(track: Track?): String? {
+        if (exo.playerError != null || exo.playbackState != Player.STATE_READY) return null
+        val format = exo.audioFormat ?: return null
+        return PlaybackAudioQuality.label(
+            track?.ref, exo.currentMediaItem?.mediaId, loading, format.sampleMimeType, format.averageBitrate,
+        )
     }
 
     private fun playbackDurationMs(track: Track?): Long =

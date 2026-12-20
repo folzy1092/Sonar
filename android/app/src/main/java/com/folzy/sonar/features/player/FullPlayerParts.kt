@@ -32,7 +32,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,12 +76,14 @@ internal fun PlayerIconButton(
     active: Boolean = false,
     enabled: Boolean = true,
     tint: Color = Theme.text,
+    activeFill: Color = Theme.accent,
+    activeInk: Color = Theme.accentInk,
 ) {
     Box(
         modifier
             .size(IconBoxSide)
             .clip(CircleShape)
-            .then(if (active) Modifier.background(Theme.accent, CircleShape) else Modifier)
+            .then(if (active) Modifier.background(activeFill, CircleShape) else Modifier)
             .pressable(scale = 0.88f, enabled = enabled, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
@@ -90,7 +91,7 @@ internal fun PlayerIconButton(
         Icon(
             painterResource(icon),
             contentDescription = null,
-            tint = if (active) Theme.accentInk else tint,
+            tint = if (active) activeInk else tint,
             modifier = Modifier.size(iconSide).alpha(if (enabled) 1f else 0.4f),
         )
     }
@@ -124,17 +125,17 @@ private fun ContextChip(label: String, icon: ContextIcon, onClick: () -> Unit) {
         Modifier
             .height(Ctl.s)
             .clip(shape)
-            .background(Theme.text.copy(alpha = PLATE_ALPHA), shape)
+            .background(PlayerMatteContext, shape)
             .pressable(onClick = onClick)
             .padding(horizontal = ChipPadding),
         horizontalArrangement = Arrangement.spacedBy(ChipGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(contextIconRes(icon)), contentDescription = null, tint = Theme.text, modifier = Modifier.size(ChipIcon))
+        Icon(painterResource(contextIconRes(icon)), contentDescription = null, tint = PlayerMatteInk, modifier = Modifier.size(ChipIcon))
         Text(
-            text = label,
+            text = if (icon == ContextIcon.Heart) t("Очередь") + " · " + label else label,
             style = TypeScale.small.style(FontWeight.SemiBold),
-            color = Theme.text,
+            color = PlayerMatteInk,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -142,7 +143,7 @@ private fun ContextChip(label: String, icon: ContextIcon, onClick: () -> Unit) {
         Icon(
             painterResource(R.drawable.ic_chevron_down),
             contentDescription = null,
-            tint = Theme.text.copy(alpha = CHIP_CHEVRON_ALPHA),
+            tint = PlayerMatteInk.copy(alpha = CHIP_CHEVRON_ALPHA),
             modifier = Modifier.size(ChipChevron),
         )
     }
@@ -236,7 +237,7 @@ internal fun PlayerTitleBlock(track: Track, liked: Boolean, onToggleLike: () -> 
             Modifier
                 .size(HeartSide)
                 .clip(CircleShape)
-                .background(Theme.text.copy(alpha = PLATE_ALPHA), CircleShape)
+                .background(PlayerMatteControls, CircleShape)
                 .pressable(scale = 0.88f, onClick = onToggleLike)
                 .semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
@@ -244,33 +245,11 @@ internal fun PlayerTitleBlock(track: Track, liked: Boolean, onToggleLike: () -> 
             Icon(
                 painterResource(if (liked) R.drawable.ic_heart_fill else R.drawable.ic_heart),
                 contentDescription = null,
-                tint = if (liked) Theme.accent else Theme.text,
+                tint = if (liked) PlayerMatteInk else PlayerMatteSecondary,
                 modifier = Modifier.size(HeartIcon),
             )
         }
     }
-}
-
-/**
- * «Далее · название» одной строкой под кнопками; тап — очередь. Без следующего трека ([next] == null) место остаётся
- * пустым той же высоты, чтобы экран не прыгал.
- */
-@Composable
-internal fun PlayerUpNext(next: Track?, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val spacing = modifier.fillMaxWidth().padding(top = Sp.s2, bottom = Sp.s3)
-    if (next == null) {
-        Text(text = "\u00A0", style = TypeScale.meta.style(), maxLines = 1, modifier = spacing)
-        return
-    }
-    Text(
-        text = "${t("Далее")} · ${next.title}",
-        style = TypeScale.meta.style(),
-        color = Theme.textTertiary,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = spacing.pressable(scale = 0.98f, role = null, onClick = onClick),
-    )
 }
 
 /** Текст, общая панель EQ / сведения и отдельно прежние скорость, тон и таймер. */
@@ -285,15 +264,22 @@ internal fun PlayerBottomRow(
     onSpeed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        PlayerIconButton(R.drawable.ic_letter_t, t("Текст песни"), onLyrics, iconSide = 22.dp, active = lyricsOpen, tint = Theme.textSecondary)
+    Row(
+        modifier.fillMaxWidth().background(PlayerMatteControls, CircleShape).padding(horizontal = Sp.s2),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PlayerIconButton(
+            R.drawable.ic_letter_t, t("Текст песни"), onLyrics, iconSide = 22.dp, active = lyricsOpen,
+            tint = PlayerMatteSecondary, activeFill = Color(0xFF515154), activeInk = PlayerMatteInk,
+        )
         Box {
             PlayerIconButton(
                 R.drawable.ic_equalizer, t("Звук"), onSound, iconSide = 22.dp,
-                tint = if (blendOn) Theme.accent else Theme.textSecondary,
+                tint = if (blendOn) PlayerMatteInk else PlayerMatteSecondary,
             )
             if (ratingWaiting) {
-                Box(Modifier.align(Alignment.TopEnd).padding(RatingDotInset).size(RatingDotSide).background(Theme.accent, CircleShape))
+                Box(Modifier.align(Alignment.TopEnd).padding(RatingDotInset).size(RatingDotSide).background(PlayerMatteInk, CircleShape))
             }
         }
         val rateText = SoundSheetLogic.rateLabel(rate).replace(".0×", "×")
@@ -304,7 +290,7 @@ internal fun PlayerBottomRow(
                 .semantics { contentDescription = speedDescription }.padding(horizontal = Sp.s1),
             contentAlignment = Alignment.Center,
         ) {
-            Text(rateText, style = TypeScale.body.style(FontWeight.SemiBold, mono = true), color = Theme.textSecondary)
+            Text(rateText, style = TypeScale.body.style(FontWeight.SemiBold, mono = true), color = PlayerMatteSecondary)
         }
     }
 }

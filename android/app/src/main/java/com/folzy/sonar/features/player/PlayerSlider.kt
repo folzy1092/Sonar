@@ -7,12 +7,15 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,11 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.ui.theme.Sp
@@ -63,6 +69,7 @@ internal fun PlayerSlider(
     onSeek: (PlayerTimelineSource, Long) -> Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    timelineCenter: (@Composable () -> Unit)? = null,
 ) {
     val durationMs = source.durationMs
     var scrub by remember(source, enabled) { mutableStateOf<Long?>(null) }
@@ -149,12 +156,64 @@ internal fun PlayerSlider(
                 Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Theme.text, CircleShape))
             }
         }
+        PlayerTimeRow(shownMs, durationMs, timelineCenter)
+    }
+}
+
+@Composable
+private fun PlayerTimeRow(shownMs: Long, durationMs: Long, center: (@Composable () -> Unit)?) {
+    val elapsed = PlayerTime.format(shownMs)
+    val total = PlayerTime.format(durationMs)
+    val style = TypeScale.meta.style(mono = true)
+    val color = Theme.textSecondary
+    val modifier = Modifier.fillMaxWidth().padding(top = Sp.s2)
+    if (center == null) {
         Row(
-            Modifier.fillMaxWidth().padding(top = Sp.s2),
+            modifier,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(PlayerTime.format(shownMs), style = TypeScale.meta.style(mono = true), color = Theme.textSecondary, maxLines = 1)
-            Text(PlayerTime.format(durationMs), style = TypeScale.meta.style(mono = true), color = Theme.textSecondary, maxLines = 1)
+            Text(elapsed, style = style, color = color, maxLines = 1)
+            Text(total, style = style, color = color, maxLines = 1)
+        }
+        return
+    }
+
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val meter = with(density) {
+        maxOf(measurer.measure(elapsed, style = style).size.width, measurer.measure(total, style = style).size.width).toDp()
+    }
+    BoxWithConstraints(modifier) {
+        when (playerFooterLayout(maxWidth.value, meter.value, QueueFooterMinInlineWidth.value)) {
+            PlayerFooterLayout.StackedTimes -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(elapsed, style = style, color = color, modifier = Modifier.align(Alignment.Start))
+                Text(total, style = style, color = color, modifier = Modifier.align(Alignment.End))
+                center()
+            }
+            PlayerFooterLayout.SeparateFooter -> Column(
+                Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(elapsed, style = style, color = color, maxLines = 1)
+                    Text(total, style = style, color = color, maxLines = 1)
+                }
+                center()
+            }
+            PlayerFooterLayout.Inline -> Row(
+                Modifier.fillMaxWidth().heightIn(min = QueueFooterTouchHeight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(elapsed, style = style, color = color, maxLines = 1, modifier = Modifier.width(meter))
+                Box(Modifier.weight(1f).padding(horizontal = QueueFooterSideGap), contentAlignment = Alignment.Center) {
+                    center()
+                }
+                Text(total, style = style, color = color, maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.width(meter))
+            }
         }
     }
 }

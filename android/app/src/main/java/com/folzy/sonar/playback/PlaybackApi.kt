@@ -41,6 +41,8 @@ data class PlaybackState(
     val fixedTempoBpm: Double? = null,
     val fixedTempoTitle: String? = null,
     val timelineEpoch: Long = 0,
+    val audioQuality: String? = null,
+    val nextTrackPreview: Track? = null,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")

@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
 // а он держит состояние «меню для трека X, а убрать из списка — вот так» и показывает `TrackSheet` или
 // `AddToPlaylistSheet`. Переходы к артисту и альбому — через навигацию корня.
 
-private class TrackMenuRequest(val track: Track, val remove: (() -> Unit)?)
+private class TrackMenuRequest(val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false)
 
 @Composable
 fun TrackMenuHost(
@@ -77,7 +77,17 @@ fun TrackMenuHost(
     // подбор «В темпе трека» живёт в хосте, а не в листе: закрыли меню — подбор идёт дальше и итог всё равно придёт тостом
     var tempoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var tempoRef by remember { mutableStateOf<String?>(null) }
-    val opener = remember { TrackMenuOpener { track, remove -> request = TrackMenuRequest(track, remove) } }
+    val opener = remember {
+        object : TrackMenuOpener {
+            override fun open(track: Track, remove: (() -> Unit)?) {
+                request = TrackMenuRequest(track, remove)
+            }
+
+            override fun openPlayer(track: Track) {
+                request = TrackMenuRequest(track, null, fromPlayer = true)
+            }
+        }
+    }
     // новый тост гасит прежний: «Готовим ссылку…» не должна задерживать итоговый
     val lastToast = remember { arrayOfNulls<Toast>(1) }
     fun say(text: String) {
@@ -148,6 +158,8 @@ fun TrackMenuHost(
             download = downloadRow,
             sleepTimerOn = sleepRow,
             isCurrent = playing.current?.ref == track.ref,
+            fromPlayer = open.fromPlayer,
+            audioQuality = playing.audioQuality.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
             tempoPending = tempoJob != null, tempoActive = playing.fixedTempoTitle != null,
             tempoBpm = playing.fixedTempoBpm,
             actions = TrackSheetActions(

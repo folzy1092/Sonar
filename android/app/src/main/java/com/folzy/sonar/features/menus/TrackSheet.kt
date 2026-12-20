@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +80,8 @@ fun TrackSheet(
     sleepTimerOn: Boolean?,
     /** Трек играет сейчас — есть строка «Устройства» (куда играть: этот телефон или ПК). */
     isCurrent: Boolean,
+    fromPlayer: Boolean = false,
+    audioQuality: String? = null,
     tempoPending: Boolean,
     tempoActive: Boolean,
     tempoBpm: Double?,
@@ -91,18 +94,12 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
-            SheetMenuRow(
-                icon = R.drawable.ic_crossfade,
-                title = t(when {
-                    tempoActive -> "Выйти из режима темпа"
-                    tempoPending -> "Отменить подбор по темпу"
-                    else -> "В темпе трека"
-                }),
-                subtitle = tempoBpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
-                    ?: if (tempoActive) t("В темпе трека") else if (tempoPending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
-                onClick = actions.onTempo,
+            if (!fromPlayer) TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
+            val menu = TrackMenuLogic.actions(
+                track, canRemove, CoverSaveAction.available(track.coverUrl),
+                sleepTimer = sleepTimerOn != null, devices = isCurrent, blend = isCurrent,
+                audioQuality = fromPlayer && !audioQuality.isNullOrBlank(), tempo = fromPlayer,
             )
-            val menu = TrackMenuLogic.actions(track, canRemove, CoverSaveAction.available(track.coverUrl), sleepTimer = sleepTimerOn != null, devices = isCurrent, blend = isCurrent)
             for (action in menu) {
                 // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone
                 if (action == TrackMenuAction.RemoveFromPlaylist) ArtistTaste(track, onDismiss)
@@ -121,6 +118,13 @@ fun TrackSheet(
                         subtitle = t("Сыграет после текущего"),
                         onClick = actions.onPlayNext,
                     )
+                    TrackMenuAction.AudioQuality -> SheetMenuRow(
+                        icon = R.drawable.ic_equalizer,
+                        title = t("Качество аудио"),
+                        subtitle = audioQuality,
+                        onClick = null,
+                    )
+                    TrackMenuAction.Tempo -> TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
                     TrackMenuAction.GoToArtist -> SheetMenuRow(
                         icon = R.drawable.ic_user,
                         title = t("Перейти к артисту"),
@@ -172,6 +176,21 @@ fun TrackSheet(
             if (TrackMenuAction.RemoveFromPlaylist !in menu) ArtistTaste(track, onDismiss)
         }
     }
+}
+
+@Composable
+private fun TempoMenuRow(pending: Boolean, active: Boolean, bpm: Double?, onClick: () -> Unit) {
+    SheetMenuRow(
+        icon = R.drawable.ic_crossfade,
+        title = t(when {
+            active -> "Выйти из режима темпа"
+            pending -> "Отменить подбор по темпу"
+            else -> "В темпе трека"
+        }),
+        subtitle = bpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
+            ?: if (active) t("В темпе трека") else if (pending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
+        onClick = onClick,
+    )
 }
 
 /** «Скачать» / «Скачивается… N %» / «Удалить загрузку» — `downloadRow` iPhone; в офлайне «Удалить загрузку» остаётся. */
@@ -250,7 +269,7 @@ private fun Header(track: Track, modifier: Modifier = Modifier) {
 internal fun SheetMenuRow(
     @DrawableRes icon: Int,
     title: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     tint: Color = Theme.text,
@@ -262,7 +281,10 @@ internal fun SheetMenuRow(
             .fillMaxWidth()
             .heightIn(min = RowMinHeight)
             .graphicsLayer { alpha = if (enabled) 1f else DISABLED_ALPHA }
-            .pressable(scale = 0.98f, enabled = enabled, onClick = onClick),
+            .then(
+                if (onClick == null) Modifier.semantics(mergeDescendants = true) {}
+                else Modifier.pressable(scale = 0.98f, enabled = enabled, onClick = onClick),
+            ),
         horizontalArrangement = Arrangement.spacedBy(Sp.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {

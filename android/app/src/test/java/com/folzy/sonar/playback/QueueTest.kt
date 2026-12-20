@@ -9,6 +9,17 @@ import org.junit.Test
 // Те же случаи, что `windows/src/player/queue.test.ts` и iOS `PlayerSettingsTests` (очередь).
 class QueueTest {
     @Test
+    fun naturalEndPreviewFollowsRepeatAndSleepWithoutAdvertisingCurrentTrack() {
+        assertEquals(2, QueueMath.nextPreviewPos(1, 3, RepeatMode.Off, stopAtEnd = false))
+        assertEquals(0, QueueMath.nextPreviewPos(2, 3, RepeatMode.All, stopAtEnd = false))
+        assertNull(QueueMath.nextPreviewPos(2, 3, RepeatMode.Off, stopAtEnd = false))
+        assertNull(QueueMath.nextPreviewPos(1, 3, RepeatMode.One, stopAtEnd = false))
+        assertNull(QueueMath.nextPreviewPos(1, 3, RepeatMode.All, stopAtEnd = true))
+        assertNull(QueueMath.nextPreviewPos(0, 1, RepeatMode.All, stopAtEnd = false))
+        assertNull(QueueMath.nextPreviewPos(-1, 3, RepeatMode.All, stopAtEnd = false))
+    }
+
+    @Test
     fun makeOrderWithoutShuffleIsSequential() {
         assertEquals(listOf(0, 1, 2, 3), QueueMath.makeOrder(4, 2, false))
     }
