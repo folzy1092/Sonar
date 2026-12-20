@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest'
+import { LINKS } from '../config'
 import { FAQ } from '../content/faq'
+import { LANGS, translate } from '../i18n'
 import { matches, normalize, parseInline, plainText } from './faq'
 
 describe('parseInline', () => {
@@ -48,6 +50,17 @@ describe('matches', () => {
 
 describe('FAQ data', () => {
   const items = FAQ.flatMap((g) => g.items)
+
+  test.each(LANGS)('the iPhone guide keeps the same download and installer links in %s', (lang) => {
+    const guide = items.find((item) => item.id === 'ios')!
+    const links = (paragraphs: readonly string[]) => paragraphs.flatMap(parseInline)
+      .filter((part) => part.kind === 'link')
+      .map(({ text, href }) => [text, href])
+    const original = links(guide.a)
+    expect(original).toContainEqual(['Sonar.ipa', LINKS.iosIpa])
+    expect(original).toContainEqual(['Sideloadly', 'https://sideloadly.io/#download'])
+    expect(links(guide.a.map((p) => translate(lang, p)))).toEqual(original)
+  })
 
   test('anchors are unique and URL-safe', () => {
     const ids = items.map((i) => i.id)
