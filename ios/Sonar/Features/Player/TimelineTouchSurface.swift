@@ -8,7 +8,7 @@ struct TimelineTouchSurface: UIViewRepresentable {
     struct Actions {
         let playback: @MainActor () -> RelativeTimelineScrub.Playback?
         let preview: @MainActor (Double?) -> Void
-        let seek: @MainActor (Double) -> Void
+        let seek: @MainActor (Double, RelativeTimelineScrub.Key) -> Void
     }
 
     let actions: Actions
@@ -145,7 +145,7 @@ final class TimelineTouchRecognizer: UIGestureRecognizer {
         case let .preview(position):
             actions.preview(position)
         case let .commit(position):
-            actions.seek(position)
+            actions.seek(position, scrub.playback.key)
             actions.preview(nil)
         case .none, .reject:
             break

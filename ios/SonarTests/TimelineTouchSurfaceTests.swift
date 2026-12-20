@@ -10,7 +10,7 @@ final class TimelineTouchSurfaceTests: XCTestCase {
             let slider = PlayerSlider(style: style, fraction: 0.5, playing: false, touch: .init(
                 playback: { .init(key: .init(ref: "song", generation: 1), position: 60, duration: 120) },
                 preview: { _ in XCTFail("Layout must not preview") },
-                seek: { _ in XCTFail("Layout must not seek") }
+                seek: { _, _ in XCTFail("Layout must not seek") }
             ))
             let host = UIHostingController(rootView: slider.frame(width: 240))
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 720))

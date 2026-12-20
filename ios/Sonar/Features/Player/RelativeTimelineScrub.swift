@@ -4,6 +4,13 @@ struct RelativeTimelineScrub {
     struct Key: Equatable {
         let ref: String
         let generation: Int
+        let connectionEpoch: Int?
+
+        init(ref: String, generation: Int, connectionEpoch: Int? = nil) {
+            self.ref = ref
+            self.generation = generation
+            self.connectionEpoch = connectionEpoch
+        }
     }
 
     struct Playback {

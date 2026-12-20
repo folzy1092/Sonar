@@ -62,6 +62,18 @@ final class RelativeTimelineScrubTests: XCTestCase {
         }
     }
 
+    func testOldReleaseCannotSeekSameRemoteTrackAfterReconnecting() throws {
+        let old = RelativeTimelineScrub.Key(ref: "song", generation: 1, connectionEpoch: 5)
+        let reconnected = RelativeTimelineScrub.Key(ref: "song", generation: 1, connectionEpoch: 7)
+        var scrub = try XCTUnwrap(RelativeTimelineScrub(
+            playback: .init(key: old, position: 60, duration: 120),
+            width: 240, x: 180, y: 10, timestamp: 100
+        ))
+        XCTAssertEqual(scrub.sample(x: 160, y: 10, timestamp: 100.1, key: old, ended: false), .preview(50))
+        XCTAssertEqual(scrub.sample(x: 160, y: 10, timestamp: 100.2, key: reconnected, ended: true), .reject)
+        XCTAssertEqual(scrub.sample(x: 160, y: 10, timestamp: 100.3, key: old, ended: true), .none)
+    }
+
     func testUnusableDurationOrWidthCannotStart() {
         let playback = RelativeTimelineScrub.Playback(key: key, position: 0, duration: 120)
         XCTAssertNil(RelativeTimelineScrub(playback: playback, width: 0, x: 0, y: 0, timestamp: 0))

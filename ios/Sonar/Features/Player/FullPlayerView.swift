@@ -1160,7 +1160,10 @@ struct FullPlayerView: View {
                             extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
                             touch: .init(playback: { timelinePlayback },
                                          preview: { scrubbing = $0 },
-                                         seek: { engine.seek(to: $0) }))
+                                         seek: { position, key in
+                                             guard timelinePlayback?.key == key else { return }
+                                             engine.seek(to: position)
+                                         }))
             // В режиме обложки линия и её рамка на 2 pt толще, касание остаётся шире.
             // «Волновой» выше линии и держит свою высоту
             .frame(height: SliderStyle.current(settings) == .wave_bars ? nil : PlayerMetrics.Bottom.barHeight

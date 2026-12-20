@@ -31,7 +31,10 @@ final class RemoteControl {
             }
         }
     }
-    private(set) var timelineGeneration = 0
+    private var timelineGeneration = 0
+    // Потеря связи сохраняет картинку и ref. Их недостаточно для проверки
+    // жеста после повторного подключения к тому же ПК.
+    private var timelineConnectionEpoch = 0
     private(set) var receivedAt = Date()
     /// Код не подошёл / устарел — показываем под полем кода.
     private(set) var codeError: String?
@@ -170,6 +173,19 @@ final class RemoteControl {
         guess(command)
     }
 
+    var timelineKey: RelativeTimelineScrub.Key? {
+        guard isConnected, isActive, connection != nil, let state, state.duration > 0,
+              let ref = state.track?.ref else { return nil }
+        return .init(ref: ref, generation: timelineGeneration, connectionEpoch: timelineConnectionEpoch)
+    }
+
+    /// Проверка и отправка на главном акторе без await между ними.
+    func sendTimelineSeek(to seconds: Double, from key: RelativeTimelineScrub.Key) {
+        guard timelineKey == key, let state, seconds.isFinite else { return }
+        let ms = Int((min(state.duration, max(0, seconds)) * 1000).rounded())
+        send(.seek(ms: min(state.durationMs, ms)))
+    }
+
     /// Список с трека index — на ПК: первый играет, следующие (до 49) уходят в очередь.
     /// `false` — пульт не включён, играет этот iPhone.
     func forward(_ list: [Track], from index: Int) -> Bool {
@@ -235,6 +251,7 @@ final class RemoteControl {
     }
 
     private func disconnect() {
+        timelineConnectionEpoch &+= 1
         pcSupportsQueueControls = false
         retryTask?.cancel()
         retryTask = nil
