@@ -73,7 +73,7 @@ data class RecapNewArtist(
 data class RecapDay(
     /** Местная полночь дня, мс Unix. */
     val date: Long,
-    val ms: Int,
+    val ms: Long,
     val plays: Int,
 )
 
@@ -87,7 +87,7 @@ data class RecapRepeat(
 
 data class RecapServiceShare(
     val service: ServiceID,
-    val ms: Int,
+    val ms: Long,
     /** Целые проценты, в сумме ровно 100. */
     val pct: Int,
 )
@@ -106,7 +106,7 @@ data class Recap(
     val topArtists: List<ArtistStat> = emptyList(),
     val newArtist: RecapNewArtist? = null,
     /** Время по часам суток (24 значения, мс). */
-    val hours: List<Int> = List(HOURS) { 0 },
+    val hours: List<Long> = List(HOURS) { 0L },
     val peakHour: Int? = null,
     val longestDay: RecapDay? = null,
     val repeatTrack: RecapRepeat? = null,
@@ -141,7 +141,7 @@ sealed interface RecapCard {
         override val id = "new_artist"
     }
 
-    data class Hour(val hour: Int, val hours: List<Int>) : RecapCard {
+    data class Hour(val hour: Int, val hours: List<Long>) : RecapCard {
         override val id = "hour"
     }
 
