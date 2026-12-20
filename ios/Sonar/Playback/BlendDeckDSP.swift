@@ -54,7 +54,8 @@ struct BlendPCMObservation: Sendable {
     func trace(now: Double) -> String {
         guard block != 0 else { return "PCM(нет)" }
         func flag(_ observed: Bool?) -> String { observed.map { $0 ? "1" : "0" } ?? "?" }
-        let age = Int(max(0, (now - BlendClock.seconds(ticks: block)) * 1000))
+        // The journal uses the nearest millisecond; truncation can turn a one-second interval into 999 ms.
+        let age = Int((max(0, now - BlendClock.seconds(ticks: block)) * 1000).rounded())
         return "PCM(age_ms=\(age),in=\(flag(inputSignal)),out=\(flag(outputSignal)))"
     }
 }
