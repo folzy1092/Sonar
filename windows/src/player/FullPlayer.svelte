@@ -64,12 +64,13 @@
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   let clipView = $state<LyricsViewMode>('cover')
-  const withText = $derived(clipStaged ? clipView !== 'cover' && hasLyrics : lyrics.shown)
   const withCover = $derived(lyrics.coverShown)
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
   const clipStaged = $derived(clips.staged)
+  const hasLyrics = $derived(lyrics.status === 'ready' && !!lyrics.data?.lines.length)
+  const withText = $derived(clipStaged ? clipView !== 'cover' && hasLyrics : lyrics.shown)
   $effect(() => { if (!clipStaged) clipView = 'cover' })
   const effectiveView = $derived(clipStaged ? clipView : lyrics.view)
   function changeView(next: LyricsViewMode) {
@@ -188,7 +189,6 @@
     openRef(ref)
   }
 
-  const hasLyrics = $derived(lyrics.status === 'ready' && !!lyrics.data?.lines.length)
 
   function openMenu(e: MouseEvent) {
     if (e.defaultPrevented) return
@@ -371,12 +371,12 @@
     <!-- YouTube не предоставляет кадры для подсветки. Постер клипа, без второго плеера или чтения iframe. -->
     {#key clipVideo.video.id}
       <img class="clip-poster" src={offline.src('https://i.ytimg.com/vi/' + clipVideo.video.id + '/hqdefault.jpg')}
-        alt="" aria-hidden="true" referrerpolicy="no-referrer" onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
+        alt="" aria-hidden="true" referrerpolicy="no-referrer" onload={e => e.currentTarget.classList.add('loaded')} onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
     {/key}
   {/if}
   {#if track}
     <LocalVideoBackdrop trackRef={track.ref} positionMs={player.positionMs}
-      playing={player.playing && !player.loading} rate={mediaRate} visible={true}/>
+      playing={player.playing && !player.loading} rate={mediaRate} visible={!clipStaged}/>
   {/if}
   {#if settings.get('player.visualizer_full')}
     <!-- спектр звука тихо лежит на дне, за управлением и текстом (Плеер → Вид) -->
@@ -675,7 +675,10 @@
   footer {
     position: relative;
   }
-  .clip-poster { position: absolute; inset: -5%; width: 110%; height: 110%; object-fit: cover; filter: blur(60px) brightness(.42); pointer-events: none; }
+  .clip-poster:global(.loaded) { opacity:1; }
+  @media (prefers-reduced-motion: reduce) { .clip-poster { transition:none; } }
+  :global(.no-motion) .clip-poster { transition:none; }
+  .clip-poster { opacity:0; transition:opacity .22s ease-out; position: absolute; inset: -5%; width: 110%; height: 110%; object-fit: cover; filter: blur(60px) brightness(.42); pointer-events: none; }
   .viz {
     position: absolute;
     left: 0;

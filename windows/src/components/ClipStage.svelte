@@ -139,7 +139,7 @@
   <li><button type="button" class="option" onclick={() => ctl.pick(o.id)}>
     {#if !offline.on}<img alt="" width="64" height="36" loading="lazy"
       src={offline.src('https://i.ytimg.com/vi/' + o.id + '/mqdefault.jpg')} referrerpolicy="no-referrer"
-      onerror={e => e.currentTarget.style.visibility = 'hidden'} />{/if}
+      onerror={e => e.currentTarget.setAttribute('hidden', '')} />{/if}
     <b>{o.title}</b><small>{o.channel}{#if o.durationSec} · {duration(o.durationSec)}{/if}</small>
   </button></li>
 {/snippet}

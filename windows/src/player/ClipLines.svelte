@@ -4,6 +4,7 @@
   // Время — от активного источника: видео (с учётом начала песни в ролике, lib/clips/clip-time.ts) или музыка Sonar,
   // плюс сдвиг текста. Без таймингов строки не угадываем — текст листают руками.
   import { tick } from 'svelte'
+  import { reducedMotion } from '../lib/motion'
   import { lyrics } from '../lyrics/lyrics.svelte'
   import { lyricPick } from '../lyrics/lyric-pick.svelte'
   import { lineSub, secondLine } from './clip-second-line'
@@ -76,6 +77,26 @@
     if (preview && preview.ref !== lyrics.ref) preview = null
   })
 
+  type LinePosition = { index: number; ref: string | null; manual: boolean }
+  function changeLines(node: HTMLElement, previous: LinePosition) {
+    let motion: Animation | undefined
+    let last = 0
+    return {
+      update(next: LinePosition) {
+        const now = performance.now()
+        motion?.cancel()
+        if (previous.ref === next.ref && previous.index >= 0 && next.index === previous.index + 1 &&
+            !previous.manual && !next.manual && now - last >= 160 && !reducedMotion()) {
+          motion = node.animate([{ opacity: .48, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+            { duration: 150, easing: 'ease-out' })
+        }
+        last = now
+        previous = next
+      },
+      destroy() { motion?.cancel() },
+    }
+  }
+
   function browse(step: number) {
     if (!lines.length) return
     const i = Math.max(0, Math.min(lines.length - 1, index + step))
@@ -121,13 +142,13 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div class="lines" class:one={rows < 2} class:three={rows === 3} bind:this={linesRegion} tabindex="0"
         role="region" aria-live="off" aria-label={t('Текст песни')} aria-keyshortcuts="ArrowUp ArrowDown" use:browseWheel onkeydown={lineKeys}>
+        <div class="line-set" use:changeLines={{ index, ref: lyrics.ref, manual: browsing }}>
         {#if rows === 3}<p class="adjacent prev" title={text(index - 1)}>{text(index - 1)}</p>{/if}
-        {#key index}
           <p class="cur" class:rest={!cur} title={rows === 3 && curSub ? `${cur} · ${curSub}` : cur}>
             {cur || '• • •'}{#if rows === 3 && curSub}<span class="inline-sub"> · {curSub}</span>{/if}
           </p>
-        {/key}
         {#if rows >= 2}<p class="adjacent next" class:sub={second.sub} title={second.text}>{second.text}</p>{/if}
+        </div>
       </div>
       {#if browsing}<button class="follow press" type="button" data-local-menu="clip-follow" onclick={follow}>{t('Продолжить')}</button>{/if}
     </div>
@@ -170,6 +191,7 @@
   .lines.one {
     height: calc(var(--lc) * 1.3);
   }
+  .line-set { display:flex; flex-direction:column; align-items:center; width:100%; min-height:0; }
   .lines p {
     margin: 0;
     max-width: 100%;
@@ -187,7 +209,6 @@
     line-clamp: 2;
     overflow: hidden;
     flex: none;
-    animation: line-in 0.22s var(--ease);
   }
   .one .cur {
     -webkit-line-clamp: 1;
@@ -279,19 +300,5 @@
   button.row.unsynced {
     color: rgba(255, 255, 255, 0.8);
     font-weight: 600;
-  }
-  @keyframes line-in {
-    from {
-      opacity: 0;
-      transform: translateY(4px);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .cur {
-      animation: none;
-    }
-  }
-  :global(.no-motion) .cur {
-    animation: none;
   }
 </style>

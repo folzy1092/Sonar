@@ -8,11 +8,11 @@
   } = $props()
   let pageVisible = $state(false), element = $state<HTMLVideoElement | undefined>(), src = $state('')
   let failed = $state(false), duration = $state(0), showing = $state(false)
-  let tint = $state('')
+  let tint = $state<{ left: string; right: string } | null>(null)
   // Собственный blob-файл уже декодируется в этом video. Два усредненных цвета, без второго декодера/звука.
   $effect(() => {
     const video = element, url = src
-    if (!video || !showing || !pageVisible || !url.startsWith('blob:')) { tint = ''; return }
+    if (!video || !showing || !pageVisible || !url.startsWith('blob:')) { tint = null; return }
     const surface = document.createElement('canvas')
     surface.width = 2; surface.height = 1
     const ctx = surface.getContext('2d', { willReadFrequently: true })
@@ -22,8 +22,8 @@
       try {
         ctx.drawImage(video, 0, 0, 2, 1)
         const c = ctx.getImageData(0, 0, 2, 1).data
-        tint = 'linear-gradient(90deg,rgba('+[c[0],c[1],c[2],.32]+'),transparent 36%,transparent 64%,rgba('+[c[4],c[5],c[6],.32]+'))'
-      } catch { clearInterval(timer); tint = '' }
+        tint = { left: `rgba(${c[0]},${c[1]},${c[2]},.32)`, right: `rgba(${c[4]},${c[5]},${c[6]},.32)` }
+      } catch { clearInterval(timer); tint = null }
     }
     sample()
     if (playing && !matchMedia('(prefers-reduced-motion: reduce)').matches && !document.documentElement.classList.contains('no-motion'))
@@ -79,13 +79,18 @@
       ondurationchange={(event) => duration = event.currentTarget.duration}
       onended={() => showing = false}
       onerror={(event) => { if (event.currentTarget.getAttribute('src') === src) { failed = true; showing = false } }}></video>
-    {#if tint}<div class="edge-light" style:background={tint}></div>{/if}
+    {#if tint}<div class="edge-light" style:--left={tint.left} style:--right={tint.right}></div>{/if}
   {/if}
 </div>
 
 <style>
   .local-video { position: absolute; inset: 0; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .22s ease-out; }
   .edge-light { position: absolute; inset: 0; pointer-events: none; }
+  .edge-light::before, .edge-light::after { content:''; position:absolute; inset:0; transition:background-color .42s ease; }
+  .edge-light::before { background-color:var(--left); mask-image:linear-gradient(to right,#000,transparent 36%); }
+  .edge-light::after { background-color:var(--right); mask-image:linear-gradient(to left,#000,transparent 36%); }
+  @media (prefers-reduced-motion: reduce) { .edge-light::before, .edge-light::after { transition:none; } }
+  :global(.no-motion) .edge-light::before, :global(.no-motion) .edge-light::after { transition:none; }
   .local-video.showing { opacity: 1; }
   video { width: 100%; height: 100%; object-fit: cover; filter: brightness(.48); display: block; }
   @media (prefers-reduced-motion: reduce) { .local-video { transition: none; } }

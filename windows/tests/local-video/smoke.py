@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     video = page.locator("video")
     assert video.evaluate("v=>v.muted && v.defaultMuted && v.volume===0 && v.src.startsWith('blob:')")
     assert abs(video.evaluate("v=>v.currentTime") - 1.2) < .1
-    wait("document.querySelector('.edge-light')?.style.background.includes('linear-gradient')")
+    wait("document.querySelector('.edge-light')?.style.getPropertyValue('--left').startsWith('rgba(')")
     assert page.locator('video').count() == 1, 'ambient must use the existing muted decoder'
     button = lambda name: page.locator(f'[data-control="{name}"]').click()
     button("rate"); button("play")

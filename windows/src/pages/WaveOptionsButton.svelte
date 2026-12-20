@@ -7,8 +7,7 @@
   import { discoveryChoices, genreChoices, languageChoices, waveChoices, WAVE_FILTER_EMPTY } from '../lib/wave-controls'
   import { wave, WAVE_MODES } from '../player/my-wave.svelte'
   import { pins } from '../lib/pins.svelte'
-  import { reducedMotion } from '../lib/motion'
-  import { cubicOut } from 'svelte/easing'
+  import { pop } from '../lib/motion'
 
   type Menu = 'mood' | 'music'
   let active = $state<Menu | null>(null)
@@ -63,9 +62,8 @@
     return { destroy: () => { observer.disconnect(); window.removeEventListener('resize', update) } }
   }
 
-  function pop(_node: Element) {
-    if (reducedMotion()) return { duration: 0 }
-    return { duration: 200, easing: cubicOut, css: (t: number, u: number) => `opacity:${t};transform:translateY(${-6 * u}px) scale(${0.97 + 0.03 * t})` }
+  function panelPop(node: Element, _params: unknown, opts: { direction?: 'in' | 'out' | 'both' }) {
+    return pop(node, { y: node.classList.contains('side') ? 0 : node.classList.contains('above') ? 8 : -8 }, opts)
   }
 
   function reset() {
@@ -86,7 +84,7 @@
 </button>
 {#if active}
   {#key active}
-  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={active === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:pop>
+  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={active === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:panelPop out:panelPop onoutrostart={e => { e.currentTarget.inert = true }} onintrostart={e => { e.currentTarget.inert = false }}>
     {#if active === 'mood'}
       <h3>{t('Какое настроение?')}</h3>
       <div class="chips">
