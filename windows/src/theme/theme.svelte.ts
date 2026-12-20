@@ -244,14 +244,6 @@ class Theme {
         const admission = cacheAdmissionLimit(mySubscription(), testFreeOn())
         if (isTauri) cachePolicy = cachePolicy.then(() => api.setTrackCache(on, limit, admission)).catch(() => {})
       })
-      // выбранный стиль следит за осями: ручная правка любой оси (в «Стиле» или «Виде») — «Свой»,
-      // оси совпали с готовым или сохранённым стилем — он
-      $effect(() => {
-        const axes = this.axes
-        const cur = settings.get('appearance.style')
-        const next = matchStyle(cur, axes, settings.get('appearance.custom_styles'))
-        if (next !== cur) settings.set('appearance.style', next)
-      })
       // толщина линий иконок и как отмечен выбранный раздел левой панели (Интерфейс → Стиль)
       $effect(() => {
         const root = document.documentElement
@@ -291,38 +283,44 @@ class Theme {
     return Object.fromEntries(AXES.map((a) => [a, settings.get(axisKey(a))])) as unknown as StyleAxes
   }
 
+  /** Текущий ярлык выводится из осей. Переопределения файла не превращаются в обычную запись настройки. */
+  get activeStyle(): string {
+    return matchStyle(settings.get('appearance.style'), this.axes, settings.get('appearance.custom_styles'))
+  }
+
   /** Один раз ставит «Классику» (новый основной вид) — потом выбор в «Стиле» остаётся за человеком. */
   private switchToClassic() {
-    if (settings.get('appearance.classic_switched')) return
-    this.applyStyle('classic')
-    settings.set('appearance.corner_radius', 'soft')
-    settings.set('appearance.classic_switched', true)
+    if (settings.normalValue('appearance.classic_switched')) return
+    this.applyStyle('classic', 'system')
+    settings.set('appearance.corner_radius', 'soft', 'system')
+    settings.set('appearance.classic_switched', true, 'system')
   }
 
   /** Один раз ставит панель Sonar тем, у кого была прежняя колонка значков; компактный, круглый и
    *  плавающий стиль — осознанный выбор, их не трогаем. */
   private switchToSonarRail() {
-    if (settings.get('tabs.sonar_switched')) return
-    if (settings.get('tabs.style') === 'default') settings.set('tabs.style', 'sonar')
-    settings.set('tabs.sonar_switched', true)
+    if (settings.normalValue('tabs.sonar_switched')) return
+    if (settings.normalValue('tabs.style') === 'default') settings.set('tabs.style', 'sonar', 'system')
+    settings.set('tabs.sonar_switched', true, 'system')
   }
 
   /** Один раз переводит с прежнего умолчательного «Чёлка» на «Вкладки в заголовке»; после — выбор за человеком.
    *  Идёт после switchToSonarRail: тот трогает только `default`, этот только `notch` — друг другу не мешают. */
   private switchToTitlebar() {
     // база не ответила — в values умолчания: флаг не ставим, иначе сохранённая «Чёлка» не переведётся никогда
-    if (settings.loadFailed || settings.get('tabs.titlebar_switched')) return
-    const target = titlebarSwitchTarget(settings.get('tabs.titlebar_switched'), settings.get('tabs.style'))
-    if (target) settings.set('tabs.style', target)
-    settings.set('tabs.titlebar_switched', true)
+    if (settings.loadFailed || settings.normalValue('tabs.titlebar_switched') === true) return
+    const style = settings.normalValue('tabs.style')
+    const target = titlebarSwitchTarget(false, typeof style === 'string' ? style : '')
+    if (target) settings.set('tabs.style', target, 'system')
+    settings.set('tabs.titlebar_switched', true, 'system')
   }
 
   /** Выбрать готовый или свой стиль — ставит все оси. */
-  applyStyle(id: string) {
+  applyStyle(id: string, source: 'user' | 'system' = 'user') {
     const axes = styleAxes(id, settings.get('appearance.custom_styles'))
     if (!axes) return
-    for (const a of AXES) settings.set(axisKey(a), axes[a] as never)
-    settings.set('appearance.style', id)
+    for (const a of AXES) settings.set(axisKey(a), axes[a] as never, source)
+    settings.set('appearance.style', id, source)
   }
 
   /** Сохранить текущие оси своим стилем; вернёт его id (`custom:<id>`). */
@@ -330,7 +328,7 @@ class Theme {
     const list = settings.get('appearance.custom_styles')
     const own = newCustom(name, this.axes, list)
     settings.set('appearance.custom_styles', [...list, own])
-    settings.set('appearance.style', CUSTOM_STYLE_PREFIX + own.id)
+    if (!settings.hasProfileOverride('appearance.custom_styles')) settings.set('appearance.style', CUSTOM_STYLE_PREFIX + own.id)
     return CUSTOM_STYLE_PREFIX + own.id
   }
 
@@ -348,7 +346,7 @@ class Theme {
       'appearance.custom_styles',
       settings.get('appearance.custom_styles').filter((c) => CUSTOM_STYLE_PREFIX + c.id !== id),
     )
-    if (settings.get('appearance.style') === id) settings.set('appearance.style', 'custom')
+    if (!settings.hasProfileOverride('appearance.custom_styles') && settings.get('appearance.style') === id) settings.set('appearance.style', 'custom')
   }
 
   setEnabled(on: boolean) {

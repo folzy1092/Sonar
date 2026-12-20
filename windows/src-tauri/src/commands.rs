@@ -530,6 +530,36 @@ pub fn get_setting(db: State<'_, Db>, key: String) -> Res<Option<serde_json::Val
   db.0.lock().unwrap().setting(&key).map_err(err)
 }
 
+/// Штатные runtime-параметры, которые относятся только к текущей установке. Вызывается
+/// после коммита локального профиля, без обычного set_setting, синка и запуска источника.
+pub(crate) fn apply_profile_runtime(
+  window:&tauri::WebviewWindow,core:&Arc<Core>,settings:&crate::settings_profile_v2_codec::Pairs,
+) {
+  let app=window.app_handle();
+  for (key,value) in settings {
+    match key.as_str() {
+      "appearance.scale_window" => {
+        if let Some(percent)=value.as_f64() {crate::zoom::set(window,"window",percent)}
+      }
+      "appearance.scale_fullscreen" => {
+        if let Some(percent)=value.as_f64() {crate::zoom::set(window,"fullscreen",percent)}
+      }
+      "appearance.app_icon" => crate::app_icon::apply(app,value.as_str().unwrap_or(crate::app_icon::DEFAULT)),
+      "system.tray" => crate::tray::HIDE_ON_CLOSE.store(value.as_bool().unwrap_or(true),Ordering::Relaxed),
+      "system.power_saving" => crate::background::set_enabled(crate::background::enabled_from_setting(Some(value)),Some(window)),
+      "audio.sc_via_yandex" => core.sc_via_yandex.store(value.as_bool().unwrap_or(false),Ordering::Relaxed),
+      "audio.fallback" => core.fallback.enabled.store(value.as_bool().unwrap_or(true),Ordering::Relaxed),
+      "audio.fallback_order" => core.fallback.set_order(crate::services::fallback::parse_order(Some(value))),
+      "audio.quality" => core.max_kbps.store(crate::services::quality_kbps(value.as_str()),Ordering::Relaxed),
+      "audio.yt_quality" => {
+        let high=crate::services::yt_high(value.as_str());
+        if core.yt_high.swap(high,Ordering::Relaxed)!=high {core.forget_streams()}
+      }
+      _ => {}
+    }
+  }
+}
+
 #[tauri::command]
 pub fn set_setting(
   app: tauri::AppHandle,
@@ -540,6 +570,18 @@ pub fn set_setting(
   key: String,
   value: serde_json::Value,
 ) -> Res<()> {
+  if key == "sync.server" {
+    // Смена origin инвалидирует уже показанное подтверждение и идет под тем же
+    // замком, что нативный commit профиля. Обычная запись настроек не меняется.
+    return crate::settings_profile::PROFILE_REVIEWS.session_update(||{
+      let written=db.0.lock().unwrap().set_setting(&key,&value).map_err(err);
+      let owner=written.is_ok().then(||{
+        crate::account::profile_origin_changed();
+        crate::settings_profile_v2_scope::Owner::Unknown
+      });
+      (owner,written)
+    });
+  }
   let flag = |a: &std::sync::atomic::AtomicBool| {
     a.store(value.as_bool().unwrap_or(true), Ordering::Relaxed);
     discord.refresh();

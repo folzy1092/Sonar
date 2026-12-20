@@ -56,6 +56,8 @@
   import { installedBuildText } from './lib/installed-build-text'
   import { action } from './lib/actions'
   import { watchSettingsProfiles } from './lib/settings-profile-live'
+  import { watchProfileV2Scope, type ProfileV2Overlay } from './lib/settings-profile-v2-live'
+  import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
   import { watchSharedTracks } from './lib/track-link-live'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
@@ -135,6 +137,7 @@
   const accessText = $derived(installedBuildText[lang()])
   let accessStarted = $state(false)
   let startWorkspace: (() => void) | undefined
+  let refreshProfileScope: (() => void) | undefined
   const accessScope = () => `${account.sessionGeneration}:${account.signedIn ? account.user?.id ?? '?' : 'guest'}`
   const buildGate = new InstalledBuildGate(
     () => invoke<InstalledAccess>('installed_build_access'),
@@ -165,15 +168,42 @@
     })
   })
 
+  $effect(() => {
+    // Account refresh can establish the native account proof without changing the user ID.
+    if (!isTauri || !account.user) return
+    untrack(() => refreshProfileScope?.())
+  })
+
   onMount(() => {
     void settings.load()
     offline.init()
-    const accountReady = account.init().catch(() => {})
+    let disposed = false
+    const nativeNotices = new Set<string>()
+    const nativeUnlisten = isTauri ? listen<string>('settings-profile-v2:scope-invalidated', event => {
+      if (disposed || !event.payload || nativeNotices.has(event.payload)) return
+      nativeNotices.add(event.payload)
+      if (nativeNotices.size > 32) nativeNotices.delete(nativeNotices.values().next().value!)
+      // Erase previews and scoped values now. The guarded probe returns no settings at all while native is Unknown.
+      invalidateImportScope()
+    }).catch(() => undefined) : Promise.resolve(undefined)
+    let localStatusReady!: () => void
+    let localStatusFailed!: (error: unknown) => void
+    const localStatus = new Promise<void>((ready, failed) => { localStatusReady = ready; localStatusFailed = failed })
+    const accountInit = account.init(localStatusReady)
+    const accountReady = accountInit.catch(error => { localStatusFailed(error) })
+    const unwatchProfile = isTauri ? watchProfileV2Scope({
+      accountReady: localStatus,
+      scopeEpoch: importScopeEpoch,
+      onScopeChange: onImportScopeChange,
+      load: () => invoke<ProfileV2Overlay>('settings_profile_v2_effective'),
+      accept: overlay => settings.replaceProfileOverrides(overlay),
+    }) : undefined
+    refreshProfileScope = unwatchProfile?.refresh
     let started = false
     startWorkspace = () => {
       if (started) return
       started = true
-      startAllowedWorkspace(accountReady)
+      startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
     }
     if (isTauri) {
       player.setInstalledBuildBlocked(true)
@@ -181,17 +211,20 @@
       remote.setInstalledBuildBlocked(true)
     } else startWorkspace()
     accessStarted = true
-    return () => buildGate.dispose()
+    return () => {
+      disposed = true; refreshProfileScope = undefined; unwatchProfile?.(); buildGate.dispose()
+      void nativeUnlisten.then(stop => stop?.())
+    }
   })
 
-  function startAllowedWorkspace(accountReady: Promise<void>) {
+  function startAllowedWorkspace(accountReady: Promise<void>, profileReady?: Promise<boolean>) {
     sharedLive.init()
     void dmLive.listenGlobal()
     void groups.listenGlobal()
     void inbox.listenGlobal()
     void roomLive.listenGlobal()
     downloads.init()
-    player.init()
+    player.init(profileReady)
     if (isTauri) void accountReady.catch(() => {}).then(watchSharedTracks).catch(() => {})
     if (isTauri) void accountReady.catch(() => {}).then(watchSettingsProfiles).catch(() => {})
     wave.init()

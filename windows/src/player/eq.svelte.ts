@@ -2,7 +2,9 @@
 // (свои — «+»). Правки звучат сразу, но пишутся только кнопкой «Сохранить» — одна кривая на все
 // треки; закрыл без сохранения — вернулась сохранённая (решение владельца 2026-11-16). Звук идёт через
 // цепочку BiquadFilter в Web Audio: источник → полосы → анализатор волны → выход.
+import { untrack } from 'svelte'
 import { api } from '../lib/api'
+import { settings } from '../lib/settings.svelte'
 
 export const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 12000, 16000, 20000] as const
 export const EQ_MAX_DB = 12
@@ -96,6 +98,32 @@ class Equalizer {
   onTrackSave: (() => void) | null = null
 
   private filters: BiquadFilterNode[] = []
+  private profileWatchStarted = false
+  private readonly profileKeys = new Set<string>()
+
+  private applyGlobalCurve(value: unknown) {
+    const general = valid(value) ? value.map(clampDb) : flat()
+    if (this.trackMode) this.globalSaved = general
+    else { this.saved = general; this.set(general) }
+  }
+
+  private profileSettings() {
+    const use = (key: string, set: (value: unknown) => void) => {
+      const overriding = settings.hasProfileOverride(key)
+      const wasOverridden = this.profileKeys.has(key)
+      if (overriding) this.profileKeys.add(key)
+      else this.profileKeys.delete(key)
+      if (overriding || wasOverridden) {
+        const value = settings.effectiveValue(key)
+        untrack(() => set(value))
+      }
+    }
+    use('audio.eq_enabled', value => { this.enabled = typeof value === 'boolean' ? value : true; this.apply() })
+    use('audio.eq', value => this.applyGlobalCurve(value))
+    use('audio.eq_presets', value => {
+      this.userPresets = Array.isArray(value) ? value.filter(p => typeof p?.name === 'string' && valid(p.gains)) : []
+    })
+  }
 
   /** Цепочка фильтров между `input` и `output` (вызывает плеер). */
   connect(ctx: AudioContext, input: AudioNode, output: AudioNode) {
@@ -120,27 +148,26 @@ class Equalizer {
   }
 
   setEnabled(on: boolean) {
+    if (settings.editProfileOverride('audio.eq_enabled', on)) return
     this.enabled = on
     this.apply()
     void api.setSetting('audio.eq_enabled', on).catch(() => {})
   }
 
   async load() {
+    if (!this.profileWatchStarted) {
+      this.profileWatchStarted = true
+      $effect.root(() => { $effect(() => this.profileSettings()) })
+    }
     try {
       const [cur, presets, on] = await Promise.all([
         api.getSetting<number[]>('audio.eq'),
         api.getSetting<{ name: string; gains: number[] }[]>('audio.eq_presets'),
         api.getSetting<boolean>('audio.eq_enabled'),
       ])
-      if (typeof on === 'boolean') this.enabled = on
-      if (Array.isArray(presets)) this.userPresets = presets.filter((p) => typeof p?.name === 'string' && valid(p.gains))
-      const general = valid(cur) ? cur.map(clampDb) : flat()
-      // трек со своим звуком успел включиться раньше — общая кривая подождёт
-      if (this.trackMode) this.globalSaved = general
-      else {
-        this.saved = general
-        this.set(this.saved)
-      }
+      if (!settings.hasProfileOverride('audio.eq_enabled') && typeof on === 'boolean') { this.enabled = on; this.apply() }
+      if (!settings.hasProfileOverride('audio.eq_presets') && Array.isArray(presets)) this.userPresets = presets.filter(p => typeof p?.name === 'string' && valid(p.gains))
+      if (!settings.hasProfileOverride('audio.eq')) this.applyGlobalCurve(cur)
     } catch {
       // вне приложения — ровная кривая
     }
@@ -161,6 +188,7 @@ class Equalizer {
   /** «Сохранить» — кривая становится общей для всех треков, а у трека со своим звуком — его. */
   save() {
     const g = $state.snapshot(this.gains)
+    if (!this.trackMode && settings.editProfileOverride('audio.eq', g)) return
     this.saved = g
     if (this.trackMode) this.onTrackSave?.()
     else void api.setSetting('audio.eq', g).catch(() => {})
@@ -201,7 +229,8 @@ class Equalizer {
   }
 
   private savePresets() {
-    void api.setSetting('audio.eq_presets', $state.snapshot(this.userPresets)).catch(() => {})
+    const presets = $state.snapshot(this.userPresets)
+    if (!settings.editProfileOverride('audio.eq_presets', presets)) void api.setSetting('audio.eq_presets', presets).catch(() => {})
   }
 }
 

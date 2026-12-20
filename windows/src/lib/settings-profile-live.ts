@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { importScopeEpoch, onImportScopeChange } from './import-scope'
-import { api } from './api'
 import { account } from './account.svelte'
 import { confirm } from './confirm.svelte'
 import { t } from './i18n.svelte'
@@ -12,7 +11,7 @@ import { encodeProfile, parseProfile, type Profile } from '../../../shared/setti
 import { profileLabels } from '../../../shared/settings-profile-labels'
 
 export async function exportProfile(): Promise<Profile> {
-  const saved=await api.allSettings()
+  const saved=await invoke<Record<string, string | boolean>>('settings_profile_v1_snapshot')
   // Снимок после чтения БД, не временные значения ещё не загруженного плеера.
   const text=(key:string,fallback:string)=>typeof saved[key]==='string'?saved[key] as string:fallback
   const p:Profile={platform:'windows',values:{
@@ -54,7 +53,11 @@ export async function reviewProfile(raw:string,ticket:Ticket=beginProfile()) {
     if(v.lyricsMode)lyrics.mode=v.lyricsMode as LyricsMode
     if(v.lyricsStyle)lyrics.style=v.lyricsStyle as LyricsStyle
     toast.show(t('Настройки применены'))
-  } catch {toast.show(t('Не удалось сохранить настройки'))}
+  } catch (error) {
+    if (!current(ticket) || owner !== account.user?.id) return
+    if (error === 'profile_conflict') toast.show(t('Сначала используйте настройки аккаунта, чтобы применить короткий пресет.'))
+    else toast.show(t('Не удалось сохранить настройки'))
+  }
 }
 
 export async function watchSettingsProfiles() {

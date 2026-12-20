@@ -120,13 +120,15 @@ class Account {
 
   readonly gate = $derived(needsGate({ signedIn: this.signedIn, reachable: this.reachable, offline: offline.on }))
 
-  async init() {
-    if (!isTauri) return
+  async init(onLocalStatus?: () => void) {
+    if (!isTauri) { onLocalStatus?.(); return }
     const st = await call<{ server: string; signed_in: boolean; user: AccountUser | null }>('account_status')
     if (this.user?.id !== st.user?.id || this.server !== st.server) invalidateImportScope()
     this.server = st.server
     this.signedIn = st.signed_in
     this.user = st.user
+    // Native account_status has already loaded local identity. /health is not a prerequisite for local profile access.
+    onLocalStatus?.()
     this.reachable = await call<boolean>('account_ping').catch(() => false)
     this.checked = true
     // Фон Rust (синк, «сейчас играет») узнал, что сессии больше нет или аккаунт заблокирован: выходим сразу.

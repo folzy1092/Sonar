@@ -34,6 +34,9 @@ mod mini;
 mod track_links;
 mod settings_profile;
 mod settings_profile_codec;
+mod settings_profile_v2_codec;
+mod settings_profile_v2_overlay;
+mod settings_profile_v2_scope;
 mod net;
 mod now_push;
 mod offline;
@@ -257,6 +260,7 @@ pub fn run() {
 
       app.manage(core);
       app.manage(Db(Mutex::new(db)));
+      settings_profile::install_scope_updates(app.handle());
       app.manage(StreamPort(port));
       app.manage(update_commands::Updates::default());
       app.manage(media::Media(Mutex::new(controls)));
@@ -278,6 +282,13 @@ pub fn run() {
       settings_profile::take_settings_profile,
       settings_profile::apply_settings_profile,
       settings_profile::save_settings_profile,
+      settings_profile::settings_profile_v1_snapshot,
+      settings_profile::preview_settings_profile_v2,
+      settings_profile::preview_reset_settings_profile_v2,
+      settings_profile::apply_settings_profile_v2,
+      settings_profile::settings_profile_v2_effective,
+      settings_profile::set_profile_v2_preference,
+      settings_profile::save_settings_profile_v2,
       launch_marker::reliability_context,
       launch_marker::reliability_previous,
       launch_marker::reliability_begin,

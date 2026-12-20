@@ -16,7 +16,6 @@
   import BlendSettings from './BlendSettings.svelte'
   import Headphones from './Headphones.svelte'
   import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
-  import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
   import { remoteFlags } from '../../lib/remote-flags.svelte'
   import { player } from '../../player/player.svelte'
@@ -26,8 +25,8 @@
   import { toast } from '../../lib/toast.svelte'
 
   type Quality = 'low' | 'medium' | 'high' | 'max'
-  let quality = $state<Quality>('max')
-  let scViaYandex = $state(false)
+  const quality = $derived(settings.get('audio.quality'))
+  const scViaYandex = $derived(settings.get('audio.sc_via_yandex'))
   let devices = $state<{ id: string; label: string; sub: string; n?: number }[]>([{ id: '', label: 'По умолчанию', sub: 'Системное устройство' }])
 
   /** Устройства вывода. WebView2 отдаёт их id и названия только с разрешением на звук: флаг
@@ -55,22 +54,11 @@
   }
 
   onMount(() => {
-    void load()
     // устройства подключили или отключили — список обновляется сам
     const onChange = () => settingsPanel.open && void outputDevices().then((outs) => (devices = [devices[0], ...outs])).catch(() => {})
     navigator.mediaDevices?.addEventListener?.('devicechange', onChange)
     return () => navigator.mediaDevices?.removeEventListener?.('devicechange', onChange)
   })
-
-  async function load() {
-    try {
-      const [q, via] = await Promise.all([api.getSetting<Quality>('audio.quality'), api.getSetting<boolean>('audio.sc_via_yandex')])
-      if (q) quality = q
-      if (typeof via === 'boolean') scViaYandex = via
-    } catch {
-      // вне приложения — по умолчанию
-    }
-  }
 
   // список устройств — только когда настройки открыты (а не при запуске Sonar)
   $effect(() => {
@@ -81,13 +69,11 @@
   })
 
   function setQuality(q: Quality) {
-    quality = q
-    void api.setSetting('audio.quality', q).catch(() => {})
+    settings.set('audio.quality', q)
   }
 
   function setVia(on: boolean) {
-    scViaYandex = on
-    void api.setSetting('audio.sc_via_yandex', on).catch(() => {})
+    settings.set('audio.sc_via_yandex', on)
   }
 
   const mode = $derived(transitionMode(settings.get('audio.blend'), settings.get('audio.crossfade')))

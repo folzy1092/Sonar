@@ -1,0 +1,106 @@
+import { describe, expect, it, vi } from 'vitest'
+import { MAX_PROFILE_V2_BYTES, profileImportGate, profileMayApply, profileRestoreMode, publishProfileV2Overlay, readProfileFile, watchProfileV2Scope, type ProfileV2Overlay } from './settings-profile-v2-live'
+import { parseProfile, shareURL } from '../../../shared/settings-profile'
+
+describe('Windows profile V2: separate from old links', () => {
+  it('keeps V1 files and links on the original codec, never promoting them to full profiles', async () => {
+    const raw = 'v1.windows.mode=focus~language=en'
+    expect(await readProfileFile(new Blob([raw, '\r\n']))).toEqual({ kind: 'preset', raw })
+    expect(shareURL(parseProfile(raw, 'windows')!)).toBe(`https://try-sonar.ru/settings-share/#${raw}`)
+    const full = '["sonarprefs",2,"windows",[["appearance.mode","dark"]]]'
+    expect(parseProfile(full, 'windows')).toBeNull()
+    expect(parseProfile(encodeURIComponent(full), 'windows')).toBeNull()
+    expect(await readProfileFile(new Blob([full]))).toEqual({ kind: 'full', bytes: new TextEncoder().encode(full) })
+  })
+
+  it('rejects overlong or incomplete reads and passes original UTF-8 and BOM through for strict native validation', async () => {
+    const neverRead = vi.fn()
+    expect(await readProfileFile({ size: MAX_PROFILE_V2_BYTES + 1, slice: neverRead })).toEqual({ kind: 'too-large' })
+    expect(neverRead).not.toHaveBeenCalled()
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0xc3, 0x28])
+    expect(await readProfileFile(new Blob([bytes]))).toEqual({ kind: 'full', bytes })
+    expect(await readProfileFile(new Blob(['v1.windows.mode=ñ']))).toEqual({ kind: 'invalid' })
+    expect(await readProfileFile({ size: bytes.length + 1, slice: () => new Blob([bytes]) })).toEqual({ kind: 'invalid' })
+  })
+
+  it('never applies after dismissal, stale chooser, or same-account relogin', async () => {
+    let epoch = 5
+    const gate = profileImportGate(() => epoch)
+    const apply = vi.fn(async () => null)
+    const cancelled = gate.begin(); gate.cancel()
+    expect(await gate.confirm(cancelled, apply)).toEqual({ applied: false })
+    const replaced = gate.begin(); gate.begin()
+    expect(await gate.confirm(replaced, apply)).toEqual({ applied: false })
+    const stale = gate.begin(); epoch += 2
+    expect(await gate.confirm(stale, apply)).toEqual({ applied: false })
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('only invokes Apply once and ignores an old completion after the session changes', async () => {
+    let epoch = 1
+    const gate = profileImportGate(() => epoch)
+    const ticket = gate.begin()
+    let completed!: (value: string) => void
+    const apply = vi.fn(() => new Promise<string>(resolve => { completed = resolve }))
+    const first = gate.confirm(ticket, apply)
+    expect(await gate.confirm(ticket, apply)).toEqual({ applied: false })
+    epoch++
+    completed('ok')
+    expect(await first).toEqual({ applied: false })
+    expect(apply).toHaveBeenCalledTimes(1)
+    const another = gate.begin()
+    expect(await gate.confirm(another, async () => 'ok')).toEqual({ applied: true, value: 'ok' })
+  })
+})
+
+
+describe('live overlay follows only a verified native scope', () => {
+  const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }
+  it('does not load as guest before account resolution; stale A/B replies never restore another scope', async () => {
+    let ready!: () => void, boundary!: () => void, epoch = 1
+    const waiting: ((value: ProfileV2Overlay) => void)[] = []
+    const load = vi.fn(() => new Promise<ProfileV2Overlay>(resolve => waiting.push(resolve)))
+    const accept = vi.fn()
+    const stop = watchProfileV2Scope({
+      accountReady: new Promise<void>(resolve => { ready = resolve }), scopeEpoch: () => epoch,
+      onScopeChange: fn => { boundary = fn; return () => {} }, load, accept,
+    })
+    try {
+      await flush()
+      expect(load).not.toHaveBeenCalled()
+      ready(); await flush(); expect(load).toHaveBeenCalledTimes(1)
+      epoch++; boundary(); await flush()
+      expect(accept).toHaveBeenLastCalledWith({ values: [] })
+      epoch++; boundary(); await flush()
+      waiting[0]({ values: [['appearance.mode','wrong A']] })
+      waiting[1]({ values: [['appearance.mode','wrong B']] })
+      await flush(); expect(accept).toHaveBeenLastCalledWith({ values: [] })
+      publishProfileV2Overlay({ values: [['appearance.mode','light']] })
+      waiting[2]({ values: [['appearance.mode','stale A snapshot']] })
+      await flush()
+      expect(accept).toHaveBeenLastCalledWith({ values: [['appearance.mode','light']] })
+      expect(accept.mock.calls).toEqual([[{ values: [] }], [{ values: [] }], [{ values: [['appearance.mode','light']] }]])
+    } finally { stop() }
+  })
+
+  it('only enables a partial apply when native approved the specific nonblocked plan', () => {
+    const safe = { key: 'appearance.mode', group: 'appearance', before: 'dark', after: 'light' }
+    const blocked = { key: 'player.tempo.reverb', group: 'audio', before: false, after: true, blocked: 'Sonar Deep' }
+    expect(profileMayApply({ token: '1', rows: [safe] })).toBe(true)
+    expect(profileMayApply({ token: '1', rows: [safe, blocked] })).toBe(false)
+    expect(profileMayApply({ token: '1', rows: [blocked], allowPartial: true })).toBe(false)
+    expect(profileMayApply({ token: '1', rows: [safe, blocked], allowPartial: true })).toBe(true)
+  })
+})
+
+
+describe('restoring the existing local queue', () => {
+  it('uses the verified queue override over a base none without clearing the snapshot', () => {
+    expect(profileRestoreMode('none', 'queue', true)).toEqual({ mode: 'queue', clearSnapshot: false })
+    expect(profileRestoreMode('none', undefined, true)).toEqual({ mode: 'none', clearSnapshot: true })
+  })
+  it('never clears on an unavailable scope or because of an imported none override', () => {
+    expect(profileRestoreMode('none', 'queue', false)).toEqual({ mode: 'none', clearSnapshot: false })
+    expect(profileRestoreMode('queue', 'none', true)).toEqual({ mode: 'none', clearSnapshot: false })
+  })
+})

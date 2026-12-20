@@ -8,17 +8,21 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
 use serde_json::{json, Value};
 use tauri::State;
 
 use crate::commands::Db;
 use crate::services::Core;
+use crate::settings_profile::PROFILE_REVIEWS;
+use crate::settings_profile_v2_scope::Owner as ProfileOwner;
 use crate::store::Store;
 
 pub const DEFAULT_API: &str = "https://try-sonar.ru/api";
 const SESSION: &str = "sonar_session";
 const USER: &str = "sonar_user";
+const PROFILE_OWNER: &str = "sonar_profile_owner";
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 type Res<T> = Result<T, String>;
@@ -425,23 +429,105 @@ fn counts_as_signed_in(local: &Local) -> bool {
   !matches!(local, Local::Missing)
 }
 
-fn signed_in(session: &str, user: &Value) -> Res<()> {
-  crate::secrets::save(SESSION, &session.to_owned()).map_err(|e| e.to_string())?;
-  if crate::secrets::load::<Value>(USER).as_ref().and_then(|v| v.get("id")) != user.get("id") {
-    crate::actions::clear();
-    crate::crashlog::dismiss();
-  }
-  SESSION_CACHE.set(session);
-  crate::cred_sync::reset(); // другой аккаунт — прошлый обмен входами ни о чём не говорит
-  let _ = crate::secrets::save(USER, user);
-  crate::live::wake(); // живые события — сразу с новой сессией
-  Ok(())
+/// Доказательство локальной области настроек привязано к успешно вошедшей сессии, а не к
+/// кэшу аватарки/имени. Формат существующего ключа SESSION не меняется.
+#[derive(Serialize,Deserialize)]
+struct ProfileOwnerBinding {
+  namespace: String,
+  id: String,
+  fingerprint: [u8;32],
 }
 
-fn forget(db: &Mutex<Store>) {
-  if SESSION_CACHE.forget_if(&KeyringSession, None) {
-    after_forget(db);
+fn profile_owner_binding(namespace:&str, token:&str, user:&Value)->Option<ProfileOwnerBinding> {
+  let id=user.get("id")?.as_str().filter(|s|!s.is_empty() && s.len()<=256 && !s.chars().any(char::is_control))?;
+  Some(ProfileOwnerBinding { namespace:namespace.into(),id:id.into(),fingerprint:Sha256::digest(token.as_bytes()).into() })
+}
+
+fn resolve_profile_owner(namespace:&str, local:&Local, binding:Option<ProfileOwnerBinding>)->ProfileOwner {
+  match local {
+    Local::Missing => ProfileOwner::Guest,
+    Local::Present(token) => match binding {
+      Some(b) if b.namespace==namespace && <[u8;32]>::from(Sha256::digest(token.as_bytes()))==b.fingerprint && !b.id.is_empty() =>
+        ProfileOwner::Account { namespace:b.namespace,id:b.id },
+      _ => ProfileOwner::Unknown,
+    }
+    Local::Unreadable => ProfileOwner::Unknown,
   }
+}
+
+/// Старый кеш USER мог не обновиться из-за отказа записи при входе. Нельзя
+/// показывать его под другой нативно привязанной областью или отдавать ее настройки.
+fn matching_profile_user(owner:ProfileOwner,cached:Option<Value>)->(ProfileOwner,Option<Value>) {
+  match &owner {
+    ProfileOwner::Guest=>(owner,None),
+    ProfileOwner::Account {id,..} if cached.as_ref().and_then(|v|v.get("id")).and_then(Value::as_str)==Some(id.as_str()) =>
+      (owner,cached),
+    _=>(ProfileOwner::Unknown,None),
+  }
+}
+
+/// Обычный writer меняет origin под PROFILE_REVIEWS. Даже A → B → A с тем же
+/// сохраненным токеном делает ранее отправленный account response неактуальным.
+pub(crate) fn profile_origin_changed() {
+  let mut state=SESSION_CACHE.state();
+  state.generation=state.generation.wrapping_add(1);
+}
+
+struct ProfileAuthStamp { namespace:String,generation:u64 }
+impl ProfileAuthStamp {
+  fn matches(&self,namespace:&str,generation:u64)->bool {
+    self.namespace==namespace && self.generation==generation
+  }
+  fn current(&self,db:&Mutex<Store>)->bool {
+    self.matches(&base(db),SESSION_CACHE.state().generation)
+  }
+}
+
+fn profile_auth_begin(db:&Mutex<Store>)->ProfileAuthStamp {
+  PROFILE_REVIEWS.session_update(||(None,ProfileAuthStamp { namespace:base(db),generation:SESSION_CACHE.state().generation }))
+}
+
+fn remember_profile_owner(namespace:&str, token:&str, user:&Value)->ProfileOwner {
+  let Some(binding)=profile_owner_binding(namespace,token,user) else { return ProfileOwner::Unknown };
+  // Если Windows временно не принимает запись, нынешний ответ всё равно авторитетен для
+  // процесса; на следующем запуске без совпадающей привязки будет Unknown, не чужой профиль.
+  let _=crate::secrets::save(PROFILE_OWNER,&binding);
+  ProfileOwner::Account { namespace:binding.namespace,id:binding.id }
+}
+
+fn signed_in(db:&Mutex<Store>, stamp:&ProfileAuthStamp, session:&str, user:&Value)->Res<()> {
+  PROFILE_REVIEWS.session_update(||{
+    if !stamp.current(db) { return (None,Err("Сессия сменилась — повтори".into())) }
+    if let Err(e)=crate::secrets::save(SESSION,&session.to_owned()) { return (None,Err(e.to_string())) }
+    if crate::secrets::load::<Value>(USER).as_ref().and_then(|v|v.get("id")) != user.get("id") {
+      crate::actions::clear();
+      crate::crashlog::dismiss();
+    }
+    SESSION_CACHE.set(session);
+    crate::cred_sync::reset();
+    let _=crate::secrets::save(USER,user);
+    let owner=remember_profile_owner(&stamp.namespace,session,user);
+    crate::live::wake();
+    (Some(owner),Ok(()))
+  })
+}
+
+fn accept_profile_user(db:&Mutex<Store>,stamp:&ProfileAuthStamp,user:Value)->Res<Value> {
+  PROFILE_REVIEWS.observe(||{
+    if !stamp.current(db) { return (None,Err("Сессия сменилась — повтори".into())) }
+    let Local::Present(token)=local_session() else { return (None,Err("Сессия сменилась — повтори".into())) };
+    let owner=remember_profile_owner(&stamp.namespace,&token,&user);
+    let _=crate::secrets::save(USER,&user);
+    (Some(owner),Ok(user))
+  })
+}
+
+fn forget(db:&Mutex<Store>,stamp:&ProfileAuthStamp) {
+  PROFILE_REVIEWS.session_update(||{
+    if !stamp.current(db) || !SESSION_CACHE.forget_if(&KeyringSession,None) { return (None,()) }
+    after_forget(db);
+    (Some(ProfileOwner::Guest),())
+  });
 }
 
 /// После локального выхода: последний `User`, обмен входами, живое соединение.
@@ -456,6 +542,7 @@ fn after_forget(db: &Mutex<Store>) {
   crate::actions::clear();
   crate::crashlog::dismiss();
   let _ = crate::secrets::delete(USER);
+  let _ = crate::secrets::delete(PROFILE_OWNER);
   crate::cred_sync::reset();
   crate::live::wake(); // вышли — живое соединение рвём сразу
 }
@@ -518,8 +605,23 @@ pub(crate) async fn request(
   auth: bool,
   timeout: Duration,
 ) -> Result<Value, CallError> {
+  request_at(core,db,method,path,body,auth,timeout,None).await
+}
+
+async fn profile_request(
+  core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,stamp:&ProfileAuthStamp,
+)->Res<Value> {
+  request_at(core,db,method,path,body,auth,TIMEOUT,Some(stamp)).await.map_err(CallError::into_front)
+}
+
+async fn request_at(
+  core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,timeout:Duration,
+  stamp:Option<&ProfileAuthStamp>,
+)->Result<Value,CallError> {
   crate::offline::guard().map_err(CallError::Other)?;
-  let url = format!("{}/{}", base(db), path.trim_start_matches('/'));
+  if stamp.is_some_and(|s|!s.current(db)) {return Err(CallError::Other("Сессия сменилась — повтори".into()))}
+  let origin=stamp.map(|s|s.namespace.clone()).unwrap_or_else(||base(db));
+  let url=format!("{}/{}",origin,path.trim_start_matches('/'));
   let mut req = core.sonar().request(method, &url).timeout(timeout);
   let mut sent = None;
   if auth {
@@ -533,6 +635,7 @@ pub(crate) async fn request(
         return Err(CallError::Other(local_refusal(&other).unwrap_or(UNREADABLE).into()));
       }
     };
+    if stamp.is_some_and(|s|!s.current(db)) {return Err(CallError::Other("Сессия сменилась — повтори".into()))}
     req = req.bearer_auth(&tok);
     sent = Some(tok);
   }
@@ -551,10 +654,18 @@ pub(crate) async fn request(
     // не повод стирать вход
     let head = path.trim_start_matches('/').split(['/', '?']).next().unwrap_or("");
     // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
-    match judge(&SESSION_CACHE, &KeyringSession, auth, &e, sent.as_deref()) {
+    let verdict=if !auth || !ends_session(e.status,&e.code) { Verdict::Keep }
+    else { PROFILE_REVIEWS.session_update(||{
+      if stamp.is_some_and(|s|!s.current(db)) { return (None,Verdict::Superseded) }
+      let verdict=judge(&SESSION_CACHE,&KeyringSession,auth,&e,sent.as_deref());
+      if verdict==Verdict::Erased {
+        after_forget(db);
+        (Some(ProfileOwner::Guest),verdict)
+      } else {(None,verdict)}
+    }) };
+    match verdict {
       Verdict::Keep => {}
       Verdict::Erased => {
-        after_forget(db);
         log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
       }
       Verdict::Superseded => {
@@ -581,9 +692,18 @@ pub struct AccountStatus {
 /// Что показать сразу при запуске: вошли ли и последний известный `User` (без сети).
 #[tauri::command]
 pub fn account_status(db: State<'_, Db>) -> AccountStatus {
-  // сбой keyring `local_session` уже записал в журнал; «не знаем» считаем «вошли», окно проверит по /me
-  let signed = counts_as_signed_in(&local_session());
-  AccountStatus { server: base(&db.0), signed_in: signed, user: if signed { crate::secrets::load(USER) } else { None } }
+  PROFILE_REVIEWS.observe(||{
+    // Невозможность подтвердить владельца не отменяет вход: окно продолжит штатную
+    // проверку /me, но счетчики и внешний вид не будут прочитаны из чужой области.
+    let local=local_session();
+    let signed=counts_as_signed_in(&local);
+    let server=base(&db.0);
+    let binding=if matches!(local,Local::Present(_)) {crate::secrets::load(PROFILE_OWNER)}else{None};
+    let owner=resolve_profile_owner(&server,&local,binding);
+    let cached=if signed {crate::secrets::load(USER)}else{None};
+    let (owner,user)=matching_profile_user(owner,cached);
+    (Some(owner),AccountStatus {server,signed_in:signed,user})
+  })
 }
 
 /// Сервер отвечает? Ворота входа на ПК — только когда да (иначе пускаем как раньше). Ответил —
@@ -636,9 +756,10 @@ fn discord_app_id(config: &Value) -> Option<String> {
 }
 
 async fn auth_with_password(core: &Core, db: &Mutex<Store>, path: &str, login: &str, password: &str) -> Res<Value> {
-  let out = call(core, db, reqwest::Method::POST, path, Some(json!({"login": login, "password": password, "device": device(db)})), false).await?;
-  let session = out["session"].as_str().ok_or("Сервер не прислал сессию")?;
-  signed_in(session, &out["user"])?;
+  let stamp=profile_auth_begin(db);
+  let out=profile_request(core,db,reqwest::Method::POST,path,Some(json!({"login":login,"password":password,"device":device(db)})),false,&stamp).await?;
+  let session=out["session"].as_str().ok_or("Сервер не прислал сессию")?;
+  signed_in(db,&stamp,session,&out["user"])?;
   Ok(out["user"].clone())
 }
 
@@ -655,8 +776,9 @@ pub async fn account_register(core: State<'_, std::sync::Arc<Core>>, db: State<'
 #[tauri::command]
 pub async fn account_logout(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<()> {
   // Выйти локально нужно в любом случае — даже без сети; сервер забудет сессию, если дозвонимся.
-  let _ = call(&core, &db.0, reqwest::Method::POST, "auth/logout", None, true).await;
-  forget(&db.0);
+  let stamp=profile_auth_begin(&db.0);
+  let _=profile_request(&core,&db.0,reqwest::Method::POST,"auth/logout",None,true,&stamp).await;
+  forget(&db.0,&stamp);
   let _ = db.0.lock().unwrap().clear_app_opens(); // открытия этого аккаунта не уйдут от имени следующего
   Ok(())
 }
@@ -828,9 +950,9 @@ pub async fn update_history(
 
 #[tauri::command]
 pub async fn account_me(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<Value> {
-  let user = call(&core, &db.0, reqwest::Method::GET, "me", None, true).await?;
-  let _ = crate::secrets::save(USER, &user);
-  Ok(user)
+  let stamp=profile_auth_begin(&db.0);
+  let user=profile_request(&core,&db.0,reqwest::Method::GET,"me",None,true,&stamp).await?;
+  accept_profile_user(&db.0,&stamp,user)
 }
 
 #[tauri::command]
@@ -847,9 +969,9 @@ pub async fn account_update(
   if let Some(n) = display_name {
     body.insert("display_name".into(), n.into());
   }
-  let user = call(&core, &db.0, reqwest::Method::PATCH, "me", Some(Value::Object(body)), true).await?;
-  let _ = crate::secrets::save(USER, &user);
-  Ok(user)
+  let stamp=profile_auth_begin(&db.0);
+  let user=profile_request(&core,&db.0,reqwest::Method::PATCH,"me",Some(Value::Object(body)),true,&stamp).await?;
+  accept_profile_user(&db.0,&stamp,user)
 }
 
 #[tauri::command]
@@ -968,17 +1090,20 @@ pub async fn account_tg_unlink(core: State<'_, std::sync::Arc<Core>>, db: State<
 }
 
 /// Ответ опроса: сессию (если пришла) кладём в keyring, во фронт — только статус и `User`.
-fn take_session(out: Value) -> Res<Value> {
-  if let Some(session) = out["session"].as_str() {
-    signed_in(session, &out["user"])?;
+fn take_session(db:&Mutex<Store>,stamp:&ProfileAuthStamp,out:Value)->Res<Value> {
+  if let Some(session)=out["session"].as_str() {
+    signed_in(db,stamp,session,&out["user"])?;
+  } else if !stamp.current(db) {
+    return Err("Сессия сменилась — повтори".into())
   }
-  Ok(json!({"status": out["status"], "user": out["user"]}))
+  Ok(json!({"status":out["status"],"user":out["user"]}))
 }
 
 #[tauri::command]
 pub async fn account_tg_poll(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, id: String) -> Res<Value> {
-  let out = call(&core, &db.0, reqwest::Method::GET, &format!("auth/telegram/poll/{}", urlencoding::encode(&id)), None, token().is_some()).await?;
-  take_session(out)
+  let stamp=profile_auth_begin(&db.0);
+  let out=profile_request(&core,&db.0,reqwest::Method::GET,&format!("auth/telegram/poll/{}",urlencoding::encode(&id)),None,token().is_some(),&stamp).await?;
+  take_session(&db.0,&stamp,out)
 }
 
 /// Войти с помощью другого устройства: ссылка + код (QR — на стороне фронта не нужен, ссылка и бот).
@@ -989,8 +1114,9 @@ pub async fn account_link_create(core: State<'_, std::sync::Arc<Core>>, db: Stat
 
 #[tauri::command]
 pub async fn account_link_poll(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, code: String) -> Res<Value> {
-  let out = call(&core, &db.0, reqwest::Method::GET, &format!("auth/link/{}/poll", urlencoding::encode(&code)), None, false).await?;
-  take_session(out)
+  let stamp=profile_auth_begin(&db.0);
+  let out=profile_request(&core,&db.0,reqwest::Method::GET,&format!("auth/link/{}/poll",urlencoding::encode(&code)),None,false,&stamp).await?;
+  take_session(&db.0,&stamp,out)
 }
 
 /// Код из ссылки `https://try-sonar.ru/auth/<код>`, `sonar://auth/<код>` или сам код.
@@ -1402,5 +1528,50 @@ mod tests {
     assert_eq!(link_code(&format!("  {code} ")).as_deref(), Some(code));
     assert_eq!(link_code("https://evil/auth/../x"), None);
     assert_eq!(link_code("short"), None);
+  }
+}
+
+#[cfg(test)]
+mod profile_owner_tests {
+  use super::*;
+  const SERVER:&str="https://example.invalid/api";
+
+  #[test]
+  fn legacy_offline_never_guesses_an_owner_from_cached_user() {
+    assert_eq!(resolve_profile_owner(SERVER,&Local::Present("legacy".into()),None),ProfileOwner::Unknown);
+    assert_eq!(resolve_profile_owner(SERVER,&Local::Unreadable,None),ProfileOwner::Unknown);
+    assert_eq!(resolve_profile_owner(SERVER,&Local::Missing,None),ProfileOwner::Guest);
+  }
+
+  #[test]
+  fn bound_server_response_proves_owner_only_for_same_session_and_namespace() {
+    let make=||profile_owner_binding(SERVER,"test-session-a",&json!({"id":"account-a"}));
+    assert_eq!(resolve_profile_owner(SERVER,&Local::Present("test-session-a".into()),make()),
+      ProfileOwner::Account{namespace:SERVER.into(),id:"account-a".into()});
+    assert_eq!(resolve_profile_owner(SERVER,&Local::Present("test-session-b".into()),make()),ProfileOwner::Unknown);
+    assert_eq!(resolve_profile_owner("https://else.invalid/api",&Local::Present("test-session-a".into()),make()),ProfileOwner::Unknown);
+    assert!(profile_owner_binding(SERVER,"test-session-a",&json!({"id":""})).is_none());
+  }
+
+  #[test]
+  fn after_user_cache_write_failure_restart_never_pairs_old_user_with_new_owner() {
+    let persisted_after_failed_user_write=json!({"id":"account-a","display_name":"A"});
+    let native_binding=profile_owner_binding(SERVER,"test-session-b",&json!({"id":"account-b"}));
+    let local=Local::Present("test-session-b".into());
+    let owner=resolve_profile_owner(SERVER,&local,native_binding);
+    let (confirmed,rendered)=matching_profile_user(owner.clone(),Some(persisted_after_failed_user_write));
+    assert_eq!(confirmed,ProfileOwner::Unknown);
+    assert!(rendered.is_none());
+    assert!(counts_as_signed_in(&local));
+    let fresh=json!({"id":"account-b","display_name":"B"});
+    assert_eq!(matching_profile_user(owner.clone(),Some(fresh.clone())),(owner,Some(fresh)));
+  }
+
+  #[test]
+  fn late_network_reply_after_origin_or_generation_change_is_stale() {
+    let stamp=ProfileAuthStamp{namespace:SERVER.into(),generation:7};
+    assert!(stamp.matches(SERVER,7));
+    assert!(!stamp.matches(SERVER,9)); // A -> B -> A, same URL and possible same account ID
+    assert!(!stamp.matches("https://else.invalid/api",7));
   }
 }

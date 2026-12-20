@@ -16,6 +16,7 @@ import type { Lyrics, LyricsRefreshOutcome, LyricsSnapshot } from './core/types'
 import { LyricsLookup, sameTexts } from './core/lookup'
 import { compact, expand, hasTranslit, type ServerTranslation } from './core/translate'
 import { account } from '../lib/account.svelte'
+import { settings } from '../lib/settings.svelte'
 
 export const lyricsSizes = ['S', 'M', 'L', 'XL'] as const
 export type LyricsSize = (typeof lyricsSizes)[number]
@@ -124,6 +125,24 @@ class LyricsStore {
     return result
   }
 
+  private readonly profileKeys = new Set<string>()
+
+  /** Only reflect presentation preferences; a profile never changes the current track or fetches its lyrics. */
+  private syncProfileSettings() {
+    const use = (key: string, set: (value: unknown) => void) => {
+      const overriding = settings.hasProfileOverride(key)
+      const wasOverridden = this.profileKeys.has(key)
+      if (overriding) this.profileKeys.add(key)
+      else this.profileKeys.delete(key)
+      if (overriding || wasOverridden) set(settings.effectiveValue(key))
+    }
+    use('lyrics.mode', value => { this.mode = value === 'lines' ? 'lines' : 'words' })
+    use('lyrics.size', value => { this.size = lyricsSizes.includes(value as LyricsSize) ? value as LyricsSize : 'L' })
+    use('lyrics.style', value => { this.style = typeof value === 'string' && Object.hasOwn(lyricsStyles, value) ? value as LyricsStyle : 'blur' })
+    use('lyrics.animation', value => { this.animation = typeof value === 'string' && Object.hasOwn(lyricsAnimations, value) ? value as LyricsAnimation : 'normal' })
+    use('lyrics.view', value => { this.view = value === 'cover' || value === 'lyrics' ? value : 'both' })
+  }
+
   /** Один раз из App: следит за текущим треком и грузит его текст. */
   init() {
     if (this.started) return
@@ -137,6 +156,7 @@ class LyricsStore {
       ).catch(() => {})
     }
     $effect.root(() => {
+      $effect(() => { this.syncProfileSettings() })
       $effect(() => {
         const t = player.current
         untrack(() => void this.loadFor(t))
@@ -158,11 +178,11 @@ class LyricsStore {
         api.getSetting<LyricsAnimation>('lyrics.animation'),
         api.getSetting<LyricsViewMode>('lyrics.view'),
       ])
-      if (mode === 'words' || mode === 'lines') this.mode = mode
-      if (size && lyricsSizes.includes(size)) this.size = size
-      if (style && style in lyricsStyles) this.style = style
-      if (animation && animation in lyricsAnimations) this.animation = animation
-      if (visible === 'both' || visible === 'cover' || visible === 'lyrics') this.view = visible
+      if (!settings.hasProfileOverride('lyrics.mode') && (mode === 'words' || mode === 'lines')) this.mode = mode
+      if (!settings.hasProfileOverride('lyrics.size') && size && lyricsSizes.includes(size)) this.size = size
+      if (!settings.hasProfileOverride('lyrics.style') && style && style in lyricsStyles) this.style = style
+      if (!settings.hasProfileOverride('lyrics.animation') && animation && animation in lyricsAnimations) this.animation = animation
+      if (!settings.hasProfileOverride('lyrics.view') && (visible === 'both' || visible === 'cover' || visible === 'lyrics')) this.view = visible
     } catch {
       // вне приложения — значения по умолчанию
     }
@@ -388,26 +408,29 @@ class LyricsStore {
   }
 
   setMode(m: LyricsMode) {
+    if (settings.editProfileOverride('lyrics.mode', m)) return
     this.mode = m
     void api.setSetting('lyrics.mode', m).catch(() => {})
   }
 
   cycleSize() {
-    this.size = lyricsSizes[(lyricsSizes.indexOf(this.size) + 1) % lyricsSizes.length]
-    void api.setSetting('lyrics.size', this.size).catch(() => {})
+    this.setSize(lyricsSizes[(lyricsSizes.indexOf(this.size) + 1) % lyricsSizes.length])
   }
 
   setStyle(s: LyricsStyle) {
+    if (settings.editProfileOverride('lyrics.style', s)) return
     this.style = s
     void api.setSetting('lyrics.style', s).catch(() => {})
   }
 
   setAnimation(a: LyricsAnimation) {
+    if (settings.editProfileOverride('lyrics.animation', a)) return
     this.animation = a
     void api.setSetting('lyrics.animation', a).catch(() => {})
   }
 
   setView(v: LyricsViewMode) {
+    if (settings.editProfileOverride('lyrics.view', v)) return
     this.view = v
     void api.setSetting('lyrics.view', v).catch(() => {})
   }
@@ -423,6 +446,7 @@ class LyricsStore {
   }
 
   setSize(s: LyricsSize) {
+    if (settings.editProfileOverride('lyrics.size', s)) return
     this.size = s
     void api.setSetting('lyrics.size', s).catch(() => {})
   }

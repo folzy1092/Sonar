@@ -1,0 +1,71 @@
+"""Exercise the Windows file entry, real Svelte dialog, theme and Player; only native IPC is mocked."""
+import json, os, re
+from playwright.sync_api import expect, sync_playwright
+
+url = os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5189').rstrip('/') + '/tests/settings-profile-v2/smoke.html'
+raw = json.dumps(['sonarprefs', 2, 'windows', [['appearance.mode','light'], ['appearance.surface','edge'], ['appearance.style','echo'], ['player.style','vinyl']]]).encode()
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=['--disable-gpu','--disable-dev-shm-usage','--no-proxy-server'])
+    page = browser.new_page(viewport={'width':1366,'height':920},locale='ru-RU',reduced_motion='reduce')
+    page.route('https://**',lambda route:route.abort())
+    errors=[]
+    page.on('pageerror',lambda error: errors.append(str(error)))
+    page.goto(url,wait_until='domcontentloaded',timeout=90000)
+    picker=page.get_by_role('button',name='Открыть файл настроек',exact=True)
+    dialog=page.get_by_role('dialog',name='Применить этот профиль?')
+    light=re.compile(r'\blight\b')
+    def upload(data):
+        with page.expect_file_chooser() as choose: picker.click()
+        choose.value.set_files({'name':'test.sonarprefs','mimeType':'application/octet-stream','buffer':data})
+    def verify_look(active):
+        if active:
+            expect(page.locator('html')).to_have_class(light)
+            expect(page.locator('#player .top.st-vinyl .art.vinyl')).to_be_visible()
+            assert page.evaluate('fixture.style()')=='custom'
+        else:
+            expect(page.locator('html')).not_to_have_class(light)
+            expect(page.locator('#player .top.st-standard')).to_be_visible()
+        assert page.evaluate('fixture.playing()') is False
+    verify_look(False)
+    for key in ('Escape','button'):
+        upload(raw); expect(dialog).to_be_visible()
+        expect(dialog.get_by_text('Тема',exact=True)).to_be_visible()
+        expect(dialog.get_by_text('Стиль плеера',exact=True)).to_be_visible()
+        if key=='Escape': page.keyboard.press(key)
+        else: dialog.get_by_role('button',name='Отмена',exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert page.evaluate('fixture.calls.filter(c=>c==="apply").length')==0
+    upload(raw); expect(dialog).to_be_visible()
+    dialog.get_by_role('button',name='Сохранить текущие настройки').click()
+    expect(dialog).to_be_visible(); verify_look(False)
+    assert page.evaluate('fixture.calls.filter(c=>c==="save").length')==1
+    dialog.get_by_role('button',name='Применить настройки',exact=True).click()
+    expect(dialog).to_have_count(0); verify_look(True)
+    page.evaluate('fixture.switchOwner("B")'); verify_look(False)
+    page.evaluate('fixture.switchOwner("A")'); verify_look(True)
+    page.get_by_role('button',name='Использовать настройки аккаунта',exact=True).click()
+    reset=page.get_by_role('dialog',name='Использовать настройки аккаунта')
+    expect(reset).to_be_visible(); reset.get_by_role('button',name='Применить настройки',exact=True).click()
+    expect(reset).to_have_count(0); verify_look(False)
+    upload(raw); expect(dialog).to_be_visible()
+    page.evaluate('fixture.switchOwner("B")'); expect(dialog).to_have_count(0)
+    assert page.evaluate('fixture.calls.filter(c=>c==="apply").length')==2
+    upload(raw); expect(dialog).to_be_visible()
+    page.evaluate('fixture.delay=true')
+    dialog.get_by_role('button',name='Применить настройки',exact=True).click()
+    page.wait_for_function('fixture.canRelease')
+    page.evaluate('fixture.switchOwner("A");fixture.release()'); expect(dialog).to_have_count(0); verify_look(False)
+    page.get_by_role('button',name='Скопировать короткий пресет').click()
+    page.wait_for_function('fixture.clipboard.startsWith("https://try-sonar.ru/settings-share/#v1.windows.")')
+    upload(b'v1.windows.mode=focus\r\n')
+    legacy=page.get_by_role('alertdialog',name='Применить этот профиль?')
+    expect(legacy).to_be_visible(); legacy.get_by_role('button',name='Отмена').click()
+    assert page.evaluate('!fixture.calls.includes("legacy-apply") && !fixture.calls.some(c=>Array.isArray(c))')
+    assert page.evaluate('fixture.bootWithQueueOverride()')==['snapshot-load']
+    shelves=page.evaluate('fixture.localCollections()')
+    assert shelves=={'normalStyle':['Account theme'],'style':['Imported theme','New local theme','Second local theme'],
+                     'normalEq':['Account curve'],'eq':['Imported curve','New local curve'],
+                     'fixed':'notch','original':'compact','writes':['tabs.titlebar_switched']}, shelves
+    assert not errors, errors
+    print('PASS: actual Windows profile entry, cancellation without apply, backup, light/vinyl live, no playback, A/B/A, reset and late result isolation, untouched V1.')
+    browser.close()

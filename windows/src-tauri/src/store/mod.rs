@@ -373,6 +373,12 @@ pub struct Store {
 }
 
 impl Store {
+  /// Профиль v2 работает с отдельной таблицей, не с обычным writer/sync.
+  pub(crate) fn settings_profile_database(&mut self) -> std::result::Result<&mut Connection, crate::settings_profile_v2_codec::ProfileError> {
+    crate::settings_profile_v2_overlay::init(&self.db)?;
+    Ok(&mut self.db)
+  }
+
   pub fn open(path: &Path) -> Result<Self> {
     let mut store = Self::init(Connection::open(path)?)?;
     store.backup = Some(path.with_file_name("settings-backup.json"));

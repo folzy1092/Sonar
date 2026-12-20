@@ -26,6 +26,7 @@ import { withSpaceReverb } from './space'
 import { mySubscription } from '../lib/my-subscription.svelte'
 import { deepLocked, gatedReverb, gatedSpace } from '../lib/subscription'
 import { settings } from '../lib/settings.svelte'
+import { profileRestoreMode } from '../lib/settings-profile-v2-live'
 import { isFallbackError, type ServiceId } from '../lib/services'
 import { canReturn, FALLBACK_TOAST_MS, fallbackNotice, type Via } from '../lib/fallback'
 import { t } from '../lib/i18n.svelte'
@@ -342,8 +343,11 @@ class Player {
     return this.speedPlan.rate
   }
 
-  init() {
+  private startupProfile: Promise<boolean> | undefined
+
+  init(profileReady?: Promise<boolean>) {
     if (this.audio) return
+    this.startupProfile = profileReady
     const make = () => {
       const el = new Audio()
       el.preload = 'auto'
@@ -357,6 +361,18 @@ class Player {
     this.connectAnalyser()
     this.applyVolume()
     this.applySpeed()
+    $effect.root(() => {
+      let hadOverride = false
+      $effect(() => {
+        const active = settings.hasProfileOverride('player.volume')
+        if (active || hadOverride) {
+          const value = settings.effectiveValue('player.volume')
+          this.volume = typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.8
+          untrack(() => this.applyVolume())
+        }
+        hadOverride = active
+      })
+    })
     this.initRest()
   }
 
@@ -897,9 +913,11 @@ class Player {
   }
 
   setVolume(v: number) {
-    this.volume = Math.max(0, Math.min(1, v))
+    const next = Math.max(0, Math.min(1, v))
+    if (settings.editProfileOverride('player.volume', next)) return
+    this.volume = next
     this.applyVolume()
-    void api.setSetting('player.volume', this.volume).catch(() => {})
+    void api.setSetting('player.volume', next).catch(() => {})
   }
 
   /** Устройство вывода (`audio.output_device`): звук идёт через Web Audio, поэтому меняем выход
@@ -1704,22 +1722,35 @@ class Player {
     let startedEarly = false
     let lastSeq: number | null = null
     try {
-      const [volume, , mode, output] = await Promise.all([
+      const [volume, , baseMode, output] = await Promise.all([
         api.getSetting<number>('player.volume'),
         tempo.load(),
         api.getSetting<RestoreMode>('general.restore'),
         api.getSetting<string>('audio.output_device'),
       ])
       if (output) void this.setOutput(output)
-      if (typeof volume === 'number') this.volume = volume
+      if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number') this.volume = volume
       this.applyVolume()
       this.applySpeed()
       key = await this.waitAccountKey()
+      let proved = true
+      if (this.startupProfile) {
+        let timeout: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([this.startupProfile, new Promise<boolean>(resolve => {
+            timeout = setTimeout(() => resolve(false), 1200)
+          })])
+          proved = settings.hasVerifiedProfileScope()
+        } finally { clearTimeout(timeout) }
+      }
+      if (key !== this.accountKey()) return // do not restore or mutate a previous account's snapshot
+      const { mode, clearSnapshot } = profileRestoreMode(baseMode, settings.hasProfileOverride('general.restore')
+        ? settings.get('general.restore') : undefined, proved)
       this.snapAccount = key
       // что-то уже запустили, пока ждали аккаунт — не перебиваем
       startedEarly = !!this.current
       if (mode === 'none') {
-        await api.playerSnapshotClear(key) // «Ничего»: снимков не ведём и старые стираем
+        if (clearSnapshot) await api.playerSnapshotClear(key) // только обычное подтверждённое «Ничего», не локальный импорт
         return
       }
       if (startedEarly) {
@@ -1731,7 +1762,7 @@ class Player {
       const picked = pickSnapshot(load, key)
       if (picked.clear) {
         lastSeq = null
-        await api.playerSnapshotClear(key)
+        if (proved) await api.playerSnapshotClear(key)
         return
       }
       if (this.snapAccount !== key) return

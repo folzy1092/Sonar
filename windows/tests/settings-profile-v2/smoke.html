@@ -1,0 +1,121 @@
+<!doctype html><meta charset="utf-8">
+<div id="profile"></div><main id="player"></main><div id="confirm"></div>
+<script type="module">
+import { mount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { invoke } from '@tauri-apps/api/core'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { api } from '/src/lib/api.ts'
+import { account } from '/src/lib/account.svelte.ts'
+import { invalidateImportScope, importScopeEpoch, onImportScopeChange } from '/src/lib/import-scope.ts'
+import { watchProfileV2Scope } from '/src/lib/settings-profile-v2-live.ts'
+import { player } from '/src/player/player.svelte.ts'
+import { theme } from '/src/theme/theme.svelte.ts'
+import SettingsProfile from '/src/pages/settings/SettingsProfile.svelte'
+import Player from '/src/pages/Player.svelte'
+import ConfirmDialog from '/src/app/ConfirmDialog.svelte'
+import '/src/app.css'
+const base = {'general.language':'ru','appearance.mode':'dark','appearance.surface':'classic','appearance.style':'classic','appearance.classic_switched':true,'tabs.sonar_switched':true,'tabs.titlebar_switched':true,'player.style':'standard','queue.show':false}
+const overlay = new Map(), pending = new Map(), calls = []
+let owner = 'A', epoch = 0, seq = 0, release, clipboard = ''
+const effective = () => ({values: overlay.get(owner) ?? [], available:true, scopeToken:'scope-'+epoch})
+const row = ([key, after]) => ({key, group:key.startsWith('appearance.') ? 'appearance':'player', label:({'appearance.mode':'Тема','appearance.surface':'Поверхности','appearance.style':'Готовые стили','player.style':'Стиль плеера'})[key]??key,before:new Map(effective().values).get(key)??base[key]??null,after})
+function prepare(values,reset=false) {
+  const token=String(++seq)
+  const rows=(reset?effective().values.map(([key])=>[key,base[key]??null]):values).map(row).filter(({before,after})=>before!==after)
+  pending.set(token,{values,owner,epoch})
+  return {token,rows}
+}
+mockIPC((cmd,args) => {
+  if (cmd==='all_settings' || cmd==='settings_profile_v1_snapshot') return {...base}
+  if (cmd==='get_setting') return base[args.key] ?? null
+  if (cmd==='settings_profile_v2_effective') return effective()
+  if (cmd==='save_settings_profile_v2') { calls.push('save'); return 'fixture.sonarprefs' }
+  if (cmd==='preview_settings_profile_v2') {
+    calls.push('preview')
+    const [format,version,platform,values]=JSON.parse(new TextDecoder().decode(new Uint8Array(args.bytes)))
+    if(format!=='sonarprefs' || version!==2) throw 'profile_invalid'
+    if(platform!=='windows') throw 'profile_wrong_platform:'+platform
+    return prepare(values)
+  }
+  if (cmd==='preview_reset_settings_profile_v2') { calls.push('reset-preview'); return prepare([],true) }
+  if (cmd==='apply_settings_profile_v2') {
+    calls.push('apply')
+    const request=pending.get(args.token);pending.delete(args.token)
+    if(!request || request.owner!==owner || request.epoch!==epoch) throw 'profile_stale'
+    overlay.set(owner,request.values)
+    const result=effective()
+    if(window.fixture.delay) return new Promise(resolve=>{ release=()=>resolve(result) })
+    return result
+  }
+  if (cmd==='set_profile_v2_preference') {
+    if(args.scopeToken!==effective().scopeToken) throw 'profile_stale'
+    calls.push(['manual',args.key])
+    const localOnly=['appearance.custom_styles','audio.eq_presets'].includes(args.key)
+    if(localOnly) {
+      if(!effective().values.some(([key])=>key===args.key)) throw 'profile_stale'
+      overlay.set(owner,effective().values.map(([key,value])=>[key,key===args.key?args.value:value]))
+    } else {
+      base[args.key]=args.value
+      overlay.set(owner,effective().values.filter(([key])=>key!==args.key))
+    }
+    return {...effective(),accepted:{key:args.key,value:args.value,localOnly}}
+  }
+  if (cmd==='apply_settings_profile') { calls.push('legacy-apply'); return null }
+  if (cmd==='set_setting') { calls.push(['base-write',args.key]); return null }
+  return null
+}, {shouldMockEvents:true})
+Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{clipboard=text}}})
+window.fixture = {calls, delay:false, get clipboard(){return clipboard}, get canRelease(){return !!release}, release:()=>release?.(),
+  switchOwner(next){owner=next; epoch++; invalidateImportScope()}, playing:()=>player.playing, style:()=>theme.activeStyle,
+  async localCollections(){
+    const normalEq=[{name:'Account curve',gains:Array(12).fill(0)}]
+    const importedEq=[{name:'Imported curve',gains:Array(12).fill(0)}]
+    const normalStyle=[{id:'one111',name:'Account theme',axes:{...theme.axes}}]
+    const importedStyle=[{id:'two222',name:'Imported theme',axes:{...theme.axes}}]
+    base['audio.eq_presets']=normalEq
+    base['appearance.custom_styles']=normalStyle
+    base['tabs.style']='compact'
+    base['tabs.titlebar_switched']=false
+    await settings.reload()
+    overlay.set(owner,[['audio.eq_presets',importedEq],['appearance.custom_styles',importedStyle],['tabs.style','notch']])
+    settings.replaceProfileOverrides(effective())
+    theme.switchToTitlebar()
+    theme.saveStyle('New local theme')
+    theme.saveStyle('Second local theme')
+    settings.editProfileOverride('audio.eq_presets',[...importedEq,{name:'New local curve',gains:Array(12).fill(1)}])
+    await new Promise(resolve=>setTimeout(resolve,150))
+    return {normalStyle:settings.normalValue('appearance.custom_styles').map(x=>x.name),style:settings.get('appearance.custom_styles').map(x=>x.name),
+      normalEq:settings.normalValue('audio.eq_presets').map(x=>x.name),eq:settings.effectiveValue('audio.eq_presets').map(x=>x.name),
+      fixed:settings.get('tabs.style'),original:settings.normalValue('tabs.style'),writes:calls.filter(c=>Array.isArray(c)&&c[0]==='base-write').map(c=>c[1])}
+  },
+  async bootWithQueueOverride(){
+    base['general.restore']='none'
+    account.checked=true
+    player.tracks=[];player.order=[];player.pos=-1
+    api.getSetting=async key=>base[key]??null
+    api.trackSoundRefs=async()=>[];api.loadPlayerState=async()=>null
+    api.playerSnapshotLoad=async()=>{calls.push('snapshot-load');return null}
+    api.playerSnapshotClear=async()=>{calls.push('snapshot-clear')}
+    let releaseBoot
+    player.startupProfile=new Promise(resolve=>{releaseBoot=resolve})
+    const boot=player.restore()
+    await new Promise(resolve=>setTimeout(resolve,80))
+    if(calls.includes('snapshot-clear') || calls.includes('snapshot-load')) throw Error('restore raced the verified profile')
+    settings.replaceProfileOverrides({values:[['general.restore','queue']],available:true,scopeToken:'proof'})
+    releaseBoot(true); await boot
+    return calls.filter(c=>c==='snapshot-clear' || c==='snapshot-load')
+  }
+}
+api.allSettings=async()=>({...base})
+api.setSetting=async(key,value)=>{calls.push(['base-write',key]);base[key]=value}
+await settings.reload()
+watchProfileV2Scope({accountReady:Promise.resolve(),scopeEpoch:importScopeEpoch,onScopeChange:onImportScopeChange,
+  load:()=>invoke('settings_profile_v2_effective'),accept:value=>settings.replaceProfileOverrides(value)})
+theme.init()
+player.tracks=[{ref:'sc:42',title:'Тестовый трек',artist:'Контур',artists:[],duration_ms:98000,available:true,cover_url:null}]
+player.order=[0]; player.pos=0
+mount(SettingsProfile,{target:document.getElementById('profile')})
+mount(Player,{target:document.getElementById('player')})
+mount(ConfirmDialog,{target:document.getElementById('confirm')})
+</script>

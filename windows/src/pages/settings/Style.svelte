@@ -21,7 +21,7 @@
   import { player } from '../../player/player.svelte'
   import type { RGB } from '../../theme/palette'
 
-  const current = $derived(settings.get('appearance.style'))
+  const current = $derived(theme.activeStyle)
   const customs = $derived(settings.get('appearance.custom_styles'))
   const axes = $derived(theme.axes)
   // цвет миниатюр — текущей темы (под трек или готовой)

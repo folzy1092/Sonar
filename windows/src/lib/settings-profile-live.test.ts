@@ -1,7 +1,6 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest'
-const m=vi.hoisted(()=>({invoke:vi.fn(),ask:vi.fn(),all:vi.fn(),toast:vi.fn(),reload:vi.fn(),account:{user:{id:1}},lyrics:{mode:'words',size:'L'}}))
+const m=vi.hoisted(()=>({invoke:vi.fn(),ask:vi.fn(),toast:vi.fn(),reload:vi.fn(),account:{user:{id:1}},lyrics:{mode:'words',size:'L'}}))
 vi.mock('@tauri-apps/api/core',()=>({invoke:m.invoke}))
-vi.mock('./api',()=>({api:{allSettings:m.all}}))
 vi.mock('./account.svelte',()=>({account:m.account}))
 vi.mock('./confirm.svelte',()=>({confirm:{ask:m.ask}}))
 vi.mock('./i18n.svelte',()=>({t:(v:string)=>v}))
@@ -13,8 +12,9 @@ import {beginProfile,exportProfile,reviewProfile} from './settings-profile-live'
 describe('настройки: в хранилище только после подтверждения',()=>{
  beforeEach(()=>{vi.clearAllMocks();m.account.user={id:1};m.lyrics.mode='words'})
  it('export projects only public values; omitted keys get real defaults',async()=>{
-   m.all.mockResolvedValue({'wave.mode':'focus','token':'private','obs.token':'secret','profile.name':'nickname','appearance.animations':false})
+   m.invoke.mockResolvedValueOnce({'wave.mode':'focus','token':'private','obs.token':'secret','profile.name':'nickname','appearance.animations':false})
    const result=await exportProfile()
+   expect(m.invoke).toHaveBeenCalledWith('settings_profile_v1_snapshot')
    expect(result.values).toEqual({mode:'focus',discovery:'medium',genre:'any',language:'any',lyricsSize:'L',lyricsMode:'words',lyricsStyle:'blur',animations:'off'})
  })
  it('foreign types and malformed profiles do not trigger confirmation',async()=>{

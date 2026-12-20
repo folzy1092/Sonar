@@ -1,3 +1,6 @@
+import { invoke } from '@tauri-apps/api/core'
+import { importScopeEpoch } from './import-scope'
+import { publishProfileV2Overlay, type ProfileV2ManualAcceptance, type ProfileV2Overlay, type ProfileV2RuntimeValue } from './settings-profile-v2-live'
 // Настройки (docs/SETTINGS.md) одним хранилищем: читаются один раз при запуске (`all_settings`),
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
 import { api } from './api'
@@ -186,6 +189,8 @@ export const DEFAULTS = {
   /** Папки с музыкой на этом компьютере (local/, «На этом компьютере» в Медиатеке). */
   'storage.music_folders': [] as string[],
   'audio.output_device': '' as string,
+  'audio.quality': 'max' as 'low' | 'medium' | 'high' | 'max',
+  'audio.sc_via_yandex': false,
   /** YouTube Music: обычное — AAC 128 кбит/с, высокое — Opus 160 кбит/с (services/yt.rs, тот же ключ на iPhone). */
   'audio.yt_quality': 'high' as 'normal' | 'high',
   /** Нормализация громкости (player/leveler.ts) — выравнивание тихих и громких треков. */
@@ -389,6 +394,12 @@ function mirrorSplashSound(on: boolean) {
 
 class Settings {
   private values = $state<Record<string, unknown>>({})
+  private profileOverrides = $state<Record<string, ProfileV2RuntimeValue>>({})
+  private profileListDrafts = $state<Record<string, ProfileV2RuntimeValue[]>>({})
+  private profileScopeToken: string | undefined
+  private readonly profileKeyRevisions = new Map<string, number>()
+  private profileEditTail: Promise<void> = Promise.resolve()
+  private queuedProfileEdits = new Map<string, { token: string }>()
   loaded = $state(false)
   /** База не отдала настройки: значения — по умолчанию. Кто хранит в настройках память (новинки), писать её не должен. */
   loadFailed = false
@@ -419,9 +430,55 @@ class Settings {
     return this.loading
   }
 
+  /** Presentation-only projection. Neither base values, mirrors, nor unioned values are written to sync here. */
+  replaceProfileOverrides(profile: ProfileV2Overlay) {
+    this.profileScopeToken = profile.scopeToken
+    const next = Object.fromEntries(profile.values)
+    // A reset may clear this list without changing the native session token.
+    for (const key of Object.keys(this.profileListDrafts)) {
+      if (!Object.hasOwn(next, key)) {
+        delete this.profileListDrafts[key]
+        this.queuedProfileEdits.delete(key)
+      }
+    }
+    // Per-key invalidation is important: unrelated effects (e.g. hotkeys and glass) must not run on a profile import.
+    for (const key of Object.keys(this.profileOverrides)) {
+      if (!Object.hasOwn(next, key)) {
+        delete this.profileOverrides[key]
+        this.bumpProfileValue(key)
+      }
+    }
+    for (const [key, value] of Object.entries(next)) {
+      const previous = this.profileOverrides[key]
+      if (previous !== value && (typeof value !== 'object' || JSON.stringify(previous) !== JSON.stringify(value))) {
+        this.profileOverrides[key] = value
+        this.bumpProfileValue(key)
+      }
+    }
+    this.observeWaveSettings()
+  }
+
+  hasProfileOverride(key: string): boolean {
+    return this.profileOverrides[key] !== undefined && Object.hasOwn(this.profileOverrides, key)
+  }
+
+  hasVerifiedProfileScope(): boolean { return !!this.profileScopeToken }
+
+  private bumpProfileValue(key: string) { this.profileKeyRevisions.set(key, this.profileValueRevision(key) + 1) }
+  profileValueRevision(key: string): number { return this.profileKeyRevisions.get(key) ?? 0 }
+
+  /** Includes fields owned by specialized player stores, not just entries in DEFAULTS. */
+  effectiveValue(key: string): unknown {
+    return this.hasProfileOverride(key) ? this.profileListDrafts[key] ?? this.profileOverrides[key] : this.normalValue(key)
+  }
+
+  normalValue(key: string): unknown {
+    const value = this.values[key]
+    return value == null && Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key as SettingKey] : value
+  }
+
   get<K extends SettingKey>(key: K): Value<K> {
-    const v = this.values[key]
-    return (v === undefined || v === null ? DEFAULTS[key] : v) as Value<K>
+    return this.effectiveValue(key) as Value<K>
   }
 
   async saveReviewedAccount(id: string) {
@@ -430,7 +487,41 @@ class Settings {
     this.values = { ...this.values, 'update.reviewed_account': id }
   }
 
-  set<K extends SettingKey>(key: K, value: Value<K>) {
+  /** Only a deliberate change gets to remove an override. The paired native write handles the base and override together. */
+  editProfileOverride(key: string, value: unknown): boolean {
+    const scopeToken = this.profileScopeToken
+    if (!this.hasProfileOverride(key) && (!scopeToken || this.queuedProfileEdits.get(key)?.token !== scopeToken)) return false
+    if (!scopeToken) return true // Never fall through to a base write with an unconfirmed renderer scope.
+    const epoch = importScopeEpoch()
+    const operation = { token: scopeToken }
+    this.queuedProfileEdits.set(key, operation)
+    const localList = key === 'appearance.custom_styles' || key === 'audio.eq_presets'
+    if (localList && this.hasProfileOverride(key) && Array.isArray(value)) this.profileListDrafts[key] = value
+    this.profileEditTail = this.profileEditTail.catch(() => {}).then(async () => {
+      const current = () => epoch === importScopeEpoch() && scopeToken === this.profileScopeToken
+      try {
+        if (!current() || (localList && this.queuedProfileEdits.get(key) !== operation)) return
+        const result = await invoke<ProfileV2ManualAcceptance>('set_profile_v2_preference', { scopeToken, key, value })
+        if (!current() || result.scopeToken !== scopeToken || result.accepted.key !== key) return
+        if (!result.accepted.localOnly) this.values = { ...this.values, [key]: result.accepted.value }
+        publishProfileV2Overlay(result)
+      } catch {
+        if (current()) {
+          const [{ toast }, { t }] = await Promise.all([import('./toast.svelte'), import('./i18n.svelte')])
+          if (current()) toast.show(t('Не удалось сохранить настройки'))
+        }
+      } finally {
+        if (this.queuedProfileEdits.get(key) === operation) {
+          this.queuedProfileEdits.delete(key)
+          if (localList) delete this.profileListDrafts[key]
+        }
+      }
+    })
+    return true
+  }
+
+  set<K extends SettingKey>(key: K, value: Value<K>, source: 'user' | 'system' = 'user') {
+    if (source === 'user' && this.editProfileOverride(key, value)) return
     if (!this.loaded) this.early[key] = value
     this.values = { ...this.values, [key]: value }
     if (key === 'wave.mode' || key === 'wave.discovery' || key === 'wave.track_language' || key === 'wave.genre') this.observeWaveSettings()

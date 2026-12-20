@@ -4,7 +4,10 @@
 // новом треке — снова 1×), реверб 0–100 %. Звук — `player.svelte.ts` `applySpeed` и `effects.ts`.
 // «Для этого трека» (решение владельца 2026-11-22): скорость, тон, реверб и кривая эквалайзера
 // запоминаются для одного трека (`track_prefs.sound_json`, синк `track_pref`), остальные треки — по общим.
+import { untrack } from 'svelte'
 import { api, type TrackSound } from '../lib/api'
+import { importScopeEpoch } from '../lib/import-scope'
+import { settings } from '../lib/settings.svelte'
 import { eq } from './eq.svelte'
 import { ownSound } from '../lib/own-sound.svelte'
 import { clampSpace, SPACE_DEFAULT, spaceLabel, withSpaceReverb } from './space'
@@ -87,6 +90,28 @@ interface Saved {
   reverbOn: boolean
 }
 
+const TEMPO_KEY = 'player.tempo'
+const SPACE_KEY = 'audio.space'
+function storedTempo(value: unknown, legacy: unknown): Saved {
+  const s = value && typeof value === 'object' ? value as Partial<Saved> : null
+  return {
+    rate: typeof s?.rate === 'number' ? clampRate(s.rate) : legacy === 'slowed' ? 0.8 : legacy === 'speed' ? 1.25 : 1,
+    pitch: typeof s?.pitch === 'number' ? clampPitch(s.pitch) : 0,
+    linked: typeof s?.linked === 'boolean' ? s.linked : true,
+    keep: typeof s?.keep === 'boolean' ? s.keep : true,
+    reverb: typeof s?.reverb === 'number' && s.reverb > 0 ? Math.min(1, s.reverb) : 0.35,
+    reverbOn: typeof s?.reverbOn === 'boolean' ? s.reverbOn : typeof s?.reverb === 'number' && s.reverb > 0,
+  }
+}
+
+type DeferredSoundSave = {
+  scope: number
+  ref: string | null
+  track?: TrackSound
+  tempo?: { value: Saved; revision: number; manual: boolean }
+  space?: { value: number; revision: number; manual: boolean }
+}
+
 class Tempo {
   rate = $state(1)
   /** Свой сдвиг тона (когда не связан со скоростью), полутоны. */
@@ -117,12 +142,15 @@ class Tempo {
 
   private lastRef: string | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  private pending: DeferredSoundSave | null = null
+  private tempoFromProfile = false
+  private spaceFromProfile = false
   private loaded = false
   /** Общие скорость, тон и реверб, пока звучат трековые. */
   private general: Mix | null = null
 
   constructor() {
-    eq.onTrackSave = () => this.save()
+    eq.onTrackSave = () => this.save([], false, true)
   }
 
   private mix(): Mix {
@@ -147,7 +175,7 @@ class Tempo {
       this.general = this.mix()
       this.perTrack = true
       eq.useTrack($state.snapshot(eq.saved))
-      this.save()
+      this.save([], false, true)
     } else {
       this.leaveTrack()
       ownSound.mark(ref, false)
@@ -194,30 +222,40 @@ class Tempo {
     if (this.lastRef) ownSound.mark(this.lastRef, true)
   }
 
+  private adoptGlobal(tempo?: Saved, space?: number) {
+    const old = this.perTrack && this.general ? this.general : this.mix()
+    const next = { ...old, ...tempo, space: space ?? old.space }
+    if (space !== undefined && space > 0) this.spaceLast = space
+    if (tempo) this.keep = tempo.keep
+    // Override the general defaults, never the active track-specific effects.
+    if (this.perTrack) this.general = next
+    else this.put(next)
+  }
+
+  private syncProfileSettings() {
+    const tempoActive = settings.hasProfileOverride(TEMPO_KEY)
+    const spaceActive = settings.hasProfileOverride(SPACE_KEY)
+    const tempo = tempoActive || this.tempoFromProfile
+      ? storedTempo(settings.effectiveValue(TEMPO_KEY), settings.effectiveValue('player.speed_mode')) : undefined
+    const space = spaceActive || this.spaceFromProfile ? clampSpace(settings.effectiveValue(SPACE_KEY)) : undefined
+    this.tempoFromProfile = tempoActive
+    this.spaceFromProfile = spaceActive
+    if (tempo || space !== undefined) untrack(() => this.adoptGlobal(tempo, space))
+  }
+
   async load() {
     if (this.loaded) return
     this.loaded = true
     void ownSound.load()
+    $effect.root(() => { $effect(() => this.syncProfileSettings()) })
     try {
       const [s, legacy, space] = await Promise.all([
-        api.getSetting<Partial<Saved>>('player.tempo'),
+        api.getSetting<Partial<Saved>>(TEMPO_KEY),
         api.getSetting<string>('player.speed_mode'),
-        api.getSetting<number>('audio.space'),
+        api.getSetting<number>(SPACE_KEY),
       ])
-      this.space = clampSpace(space)
-      if (this.space > 0) this.spaceLast = this.space
-      if (s && typeof s === 'object') {
-        if (typeof s.rate === 'number') this.rate = clampRate(s.rate)
-        if (typeof s.pitch === 'number') this.pitch = clampPitch(s.pitch)
-        if (typeof s.linked === 'boolean') this.linked = s.linked
-        if (typeof s.keep === 'boolean') this.keep = s.keep
-        if (typeof s.reverb === 'number' && s.reverb > 0) this.reverb = Math.min(1, s.reverb)
-        if (typeof s.reverbOn === 'boolean') this.reverbOn = s.reverbOn
-        else if (typeof s.reverb === 'number') this.reverbOn = s.reverb > 0
-      } else if (legacy === 'slowed' || legacy === 'speed') {
-        // старая кнопка по кругу: Slowed 0.8× / Sped up 1.25×
-        this.rate = legacy === 'slowed' ? 0.8 : 1.25
-      }
+      this.adoptGlobal(settings.hasProfileOverride(TEMPO_KEY) ? undefined : storedTempo(s, legacy),
+        settings.hasProfileOverride(SPACE_KEY) ? undefined : clampSpace(space))
     } catch {
       // вне приложения — по умолчанию
     }
@@ -225,7 +263,7 @@ class Tempo {
 
   setRate(v: number) {
     this.rate = clampRate(v)
-    this.save()
+    this.save(['rate'])
   }
 
   /** Тон. Связан со скоростью — двигается скорость (как у пластинки): −2 пт ≈ ×0.89. */
@@ -238,30 +276,32 @@ class Tempo {
     } else {
       this.pitch = clampPitch(v)
     }
-    this.save()
+    this.save([this.linked ? 'rate' : 'pitch'])
   }
 
   setLinked(on: boolean) {
     // отвязали — тон остаётся тем, что звучал, и дальше двигается сам
-    if (!on && this.linked) this.pitch = clampPitch(linkedSemitones(this.rate))
+    const detach = !on && this.linked
+    if (detach) this.pitch = clampPitch(linkedSemitones(this.rate))
     this.linked = on
-    this.save()
+    this.save(detach ? ['linked', 'pitch'] : ['linked'])
   }
 
   setKeep(on: boolean) {
     this.keep = on
-    this.save()
+    this.save(['keep'], false, false)
   }
 
   setReverb(v: number) {
     this.reverb = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100
-    this.save()
+    this.save(['reverb'])
   }
 
   setReverbOn(on: boolean) {
     this.reverbOn = on
-    if (on && this.reverb <= 0) this.reverb = 0.35
-    this.save()
+    const reset = on && this.reverb <= 0
+    if (reset) this.reverb = 0.35
+    this.save(reset ? ['reverbOn', 'reverb'] : ['reverbOn'])
   }
 
   /** Пространство 1…16. */
@@ -269,7 +309,7 @@ class Tempo {
     const v = clampSpace(d)
     if (v > 0) this.spaceLast = v
     this.space = v
-    this.save()
+    this.save([], true)
   }
 
   /** Переключатель «Пространство»: включили — последнее выбранное D (сначала 8D); `cap` — больше нельзя
@@ -284,7 +324,7 @@ class Tempo {
     this.pitch = 0
     this.reverbOn = false
     this.space = 0
-    this.save()
+    this.save(['rate', 'pitch', 'reverbOn'], true)
   }
 
   /** Новый трек: свой звук трека — звучит он; иначе общие настройки, а без «Сохранять между
@@ -292,13 +332,14 @@ class Tempo {
   trackChanged(ref: string | null) {
     if (ref === this.lastRef) return
     const first = this.lastRef === null
+    if (!this.perTrack && this.timer) { clearTimeout(this.timer); this.timer = null; this.flush() }
     this.leaveTrack()
     this.lastRef = ref
     this.hasTrack = ref !== null
     if (!first && !this.keep && (this.rate !== 1 || this.pitch !== 0)) {
       this.rate = 1
       this.pitch = 0
-      this.save()
+      this.save(['rate', 'pitch'], false, false, false)
     }
     if (!ref) return
     void api
@@ -310,31 +351,48 @@ class Tempo {
       .catch(() => {})
   }
 
-  private save() {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => {
+  private save(keys: (keyof Saved)[], space = false, editTrack = true, manual = true) {
+    const scope = importScopeEpoch(), ref = this.lastRef
+    if (this.pending && (this.pending.scope !== scope || this.pending.ref !== ref)) {
+      if (this.timer) clearTimeout(this.timer)
       this.timer = null
       this.flush()
-    }, 250)
+    }
+    const pending = this.pending ?? { scope, ref }
+    const inTrack = this.perTrack && ref !== null
+    if (inTrack && editTrack) pending.track = toSound(this.mix(), $state.snapshot(eq.saved))
+    else if (keys.length && (manual || !settings.hasProfileOverride(TEMPO_KEY))) {
+      const revision = settings.profileValueRevision(TEMPO_KEY)
+      const captured = { ...(inTrack && this.general ? this.general : this.mix()), keep: this.keep }
+      const base = settings.hasProfileOverride(TEMPO_KEY) ? storedTempo(settings.normalValue(TEMPO_KEY), settings.normalValue('player.speed_mode')) : captured
+      const draft = pending.tempo?.revision === revision ? pending.tempo.value : base
+      // Save only controls the user actually edited over the ordinary baseline, never copy other imported values into it.
+      const delta = Object.fromEntries(keys.map(key => [key, captured[key]]))
+      const { rate, pitch, linked, keep, reverb, reverbOn } = { ...draft, ...delta }
+      pending.tempo = { value: { rate, pitch, linked, keep, reverb, reverbOn }, revision, manual }
+    }
+    if (!inTrack && space) pending.space = { value: this.space, revision: settings.profileValueRevision(SPACE_KEY), manual }
+    this.pending = pending
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => { this.timer = null; this.flush() }, 250)
   }
 
-  /** Записать: у трека со своим звуком — в трек, иначе — в общие настройки. */
   private flush() {
-    if (this.perTrack && this.lastRef) {
-      ownSound.mark(this.lastRef, true)
-      void api.setTrackSound(this.lastRef, toSound(this.mix(), $state.snapshot(eq.saved))).catch(() => {})
-      // «Сохранять для след. треков» — общая настройка, она живёт и у трека со своим звуком
-      if (this.general) {
-        const { space, ...general } = this.general
-        void api.setSetting('player.tempo', { ...general, keep: this.keep }).catch(() => {})
-        void api.setSetting('audio.space', space).catch(() => {})
-      }
-      return
+    const pending = this.pending
+    this.pending = null
+    if (!pending || pending.scope !== importScopeEpoch() || pending.ref !== this.lastRef) return
+    if (pending.track && pending.ref) {
+      ownSound.mark(pending.ref, true)
+      void api.setTrackSound(pending.ref, pending.track).catch(() => {})
     }
-    const s: Saved = { rate: this.rate, pitch: this.pitch, linked: this.linked, keep: this.keep, reverb: this.reverb, reverbOn: this.reverbOn }
-    void api.setSetting('player.tempo', s).catch(() => {})
-    void api.setSetting('audio.space', this.space).catch(() => {})
+    for (const [key, item] of [[TEMPO_KEY, pending.tempo], [SPACE_KEY, pending.space]] as const) {
+      if (!item || item.revision !== settings.profileValueRevision(key)) continue
+      if (item.manual && settings.editProfileOverride(key, item.value)) continue
+      if (!item.manual && settings.hasProfileOverride(key)) continue
+      void api.setSetting(key, item.value).catch(() => {})
+    }
   }
+
 }
 
 export const tempo = new Tempo()
