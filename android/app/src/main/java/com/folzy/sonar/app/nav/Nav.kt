@@ -206,10 +206,10 @@ sealed interface Route {
 /** Экран на весь экран: без шапки навигации и нижней панели (итоги рисуют свою шапку и закрываются сами). */
 val Route.isFullScreen: Boolean get() = this is Route.Recap
 
-/** На этих экранах верхняя строка принадлежит прокручиваемому списку, а не навигационному слою. */
-internal val Route.scrollsPlaylistHeader: Boolean get() = this == Route.Liked || this is Route.Playlist
+/** Поиск и фильтр этих списков должны оставаться рядом с системной кнопкой назад при любой прокрутке. */
+internal val Route.pinsPlaylistControls: Boolean get() = this == Route.Liked || this is Route.Playlist
 
-internal val LocalScrollingPlaylistHeader = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
+internal val LocalPinnedPlaylistControls = staticCompositionLocalOf { false }
 
 /** Запись стека; `id` растёт с каждым push и никогда не повторяется внутри вкладки (ключ сохранённого состояния). */
 @Serializable
@@ -360,29 +360,25 @@ fun NavHost(
                 val header = nested && !page.entry.route.isFullScreen
                 val glow = listGlowFor(page.entry.route)
                 if (glow != null) ListGlow(glow, Modifier.align(Alignment.TopStart), scroll = { slot.scroll })
-                if (header && page.entry.route.scrollsPlaylistHeader) {
-                    // Один экземпляр той же строки, теперь внутри первого элемента LazyColumn.
-                    // Системный отступ остаётся снаружи, чтобы при прокрутке не нажать кнопку под часами.
-                    val listHeader = @Composable {
-                        Box(Modifier.padding(bottom = HeaderTop)) {
-                            NavHeaderRow(null, capsuleTitle(page.entry.route), slot, onBack, statusBar = 0.dp)
-                        }
-                    }
-                    CompositionLocalProvider(LocalScrollingPlaylistHeader provides listHeader) {
-                        Box(Modifier.fillMaxSize().padding(top = statusBar)) { content(page.entry, 0.dp) }
+                val contentTop = if (header) statusBar + HeaderHeight + HeaderTop else statusBar
+                if (header && page.entry.route.pinsPlaylistControls) {
+                    // Поле поиска и сам список начинаются ниже закрепленной строки; при прокрутке
+                    // отступ не может уйти вместе с первым треком под часы или кнопки.
+                    CompositionLocalProvider(LocalPinnedPlaylistControls provides true) {
+                        Box(Modifier.fillMaxSize().padding(top = contentTop)) { content(page.entry, 0.dp) }
                     }
                 } else {
-                    content(page.entry, if (header) statusBar + HeaderHeight + HeaderTop else statusBar)
-                    if (header) {
-                        NavHeader(
-                            title = headerTitle(page.entry.route),
-                            capsule = capsuleTitle(page.entry.route),
-                            glow = glow,
-                            slot = slot,
-                            onBack = onBack,
-                            statusBar = statusBar,
-                        )
-                    }
+                    content(page.entry, contentTop)
+                }
+                if (header) {
+                    NavHeader(
+                        title = headerTitle(page.entry.route),
+                        capsule = capsuleTitle(page.entry.route),
+                        glow = glow,
+                        slot = slot,
+                        onBack = onBack,
+                        statusBar = statusBar,
+                    )
                 }
             }
             }
