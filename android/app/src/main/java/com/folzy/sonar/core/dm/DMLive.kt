@@ -302,7 +302,7 @@ class DMLive(
 
     private val pageLock = Mutex()
 
-    suspend fun loadThread(id: String, older: Boolean = false) = pageLock.withLock {
+    suspend fun loadThread(id: String, older: Boolean = false): Unit = pageLock.withLock {
         if (!available) return@withLock
         resetIfOtherAccount()
         val session = token()
