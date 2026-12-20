@@ -15,6 +15,17 @@ final class PlayerCompactTests: XCTestCase {
 
     // MARK: Карусель обложек (COMMUNITY Э9 п.3)
 
+    func testMiniPlayerMovesOneWholePagePerGesture() {
+        for width in [140.0, 360.0, 420.0] {
+            let step = CoverCarousel.step(width: width)
+            XCTAssertEqual(MiniPageMotion.offset(dx: -37, width: width, free: true), -37)
+            XCTAssertEqual(MiniPageMotion.offset(dx: -5000, width: width, free: true), -step)
+            XCTAssertEqual(MiniPageMotion.offset(dx: 5000, width: width, free: true), step)
+            XCTAssertLessThan(abs(MiniPageMotion.offset(dx: -5000, width: width, free: false)), width * CoverCarousel.resistShare)
+        }
+        XCTAssertEqual(MiniPageMotion.offset(dx: 20, width: 0, free: true), 0)
+    }
+
     func testCarouselFollowsFingerWhenFree() {
         XCTAssertEqual(CoverCarousel.offset(dx: -120, width: 360, free: true), -120, "1:1 за пальцем")
         XCTAssertEqual(CoverCarousel.offset(dx: 75, width: 360, free: true), 75)
