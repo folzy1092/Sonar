@@ -17,6 +17,12 @@ REPO = "folzy1092/Sonar"
 PLATFORMS = ("windows", "ios", "android")
 
 
+class IncompleteCandidateError(ValueError):
+    def __init__(self, tag):
+        self.tag = tag
+        super().__init__(f"{tag}: уже созданный кандидат не подтверждён; файлы не менялись")
+
+
 def command(*args):
     return subprocess.check_output(args, cwd=ROOT, timeout=90).decode().strip()
 
@@ -76,7 +82,12 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version):
         matches = (re.fullmatch(rf"windows-v{re.escape(win_version)}\+[0-9]+", tag)
                    if platform == "windows" else tag == f"{platform}-build-{mobile_build}")
         if matches and builds.TAG_RE.fullmatch(tag):
-            return verify_candidate(platform, tag, sha, keys)
+            try:
+                return verify_candidate(platform, tag, sha, keys)
+            except (KeyError, ValueError, subprocess.SubprocessError) as error:
+                # После частичного создания GitHub Release тег уже может остаться.
+                # Не перезаписываем опубликованные байты и не создаём соседний номер.
+                raise IncompleteCandidateError(tag) from error
 
     # Узнаём точный активный/завершённый запрос. Не выбираем «самый свежий» посторонний CI.
     base = f"actions/workflows/{platform}.yml"
@@ -124,7 +135,7 @@ def main():
         raise ValueError("Требуется исходный main и точный SHA запуска")
     keys = update_keys.artifact_keys()
     if not keys:
-        raise ValueError("Не настроены доверенные открытые ключи CI")
+        raise ValueError("Не настроена SONAR_UPDATE_CI_PUBLIC_KEYS на уровне репозитория или организации (не окружения); запросы сборок не отправлены")
     tags = command("git", "tag", "--points-at", sha).splitlines()
     build = int(command("git", "rev-list", "--count", sha))
     version = json.loads((ROOT / "windows/src-tauri/tauri.conf.json").read_text())["version"]
@@ -136,6 +147,12 @@ def main():
             try:
                 tag = job.result()
                 message = f"[{tag}](https://github.com/{REPO}/releases/tag/{quote(tag, safe='')})"
+            except IncompleteCandidateError as error:
+                success = False
+                tag_url = quote(error.tag, safe="")
+                message = (f"[{error.tag}](https://github.com/{REPO}/releases/tag/{tag_url}) уже есть, но не подтвержден. "
+                           "Проверь пакет; если он неполный, нужен новый комплект с нового SHA.")
+                print(f"{jobs[job]}: {error}", file=sys.stderr)
             except Exception as error:
                 success = False
                 # Не выводить тело запросов, содержимое файлов или окружение.

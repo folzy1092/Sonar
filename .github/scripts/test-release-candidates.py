@@ -85,6 +85,15 @@ class Routing(unittest.TestCase):
             verify.assert_called_once_with("ios","ios-build-32",SHA,{})
 
 
+    def test_existing_incomplete_tag_is_not_overwritten_or_replaced(self):
+        tag = "windows-v1.2.0+10"
+        with patch.object(r, "api", side_effect=AssertionError), \
+                patch.object(r, "verify_candidate", side_effect=ValueError("нет файла")):
+            with self.assertRaises(r.IncompleteCandidateError) as out:
+                r.prepare("windows", SHA, [tag], {}, 32, "1.2.0")
+            self.assertEqual(out.exception.tag, tag)
+
+
 class Entrypoint(unittest.TestCase):
     def test_group_really_starts_three_and_fails_if_only_two_are_ready(self):
         for broken in (None, "ios"):
@@ -112,7 +121,8 @@ class Entrypoint(unittest.TestCase):
         with patch.dict(r.os.environ,{"GITHUB_SHA":SHA,"GITHUB_REF":"refs/heads/main","GITHUB_REPOSITORY":r.REPO}), \
                 patch.object(r,"command",return_value=SHA), patch.object(r.update_keys,"artifact_keys",return_value={}), \
                 patch.object(r,"prepare") as prep:
-            with self.assertRaises(ValueError): r.main()
+            with self.assertRaisesRegex(ValueError, "уровне репозитория или организации"):
+                r.main()
             prep.assert_not_called()
 
 
@@ -173,6 +183,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(j["permissions"],{"contents":"read","actions":"write"})
         self.assertEqual(j["concurrency"],{"group":"sonar-release-candidates-${{ github.sha }}","cancel-in-progress":"false"})
         self.assertFalse(any("secrets." in str(step) for step in j["steps"]))
+        self.assertEqual(j["steps"][-1]["env"]["SONAR_UPDATE_CI_PUBLIC_KEYS"], "${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}")
         for p in r.PLATFORMS:
             w=load(p)
             self.assertIn("!inputs.refresh_latest && !inputs.announce && inputs.expected_sha == github.sha",w["run-name"])
