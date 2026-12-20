@@ -173,10 +173,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   let loadingOlder = false
   let replySending = false
   let selection = 0
+  const seenObserver = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.target === msgs?.lastElementChild && e.isIntersecting)) rememberShown()
+  })
 
   function invalidateDetail(): void {
     selection++
     detailRun++
+    seenObserver?.disconnect()
     shown = null
     loadingOlder = false
     replySending = false
@@ -554,6 +558,8 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       }
     }
     shown = t
+    seenObserver?.disconnect()
+    if (msgs?.lastElementChild) seenObserver?.observe(msgs.lastElementChild)
   }
 
   function detailState(state: 'loading' | 'failed' | 'ticket'): void {
@@ -565,12 +571,24 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   /** Ответ человек уже видел: запоминаем время просмотра и гасим точку в списке. */
   function rememberSeen(t: TicketDetail): void {
     const last = t.messages.at(-1)
-    if (!last || !scrollBox || document.visibilityState !== 'visible') return
+    const lastRow = msgs?.lastElementChild
+    if (!last || !scrollBox || !lastRow || panel?.hidden || view !== 'detail' || openId !== t.id
+        || document.visibilityState !== 'visible' || !lastRow.getClientRects().length) return
+    const row = lastRow.getBoundingClientRect()
+    const box = scrollBox.getBoundingClientRect()
+    if (Math.min(box.bottom, row.bottom, window.innerHeight) <= Math.max(box.top, row.top, 0)) return
     if (scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight >= 24) return
     const next = markSeen(seen, t.id, last.createdAt, undefined, last.id)
     if (next === seen) return
     seen = next
     writeSeenStore({ since, seen })
+  }
+
+  function rememberShown(): void {
+    if (!shown) return
+    const previous = seen
+    rememberSeen(shown)
+    if (previous !== seen) renderList()
   }
 
   /** Список узнаёт новое состояние обращения из переписки (статус, время, превью); не было в списке — добавляется. */
@@ -717,12 +735,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   q('[data-sup-cancel]')?.addEventListener('click', toIdle)
   q('[data-sup-retry]')?.addEventListener('click', () => void load())
   q('[data-sup-detail-retry]')?.addEventListener('click', () => openId && void loadTicket(openId, false))
-  scrollBox?.addEventListener('scroll', () => {
-    if (view !== 'detail' || !shown) return
-    const previous = seen
-    rememberSeen(shown)
-    if (previous !== seen) renderList()
-  }, { passive: true })
+  scrollBox?.addEventListener('scroll', rememberShown, { passive: true })
   olderButton?.addEventListener('click', () => void loadOlder())
   moreBtn?.addEventListener('click', () => void loadMore())
   form?.querySelector('textarea')?.addEventListener('input', () => {
