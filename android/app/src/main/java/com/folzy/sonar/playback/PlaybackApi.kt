@@ -202,6 +202,12 @@ object PlaybackCommands {
     /** Пауза / продолжить. */
     fun toggle() = post { it.toggle() }
 
+    /** A cover tap only owns the playback instance visible on release; do not queue it for service startup. */
+    internal fun toggleIfCurrent(ref: String, epoch: Long) {
+        if (!SonarApp.buildPlaybackAllowed()) return
+        poster { service?.toggleIfCurrent(ref, epoch) }
+    }
+
     /** Только пауза: играет — остановить, грузится — не начинать играть, стоит — ничего. Блокировка аккаунта, например. */
     fun pause() = post { it.pause() }
 

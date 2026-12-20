@@ -182,7 +182,7 @@ private fun LocalFullPlayerScreen(
                     },
                     playbackEpoch = coverEpoch,
                     playing = state.isPlaying,
-                    onToggle = togglePlayback,
+                    onToggle = player::toggleIfCurrent,
                     isCurrent = {
                         val live = player.state.value
                         live.current?.ref == track.ref && live.timelineEpoch == coverEpoch

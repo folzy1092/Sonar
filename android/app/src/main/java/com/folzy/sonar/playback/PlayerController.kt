@@ -182,6 +182,8 @@ class PlayerController internal constructor(
 
     fun toggle() = PlaybackService.commands.toggle()
 
+    internal fun toggleIfCurrent(ref: String, epoch: Long) = PlaybackService.commands.toggleIfCurrent(ref, epoch)
+
     fun next() = PlaybackService.commands.next()
 
     fun previous() = PlaybackService.commands.previous()

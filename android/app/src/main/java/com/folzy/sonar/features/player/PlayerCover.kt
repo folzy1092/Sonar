@@ -65,7 +65,7 @@ private const val CHANGE_WAIT_MS = 300L
  * @param ref ссылка играющего трека: сменилась — обложка тут же встаёт на место.
  * @param canGo есть ли трек в эту сторону; нет — обложка тянется с сопротивлением и возвращается.
  * @param onSwipe свайп засчитан.
- * @param onToggle тот же транспорт, что у кнопки Play/Pause, вызывается сразу после чистого UP.
+ * @param onToggle тот же транспорт, что у кнопки Play/Pause, с ref/epoch чистого UP для проверки в сервисе.
  * @param showCard рисовать ли карточку-обложку. Вид «Большой»: нет — обложка уже на весь экран (`PlayerLargeBackdrop`), а здесь
  * остаётся прозрачная область под тап и свайп соседних треков.
  */
@@ -77,7 +77,7 @@ fun PlayerCover(
     onSwipe: (SwipeDirection) -> Unit,
     playbackEpoch: Long,
     playing: Boolean,
-    onToggle: () -> Unit,
+    onToggle: (ref: String, epoch: Long) -> Unit,
     isCurrent: () -> Boolean,
     modifier: Modifier = Modifier,
     showCard: Boolean = true,
@@ -171,7 +171,7 @@ fun PlayerCover(
                                         currentEpoch == playbackEpoch && currentIsCurrent()
                                     ) {
                                         change.consume()
-                                        currentToggle()
+                                        currentToggle(ref, playbackEpoch)
                                     }
                                     break
                                 }
@@ -192,7 +192,7 @@ fun PlayerCover(
                         onClick(label = toggleLabel) {
                             if (currentRef != ref || currentEpoch != playbackEpoch || !currentIsCurrent()) false
                             else {
-                                currentToggle()
+                                currentToggle(ref, playbackEpoch)
                                 true
                             }
                         }

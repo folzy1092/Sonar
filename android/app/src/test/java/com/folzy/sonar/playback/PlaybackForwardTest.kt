@@ -80,6 +80,21 @@ class PlaybackForwardTest {
     }
 
     @Test
+    fun staleCoverCommandNeverWaitsForANewServiceUnlikeTheOrdinaryButton() {
+        val pending = ArrayDeque<() -> Unit>()
+        PlaybackCommands.poster = { pending.addLast(it) }
+        PlaybackCommands.toggleIfCurrent(a.ref, PlaybackTimelineEpoch().current)
+        assertEquals(1, pending.size)
+        pending.removeFirst().invoke()
+        assertEquals(0, queuedForService)
+
+        PlaybackCommands.toggle()
+        assertEquals(1, pending.size)
+        pending.removeFirst().invoke()
+        assertEquals(1, queuedForService)
+    }
+
+    @Test
     fun playGoesToPcAndNotToService() {
         val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
 

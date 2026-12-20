@@ -13,6 +13,10 @@ internal class PlaybackTimelineEpoch {
 
     fun accepts(expected: Long): Boolean = current == expected
 
+    fun runIfCurrent(expected: Long, expectedRef: String, currentRef: String?, action: () -> Unit) {
+        if (accepts(expected) && currentRef == expectedRef) action()
+    }
+
     private companion object {
         // Commands may outlive a service instance; a new service must not reuse an old ticket.
         val sequence = AtomicLong()

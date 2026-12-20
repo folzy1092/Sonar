@@ -559,6 +559,11 @@ class PlaybackService : MediaLibraryService() {
         resyncPreloaded()
     }
 
+    internal fun toggleIfCurrent(ref: String, epoch: Long) {
+        // These are live service values, not the snapshot at UP. Check and toggle in the same main-loop task.
+        timelineEpoch.runIfCurrent(epoch, ref, currentTrack?.ref, ::toggle)
+    }
+
     internal fun toggle() {
         if (!SonarApp.buildPlaybackAllowed()) return
         touched()
