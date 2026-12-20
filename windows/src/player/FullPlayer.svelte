@@ -27,7 +27,7 @@
   import type { Track } from '../lib/api'
   import { lyricPick } from '../lyrics/lyric-pick.svelte'
   import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
-  import { pop, reducedMotion } from '../lib/motion'
+  import { pop } from '../lib/motion'
   import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
   import { player } from './player.svelte'
   import { library } from '../lib/library.svelte'
@@ -63,16 +63,23 @@
   const title = $derived(shown?.title ?? track?.title ?? '')
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
-  let clipView = $state<LyricsViewMode>('cover')
+  let clipView = $state<LyricsViewMode | null>(null)
   const withCover = $derived(lyrics.coverShown)
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
   const clipStaged = $derived(clips.staged)
-  const hasLyrics = $derived(lyrics.status === 'ready' && !!lyrics.data?.lines.length)
-  const withText = $derived(clipStaged ? clipView !== 'cover' && hasLyrics : lyrics.shown)
-  $effect(() => { if (!clipStaged) clipView = 'cover' })
-  const effectiveView = $derived(clipStaged ? clipView : lyrics.view)
+  const currentLyrics = $derived(!!track && lyrics.ref === track.ref)
+  const hasLyrics = $derived(currentLyrics && lyrics.status === 'ready' && !!lyrics.data?.lines.some(line => line.text.trim()))
+  // В клипе по умолчанию показываем текст под кадром, если пользователь не отключил его в настройках вида.
+  // Явный выбор внутри клипа не меняет обычный плеер.
+  const effectiveView = $derived(clipStaged ? clipView ?? (lyrics.view === 'cover' ? 'cover' : 'both') : lyrics.view)
+  const withText = $derived(clipStaged ? effectiveView !== 'cover' && hasLyrics : lyrics.shown)
+  const clipTextNote = $derived(clipStaged && effectiveView !== 'cover' && !hasLyrics
+    ? offline.on ? t('Нет сети для поиска текста')
+      : currentLyrics && (lyrics.status === 'none' || lyrics.status === 'ready') ? t('Текст не найден') : t('Ищу текст…')
+    : '')
+  $effect(() => { if (!clipStaged) clipView = null })
   function changeView(next: LyricsViewMode) {
     if (clipStaged) clipView = next
     else lyrics.setView(next)
@@ -83,7 +90,7 @@
   const clipWords = $derived(clipStaged && withText && !clipSide)
   /** Видео — источник: нижние «играть/пауза», время и перемотка управляют им. */
   const driving = $derived(clips.driving)
-  const clipVideo = $derived(clips.view.kind === 'video' ? clips.view : null)
+  const clipVideo = $derived(clips.view.kind === 'video' && clips.view.ref === track?.ref ? clips.view : null)
   let clipMenu = $state<HTMLElement | null>(null)
   /** Кнопка видео: при показанном клипе — меню видео, иначе — включить или выключить режим. */
   // Нижняя кнопка относится к тому же источнику, что и таймлайн. Выбор клипа — отдельное действие.
@@ -127,7 +134,6 @@
   const clipBox = $derived(clipLayout({
     width: winW,
     height: winH,
-    idle: away && !!clipVideo,
     footer: footerH,
     notchW: notch.w,
     notchH: notch.h,
@@ -259,22 +265,8 @@
   let scrubbing = $state(false)
   let ignoreClick = false
   let lastPosition: [number, number] | null = null
-  let credits = $state<HTMLElement>()
-  let creditMotion: Animation | undefined
-  const idle = fullscreenIdle(hidden => {
-    if (away === hidden) return
-    const node = credits
-    const from = node?.getBoundingClientRect()
-    creditMotion?.cancel()
-    away = hidden
-    if (!node || !from || reducedMotion()) return
-    void tick().then(() => {
-      if (away !== hidden || !node.isConnected) return
-      const to = node.getBoundingClientRect()
-      creditMotion = node.animate([{ transform: 'translate('+(from.left-to.left)+'px,'+(from.top-to.top)+'px)' },{ transform:'none' }],
-        {duration:180, easing:'ease-out'})
-    })
-  })
+  // Скрытие управления не меняет размеры кадра и порядок титров, времени и ползунка.
+  const idle = fullscreenIdle(hidden => { away = hidden })
 
   $effect(() => {
     idle.allow((player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
@@ -318,7 +310,6 @@
     window.addEventListener('pointercancel',release,true)
     window.addEventListener('blur',release)
     return () => {
-      creditMotion?.cancel()
       idle.stop()
       changed.disconnect()
       document.removeEventListener('focusin',afterFocus)
@@ -362,10 +353,10 @@
 
 <div class="fs" data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
   onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
-  <ArtBackdrop />
+  {#if !clipStaged}<ArtBackdrop />{/if}
   {#if clipVideo && !offline.on}
     <!-- YouTube не предоставляет кадры для подсветки. Постер клипа, без второго плеера или чтения iframe. -->
-    {#key clipVideo.video.id}
+    {#key `${clipVideo.ref}|${clipVideo.video.id}`}
       <img class="clip-poster" src={offline.src('https://i.ytimg.com/vi/' + clipVideo.video.id + '/hqdefault.jpg')}
         alt="" aria-hidden="true" referrerpolicy="no-referrer" onload={e => e.currentTarget.classList.add('loaded')} onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
     {/key}
@@ -432,17 +423,19 @@
   {#if clipStaged}
     <!-- режим клипа: кадр 16:9 сверху по центру, размеры — player/clip-layout.ts; ClipStage не переезжает между
          видами (иначе iframe перезагрузился бы), меняются только размеры и соседняя колонка текста -->
-    <div class="clip-body" class:side={clipSide} class:cinema={away && !!clipVideo} style:--top="{clipBox.top}px" style:--credits-h="{clipBox.compact ? clipMeta.compact : clipMeta.full}px">
+    <div class="clip-body" class:side={clipSide} style:--top="{clipBox.top}px">
       <section class="clip-main" style:width="{clipBox.frameW}px">
         <div class="frame" style:height="{clipBox.frameH}px">
           <!-- клип YouTube со своим звуком; пока открыто меню или карточка, видео на паузе и спрятано -->
           <ClipStage covered={clipCovered} />
         </div>
-        {#if clipWords && clipBox.rows}
-          <div class="clip-lines" style:height="{clipBox.linesH}px"><ClipLines rows={clipBox.rows} /></div>
+        {#if track && clipWords && clipBox.rows}
+          <div class="clip-lines" style:height="{clipBox.linesH}px">
+            {#key track.ref}<ClipLines trackRef={track.ref} rows={clipBox.rows} />{/key}
+          </div>
         {/if}
         <div class="clip-meta" class:compact={clipBox.compact} style:height="{clipBox.compact ? clipMeta.compact : clipMeta.full}px">
-          <p class="who" bind:this={credits}>
+          <p class="who credits">
             <b class="ttl selectable" {title} use:replay={track?.ref}>{title}</b>
             <!-- ошибка воспроизведения (как `.err` в обычном виде): на месте артистов, чтобы не двигать раскладку кадра -->
             {#if player.error}<span class="artists clip-err" role="alert" title={player.error}>{player.error}</span>
@@ -465,14 +458,14 @@
             </div>
           {/if}
         </div>
-        <div class="seek fullscreen-control bottom-control" inert={away} bind:offsetHeight={seekH}>
+        <div class="seek timeline fullscreen-control" inert={away} bind:offsetHeight={seekH}>
           {#if driving}<ClipSeek onscrub={ms => { scrubbing = ms !== null }} />
           {:else}<SeekBar onscrub={ms => { scrubbing = ms !== null }} />{/if}
         </div>
       </section>
-      {#if clipSide}
+      {#if track && clipSide}
         <section class="clip-text" style:width="{clipBox.textW}px">
-          <ClipLines mode="full" />
+          {#key track.ref}<ClipLines trackRef={track.ref} mode="full" />{/key}
           {@render pickbar()}
         </section>
       {/if}
@@ -486,18 +479,20 @@
       </div>
       {#if clips.local}<p class="clip-local">{t('Локальное видео · играет звук Sonar')}</p>{/if}
 
-      <h1
-        class="selectable"
-        title={title}
-        use:replay={track?.ref}
-        use:fitTitle={{ lines: withText ? COMPACT_LINES : FULL_LINES, text: title }}
-      >{title}</h1>
-      <p class="artist selectable" use:replay={track?.ref}>{@render artists()}</p>
+      <div class="cover-credits credits">
+        <h1
+          class="selectable"
+          title={title}
+          use:replay={track?.ref}
+          use:fitTitle={{ lines: withText ? COMPACT_LINES : FULL_LINES, text: title }}
+        >{title}</h1>
+        <p class="artist selectable" use:replay={track?.ref}>{@render artists()}</p>
+      </div>
       <div class="own-slot fullscreen-control bottom-control" inert={away}><OwnSoundChip onopen={() => speed?.show()} /></div>
       <WhyLine {track} />
       <FixedTempoBadge controlsVisible={!away} />
 
-      <div class="seek fullscreen-control bottom-control" inert={away}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
+      <div class="seek timeline fullscreen-control" inert={away}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
 
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
@@ -643,7 +638,7 @@
     <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
   {/if}
   {#if menuAt}
-    <LyricsMenu currentView={effectiveView} onview={changeView} trackRef={track?.ref} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
+    <LyricsMenu currentView={effectiveView} onview={changeView} trackRef={track?.ref} {clipTextNote} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />
@@ -879,11 +874,6 @@
     flex: none;
     width: 100%;
   }
-  .fs.clipmode:has(.cinema) > footer { position: absolute; bottom: 0; width: 100%; }
-  .clip-body.cinema { padding-bottom: calc(var(--credits-h) + 22px); }
-  .cinema .clip-meta { margin: 0; height: 0 !important; }
-  .cinema .who { position: fixed; left: var(--sp-4); bottom: 14px; max-width: calc(100% - 2 * var(--sp-4)); }
-  .cinema .clip-src, .cinema .seek { visibility: hidden; position: absolute; }
   .clip-main, .frame { transition: width 180ms ease-out, height 180ms ease-out; }
   .clip-lines {
     flex: none;
@@ -905,6 +895,17 @@
     flex: 1;
     min-width: 0;
     margin: 0;
+  }
+  .credits {
+    position: relative;
+    top: 4px;
+  }
+  .cover-credits {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
   }
   .compact .who {
     flex-direction: row;
@@ -1225,6 +1226,13 @@
   .g-btn.heart { color: #eee; }
   .g-btn.heart.on { color: color-mix(in srgb, var(--accent) 55%, white); }
   .heart .ic { position: relative; }
+  /* У незалитого Classic-значка только обводка, общий стиль сердца обнуляет ее в покое. */
+  .clipmode .heart > .ic > :global(svg.i-heart[fill='none']) {
+    stroke-width: var(--icon-stroke, 2);
+  }
+  .clipmode .heart:is(:hover, :focus-visible) > .ic > :global(svg.i-heart[fill='none']) {
+    stroke-width: max(1.5, calc(var(--icon-stroke, 2) + .25));
+  }
   .heart-fill { position: absolute; inset: 0; opacity: 0; transition: opacity 150ms ease-out; }
   .heart:is(:hover, :focus-visible):not(.on) .heart-fill { opacity: .52; }
   .heart.on .heart-fill { opacity: 1; }
@@ -1305,6 +1313,9 @@
   /* кнопка скорости на тёмном фоне — светлая, всплывашка остаётся в теме приложения */
   .speed-slot {
     gap: var(--sp-1);
+    /* Сдвигаем только правую кромку подложки, а не кнопки, громкость или центральный транспорт. */
+    padding-inline-end: var(--sp-2);
+    margin-inline-end: calc(-1 * var(--sp-1));
   }
   .speed-slot :global(:is(.speed, .blend)) {
     color: rgba(255, 255, 255, 0.6);
@@ -1362,6 +1373,18 @@
     pointer-events: none;
     transition-duration: 300ms;
   }
+  .timeline.fullscreen-control {
+    transition: opacity 160ms var(--ease) 90ms;
+  }
+  .away .timeline.fullscreen-control {
+    transition-duration: 140ms;
+    transition-delay: 0ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .timeline.fullscreen-control, .away .timeline.fullscreen-control { transition: none; }
+  }
+  :global(.no-motion) .timeline.fullscreen-control,
+  :global(.no-motion) .away .timeline.fullscreen-control { transition: none; }
   .away .top-control { transform: translateY(-6px); }
   .away .bottom-control { transform: translateY(6px); }
   @media (prefers-reduced-motion: reduce) {

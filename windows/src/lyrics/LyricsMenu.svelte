@@ -18,7 +18,7 @@
   import SonarSelect from '../components/SonarSelect.svelte'
   import { deviceVideo } from '../lib/local-video/device.svelte'
   import { clips } from '../lib/clips/session.svelte'
-  let { at, opener, onclose, trackRef, currentView = lyrics.view, onview = (v: LyricsViewMode) => lyrics.setView(v) }: { currentView?: LyricsViewMode; onview?: (v: LyricsViewMode) => void; trackRef?: string; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
+  let { at, opener, onclose, trackRef, currentView = lyrics.view, onview = (v: LyricsViewMode) => lyrics.setView(v), clipTextNote = '' }: { currentView?: LyricsViewMode; onview?: (v: LyricsViewMode) => void; trackRef?: string; clipTextNote?: string; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
   let el = $state<HTMLDivElement>()
   let videoBody = $state<HTMLDivElement>()
   let down = $state(false)
@@ -31,9 +31,9 @@
   ]
   const sampleSize = { S: 15, M: 17, L: 20, XL: 24 }
   // Неподвижный образец: меняется от настройки или нового текста, а не с каждой строкой в плеере.
-  const sample = $derived(lyrics.data?.lines.find((l) => l.text.trim() && !l.isBackground)?.text || t('Здесь появится строка песни'))
+  const hasText = $derived(lyrics.status === 'ready' && (!trackRef || lyrics.ref === trackRef))
+  const sample = $derived((hasText && lyrics.data?.lines.find((l) => l.text.trim() && !l.isBackground)?.text) || t('Здесь появится строка песни'))
   const offsetMs = $derived(toMs(lyrics.offset))
-  const hasText = $derived(lyrics.status === 'ready')
   const syncMode = $derived(lyrics.hasWords && lyrics.mode === 'words' ? 'words' : 'lines')
   const feedback: Record<LyricsRefreshOutcome, string> = {
     found: 'Текст найден', current: 'Текст актуален', text_updated: 'Текст обновлён',
@@ -140,6 +140,7 @@
         {/each}
       </div>
 
+      {#if clipTextNote}<p class="text-note" role="status">{clipTextNote}</p>{/if}
       <div class="sample">
         <div class="sample-head">
           <span id="{uid}-size" class="name">{t('Размер текста')}</span>
@@ -259,6 +260,7 @@
   .choices :global(svg) { flex: none; }
   .views button span { min-width: 0; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
   @container (max-width: 300px) { .views button { flex-direction: column; } }
+  .text-note { margin: 3px 8px; color: var(--text-2); overflow-wrap: anywhere; }
   .square { display: grid; min-width: 30px; min-height: 30px; place-content: center; border-radius: var(--radius-s); color: var(--text-2); }
   .square:hover { background: var(--hover); color: var(--text); }
 

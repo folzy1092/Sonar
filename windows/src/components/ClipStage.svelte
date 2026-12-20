@@ -10,6 +10,7 @@
   import { commandMessage, embedUrl, listeningMessage, parseYtMessage, YT_ORIGIN, YT_PLAYING, type ClipFailure } from '../lib/clips/yt-embed'
   import { watchUrl } from '../lib/clips/manual-url'
   import { t } from '../lib/i18n.svelte'
+  import { windowsClipText } from '../lib/clips/windows-copy'
   import { api } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
   import { player } from '../player/player.svelte'
@@ -22,7 +23,9 @@
   const READY_TIMEOUT_MS = 15_000
   let frame = $state<HTMLIFrameElement>()
   let ready = $state(false)
-  let showManual = $state(false)
+  let entryMode = $state<'search' | 'link'>('search')
+  let failedLink = $state(false)
+  let selectedId = $state<string>()
   let query = $state('')
   let searchOpenError = $state(false)
   let queriedRef = ''
@@ -31,7 +34,9 @@
     if (queriedRef === ref) return
     queriedRef = ref
     query = [player.current?.artist, player.current?.title].filter(Boolean).join(' ').slice(0,200)
-    showManual = false
+    entryMode = 'search'
+    failedLink = false
+    selectedId = undefined
     searchOpenError = false
   })
 
@@ -64,7 +69,21 @@
       default: return t('Встроенный плеер YouTube не смог показать видео')
     }
   }
-  const retryable = (r: ClipNone) => r === 'unavailable' || r === 'error' || r === 'limit'
+  const options = $derived(view.kind === 'choose' || view.kind === 'none' ? view.options : [])
+  const selected = $derived(options.find(o => o.id === selectedId))
+  const searching = $derived(view.kind === 'searching')
+  const externalFallback = $derived(view.kind === 'none' || (view.kind === 'choose' && !options.length))
+  const canSearch = $derived(!searching && !offline.on && !!query.trim() &&
+    !(view.kind === 'none' && (view.reason === 'quota' || view.reason === 'signed_out')))
+  function find(ref: string) {
+    if (!canSearch) return
+    selectedId = undefined
+    searchOpenError = false
+    ctl.searchFor(ref, query)
+  }
+  function pick() {
+    if (selected && !offline.on) ctl.pick(selected.id)
+  }
   const duration = (sec?: number) => sec ? `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}` : ''
   async function openSearch(ref: string) {
     const term = query.trim()
@@ -138,7 +157,8 @@
 </script>
 
 {#snippet option(o: ClipOption)}
-  <li><button type="button" class="option" onclick={() => ctl.pick(o.id)}>
+  <li><button type="button" class="option" aria-pressed={selectedId === o.id} onclick={() => selectedId = o.id}
+    onkeydown={e => { if (e.key === 'Enter' && selected?.id === o.id) { e.preventDefault(); pick() } }}>
     {#if !offline.on}<img alt="" width="64" height="36" loading="lazy"
       src={offline.src('https://i.ytimg.com/vi/' + o.id + '/mqdefault.jpg')} referrerpolicy="no-referrer"
       onerror={e => e.currentTarget.setAttribute('hidden', '')} />{/if}
@@ -146,23 +166,30 @@
   </button></li>
 {/snippet}
 
-{#snippet search(ref: string, unavailable = false)}
-  <form class="find" onsubmit={e => {
-    e.preventDefault()
-    if (offline.on || !query.trim()) return
-    if (unavailable) void openSearch(ref)
-    else ctl.searchFor(ref, query)
-  }}>
-    <label>{t('Поиск')} · YouTube<input type="search" bind:value={query} maxlength="200" oninput={() => searchOpenError = false} /></label>
-    {#if !unavailable}<button type="submit" disabled={offline.on || !query.trim()}>{t('Поиск')}</button>{/if}
-    <button type={unavailable ? 'submit' : 'button'} disabled={offline.on || !query.trim()}
-      onclick={() => { if (!unavailable) void openSearch(ref) }}>{t('Открыть поиск на YouTube')}</button>
+{#snippet search(ref: string)}
+  <form class="find" aria-busy={searching} onsubmit={e => { e.preventDefault(); if (selected) pick(); else find(ref) }}>
+    <div class="search-fields">
+      <label>{windowsClipText('Артист и название трека')}
+        <input type="search" bind:value={query} maxlength="200" autocomplete="off"
+          oninput={() => { selectedId = undefined; searchOpenError = false }} />
+      </label>
+      <button type={selected ? 'button' : 'submit'} disabled={!canSearch} onclick={() => { if (selected) find(ref) }}>{t('Поиск')}</button>
+    </div>
+    {#if options.length}
+      <span class="source-label" id="clip-result-source">{windowsClipText('Результаты YouTube')}</span>
+      <ul aria-labelledby="clip-result-source">{#each options as o (o.id)}{@render option(o)}{/each}</ul>
+      <button class="primary" type="submit" disabled={!selected || offline.on}>{windowsClipText('Включить в плеере')}</button>
+    {/if}
   </form>
+  {#if externalFallback}
+    <button class="secondary" type="button" disabled={offline.on || !query.trim()}
+      onclick={() => void openSearch(ref)}>{t('Открыть поиск на YouTube')}</button>
+  {/if}
   {#if searchOpenError}<small role="status">{t('Не удалось открыть ссылку')}</small>{/if}
 {/snippet}
 
-{#snippet back(main = true)}
-  <button type="button" class:main onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
+{#snippet back()}
+  <button type="button" onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
 {/snippet}
 
 <div class="stage" role="region" aria-label={t('Клип')}>
@@ -176,11 +203,6 @@
       {/key}
       {#if covered}<p class="cover-note">{t('Видео на паузе, пока открыто меню')}</p>{/if}
     </div>
-  {:else if view.kind === 'searching'}
-    <div class="screen note">
-      <p role="status">{t('Ищу клип…')}</p>
-      <div class="actions"><button type="button" onclick={() => ctl.skip()}>{t('Пропустить клип')}</button></div>
-    </div>
   {:else if view.kind === 'confirm'}
     <div class="screen note">
       <p role="status">{t('Сейчас играет сведение. Клип YouTube звучит сам — сведение для этого трека остановится.')}</p>
@@ -189,37 +211,33 @@
         <button type="button" onclick={() => ctl.skip()}>{t('Остаться со сведением')}</button>
       </div>
     </div>
-  {:else if view.kind === 'choose'}
+  {:else if view.kind === 'searching' || view.kind === 'choose' || view.kind === 'none'}
     <div class="screen note list">
-      <p role="status">{view.close ? t('Два похожих клипа — выбери нужный') : view.options.length ? t('Выбери клип') : t('Других клипов не нашлось')}</p>
-      {@render search(view.ref)}
-      {#if view.options.length}<ul>{#each view.options as o (o.id)}{@render option(o)}{/each}</ul>{/if}
-      {#if showManual}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
-      <div class="actions">
-        <button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>
-        {@render back()}
+      <div class="entry-modes" role="group" aria-label={t('Клип')}>
+        <button type="button" aria-pressed={entryMode === 'search'} onclick={() => entryMode = 'search'}>{windowsClipText('Поиск клипа')}</button>
+        <button type="button" aria-pressed={entryMode === 'link'} onclick={() => entryMode = 'link'}>{windowsClipText('Прямая ссылка')}</button>
       </div>
-    </div>
-  {:else if view.kind === 'none'}
-    <div class="screen note list">
-      <p role="status">{noneText(view.reason)}</p>
-      {@render search(view.ref, ['unconfigured', 'signed_out', 'quota', 'limit', 'unavailable', 'error', 'offline'].includes(view.reason))}
-      {#if showManual}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
+      {#if entryMode === 'search'}
+        <p role="status">{view.kind === 'searching' ? t('Ищу клип…') : view.kind === 'none' ? noneText(view.reason)
+          : view.close ? t('Два похожих клипа — выбери нужный') : options.length ? t('Выбери клип') : t('Других клипов не нашлось')}</p>
+        {@render search(view.ref)}
+      {:else}
+        <div class="manual"><ManualClipLink trackRef={view.ref} /></div>
+      {/if}
       <div class="actions">
-        {#if retryable(view.reason) && !offline.on}<button type="button" onclick={() => ctl.retry()}>{t('Повторить')}</button>{/if}
-        {#if view.options.length}<button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>{/if}
-        <button type="button" aria-expanded={showManual} onclick={() => showManual = !showManual}>{t('Вставить ссылку')}</button>
         {@render back()}
       </div>
     </div>
   {:else if view.kind === 'failed'}
-    <div class="screen note">
+    <div class="screen note list">
       <p role="status">{failureText(view.failure)}</p>
+      {#if failedLink}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
       <div class="actions">
         <button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>
         <button type="button" onclick={() => ctl.reject()}>{t('Это не тот клип')}</button>
-        <button type="button" disabled={offline.on} onclick={() => external(view.video.id)}>{t('Открыть на YouTube')}</button>
+        <button type="button" aria-expanded={failedLink} onclick={() => failedLink = !failedLink}>{windowsClipText('Прямая ссылка')}</button>
         {@render back()}
+        <button class="secondary" type="button" disabled={offline.on} onclick={() => external(view.video.id)}>{t('Открыть на YouTube')}</button>
       </div>
     </div>
   {/if}
@@ -244,7 +262,8 @@
   ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
   .option { display: grid; width: 100%; gap: 2px; padding: 8px 10px; border-radius: var(--radius-s); text-align: left;
     background: rgba(255, 255, 255, 0.06); color: #fff; }
-  .option:hover, .option:focus-visible { background: rgba(255, 255, 255, 0.14); }
+  .option:hover, .option:focus-visible, .option[aria-pressed='true'] { background: rgba(255, 255, 255, 0.14); }
+  .option[aria-pressed='true'] { outline: 1px solid currentColor; outline-offset: -1px; }
   .option:has(img:not([hidden])) { grid-template-columns: 64px minmax(0, 1fr); column-gap: 10px; align-items: center; }
   .option img { grid-row: span 2; border-radius: 4px; object-fit: cover; }
   .option b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -255,7 +274,16 @@
   .actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
   .actions button.main { background: #fff; color: #000; }
   .actions button:disabled { opacity: 0.45; cursor: default; }
-  .find { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+  .find { display: grid; gap: 8px; }
+  .source-label { font-size: var(--fs-2); color: #fff; font-weight: 650; }
+  .search-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+  .find button { padding: 0 12px; }
+  .find .primary { justify-self: start; color: #171717; background: #fff; font-weight: 650; }
+  .entry-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .entry-modes button { min-height: 36px; padding: 0 12px; border-radius: var(--radius-s); color: #fff; background: rgba(255, 255, 255, 0.08); }
+  .entry-modes button[aria-pressed='true'] { background: #fff; color: #171717; font-weight: 650; }
+  .list .secondary { justify-self: start; min-height: 32px; padding: 0 6px; color: #fff; background: none; text-decoration: underline; text-underline-offset: 3px; }
+  .list .secondary:disabled { opacity: .48; }
   .find label { display: grid; flex: 1; min-width: min(150px, 100%); gap: 4px; font-size: var(--fs-2); }
   .find input, .find button { min-height: 36px; border: 1px solid rgba(255,255,255,.32); border-radius: var(--radius-s); color: #fff; padding: 4px 10px; }
   .find input { width: 100%; background: #141417; }

@@ -11,7 +11,7 @@ with wave.open(audio, 'wb') as wav:
     wav.writeframes(bytes(30 * 8000 * 2))
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'), args=['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-webgl'])
+    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'), args=['--no-sandbox', '--disable-gpu', '--disable-webgl'])
     page = browser.new_page(locale='ru-RU', viewport={'width': 1322, 'height': 761})
     errors, loads = [], []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -86,17 +86,18 @@ with sync_playwright() as pw:
     assert .35 < heart.locator('.heart-fill').evaluate('e=>Number(getComputedStyle(e).opacity)') < .75
     page.mouse.move(20,120); page.wait_for_timeout(200)
     assert heart.locator('.heart-fill').evaluate('e=>Number(getComputedStyle(e).opacity)') == 0
-    before = page.locator('.frame').bounding_box(); origin = page.locator('.group.left').bounding_box()
-    page.wait_for_selector('.clip-body.cinema', timeout=4500)
-    page.wait_for_timeout(300)
-    after = page.locator('.frame').bounding_box(); credits = page.locator('.who').bounding_box()
-    assert after['height'] > before['height']+8, (before,after)
-    assert abs(credits['x']-origin['x']) < 5
-    print('clip geometry:', before, '->', after, 'credits x:', credits['x'])
-    assert credits['y'] > after['y']+after['height']
+    # The latest idle requirement preserves the frame/credits/timeline geometry. Native iframe fullscreen remains independent.
+    frame_box, credits_box, timeline = page.locator('.frame'), page.locator('.who'), page.locator('.timeline')
+    before = [box.bounding_box() for box in (frame_box, credits_box, timeline)]
+    page.wait_for_selector('.fs.away', timeout=4500)
+    page.wait_for_function("getComputedStyle(document.querySelector('.timeline')).opacity === '0'")
+    assert [box.bounding_box() for box in (frame_box, credits_box, timeline)] == before
+    assert timeline.evaluate("e=>e.inert && getComputedStyle(e).pointerEvents==='none'")
     assert page.locator('.viz').evaluate('e=>getComputedStyle(e).opacity') == '1'
-    page.mouse.move(35,120); page.wait_for_timeout(300)
-    assert abs(page.locator('.frame').bounding_box()['height']-before['height']) < 2
+    page.mouse.move(35,120)
+    page.wait_for_function("getComputedStyle(document.querySelector('.timeline')).opacity === '1'")
+    assert [box.bounding_box() for box in (frame_box, credits_box, timeline)] == before
+    assert page.locator('iframe').evaluate('e=>e.allowFullscreen')
     assert len(loads)==1
     # Equivalent CSS viewport of 1280×720 at 125%, including the physical pixel scale.
     cdp = page.context.new_cdp_session(page)
@@ -122,10 +123,12 @@ with sync_playwright() as pw:
     }''')
     frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{currentTime:16,duration:80}}), '*')")
     strip = page.locator('.clip-lines')
-    # The normal player may already show lyrics. Entering a clip never opts in to Sonar words.
-    expect(strip).to_have_count(0)
+    # Current Sonar words default to visible. An explicit cover-only choice still hides them.
+    expect(strip).to_be_visible()
     page.get_by_role('button',name='Вид и текст',exact=True).click()
-    expect(page.get_by_role('button',name='Только обложка',exact=True)).to_have_attribute('aria-pressed','true')
+    expect(page.get_by_role('button',name='Обложка и текст',exact=True)).to_have_attribute('aria-pressed','true')
+    page.get_by_role('button',name='Только обложка',exact=True).click()
+    expect(strip).to_have_count(0)
     page.get_by_role('button',name='Обложка и текст',exact=True).click()
     page.keyboard.press('Escape')
 

@@ -15,10 +15,12 @@
   import { player } from './player.svelte'
   import { t } from '../lib/i18n.svelte'
 
-  let { mode = 'lines', rows = 3 }: { mode?: 'lines' | 'full'; rows?: ClipRows } = $props()
+  let { trackRef, mode = 'lines', rows = 3 }: { trackRef: string; mode?: 'lines' | 'full'; rows?: ClipRows } = $props()
 
-  const lines = $derived(lyrics.data?.lines ?? [])
-  const synced = $derived(!!lyrics.data?.isSynced)
+  const current = $derived(lyrics.ref === trackRef && lyrics.status === 'ready' ? lyrics.data : null)
+  const lines = $derived(current?.lines ?? [])
+  const synced = $derived(!!current?.isSynced)
+  const drivesTrack = () => clips.driving && clips.view.kind === 'video' && clips.view.ref === trackRef
   let active = $state(-1)
   let list = $state<HTMLElement>()
   let linesRegion = $state<HTMLElement>()
@@ -29,8 +31,8 @@
 
   // музыка Sonar: её кадры, пока видео не ведёт (загрузка, видео уступило, окно не дало запустить)
   let sonarMs = player.positionMs
-  $effect(() => player.onFrame((ms) => { sonarMs = ms }))
-  $effect(() => { if (!player.playing) sonarMs = player.positionMs })
+  $effect(() => player.onFrame((ms) => { if (player.current?.ref === trackRef) sonarMs = ms }))
+  $effect(() => { if (!player.playing && player.current?.ref === trackRef) sonarMs = player.positionMs })
 
   $effect(() => {
     if (!synced) { active = -1; return }
@@ -39,7 +41,9 @@
     const frame = (ts: number) => {
       raf = requestAnimationFrame(frame)
       if (document.hidden) return
-      const sec = lyricSec({ video: clips.driving, videoSec: clips.video.positionSec(ts), introSec: clips.introSec, sonarSec: sonarMs / 1000 }, lyrics.offset)
+      if (player.current?.ref !== trackRef || lyrics.ref !== trackRef) return
+      const video = drivesTrack()
+      const sec = lyricSec({ video, videoSec: video ? clips.video.positionSec(ts) : 0, introSec: clips.introSec, sonarSec: sonarMs / 1000 }, lyrics.offset)
       const i = findLine(all, sec, active)
       if (i !== active) active = i
     }
@@ -58,9 +62,9 @@
   })
 
   function seek(time: number) {
-    if (!synced) return
+    if (!synced || player.current?.ref !== trackRef || lyrics.ref !== trackRef) return
     const song = time - lyrics.offset
-    if (clips.driving) clips.seekSongSec(song)
+    if (drivesTrack()) clips.seekSongSec(song)
     else player.seek(Math.max(0, song * 1000))
   }
 

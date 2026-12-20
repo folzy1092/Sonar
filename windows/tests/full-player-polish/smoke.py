@@ -1,0 +1,196 @@
+"""Cloud Chromium on the real App. YouTube responses/commands stay inside an intercepted test iframe."""
+import os
+from pathlib import Path
+from playwright.sync_api import expect, sync_playwright
+
+BASE = os.environ.get('SONAR_FIXTURE', 'http://127.0.0.1:5199').rstrip('/')
+SHOTS = os.environ.get('SONAR_SHOTS')
+HOST_FRAME = """
+<!doctype html><meta charset="utf-8"><body style="background:#211313;color:#fff">Тестовый кадр
+<script>
+window.calls = [];
+window.send = (event,info) => parent.postMessage(JSON.stringify({event,info}), '*');
+window.at = seconds => send('infoDelivery',{currentTime:seconds,duration:80});
+let ready = false;
+addEventListener('message', e => {
+  const cmd = JSON.parse(e.data);
+  if (cmd.event === 'listening' && !ready) {ready = true;send('onReady');at(22);}
+  if (cmd.event !== 'command') return;
+  calls.push(cmd);
+  if (cmd.func === 'playVideo') send('onStateChange',1);
+  if (cmd.func === 'pauseVideo') send('onStateChange',2);
+  if (cmd.func === 'seekTo') at(cmd.args[0]);
+});
+</script>"""
+GEOMETRY = """root => Object.fromEntries([...root.querySelectorAll('.credits,.timeline,.frame,.ttl,.artists,.cover-credits h1,.cover-credits .artist')]
+  .map(e=>{ const r=e.getBoundingClientRect();return [e.classList.contains('timeline')?'timeline':e.className,[r.x,r.y,r.width,r.height]]; }))"""
+
+
+def wake(page):
+    page.mouse.move(42, 153)
+    page.mouse.move(47, 159)
+
+
+def idle_cycle(page, full, reduced):
+    wake(page)
+    page.wait_for_function("!document.querySelector('.fs').classList.contains('away')")
+    timeline = full.locator('.timeline')
+    page.wait_for_function("""() => getComputedStyle(document.querySelector('.timeline')).opacity==='1' &&
+      [...document.querySelectorAll('.fs,.fs .col,.fs .clip-main,.fs .frame')].every(e=>
+        e.getAnimations().every(a=>a.playState!=='running'))
+    """)
+    before = full.evaluate(GEOMETRY)
+    assert 'timeline' in before and before['timeline'][3] > 8, before
+    commands = page.evaluate('fixture.music.slice()')
+    page.wait_for_function("document.querySelector('.fs').classList.contains('away')")
+    assert timeline.evaluate("e=>e.inert && getComputedStyle(e).pointerEvents==='none'")
+    assert timeline.evaluate("""e=>{
+      const slider=e.querySelector('input'), r=slider.getBoundingClientRect();
+      slider.focus();
+      return document.activeElement!==slider && !e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }""")
+    page.wait_for_function("getComputedStyle(document.querySelector('.timeline')).opacity==='0'")
+    current = full.evaluate(GEOMETRY)
+    assert current == before, (before, current)
+    page.evaluate("""() => {
+      window.waking = null;
+      document.querySelector('.fs').addEventListener('pointermove', () => {
+        requestAnimationFrame(() => {const e=document.querySelector('.timeline'), s=getComputedStyle(e);
+          window.waking = {delay:s.transitionDelay, opacity:s.opacity, inert:e.inert};});
+      }, {once:true});
+    }""")
+    wake(page)
+    page.wait_for_function('window.waking!==null')
+    result = page.evaluate('waking')
+    assert result == ({'delay': '0s', 'opacity': '1', 'inert': False} if reduced else
+                      {'delay': '0.09s', 'opacity': '0', 'inert': False}), result
+    current = full.evaluate(GEOMETRY)
+    assert current == before, (before, current)
+    assert timeline.evaluate("e=>!e.inert && getComputedStyle(e).pointerEvents!=='none'")
+    expect(timeline.get_by_role('slider')).to_be_visible()
+    assert page.evaluate('fixture.music.slice()') == commands
+
+
+def inspect_heart(page, full):
+    heart = full.locator('.g-btn.heart')
+    page.wait_for_function("getComputedStyle(document.querySelector('.fs footer')).opacity==='1'")
+    layout = """e=>[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight]"""
+    box = heart.evaluate(layout)
+    page.mouse.move(14,150)
+    assert heart.evaluate("""e=>{const svg=e.querySelector('.ic > svg');return !e.matches(':hover') &&
+      svg.getAttribute('width')==='18' && parseFloat(getComputedStyle(svg).strokeWidth)>0 &&
+      getComputedStyle(e.querySelector('.heart-fill')).opacity==='0';}""")
+    heart.click()
+    expect(heart).to_have_attribute('aria-pressed','true')
+    page.mouse.move(15,152)
+    page.wait_for_function("getComputedStyle(document.querySelector('.fs .heart-fill')).opacity==='1'")
+    assert heart.evaluate("e=>e.querySelector('.heart-fill path').getAttribute('fill')==='currentColor'")
+    assert heart.evaluate(layout)==box
+    assert page.evaluate('fixture.likes.slice(-1)')==[['sc:1',True]]
+
+
+def run(pw, mode, reduced):
+    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=[
+        '--disable-gpu','--disable-software-rasterizer','--disable-breakpad','--disable-crash-reporter',
+        '--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'])
+    page = browser.new_page(viewport={'width': 1322,'height':761}, locale='ru-RU',
+                            reduced_motion='reduce' if reduced else 'no-preference')
+    errors = []
+    page.on('pageerror',lambda e: errors.append(str(e)))
+    page.route('https://**',lambda route:route.abort())
+    page.route('https://www.youtube-nocookie.com/embed/**',lambda route:
+               route.fulfill(status=200,content_type='text/html',body=HOST_FRAME))
+    page.route('https://i.ytimg.com/vi/**/hqdefault.jpg',lambda route:
+               route.fulfill(status=200,content_type='image/svg+xml',
+                             body='<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="100%" height="100%" fill="#673120"/></svg>'))
+    page.goto(BASE+'/tests/full-player-polish/smoke.html',wait_until='commit',timeout=90000)
+    page.wait_for_function("window.fixture?.settings.loaded",timeout=90000)
+    page.evaluate('m=>fixture.setup(m)', mode)
+    page.wait_for_function("fixture.lyrics.status==='ready'")
+    expect(page.locator('.pane-slot .pane')).to_be_visible()
+    page.locator('.player-slot').get_by_role('button',name='Полноэкранный плеер').click()
+    full=page.locator('.fs')
+    expect(full).to_be_visible()
+    page.wait_for_function("document.documentElement.classList.contains('light') === "+str(mode=='light').lower())
+    speed=full.locator('.speed-slot .speed')
+    expect(speed).to_have_text('Reverb')
+    gap = speed.evaluate("""e=>e.closest('.speed-slot').getBoundingClientRect().right-e.getBoundingClientRect().right""")
+    assert 8<=gap<=12, gap
+    page.evaluate('fixture.player.playing=true')
+    idle_cycle(page,full,reduced)
+    page.evaluate('fixture.player.playing=false')
+    pos=full.get_by_role('slider',name='Позиция',exact=True)
+    pos.focus()
+    pos.press('ArrowRight')
+    assert isinstance(page.evaluate('fixture.music.at(-1)'),int)
+    page.evaluate('fixture.player.positionMs=6000; fixture.player.playing=true; document.activeElement?.blur()')
+
+    assert page.evaluate('fixture.clip()')
+    expect(full.locator('iframe')).to_have_count(1)
+    page.wait_for_function("fixture.clips.driving && fixture.clips.videoDurationMs===80000")
+    clip=page.frame(url='https://www.youtube-nocookie.com/embed/abcdefghijk')
+    if not clip:
+        clip=next(f for f in page.frames if '/embed/abcdefghijk' in f.url)
+    # The iframe takes over only after its PLAYING signal. User-selected intro/time + text offset share one clock.
+    assert page.evaluate("fixture.music.filter(x=>x==='pause').length")==1
+    assert 8<=speed.evaluate("e=>e.closest('.speed-slot').getBoundingClientRect().right-e.getBoundingClientRect().right")<=12
+    assert speed.evaluate("e=>!!e.closest('[inert]')")
+    page.evaluate('fixture.clips.setIntroSec(12); fixture.lyrics.offset=.5')
+    expect(full.locator('.clip-lines .cur')).to_have_text('Строка 10')
+    page.evaluate('fixture.lyrics.offset=-2')
+    expect(full.locator('.clip-lines .cur')).to_have_text('Строка 5')
+    page.evaluate('fixture.lyrics.offset=.5')
+    clip.evaluate('at(33)')
+    expect(full.locator('.clip-lines .cur')).to_have_text('Строка 20')
+    page.wait_for_function("document.querySelector('.clip-poster')?.classList.contains('loaded')")
+    assert full.locator('.clip-poster').evaluate("e=>e.src.includes('/abcdefghijk/') && getComputedStyle(e).filter.includes('blur')")
+    assert not full.locator('.bg canvas').count()
+    before = clip.evaluate("calls.filter(c=>['playVideo','pauseVideo','seekTo'].includes(c.func)).length")
+    idle_cycle(page,full,reduced)
+    assert clip.evaluate("calls.filter(c=>['playVideo','pauseVideo','seekTo'].includes(c.func)).length")==before
+    inspect_heart(page, full)
+    if SHOTS:
+        out=Path(SHOTS);out.mkdir(parents=True,exist_ok=True)
+        page.screenshot(path=str(out/f'clip-sonar-lines-{mode}.png'),animations='disabled')
+    full.get_by_role('button',name='Пауза',exact=True).click()
+    page.wait_for_function("!fixture.clips.videoPlaying")
+    assert clip.evaluate("calls.some(c=>c.func==='pauseVideo')")
+    assert page.evaluate("fixture.music.filter(x=>x==='pause').length")==1
+    video_pos=full.get_by_role('slider',name='Позиция в клипе',exact=True)
+    before = clip.evaluate("calls.filter(c=>c.func==='seekTo').length")
+    video_pos.press('End')
+    clip.wait_for_function("c=>calls.filter(x=>x.func==='seekTo').length===c+1",arg=before)
+    assert page.evaluate("fixture.music.filter(x=>typeof x==='number').length")==1
+
+    # Text-choice uses the existing Sonar menu, not the iframe/YouTube CC; explicit cover opt-out persists in clip.
+    trigger=full.get_by_role('button',name='Вид и текст',exact=True)
+    trigger.click()
+    panel=full.get_by_role('dialog',name='Вид и текст',exact=True)
+    panel.get_by_role('button',name='Только обложка',exact=True).click()
+    expect(full.locator('.clip-lines')).to_have_count(0)
+    panel.get_by_role('button',name='Обложка и текст',exact=True).click()
+    expect(full.locator('.clip-lines')).to_have_count(1)
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    page.set_viewport_size({'width':1058,'height':609})
+    expect(full.locator('.clip-lines')).to_be_visible()
+    page.evaluate("fixture.player.pos=1")
+    page.wait_for_function("fixture.lyrics.status==='none' && fixture.lyrics.ref==='sc:2'")
+    page.evaluate("fixture.stale()")
+    expect(full.locator('.clip-lines')).to_have_count(0)
+    expect(full.locator('.clip-poster')).to_have_count(0)
+    assert not full.locator('.bg canvas').count()
+    trigger.click()
+    expect(panel.locator('.sample-line')).to_have_text('Здесь появится строка песни')
+    page.evaluate("fixture.absent()")
+    expect(panel.get_by_text('Текст не найден',exact=True)).to_be_visible()
+    assert page.evaluate("fixture.lyrics.view==='both' && !fixture.writes.includes('lyrics.view')")
+    assert not errors, errors
+    browser.close()
+    print(f'{mode}: actual App, ordinary/clip stable geometry, delayed/fallback timeline, selected and outline heart, video clock, no stale text',flush=True)
+
+
+with sync_playwright() as pw:
+    for mode,reduced in [('dark',False),('light',True)]:
+        if os.getenv('SONAR_CASE') in (None, mode):
+            run(pw,mode,reduced)
