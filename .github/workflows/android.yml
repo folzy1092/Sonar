@@ -2,18 +2,26 @@ name: Android
 
 # Сборка Android-клиента (docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK (артефакт прогона).
 # Push и обычный ручной запуск: тесты и debug-APK только в Actions.
-# Подписанный APK публикуется в GitHub Releases только при ручном запуске из main с publish.
+# Ручной publish из main готовит подписанного кандидата для бота. Ссылку android-latest меняет только refresh_latest.
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Опубликовать сборку в GitHub Releases и обновить постоянную ссылку latest'
+        description: 'Подготовить кандидата в GitHub Releases для списка сборок'
         type: boolean
         default: false
       announce:
         description: 'Передать опубликованную сборку серверу (только вместе с publish)'
         type: boolean
         default: false
+      refresh_latest:
+        description: 'Явно заменить постоянную ссылку android-latest (только вместе с publish)'
+        type: boolean
+        default: false
+      expected_sha:
+        description: 'Точный SHA проверенного main; при несовпадении не публиковать'
+        type: string
+        default: ''
   push:
     branches: [main, dev]
     paths:
@@ -110,7 +118,7 @@ jobs:
 
   release:
     needs: [build, scripts]
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true && (inputs.expected_sha == '' || inputs.expected_sha == github.sha) }}
     runs-on: ubuntu-latest
     # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у ios.yml и windows.yml
     environment: default
@@ -132,7 +140,8 @@ jobs:
         working-directory: .
         run: |
           if [ "$HAS_KEY" != "true" ]; then
-            echo "::warning::нет ключа подписи ANDROID_KEYSTORE_B64 — Android-релиз пропущен"
+            echo "::error::нет ключа подписи Android (ANDROID_KEYSTORE_B64)"
+            exit 1
           fi
 
       - uses: actions/checkout@v4
@@ -189,15 +198,35 @@ jobs:
           ls -lh build/Sonar.apk
 
       - name: Релиз android-build-${{ env.BUILD }}
+        id: candidate
         if: env.HAS_KEY == 'true'
         env:
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
+          CANDIDATE_ONLY: ${{ !inputs.refresh_latest && !inputs.announce }}
         run: |
           TAG="android-build-$BUILD"
+          if [[ "$CANDIDATE_ONLY" == true && -z "$SONAR_UPDATE_CI_PRIVATE_KEY" ]]; then
+            echo "::error::Для кандидата нужна подпись CI"; exit 1
+          fi
+          # --target создаёт новый тег, но не перепривязывает уже существующий.
+          tag_ref="refs/tags/$TAG"
+          existing="$(git ls-remote --tags origin "$tag_ref" "$tag_ref^{}")"
+          if [[ -n "$existing" ]]; then
+            resolved="$(awk -v ref="$tag_ref" '$2 == ref { head = $1 } $2 == ref "^{}" { peeled = $1 } END { print peeled ? peeled : head }' <<<"$existing")"
+            [[ "$resolved" == "$GITHUB_SHA" ]] \
+              || { echo "::error::Тег кандидата уже указывает на другой коммит"; exit 1; }
+          fi
           # Публичные заметки из вручную заполненного реестра, без git log.
           python3 ../server/sonar/release_notes.py android "$VERSION" "$TAG" > ../release.md
           # заголовок разбирает сервер: `^Sonar (\S+) \((\d+)\)` (server/sonar/builds.py)
           if gh release view "$TAG" > /dev/null 2>&1; then
+            if gh release view "$TAG" --json assets,isDraft,isPrerelease --jq '. as $r | ($r.isDraft | not) and $r.isPrerelease and ([$r.assets[].name] | index("Sonar.apk") != null and index("sonar-artifact.jws") != null)' | grep -Fxq true; then
+              echo "Готовый кандидат $TAG уже есть; его файлы неизменяемы."
+              exit 0
+            fi
+            if [[ "$CANDIDATE_ONLY" == true ]]; then
+              echo "::error::Имя кандидата $TAG уже занято другим выпуском"; exit 1
+            fi
             if [ -n "$SONAR_UPDATE_CI_PRIVATE_KEY" ] || gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq sonar-artifact.jws; then
               echo "Релиз $TAG уже существует. Подписанный выпуск имеет неизменяемые файлы."
               exit 0
@@ -211,9 +240,13 @@ jobs:
               ASSETS+=(build/sonar-artifact.jws)
             fi
             gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-              --title "Sonar $VERSION ($BUILD) для Android" --notes-file ../release.md --latest=false
+              --title "Sonar $VERSION ($BUILD) для Android" --notes-file ../release.md --prerelease --latest=false
           fi
-          # постоянная ссылка на самый свежий APK
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Обновить запасную ссылку android-latest
+        if: env.HAS_KEY == 'true' && steps.candidate.outputs.ready == 'true' && inputs.refresh_latest == true
+        run: |
           gh release view android-latest > /dev/null 2>&1 || \
             gh release create android-latest --target "$GITHUB_SHA" --latest=false \
               --title "Sonar для Android — последняя сборка" \
@@ -227,7 +260,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/sonar.jks"
 
       - name: Объявить обновление
-        if: env.HAS_KEY == 'true' && inputs.announce == true
+        if: env.HAS_KEY == 'true' && steps.candidate.outputs.ready == 'true' && inputs.announce == true
         env:
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
         run: |

@@ -126,8 +126,7 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertFalse(eligible(label, job, post, "push", main, True, True, True))
                 self.assertFalse(eligible(label, job, post, "workflow_dispatch", main, True, False, True))
                 self.assertTrue(eligible(label, job, post, "workflow_dispatch", main, True, True, True))
-                self.assertEqual(eligible(label, job, post, "workflow_dispatch", main, True, True, False),
-                                 label == "ios")
+                self.assertFalse(eligible(label, job, post, "workflow_dispatch", main, True, True, False))
 
     def test_announce_step_cannot_drop_its_own_opt_in(self):
         for label in POLICY["CLIENTS"]:
@@ -141,7 +140,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_manual_client_inputs_cannot_default_to_true(self):
         for label in POLICY["CLIENTS"]:
-            for key in ("publish", "announce"):
+            for key in ("publish", "announce", "refresh_latest"):
                 with self.subTest(workflow=label, input=key):
                     cfg = self.mutated()
                     cfg[label]["on"]["workflow_dispatch"]["inputs"][key]["default"] = "true"
@@ -182,6 +181,24 @@ class ReleaseGateTests(unittest.TestCase):
         step["if"] = "steps.ver.outputs.release == 'true'"
         with self.assertRaisesRegex(GateError, "latest alias requires its own explicit opt-in"):
             check(cfg)
+
+    def test_mobile_candidate_never_moves_fallback_or_releases_an_unexpected_sha(self):
+        for label in ("ios", "android"):
+            with self.subTest(workflow=label):
+                job = self.workflows[label]["jobs"]["release"]
+                eligible = POLICY["_eligible"]
+                self.assertTrue(eligible(job, "workflow_dispatch", POLICY["MAIN"], True))
+                self.assertFalse(eligible(job, "workflow_dispatch", POLICY["MAIN"], True, matches_sha=False))
+                cfg = self.mutated()
+                step = POLICY["_mobile_candidate"](label, cfg[label]["jobs"]["release"])
+                step["if"] = step["if"].replace(" && inputs.refresh_latest == true", "")
+                with self.assertRaisesRegex(GateError, "latest alias requires its own opt-in"):
+                    check(cfg)
+                cfg = self.mutated()
+                candidate = next(s for s in cfg[label]["jobs"]["release"]["steps"] if s.get("id") == "candidate")
+                candidate["run"] = candidate["run"].replace("--prerelease --latest=false", "--latest=true")
+                with self.assertRaisesRegex(GateError, "candidate must retain signing"):
+                    check(cfg)
 
     def test_windows_candidate_sha_and_signatures_are_kept(self):
         cfg = self.mutated()
