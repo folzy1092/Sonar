@@ -1,0 +1,35 @@
+# Run from the top of Favorites, then again from an ordinary Sonar playlist.
+# Fixture: at least two screens of tracks, RU or EN. This flow never plays or changes a track.
+# maestro test android/qa/playlist-header-scroll.yaml
+appId: com.folzy.sonar
+---
+- assertVisible: "Назад|Back"
+- assertVisible: "Поиск в списке|Search in list"
+- assertVisible: "Фильтр по сервису|Filter by service"
+- takeScreenshot: playlist-before-menu
+- tapOn:
+    text: "Ещё|More"
+    index: 0
+- assertVisible: "Экспорт|Export"
+- takeScreenshot: playlist-menu-open
+- pressKey: Back
+- assertNotVisible: "Экспорт|Export"
+- tapOn: "Поиск в списке|Search in list"
+- assertVisible: "Найти в списке|Find in list"
+- hideKeyboard
+- swipe:
+    start: 50%,72%
+    end: 50%,22%
+    duration: 400
+- swipe:
+    start: 50%,72%
+    end: 50%,22%
+    duration: 400
+- assertNotVisible: "Назад|Back"
+- assertNotVisible: "Фильтр по сервису|Filter by service"
+- assertNotVisible: "Найти в списке|Find in list"
+- scrollUntilVisible:
+    element: "Назад|Back"
+    direction: UP
+- assertVisible: "Найти в списке|Find in list"
+- assertVisible: "Фильтр по сервису|Filter by service"

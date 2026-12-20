@@ -14,6 +14,16 @@ class NavTest {
     private val album = Route.Album("ymb:2", "OK Computer")
 
     @Test
+    fun `favorites and ordinary playlists own the scrolling navigation row`() {
+        assertTrue(Route.Liked.scrollsPlaylistHeader)
+        assertTrue(Route.Playlist("p", "Road").scrollsPlaylistHeader)
+        listOf(Route.Library, Route.Search, Route.Downloaded, artist, album, Route.Settings,
+            Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("sc:2", "Set")).forEach {
+            assertFalse(it.scrollsPlaylistHeader)
+        }
+    }
+
+    @Test
     fun `fresh stacks hold only the root of each tab`() {
         val stacks = NavStacks()
 

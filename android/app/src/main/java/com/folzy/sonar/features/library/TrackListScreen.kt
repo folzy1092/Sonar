@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.folzy.sonar.app.nav.HeaderActions
 import com.folzy.sonar.app.nav.LocalHeaderSlot
+import com.folzy.sonar.app.nav.LocalScrollingPlaylistHeader
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +75,7 @@ class ListUndo(val text: String, val visibleMs: Long = UNDO_VISIBLE_MS, val onUn
  * @param removeInMenu «Удалить из плейлиста» в меню трека (свой плейлист); убирает так же, как свайп, с «Отменить».
  * @param placeholder вместо строк и «пусто»: каркас или ошибка, пока треки читаются (плейлист сервиса).
  * @param titleInHeader название уже в капсуле шапки (`capsuleTitle`): крупного заголовка в теле нет, как у обычных плейлистов iPhone.
- * @param headerMenu «⋯» списка: стоит справа в шапке страницы (у iPhone — закреплённая панель «‹ название ⋯»), не в ряду кнопок.
+ * @param headerMenu «⋯» списка: стоит справа в шапке страницы, не в ряду кнопок воспроизведения.
  * @param kicker строка между названием и числом треков (умный плейлист: «из Любимых · 2 условия»); `null` — нет.
  */
 @Composable
@@ -103,6 +104,7 @@ fun TrackListScreen(
     PageScrollEffects(listState, env)
     // свечение сверху страницы едет вместе со списком: дальше первого элемента его на экране уже нет
     val headerSlot = LocalHeaderSlot.current
+    val scrollingHeader = LocalScrollingPlaylistHeader.current
     LaunchedEffect(listState, headerSlot) {
         if (headerSlot == null) return@LaunchedEffect
         snapshotFlow { if (listState.firstVisibleItemIndex > 0) Int.MAX_VALUE / 2 else listState.firstVisibleItemScrollOffset }
@@ -128,6 +130,7 @@ fun TrackListScreen(
             contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
         ) {
             item(key = "header") {
+                scrollingHeader?.invoke()
                 ListHeader(
                     title, titleInHeader, subtitle, kicker, art, if (onQueueShown == null) tracks else shown, onPlay,
                     actions = { bar ->
