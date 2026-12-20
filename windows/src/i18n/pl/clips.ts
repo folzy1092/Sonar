@@ -1,5 +1,6 @@
 // Режим «Клипы» (SONAR_1_2_0 §3): экран клипа, причины и действия.
 export default {
+  "Смотреть вместо воспроизведения": "Oglądaj zamiast odtwarzać utwór",
   "Открыть поиск на YouTube": "Otwórz wyszukiwanie w YouTube",
   "Нет сети — клип не ищу, играет Sonar": "Brak sieci — nie szukam teledysku, gra Sonar",
   "Поиск клипов не настроен": "Wyszukiwanie teledysków nie jest skonfigurowane",

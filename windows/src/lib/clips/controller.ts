@@ -88,6 +88,7 @@ export class ClipController {
   private track: ClipTrack | null = null
   private visible = false
   private seq = 0
+  private manualOnlyInstance = -1
   private frameInstance = 0
   private results = new Map<string, ServerClip[]>()
   private skipped = new Set<string>()
@@ -107,7 +108,7 @@ export class ClipController {
   subscribe(fn: (view: ClipView) => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   private set(view: ClipView) { this.view = view; for (const fn of this.listeners) fn(view) }
   private fresh(id: number, ref: string) {
-    return id === this.seq && this.enabled && this.visible && this.track?.ref === ref
+    return id === this.seq && this.enabled && this.visible && this.track?.ref === ref && this.host.currentRef() === ref
   }
   private memory() { return this.host.readMemory() }
 
@@ -271,6 +272,7 @@ export class ClipController {
       this.cancelHold = this.host.later(() => { this.cancelHold = null; this.videoReady(ref, id) }, HOLD_MS)
       return
     }
+    if (v.instance === this.manualOnlyInstance) { this.set({ ...v, phase: 'blocked' }); return }
     this.set({ ...v, phase: 'cued' })
     if (v.video.playOnReady) this.queuedStart = v.instance
     this.frameUncovered()
@@ -291,7 +293,7 @@ export class ClipController {
     this.queuedStart = null
     // Запрос play ещё не подтверждает звук: до PLAYING музыка и ее часы остаются текущими.
     this.set({ ...v, phase: 'starting' })
-    this.cancelStart = this.host.later(() => this.videoBlocked(v.ref, v.video.id), 4000)
+    this.cancelStart = this.host.later(() => { if (this.current(v.ref, v.video.id)?.instance === v.instance) this.videoStartTimeout(v.ref, v.video.id) }, 4000)
     this.host.frameCommand('playVideo')
     return true
   }
@@ -366,6 +368,16 @@ export class ClipController {
     this.host.frameCommand('pauseVideo')
     this.restore()
     this.set({ ...v, phase: 'blocked' })
+  }
+
+  /** Нет подтверждения до таймера: кадр еще может прислать запоздалый PLAYING.
+   * В отличие от явного onAutoplayBlocked, новое ручное нажатие принимаем уже от нового кадра. */
+  videoStartTimeout(ref: string, id: string) {
+    const v = this.current(ref, id)
+    if (!v || this.userPaused || (v.phase !== 'starting' && v.phase !== 'playing')) return
+    this.videoBlocked(ref, id)
+    this.manualOnlyInstance = ++this.frameInstance
+    this.set({ ...v, video: { ...v.video, playOnReady: false }, instance: this.manualOnlyInstance, phase: 'loading' })
   }
 
   videoTime(ref: string, id: string, sec: number) {
@@ -472,6 +484,7 @@ export class ClipController {
   pick(id: string) {
     const v = this.view
     if (v.kind !== 'choose' && v.kind !== 'none') return
+    if (!this.visible || !this.enabled || this.host.offline() || this.host.currentRef() !== v.ref || this.track?.ref !== v.ref) return
     const option = v.options.find(o => o.id === id)
     if (!option) return
     this.host.writeMemory(rememberClip(this.memory(), v.ref, id, 'choose'))
@@ -481,7 +494,7 @@ export class ClipController {
 
   /** Ручная ссылка YouTube (`ManualClipLink`): тот же плеер, выбор запоминается для записи. */
   playManual(ref: string, id: string): boolean {
-    if (!validId('yt', id) || this.track?.ref !== ref || this.host.currentRef() !== ref) return false
+    if (!validId('yt', id) || !this.visible || this.host.offline() || this.track?.ref !== ref || this.host.currentRef() !== ref) return false
     const memory = this.memory()
     if (clipChoices(memory, ref).selected !== id) this.host.writeMemory(rememberClip(memory, ref, id, 'choose'))
     // Уже показанный плеер второй onReady не пришлёт. Сохраняем его фазу, часы и владельца звука.
@@ -498,8 +511,6 @@ export class ClipController {
     this.seq++
     this.leave()
     this.enabled = true
-    if (!this.visible) { this.set({ kind: 'idle' }); return true }
-    if (this.host.offline()) { this.set({ kind: 'none', ref, reason: 'offline', options: [] }); return true }
     this.positions.delete(ref + '|' + id)
     this.start(ref, { id, source: 'manual', startSec: 0, playOnReady: true })
     return true

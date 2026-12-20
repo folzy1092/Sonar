@@ -33,5 +33,21 @@ with sync_playwright() as pw:
         url.fill('https://youtu.be/abcdefghijk')
         expect(page.get_by_role('button',name='Смотреть в Sonar')).to_be_enabled()
         page.close()
+    page = browser.new_page(locale='ru-RU')
+    page.route('https://**', lambda route: route.abort())
+    page.goto(os.getenv('SONAR_FIXTURE','http://127.0.0.1:5187/tests/clip-entry/smoke.html'))
+    page.wait_for_function('!!window.fixture')
+    page.evaluate("""async () => {const {api}=await import('/src/lib/api.ts')
+      api.clipSearch=async title=>({items:title==='Special result'?[{id:'abcdefghijk',title:'Special result',channel:'Fixture channel',
+        duration_s:80,category:'10',embeddable:true,syndicated:true}]:[]})}""")
+    page.get_by_title('Клипы',exact=True).click()
+    field=page.get_by_role('searchbox');field.fill('Special result');field.press('Enter')
+    choice=page.get_by_role('button',name='Special result Fixture channel',exact=False)
+    expect(choice.locator('img')).to_have_attribute('src','https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg')
+    # A missing thumbnail must not put a long result title in the 64px image column.
+    expect(choice.locator('img')).to_be_hidden()
+    assert choice.locator('b').bounding_box()['width'] > 120
+    choice.click()
+    expect(page.locator('iframe')).to_have_attribute('title','Клип на YouTube')
     browser.close()
     print('PASS: missing/refused key, quota, 429, upstream, signed out and empty; edited query, Return, manual link')

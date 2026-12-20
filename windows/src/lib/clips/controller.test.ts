@@ -535,6 +535,18 @@ describe('один явный запуск клипа и поиск в меню'
     expect(s.state.commands).toEqual(['playVideo'])
     expect(s.ctl.view).toMatchObject({phase:'starting'})
   })
+  it('выбор из старой выдачи до следующего рендера или перехода в офлайн ничего не сохраняет', async () => {
+    const s = setup(); await open(s,A)
+    s.calls[0].resolve({items:[]}); await flush()
+    s.ctl.searchFor(A.ref,'live'); s.calls[1].resolve({items:[ok(A,'clipAAAAAA1')]}); await flush()
+    s.state.current = B.ref
+    s.ctl.pick('clipAAAAAA1')
+    expect(kind(s)).toBe('choose')
+    s.state.current = A.ref; s.state.offline = true
+    s.ctl.pick('clipAAAAAA1')
+    expect(s.ctl.playManual(A.ref,'clipAAAAAA1')).toBe(false)
+    expect(clipChoices(s.memory(), A.ref).selected).toBeUndefined()
+  })
   it('ручной запрос: только по нажатию, выдача без автозапуска, прошлый трек не побеждает', async () => {
     const s = setup(); await open(s,A); s.calls[0].resolve({items:[]}); await flush()
     expect(s.ctl.searchFor(A.ref,'  ')).toBe(false)

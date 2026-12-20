@@ -38,6 +38,7 @@
   const video = $derived(view.kind === 'video' ? view : null)
   // Кадр живёт всю попытку, независимо от фазы и раскладки. Повтор после ошибки монтирует новый кадр.
   const playKey = $derived(video ? `${video.ref}|${video.video.id}` : null)
+  const attempt = $derived(video?.instance)
   const src = $derived(video ? embedUrl(video.video.id, location.origin, video.video.startSec) : undefined)
 
   function noneText(reason: ClipNone): string {
@@ -77,7 +78,7 @@
   // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie;
   // события прошлого ролика не доходят — у каждого ролика свой обработчик и свой ключ в `clips.video`
   $effect(() => {
-    const key = playKey, node = frame
+    const key = playKey, node = frame, instance = attempt
     const target = node?.contentWindow
     if (!key || !target) return
     const cut = key.lastIndexOf('|')
@@ -90,6 +91,7 @@
     const onMessage = (e: MessageEvent) => {
       if (e.source !== target || e.origin !== YT_ORIGIN) return
       for (const ev of parseYtMessage(e.data)) {
+        if (ctl.view.kind !== 'video' || ctl.view.instance !== instance) break
         if (ev.type === 'ready') {
           if (ready) continue
           ready = true
@@ -243,7 +245,7 @@
   .option { display: grid; width: 100%; gap: 2px; padding: 8px 10px; border-radius: var(--radius-s); text-align: left;
     background: rgba(255, 255, 255, 0.06); color: #fff; }
   .option:hover, .option:focus-visible { background: rgba(255, 255, 255, 0.14); }
-  .option:has(img) { grid-template-columns: 64px minmax(0, 1fr); column-gap: 10px; align-items: center; }
+  .option:has(img:not([hidden])) { grid-template-columns: 64px minmax(0, 1fr); column-gap: 10px; align-items: center; }
   .option img { grid-row: span 2; border-radius: 4px; object-fit: cover; }
   .option b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .option small { color: rgba(255, 255, 255, 0.65); }

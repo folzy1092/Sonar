@@ -28,7 +28,7 @@ with sync_playwright() as pw:
               if (knocks === 2) send({event:'onReady'})
             }
             if (m.func) window.commands.push(m.func)
-            if (m.func === 'playVideo') send(location.pathname.includes('abcdefghijk') ?
+            if (m.func === 'playVideo' && !location.pathname.includes('timeout0001')) send(location.pathname.includes('abcdefghijk') ?
               {event:'onStateChange',info:1} : {event:'onAutoplayBlocked'})
             if (m.func === 'pauseVideo') send({event:'onStateChange',info:2})
           })
@@ -65,7 +65,13 @@ with sync_playwright() as pw:
     frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{videoLoadedFraction:0.41}}), '*')")
     expect(page.get_by_text('Буфер видео: 41%', exact=True)).to_be_visible()
     assert page.evaluate('fixture.player.playing && !rate.audio.paused'), 'buffering stole music'
-    page.locator('button.play').click()  # a single Sonar click; no click inside the mock iframe
+    transport=page.locator('button.play')
+    expect(transport).to_have_accessible_name('Пауза')
+    transport.click(); page.wait_for_function('rate.audio.paused && !clips.driving')
+    expect(transport).to_have_accessible_name('Играть')
+    transport.click(); page.wait_for_function('!rate.audio.paused && !clips.driving')
+    page.get_by_role('button',name='Смотреть вместо воспроизведения').click()
+
     page.wait_for_function('clips.driving && rate.audio.paused')
     # Exercise actual FullPlayer layout, not just its numbers. Keep the official frame untouched.
     page.evaluate('''async () => {
@@ -167,6 +173,11 @@ with sync_playwright() as pw:
     assert page.evaluate('fixture.player.playing && !rate.audio.paused && !clips.driving')
     # After the policy rejects play, a click IN the real frame surface takes ownership
     # without any extra Sonar button. No call to the controller substitutes for this click.
+    expect(page.locator('button.play')).to_have_accessible_name('Пауза')
+    page.locator('button.play').click()
+    page.wait_for_function('rate.audio.paused && !clips.driving && clips.view.phase === "blocked"')
+    page.locator('button.play').click()
+    page.wait_for_function('!rate.audio.paused && !clips.driving')
     iframe.locator('#native').click()
     page.wait_for_function('clips.driving && rate.audio.paused')
     page.get_by_title('Вернуться к треку',exact=True).click()
@@ -181,6 +192,19 @@ with sync_playwright() as pw:
         clips.ctl.videoError('sc:44','lmnopqrstuv',5);
     }''')
     page.wait_for_function('fixture.player.playing && !rate.audio.paused && !clips.driving', timeout=5000)
+    # A timeout isn't a provider denial: abandon that attempt. Even a late PLAYING
+    # bearing the true origin and the old WindowProxy cannot take ownership.
+    page.evaluate("clips.ctl.playManual('sc:44','timeout0001')")
+    page.wait_for_function('clips.view.phase === "starting"')
+    page.evaluate("window.oldFrame = document.querySelector('iframe').contentWindow")
+    page.wait_for_function('clips.view.phase === "blocked" && oldFrame !== document.querySelector("iframe").contentWindow',timeout=8000)
+    page.evaluate("""window.dispatchEvent(new MessageEvent('message',{
+        source:oldFrame,origin:'https://www.youtube-nocookie.com',
+        data:JSON.stringify({event:'onStateChange',info:1})}))""")
+    assert page.evaluate('!clips.driving && !rate.audio.paused')
+    assert iframe.locator('#native').evaluate("() => !commands.includes('playVideo')")
+    iframe.locator('#native').click()
+    page.wait_for_function('clips.driving && rate.audio.paused')
     assert not errors, errors
     browser.close()
     print('PASS: automatically found clip; music advances through preload and ready; explicit video activation pauses audio; one stable iframe per track; return restores music and next clip is found automatically')

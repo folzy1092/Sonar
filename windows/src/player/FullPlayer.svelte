@@ -86,12 +86,8 @@
   const clipVideo = $derived(clips.view.kind === 'video' ? clips.view : null)
   let clipMenu = $state<HTMLElement | null>(null)
   /** Кнопка видео: при показанном клипе — меню видео, иначе — включить или выключить режим. */
-  const clipOffered = $derived(clipVideo && ['cued', 'starting', 'blocked', 'yielded'].includes(clipVideo.phase))
-  function pressPlay() {
-    if (driving) clips.toggle()
-    else if (clipOffered) { if (!clips.ctl.cancelStarting(true)) clips.ctl.startFromButton() }
-    else player.toggle()
-  }
+  // Нижняя кнопка относится к тому же источнику, что и таймлайн. Выбор клипа — отдельное действие.
+  function pressPlay() { void player.command('toggle') }
   const clipMenuOn = $derived(clips.view.kind === 'video' || clips.view.kind === 'failed')
   function videoButton(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
     if (clipMenu) { clipMenu = null; return }
@@ -454,10 +450,15 @@
           </p>
           {#if clipVideo}
             <div class="clip-src fullscreen-control bottom-control" inert={away}>
+              {#if clipVideo.phase === 'cued' || clipVideo.phase === 'yielded'}
+                <button class="leave" type="button" onclick={() => clips.ctl.startFromButton()}>{t('Смотреть вместо воспроизведения')}</button>
+              {/if}
+              {#if clips.buffering || (clipVideo.phase !== 'cued' && clipVideo.phase !== 'yielded')}
               <span class="tag" title={clipVideo.video.channel ? `YouTube · ${clipVideo.video.channel}` : 'YouTube'}>
                 <Icon name="video" size={14} />
                 {clipPhaseText(clipVideo.phase) || 'YouTube'}
               </span>
+              {/if}
               <button type="button" class="leave" title={t('Вернуться к треку')} onclick={() => clips.ctl.skip()}>
                 <Icon name="x" size={14} />{t('К треку')}
               </button>
@@ -558,7 +559,7 @@
     {:else if b === 'previous'}
       <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => (driving ? clips.prev() : player.prev())} />
     {:else if b === 'play'}
-      {@const on = driving ? clips.videoWant : clipOffered ? clipVideo?.phase === 'starting' : player.playing}
+      {@const on = driving ? clips.videoWant : player.playing}
       <!-- пока источник — видео, кнопка ставит на паузу и запускает его, а не музыку -->
       <button
         class="play"
@@ -676,9 +677,9 @@
     position: relative;
   }
   .clip-poster:global(.loaded) { opacity:1; }
-  @media (prefers-reduced-motion: reduce) { .clip-poster { transition:none; } }
   :global(.no-motion) .clip-poster { transition:none; }
   .clip-poster { opacity:0; transition:opacity .22s ease-out; position: absolute; inset: -5%; width: 110%; height: 110%; object-fit: cover; filter: blur(60px) brightness(.42); pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) { .clip-poster { transition:none; } }
   .viz {
     position: absolute;
     left: 0;

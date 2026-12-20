@@ -70,7 +70,7 @@ class ClipSession {
     now: () => performance.now(),
     later: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t) },
     paused: (key, paused) => { const [ref, id] = splitKey(key); this.ctl.videoPaused(ref, id, paused) },
-    blocked: (key) => { const [ref, id] = splitKey(key); this.ctl.videoBlocked(ref, id) },
+    blocked: (key) => { const [ref, id] = splitKey(key); this.ctl.videoStartTimeout(ref, id) },
   })
 
   constructor() {
@@ -126,8 +126,9 @@ class ClipSession {
   /** Команда (hotkeys.svelte.ts `run`, `player.command`): пока источник — видео, играть/пауза и перемотка идут ему. */
   handles(action: string): boolean {
     if (this.view.kind === 'video' && this.view.phase === 'starting') {
-      if (action === 'pause' || action === 'toggle') return this.ctl.cancelStarting(true)
-      if (action === 'play') return true
+      if (action === 'pause' || (action === 'toggle' && player.playing)) return this.ctl.cancelStarting(true)
+      if (action === 'toggle' || (action === 'play' && !player.playing)) this.ctl.cancelStarting()
+      // Обычный play управляет музыкой; подтвержденным видео она станет только после PLAYING.
     }
     if (!this.driving) return false
     switch (action) {
