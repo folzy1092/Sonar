@@ -98,6 +98,15 @@ with sync_playwright() as pw:
     page.mouse.move(35,120); page.wait_for_timeout(300)
     assert abs(page.locator('.frame').bounding_box()['height']-before['height']) < 2
     assert len(loads)==1
+    # Equivalent CSS viewport of 1280×720 at 125%, including the physical pixel scale.
+    cdp = page.context.new_cdp_session(page)
+    cdp.send('Emulation.setDeviceMetricsOverride', {'width':1024,'height':576,'deviceScaleFactor':1.25,'mobile':False})
+    page.wait_for_timeout(250)
+    small=page.locator('.frame').bounding_box()
+    assert abs(small['width']/small['height']-16/9)<.02 and small['width']<=1024
+    assert page.evaluate('devicePixelRatio === 1.25 && innerWidth === 1024')
+    assert page.locator('.fs').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+    cdp.send('Emulation.clearDeviceMetricsOverride')
     # The lyric strip follows video time, not the held Sonar audio. Browsing does not seek either source.
     page.set_viewport_size({'width': 1920, 'height': 1080})
     page.evaluate('''async () => {
@@ -123,6 +132,17 @@ with sync_playwright() as pw:
     expect(strip.locator('.prev')).to_have_text('Previous')
     expect(strip.locator('.cur')).to_have_text('Current')
     expect(strip.locator('.next')).to_have_text('Next')
+    page.evaluate("""() => {
+        const node=document.querySelector('.clip-lines .line-set')
+        const animate=node.animate.bind(node);window.lineMotions=[]
+        node.animate=(frames,options)=>{lineMotions.push([frames.length,options.duration]);return animate(frames,options)}
+    }""")
+    page.wait_for_timeout(180)
+    frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{currentTime:31,duration:80}}),'*')")
+    expect(strip.locator('.cur')).to_have_text('Next')
+    assert page.evaluate('lineMotions.length===1 && lineMotions[0][1]<=180')
+    frame.evaluate("() => parent.postMessage(JSON.stringify({event:'infoDelivery',info:{currentTime:16,duration:80}}),'*')")
+    expect(strip.locator('.cur')).to_have_text('Current')
     seeks = frame.evaluate("() => commands.filter(command => command === 'seekTo').length")
     region = strip.get_by_role('region', name='Текст песни')
     region.press('Space')

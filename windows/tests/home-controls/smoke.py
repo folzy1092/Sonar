@@ -63,6 +63,11 @@ with sync_playwright() as pw:
     assert len({y for _,y,_ in narrow})>len({y for _,y,_ in before}) or len({x for x,_,_ in narrow})<len({x for x,_,_ in before})
     assert page.locator('main.card > .scroll').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
     queue.click(); page.set_viewport_size({'width':1100,'height':920})
+    page.evaluate('''window.menuMotion=[]; for(const type of ['introstart','outrostart']) {
+      document.addEventListener(type, e=>{
+        if(e.target.matches('[data-local-menu=wave]')) menuMotion.push([type,e.target.getAttribute('aria-label')])
+      },true)
+    }''')
     for theme in ['dark','light']:
         page.evaluate('t=>window.testTheme(t)',theme)
         mood=page.get_by_role('button',name='Настроение Sonar Mix',exact=True); mood.click()
@@ -73,11 +78,34 @@ with sync_playwright() as pw:
         assert sleep.evaluate("e=>getComputedStyle(e).borderTopStyle==='solid'&&getComputedStyle(e).borderTopWidth==='1px'")
         assert focus.evaluate('e=>getComputedStyle(e).boxShadow!=="none" && getComputedStyle(e).outlineStyle!=="none"')
         focus.press('Escape'); expect(mood).to_be_focused()
-        music=page.get_by_role('button',name='Новые артисты',exact=True); music.click()
+        music=page.get_by_role('button',name='Подбор музыки',exact=True); music.click()
         choices=page.get_by_role('dialog',name='Подбор музыки').locator('[data-discovery]'); choices.first.click()
         expect(choices.first).to_have_attribute('aria-pressed','true')
         expect(choices.first.locator('svg')).to_have_count(0)
         choices.first.press('Escape')
+    page.wait_for_function('menuMotion.filter(([t])=>t==="introstart").length>=4 && menuMotion.filter(([t])=>t==="outrostart").length>=4')
+    page.evaluate("window.menuMotion=[]")
+    # Switch while the first panel is still leaving: old choices cannot accept a click
+    # or focus, and the incoming dialog is not clipped by the greeting container.
+    page.emulate_media(reduced_motion='no-preference')
+    page.get_by_role('button',name='Настроение Sonar Mix',exact=True).click()
+    page.get_by_role('dialog',name='Настроение Sonar Mix').get_by_role('button',name='Сон',exact=True).wait_for()
+    page.wait_for_timeout(240)
+    fading=page.evaluate("""async () => {
+      const first=document.querySelector('[data-local-menu=wave]')
+      document.querySelector('button[aria-label="Подбор музыки"]').click()
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+      return {out:first.isConnected && first.inert, animation:first.getAnimations().length>0}
+    }""")
+    assert fading['out'] and fading['animation'], fading
+    panel=page.get_by_role('dialog',name='Подбор музыки')
+    first=panel.locator('[data-discovery]').first; expect(first).to_be_visible()
+    assert first.evaluate("e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))}")
+    page.locator('.hero h1').click()
+    expect(panel).to_be_hidden()
+    assert page.evaluate("menuMotion.filter(e=>e[0]==='introstart').map(e=>e[1])") == ['Настроение Sonar Mix','Подбор музыки']
+    assert page.evaluate("menuMotion.filter(e=>e[0]==='outrostart').map(e=>e[1])") == ['Настроение Sonar Mix','Подбор музыки']
+    page.emulate_media(reduced_motion='reduce')
     rows=[page.locator('section.block').filter(has=page.get_by_role('heading',name=name,exact=True)).locator('.shelf .row') for name in ['Свежие релизы','Похоже на']]+[page.locator('.recent ol')]
     expect(rows[-1].locator('li')).to_have_count(30)
     for row in rows: test_wheel(page,row)

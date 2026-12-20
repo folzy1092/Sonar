@@ -29,6 +29,16 @@ with sync_playwright() as pw:
     page.locator(".hero .listen").wait_for(timeout=90000)
     page.evaluate("window.seedHome()")
     page.add_style_tag(content=css)
+    page.evaluate("""async () => {
+      const {mixes}=await import('/src/pages/mixes.svelte.ts')
+      const {home}=await import('/src/pages/home-data.svelte.ts')
+      const {settings}=await import('/src/lib/settings.svelte.ts')
+      const names=['Море','Линии','Ночной эфир','Луна'], artists=['Север','Контур','Волна','Спектр']
+      const tracks=home.recent.slice(0,4).map((t,i)=>({...t,title:names[i],artist:artists[i]}))
+      mixes.capsule=tracks.slice(0,1);mixes.newTracks=tracks.slice(1,2);mixes.fresh=tracks.slice(2,3);mixes.like=tracks.slice(3)
+      settings.set('tabs.pins',[{ref:'liked',title:'',cover:null},{ref:'wave',title:'',cover:null},{ref:'scpl:12',title:'В дороге',cover:null}])
+    }""")
+    page.locator('.mix').nth(3).wait_for()
     # The fixture has no personal catalog; preview album tiles are identical on both surfaces.
     page.evaluate("""() => {document.querySelectorAll('.mix .art').forEach((art,i)=>{
        const colors=[['#d98d58','#313d54'],['#578f8d','#242c43'],['#b58091','#382f4b'],['#889c56','#32423e']]
@@ -38,7 +48,7 @@ with sync_playwright() as pw:
     for theme in ['dark','light']:
         page.evaluate("t=>testTheme(t)",theme)
         for width in [1280,920]:
-            page.set_viewport_size({"width":width,"height":920})
+            page.set_viewport_size({"width":width,"height":1140})
             for variant in ["A","B"]:
                 page.evaluate("v=>document.documentElement.dataset.preview=v",variant)
                 page.evaluate("document.fonts.ready")

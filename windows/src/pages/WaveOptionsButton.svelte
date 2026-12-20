@@ -79,13 +79,12 @@
   <Icon name="adjustments" size={18} />
 </button>
 <button bind:this={musicTrigger} class="trigger press" class:on={active === 'music' || activeFilters} type="button" aria-haspopup="dialog" aria-expanded={active === 'music'}
-  aria-label={t('Новые артисты')} title={t('Новые артисты') + ' · ' + t(selection.title)} onclick={() => toggle('music')}>
+  aria-label={t('Подбор музыки')} title={t('Подбор музыки') + ' · ' + t(selection.title)} onclick={() => toggle('music')}>
   <Icon name="sparkles" size={18} />
 </button>
-{#if active}
-  {#key active}
-  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={active === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:panelPop out:panelPop onoutrostart={e => { e.currentTarget.inert = true }} onintrostart={e => { e.currentTarget.inert = false }}>
-    {#if active === 'mood'}
+{#each active ? [active] : [] as menu (menu)}
+  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={menu === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:panelPop out:panelPop onoutrostart={e => { e.currentTarget.inert = true }} onintrostart={e => { e.currentTarget.inert = false }}>
+    {#if menu === 'mood'}
       <h3>{t('Какое настроение?')}</h3>
       <div class="chips">
         {#each WAVE_MODES as mode (mode.id)}
@@ -131,8 +130,7 @@
     {/if}
     {/if}
   </div>
-  {/key}
-{/if}
+{/each}
 {#if noMatches && activeFilters && !active}
   <div class="notice" role="status">{t(WAVE_FILTER_EMPTY)} <button type="button" onclick={reset}>{t('Сбросить фильтры')}</button></div>
 {/if}
