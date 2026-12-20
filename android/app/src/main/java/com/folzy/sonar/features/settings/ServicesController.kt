@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.providers.MusicCore
@@ -7,6 +8,7 @@ import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.providers.SoundCloud
 import com.folzy.sonar.core.providers.SoundCloudCreds
+import com.folzy.sonar.core.providers.SoundCloudManualInput
 import com.folzy.sonar.core.providers.connectSpotify
 import com.folzy.sonar.core.providers.disconnectSpotify
 import com.folzy.sonar.core.providers.YandexLogin
@@ -53,6 +55,8 @@ data class ServicesState(
     val spotifyBusy: Boolean = false,
     /** Окно входа Spotify открыто. */
     val spotifyLoginOpen: Boolean = false,
+    /** Ошибка ручного входа показывается только в его карточке. */
+    val manualSoundCloudError: String? = null,
 ) {
     /** Что-то подключается: кнопки всех сервисов на это время выключены. */
     val anyBusy: Boolean get() = busy != null || spotifyBusy
@@ -171,7 +175,20 @@ class ServicesController(
 
     /** Свои ключи: client_id и, если есть, OAuth-токен. */
     fun connectSoundCloud(clientId: String, oauthToken: String) {
-        connect(Service.Soundcloud, confirmed = oauthToken.isNotBlank()) { backend.connectSoundCloud(SoundCloudCreds(clientId, oauthToken)) }
+        if (busy || isOffline()) return
+        val error = SoundCloudManualInput.error(clientId, oauthToken)
+        if (error != null) {
+            mutable.update { it.copy(manualSoundCloudError = t(error), error = null) }
+            return
+        }
+        val token = oauthToken.trim().ifEmpty { null }
+        connect(Service.Soundcloud, confirmed = token != null, manualSoundCloud = true) {
+            backend.connectSoundCloud(SoundCloudCreds(clientId.trim(), token))
+        }
+    }
+
+    fun clearManualSoundCloudError() {
+        if (mutable.value.manualSoundCloudError != null) mutable.update { it.copy(manualSoundCloudError = null) }
     }
 
     // Яндекс
@@ -310,9 +327,9 @@ class ServicesController(
     }
 
     /** [service] — `null` для Spotify: его «занят» — отдельный флаг. */
-    private fun connect(service: Service?, confirmed: Boolean = true, report: ((Boolean) -> Unit)? = null, action: suspend () -> Unit) {
+    private fun connect(service: Service?, confirmed: Boolean = true, report: ((Boolean) -> Unit)? = null, manualSoundCloud: Boolean = false, action: suspend () -> Unit) {
         if (busy) return
-        mutable.update { it.copy(busy = service, spotifyBusy = service == null, error = null) }
+        mutable.update { it.copy(busy = service, spotifyBusy = service == null, error = null, manualSoundCloudError = null) }
         val emit = report ?: starterEvent(service?.id?.raw ?: "sp")
         scope.launch {
             try {
@@ -322,7 +339,18 @@ class ServicesController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                mutable.update { it.copy(error = describe(error, service)) }
+                if (manualSoundCloud) {
+                    // Не выводим сырые тексты исключений HTTP/заголовков в форме с секретом.
+                    val reason = ServiceErrorText.line(error, Service.Soundcloud, ServiceErrorText.Subject.List)
+                    val message = if (reason.key in ServiceErrorText.ALL_KEYS && reason.key != ServiceErrorText.GENERIC) {
+                        t(reason.key, reason.params)
+                    } else {
+                        t("Не удалось подключить SoundCloud. Проверь client_id и токен и попробуй снова.")
+                    }
+                    mutable.update { it.copy(manualSoundCloudError = message) }
+                } else {
+                    mutable.update { it.copy(error = describe(error, service)) }
+                }
             } finally {
                 mutable.update { it.copy(busy = null, spotifyBusy = false) }
             }

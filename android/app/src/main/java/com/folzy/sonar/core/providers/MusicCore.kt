@@ -264,7 +264,7 @@ class MusicCore(
     suspend fun connectSoundCloud(creds: SoundCloudCreds): ServiceAccount {
         loaded.await()
         val clean = SoundCloudCreds(creds.clientId.trim(), creds.oauthToken?.trim()?.takeIf { it.isNotEmpty() })
-        if (clean.clientId.length < MIN_CLIENT_ID) throw ServiceError("client_id SoundCloud — строка из 32 символов")
+        if (clean.clientId.length < SoundCloudManualInput.MIN_CLIENT_ID) throw ServiceError("client_id SoundCloud — строка из 32 символов")
         val account = clients.soundCloud(clean).account()
         val stored = StoredService(clean, account)
         saveStored(Service.Soundcloud, SoundCloudCreds.serializer(), stored)
@@ -723,7 +723,6 @@ class MusicCore(
         private const val ARTIST_TOP = 10
         private const val ARTIST_CACHE_LIMIT = 4
         private const val RAW_LIMIT = 5000
-        private const val MIN_CLIENT_ID = 20
         private const val SAFE_MAX_KBPS = 320
         private const val REFRESH_MAX_AGE_MS = 6 * 3600 * 1000L
         private const val VAULT_PREFIX = "service."

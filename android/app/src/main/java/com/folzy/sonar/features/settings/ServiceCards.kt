@@ -22,6 +22,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,8 +53,6 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 // Карточки SoundCloud, Яндекса, YouTube Music и Spotify на экране «Сервисы» — `ServicesView.swift` (разделы SoundCloud, Яндекс Музыка, YouTube Music) и `SpotifyServiceSection.swift`.
 
-/** client_id SoundCloud короче этого не бывает (на деле — 32 символа): кнопка «Подключить» ждёт. */
-private const val MIN_CLIENT_ID = 20
 private val AvatarSide = 36.dp
 private val CODE_SIZE = 34.sp
 
@@ -64,9 +66,6 @@ internal fun SoundCloudSection(
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // ключи — только в памяти экрана, в сохранённое состояние не попадают
-    var clientId by remember { mutableStateOf("") }
-    var oauth by remember { mutableStateOf("") }
     val busy = state.anyBusy || locked
     SettingsSection(
         title = t("SoundCloud"),
@@ -88,17 +87,61 @@ internal fun SoundCloudSection(
             ServiceCard.SignedOut -> {
                 ActionRow(t("Войти в SoundCloud"), onClick = controller::openSoundCloudLogin, enabled = !busy)
                 RowDivider()
-                FieldRow(clientId, { clientId = it }, placeholder = t("client_id"), enabled = !busy)
-                RowDivider()
-                FieldRow(oauth, { oauth = it }, placeholder = t("OAuth-токен (необязательно)"), secret = true, enabled = !busy)
-                RowDivider()
-                ConnectRow(
-                    checking = state.busy == Service.Soundcloud,
-                    enabled = clientId.length >= MIN_CLIENT_ID && !busy,
-                    onClick = { controller.connectSoundCloud(clientId, oauth) },
-                )
+                ManualSoundCloudFields(state, controller, locked)
             }
         }
+    }
+}
+
+/** Поля существуют только у отключенной карточки и не попадают в сохраненное состояние. */
+@Composable
+private fun ManualSoundCloudFields(state: ServicesState, controller: ServicesController, locked: Boolean) {
+    var clientId by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var pasteFailed by remember { mutableStateOf(false) }
+    val checking = state.busy == Service.Soundcloud
+    val editable = !locked && !checking
+    val context = LocalContext.current
+    fun edited() {
+        pasteFailed = false
+        controller.clearManualSoundCloudError()
+    }
+    FieldRow(clientId, { edited(); clientId = it }, placeholder = t("client_id (обязательно)"), enabled = editable)
+    RowDivider()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        FieldRow(
+            token, { edited(); token = it }, placeholder = t("OAuth-токен (необязательно)"),
+            modifier = Modifier.weight(1f), secret = true, enabled = editable,
+        )
+        TextButton(
+            enabled = editable,
+            onClick = {
+                // Только явный тап; не читаем URI/Intent, не заглядываем в буфер при входе на экран.
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val text = try {
+                    clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                } catch (_: SecurityException) {
+                    null
+                }
+                edited()
+                if (text.isNullOrBlank()) pasteFailed = true else token = text.trim()
+            },
+        ) { Text(t("Вставить токен"), color = if (editable) Theme.accent else Theme.textTertiary) }
+    }
+    RowDivider()
+    ConnectRow(checking, !state.anyBusy && !locked) {
+        pasteFailed = false
+        controller.connectSoundCloud(clientId, token)
+    }
+    val message = when {
+        pasteFailed -> t("В буфере обмена нет текста для вставки.")
+        state.anyBusy && !checking -> t("Дождись завершения другого подключения.")
+        else -> state.manualSoundCloudError
+    }
+    if (message != null) {
+        Text(message, style = TypeScale.small.style(), color = Theme.textSecondary,
+            modifier = Modifier.padding(horizontal = Sp.s4, vertical = Sp.s2)
+                .semantics { liveRegion = LiveRegionMode.Polite })
     }
 }
 

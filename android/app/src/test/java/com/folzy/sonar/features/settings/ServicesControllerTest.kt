@@ -107,7 +107,7 @@ class ServicesControllerTest {
         backend.failure = IllegalStateException("test failure")
         ctl.connectYouTube("synthetic"); runCurrent()
         backend.failure = null
-        ctl.connectSoundCloud("public-only", ""); runCurrent()
+        ctl.connectSoundCloud("synthetic-public-client-id", ""); runCurrent()
         assertTrue(events.isEmpty())
         ctl.connectYouTube("synthetic"); runCurrent(); ctl.disconnect(Service.Youtube)
         ctl.startYandexLogin(); runCurrent()
@@ -221,17 +221,43 @@ class ServicesControllerTest {
     }
 
     @Test
-    fun connectErrorIsShownAndStaleStaysOnFailure() = runTest {
-        val backend = FakeBackend().apply { failure = IllegalStateException("401") }
+    fun manualConnectionFailureShowsInlineAndRetryClearsIt() = runTest {
+        val secret = "synthetic-token"
+        val backend = FakeBackend().apply { failure = IllegalStateException("HTTP 401 $secret") }
         val controller = controller(this, backend)
-        controller.connectSoundCloud("id", "tok")
+        val id = "synthetic-public-client-id"
+        controller.connectSoundCloud("  $id  ", "  $secret\n")
         advanceUntilIdle()
-        assertEquals("ошибка: 401", controller.state.value.error)
+        assertTrue(controller.state.value.manualSoundCloudError.orEmpty().contains("401"))
+        assertFalse(controller.state.value.manualSoundCloudError.orEmpty().contains(secret))
+        assertEquals(listOf("sc:$id:$secret"), backend.calls)
+        assertNull(controller.state.value.error, "ошибка остается в карточке")
         assertNull(controller.state.value.busy)
+        backend.failure = IllegalStateException("untrusted detail: $secret")
+        controller.connectSoundCloud(id, secret); advanceUntilIdle()
+        assertFalse(controller.state.value.manualSoundCloudError.orEmpty().contains(secret))
         backend.failure = null
-        controller.connectSoundCloud("id", "tok")
+        controller.connectSoundCloud(id, secret)
+        assertNull(controller.state.value.manualSoundCloudError, "повторная попытка очищает ошибку сразу")
+        controller.connectSoundCloud(id, secret)
         advanceUntilIdle()
-        assertNull(controller.state.value.error, "новая попытка стирает старую ошибку")
+        assertEquals(3, backend.calls.size, "второй тап во время проверки запрос не дублирует")
+        assertNull(controller.state.value.manualSoundCloudError)
+    }
+
+    @Test fun tokenInSecondFieldExplainsMissingFirstFieldWithoutCallingProvider() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+        controller.connectSoundCloud("   ", "synthetic-token")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.manualSoundCloudError.orEmpty().contains("client_id"))
+        assertNull(controller.state.value.busy)
+        assertTrue(backend.calls.isEmpty())
+        controller.clearManualSoundCloudError()
+        assertNull(controller.state.value.manualSoundCloudError)
+        controller.connectSoundCloud("synthetic-public-client-id", "  ")
+        advanceUntilIdle()
+        assertEquals(listOf("sc:synthetic-public-client-id:null"), backend.calls)
     }
 
     @Test

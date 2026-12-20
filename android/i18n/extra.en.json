@@ -425,5 +425,16 @@
  "Бета для подписчиков": "Subscriber beta",
  "Получать проверенные бета-версии": "Get reviewed beta releases",
  "Только на этом устройстве. Именные тестовые сборки сюда не попадают.": "Only on this device. Private tester builds are not included.",
- "Бета для тестеров": "Private tester beta"
+ "Бета для тестеров": "Private tester beta",
+ "Для ручного подключения введи client_id в первое поле.": "To connect manually, enter your client_id in the first field.",
+ "Вставь только значение OAuth-токена без пробелов.": "Paste only the OAuth token value, without spaces.",
+ "client_id (обязательно)": "client_id (required)",
+ "Вставить токен": "Paste token",
+ "В буфере обмена нет текста для вставки.": "There is no text to paste from the clipboard.",
+ "Дождись завершения другого подключения.": "Wait for the other connection to finish.",
+ "Не удалось подключить SoundCloud. Проверь client_id и токен и попробуй снова.": "Could not connect to SoundCloud. Check your client_id and token and try again.",
+ "Вход через Google недоступен": "Google sign-in is unavailable",
+ "Можно войти по почте и паролю SoundCloud. Вход через Google в этом окне недоступен.": "You can use your SoundCloud email and password. Google sign-in isn’t available in this window.",
+ "Google не разрешает вход во встроенном браузере Sonar. Если у тебя есть пароль SoundCloud, вернись и войди по почте. Если уже есть свои client_id и OAuth-токен, введи их в «Сервисы → SoundCloud».": "Google doesn’t allow sign-in in Sonar’s embedded browser. If you have a SoundCloud password, go back and sign in with your email. If you already have your own client_id and OAuth token, enter them under Services → SoundCloud.",
+ "Вернуться в SoundCloud": "Back to SoundCloud"
 }

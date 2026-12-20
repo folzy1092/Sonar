@@ -3,6 +3,8 @@ package com.folzy.sonar.features.settings
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
@@ -26,10 +28,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,8 +123,8 @@ internal object SoundCloudWeb {
     }
 }
 
-/** Окно входа: страница soundcloud.com/signin; вход через Google / Apple / Facebook открывается всплывающим окном — поверх. */
-private class LoginWebHost(context: Context) : FrameLayout(context) {
+/** Окно входа: страница soundcloud.com/signin и ее всплывающие окна; Google Accounts сюда не загружаем. */
+private class LoginWebHost(context: Context, private val onGoogleUnavailable: () -> Unit) : FrameLayout(context) {
     /** Главный фрейм любого окна не загрузился (нет сети, сертификат). Только повод показать плашку: вход решает cookie. */
     var onMainFrameError: () -> Unit = {}
 
@@ -127,7 +133,7 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
     private var popup: WebView? = null
     val main: WebView = newWebView()
 
-    /** Окно, которое сейчас сверху: всплывающее входа через Google / Apple / Facebook, иначе основное. */
+    /** Окно, которое сейчас сверху: всплывающее окно сайта, иначе основное. */
     private val active: WebView get() = popup ?: main
 
     fun canGoBack(): Boolean = active.canGoBack()
@@ -145,7 +151,24 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
         view.webViewClient = object : WebViewClient() {
             // только сайты: intent://, market://, file:// и магазин с app-link воронками не открываем
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                SoundCloudLoginRules.blocked(request.url.scheme, request.url.host)
+                when (SoundCloudSignInNavigation.decide(request.url.scheme, request.url.host, request.isForMainFrame)) {
+                    SignInNavigation.GoogleUnavailable -> {
+                        onGoogleUnavailable()
+                        true
+                    }
+                    SignInNavigation.Block -> true
+                    SignInNavigation.Allow -> false
+                }
+
+            // WebView не передает некоторые переходы (в частности POST) в shouldOverrideUrlLoading.
+            // Это уведомление только для главной страницы каждого окна. Не читаем путь, параметры или тело.
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                val uri = url?.let(Uri::parse) ?: return
+                if (SoundCloudSignInNavigation.decide(uri.scheme, uri.host, mainFrame = true) == SignInNavigation.GoogleUnavailable) {
+                    view.stopLoading()
+                    onGoogleUnavailable()
+                }
+            }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) onMainFrameError()
@@ -206,8 +229,32 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
 /** Полноэкранное окно входа в SoundCloud. `ignore` — устаревший токен: его cookie не принимаем, ждём новую. */
 @Composable
 fun SoundCloudLoginDialog(ignore: String?, onToken: (String) -> Unit, onDismiss: () -> Unit) {
+    var googleUnavailable by rememberSaveable { mutableStateOf(false) }
     LoginWindowFrame(title = t("Вход в SoundCloud"), onDismiss = onDismiss) {
-        LoginWebView(ignore = ignore, onToken = onToken, modifier = Modifier.weight(1f).fillMaxWidth())
+        if (googleUnavailable) {
+            // Убираем само окно (в том числе всплывающее); штатный возврат не считается входом.
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Sp.s4),
+                verticalArrangement = Arrangement.spacedBy(Sp.s3),
+            ) {
+                Text(t("Вход через Google недоступен"), style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text)
+                Text(
+                    t("Google не разрешает вход во встроенном браузере Sonar. Если у тебя есть пароль SoundCloud, вернись и войди по почте. Если уже есть свои client_id и OAuth-токен, введи их в «Сервисы → SoundCloud»."),
+                    style = TypeScale.body.style(), color = Theme.textSecondary,
+                )
+                TextButton(onClick = { googleUnavailable = false }) { Text(t("Вернуться в SoundCloud"), color = Theme.accent) }
+            }
+        } else {
+            Text(
+                t("Можно войти по почте и паролю SoundCloud. Вход через Google в этом окне недоступен."),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
+                style = TypeScale.small.style(), color = Theme.textSecondary,
+            )
+            LoginWebView(
+                ignore = ignore, onToken = onToken, onGoogleUnavailable = { googleUnavailable = true },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -216,10 +263,10 @@ private const val COOKIE_POLL_MS = 1_000L
 /**
  * Cookie проверяем раз в секунду: она общая для всех окон, ждать конца загрузки страницы не нужно. Токен выходит наружу
  * только через [SoundCloudLoginAttempt.accept] — один раз. Закрытие окна отменяет попытку; страница не загрузилась —
- * плашка и «Повторить», опрос cookie при этом не останавливается (ошибку шлют и всплывающие окна Google / Apple).
+ * плашка и «Повторить», опрос cookie при этом не останавливается (ошибку шлют и всплывающие окна сайта).
  */
 @Composable
-private fun LoginWebView(ignore: String?, onToken: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun LoginWebView(ignore: String?, onToken: (String) -> Unit, onGoogleUnavailable: () -> Unit, modifier: Modifier = Modifier) {
     val latestToken by rememberUpdatedState(onToken)
     // значение, а не состояние: onDispose и опрос работают именно с этой попыткой
     val attempt = remember(ignore) { SoundCloudLoginAttempt(stale = ignore) }
@@ -247,7 +294,7 @@ private fun LoginWebView(ignore: String?, onToken: (String) -> Unit, modifier: M
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { context ->
-                LoginWebHost(context).also { created ->
+                LoginWebHost(context, onGoogleUnavailable).also { created ->
                     created.onNavigationChanged = { canGoBack = created.canGoBack() }
                     created.onMainFrameError = { failed = true }
                     created.main.loadUrl(SoundCloudCookie.SIGN_IN_URL)
