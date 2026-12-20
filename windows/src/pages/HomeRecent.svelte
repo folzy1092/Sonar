@@ -62,8 +62,9 @@
   ol { padding: 0; margin: 0; list-style: none; display: grid; grid-auto-flow: column;
     /* У колонок за границей окна та же ширина, что и у первых видимых. */
     grid-auto-columns: calc((100% + 8px) / var(--columns) - 8px);
-    overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
     grid-template-rows: repeat(var(--rows), auto); column-gap: 8px; }
+  ol::-webkit-scrollbar { display: none; }
   ol.single { max-width: 360px; grid-auto-columns: 100%; }
   li { min-width: 0; min-height: 56px; padding: 0 var(--sp-2); display: grid;
     grid-template-columns: 40px minmax(0, 1fr) max-content max-content; align-items: center;

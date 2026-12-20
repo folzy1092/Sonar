@@ -263,7 +263,7 @@
   }
   .kind {
     color: var(--text-3);
-    font-size: calc(13px * var(--fs, 1));
+    font-size: calc(15px * var(--fs, 1));
   }
   @keyframes rise-in {
     from {

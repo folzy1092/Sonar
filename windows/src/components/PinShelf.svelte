@@ -26,6 +26,27 @@
   const shown = $derived(withHandoff ? pins.shown.slice(0, 5) : pins.shown)
   const likedCount = $derived([...library.liked].filter(isTrackRef).length)
 
+  // Сетка задаёт только начало плитки. Её содержимое может заполнить оставшееся
+  // место справа, но не меняет ни размер ячейки, ни расстановку закрепов.
+  function fitHandoff(slot: HTMLLIElement, _pinCount: number) {
+    const grid = slot.parentElement!
+    const shelf = grid.parentElement!
+    let frame = 0
+    function schedule() {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (slot.offsetParent !== grid) return
+        slot.style.setProperty('--handoff-room', `${shelf.clientWidth - slot.offsetLeft}px`)
+      })
+    }
+    const resize = new ResizeObserver(schedule)
+    resize.observe(shelf)
+    resize.observe(slot)
+    schedule()
+    return { update: schedule, destroy() { resize.disconnect(); cancelAnimationFrame(frame) } }
+  }
+
   function open(p: PinItem) {
     switch (pinKind(p.ref)) {
       case 'liked': return router.go('playlist', 'favorites')
@@ -90,7 +111,7 @@
         </li>
       {/each}
       {#if withHandoff}
-        <li class="handoff"><HomeServer onRestoreFocus={restoreFocus} /></li>
+        <li class="handoff" use:fitHandoff={shown.length}><HomeServer onRestoreFocus={restoreFocus} /></li>
       {/if}
     </ul>
   </section>
@@ -121,10 +142,16 @@
   .with-handoff:not(:has(.pin, :global(.resume))) { display: none; }
   /* Продолжение занимает следующую плитку, а не отдельную правую колонку. */
   .with-handoff ul {
+    position: relative;
     max-width: calc(4 * var(--pin-width) + 3 * var(--sp-2));
     grid-template-columns: repeat(auto-fill, minmax(0, min(100%, var(--pin-width))));
   }
   .handoff:not(:has(:global(.resume))) { display: none; }
+  .handoff > :global(.resume) {
+    inline-size: max-content;
+    min-inline-size: 100%;
+    max-inline-size: var(--handoff-room, 100%);
+  }
   .pin {
     width: 100%;
     display: flex;

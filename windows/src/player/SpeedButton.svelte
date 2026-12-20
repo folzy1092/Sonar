@@ -145,7 +145,7 @@
       data-local-menu="speed" role="dialog" aria-label={t('Скорость и тональность')} tabindex="-1" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
       <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
         {#each SPEED_PRESETS as p (p)}
-          <button class:on={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
+          <button class:on={tempo.rate === p} aria-pressed={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
         {/each}
       </div>
 
@@ -296,7 +296,7 @@
   }
   .presets {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 4px;
   }
   .presets :global(.tab-ind.pill) {
@@ -304,17 +304,21 @@
     background: var(--text);
   }
   .presets button {
-    height: 30px;
+    min-height: 34px;
+    padding: 4px;
     border-radius: 9px;
     background: var(--plate);
-    font-size: calc(12px * var(--fs, 1));
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
     color: var(--text-2);
-    transition: color var(--normal) var(--ease);
+    transition: color var(--normal) var(--ease), background var(--fast) var(--ease);
   }
-  .presets button:hover {
+  .presets button:hover:not(.on, :disabled) {
     color: var(--text);
+    background: var(--hover);
   }
   .presets button.on {
     background: transparent;

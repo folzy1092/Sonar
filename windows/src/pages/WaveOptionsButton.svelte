@@ -89,7 +89,7 @@
       <div class="chips">
         {#each WAVE_MODES as mode (mode.id)}
           <button class="press" type="button" aria-pressed={wave.mode === mode.id} title={t(mode.sub)} onclick={() => void wave.setMode(mode.id, wave.active)}>
-            <Icon name={mode.icon} size={15} />{t(mode.title)}
+            <Icon name={mode.id === 'own' ? 'waveform' : mode.icon} size={16} /><span>{t(mode.title)}</span>
           </button>
         {/each}
       </div>
@@ -112,7 +112,7 @@
       <legend>{t('Язык треков')}</legend>
       <div class="chips">
         {#each languageChoices as item (item.id)}
-          <button type="button" aria-pressed={picked.track_language === item.id} onclick={() => settings.set('wave.track_language', item.id)}>{#if item.id !== 'any'}<Flag lang={item.id === 'en' ? 'us' : item.id} size={16} />{/if}{t(item.title)}</button>
+          <button type="button" aria-pressed={picked.track_language === item.id} onclick={() => settings.set('wave.track_language', item.id)}>{#if item.id !== 'any'}<Flag lang={item.id === 'en' ? 'us' : item.id} size={16} />{/if}<span>{t(item.title)}</span></button>
         {/each}
       </div>
     </fieldset>
@@ -120,7 +120,7 @@
       <legend>{t('Жанр')}</legend>
       <div class="chips">
         {#each genreChoices as item (item.id)}
-          <button type="button" aria-pressed={picked.genre === item.id} onclick={() => settings.set('wave.genre', item.id)}>{t(item.title)}</button>
+          <button type="button" aria-pressed={picked.genre === item.id} onclick={() => settings.set('wave.genre', item.id)}><span>{t(item.title)}</span></button>
         {/each}
       </div>
     </fieldset>
@@ -145,18 +145,38 @@
   fieldset { display:grid; gap:4px; min-width:0; border:0; padding:0; margin:0 0 10px }
   legend { color:var(--text); font-weight:650; padding:0 0 5px }
   button:not(.trigger) { text-align:left; color:var(--text); border-radius:9px; padding:7px 9px }
-  .choice { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:42px }
+  .choice { display:flex; align-items:center; justify-content:space-between; gap:12px }
   button:not(.trigger):hover { background:var(--hover) }
-  /* Рамка сохраняется без наведения; состояние меняет контраст, а не размеры кнопки. */
-  .panel button[aria-pressed] { border:1px solid color-mix(in srgb, currentColor 40%, transparent); background:transparent }
-  .panel button[aria-pressed]:hover { border-color:color-mix(in srgb, currentColor 66%, transparent); background:var(--hover) }
-  .panel button[aria-pressed=true] { border-color:currentColor; box-shadow:inset 0 0 0 1px currentColor }
-  .panel button[aria-pressed]:focus-visible { outline:2px solid currentColor; outline-offset:2px }
-  @media (forced-colors: active) { .panel button[aria-pressed=true] { border:2px solid Highlight; padding:6px 8px } }
-  small { display:block; font-size:12px; color:var(--text-2) }
+  /* Как плитки «Сведения»: матовая подложка и контрастный выбор без смены размеров. */
+  .panel button[aria-pressed] {
+    min-height:34px;
+    min-width:0;
+    max-width:100%;
+    border:1px solid transparent;
+    background:var(--plate);
+    font-size:calc(13px * var(--fs, 1));
+    font-weight:600;
+    line-height:1.25;
+  }
+  .panel button[aria-pressed=false]:hover { background:var(--hover) }
+  .panel button[aria-pressed=true] { background:var(--text); color:var(--on-text) }
+  .panel button[aria-pressed]:focus-visible { outline:2px solid var(--text); outline-offset:2px }
+  .panel button.choice { min-height:42px }
+  .panel button[aria-pressed] > span { min-width:0; overflow-wrap:anywhere }
+  small { display:block; font-size:calc(12px * var(--fs, 1)); color:var(--text-2) }
+  .choice[aria-pressed=true] small { color:inherit; opacity:.82 }
   h3 { margin:0 0 12px; font-size:1.05rem; color:var(--text) }
   .chips button { display:inline-flex; align-items:center; gap:5px }
   .chips { display:flex; flex-wrap:wrap; gap:6px }
+  @media (forced-colors: active) {
+    .panel button[aria-pressed] { border-color:ButtonText }
+    .panel button[aria-pressed=true] {
+      forced-color-adjust:none;
+      background:Highlight;
+      border-color:Highlight;
+      color:HighlightText;
+    }
+  }
   .notice { position:absolute; top:calc(100% + 4px); left:0; z-index:2; color:var(--text-2); font-size:12px; background:var(--surface-1, var(--surface-0)); border-radius:8px; padding:0 6px }
   .notice button,.reset { color:var(--text); text-decoration:underline }
 </style>

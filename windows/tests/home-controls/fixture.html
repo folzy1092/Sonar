@@ -18,8 +18,9 @@ window.seedHome = async () => {
   window.testPins(5); window.testLocale('ru');
   home.load = home.loadSimilar = homeServer.load = async () => {};
   let offerAt = Date.now()
-  window.testOffer = ({platform='ios',name='Mobile',title='Линии',artist='Контур',cover_url=null}={}) => {
-    homeServer.elsewhere = {state:{ref:'sc:999',position_ms:18000,track:{title,artist,cover_url}},updated_at:++offerAt,device:{name,platform}};
+  window.testOffer = ({platform='ios',name='Mobile',title='Линии',artist='Контур',cover_url=null,queueCount=1}={}) => {
+    const queue = ['sc:999', ...tracks.slice(0, queueCount-1).map(t=>t.ref)];
+    homeServer.elsewhere = {state:{ref:'sc:999',position_ms:18000,track:{title,artist,cover_url},queue,queue_index:0},updated_at:++offerAt,device:{name,platform}};
   };
   window.clearOffer = () => { homeServer.elsewhere = null };
   window.testOffer();

@@ -116,7 +116,7 @@
       <div class="body" class:off={!eq.enabled}>
         <div class="tabs" use:indicator={{ key: group, kind: 'pill' }}>
           {#each EQ_GROUPS as g (g.id)}
-            <button class:on={group === g.id} onclick={() => (group = g.id)}>{t(g.label)}</button>
+            <button class:on={group === g.id} aria-pressed={group === g.id} onclick={() => (group = g.id)}>{t(g.label)}</button>
           {/each}
         </div>
 
@@ -126,6 +126,7 @@
               <span class="chip" class:on={eq.activePreset === p.name}>
                 <button
                   class="pick"
+                  aria-pressed={eq.activePreset === p.name}
                   title={t('Удерживай, чтобы послушать, не применяя')}
                   use:holdPreview={{ onhold: () => peek(p.gains), onrelease: unpeek }}
                   onclick={() => eq.set(p.gains)}>{p.builtin ? t(p.name) : p.name}</button>
@@ -295,28 +296,37 @@
   }
   .tabs {
     display: flex;
+    gap: 4px;
     margin-top: 12px;
     padding: 3px;
     border-radius: 12px;
-    background: var(--plate);
     border: 1px solid var(--card-line);
-    box-shadow: var(--sheen);
   }
   .tabs :global(.tab-ind.pill) {
     border-radius: 9px;
-    background: var(--surface-3);
+    background: var(--text);
   }
   .tabs button {
-    flex: 1;
-    height: 28px;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 34px;
+    padding: 4px 5px;
     border-radius: 9px;
-    font-size: calc(12px * var(--fs, 1));
+    background: var(--plate);
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
-    color: var(--text-3);
-    transition: color var(--fast) var(--ease);
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+    color: var(--text-2);
+    transition: color var(--fast) var(--ease), background var(--fast) var(--ease);
+  }
+  .tabs button:hover:not(.on) {
+    background: var(--hover);
+    color: var(--text);
   }
   .tabs button.on {
-    color: var(--text);
+    background: transparent;
+    color: var(--on-text);
   }
   .grid {
     display: grid;
@@ -352,13 +362,18 @@
     border-color: var(--text);
     color: var(--on-text);
   }
+  .chip:not(.add) {
+    height: auto;
+    min-height: 34px;
+    box-shadow: none;
+  }
   .pick {
     width: 100%;
-    height: 100%;
-    padding: 0 6px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    align-self: stretch;
+    padding: 4px 6px;
+    border-radius: inherit;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
   }
   .del {
     position: absolute;

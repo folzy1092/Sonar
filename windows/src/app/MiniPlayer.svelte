@@ -194,7 +194,7 @@
       </span>
     </div>
     {#if track}
-      <IconButton icon="heart" label={liked ? t('Удалить из Любимых') : t('В Любимые')} size={17} filled={liked} active={liked} pulse={liked} onclick={() => library.toggleLike(track)} />
+      <IconButton icon="heart" label={liked ? t('Удалить из Любимых') : t('В Любимые')} size={18.5} filled={liked} active={liked} pulse={liked} onclick={() => library.toggleLike(track)} />
     {/if}
   </div>
 
@@ -417,6 +417,14 @@
     align-items: center;
     gap: 4px;
     min-width: 0;
+  }
+  .left > :global(.icon-btn) { flex: none; }
+  /* У контура «Классики» нет заливки; общий stroke-width:0 прятал его до наведения. */
+  .left > :global(.icon-btn:not(.active) .i-heart[fill='none']) {
+    stroke-width: var(--icon-stroke, 2);
+  }
+  .left > :global(.icon-btn:not(.active):is(:hover, :focus-visible, :active) .i-heart[fill='none']) {
+    stroke-width: max(1.5, calc(var(--icon-stroke, 2) + .25));
   }
   .now {
     display: flex;
