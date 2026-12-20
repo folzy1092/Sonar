@@ -1,4 +1,4 @@
-"""Run after `npm run build` in site/. Local-only, synthetic Chromium check for issue #11."""
+"""Run after `npm run build` in site/. Local-only Chromium checks for support issues #8 and #11."""
 import asyncio
 import mimetypes
 import os
@@ -40,6 +40,9 @@ async def check(browser, status):
         if p == '/api/web/support/tickets':
             return await route.fulfill(json={'items': [ticket(1), ticket(2)], 'next_before': None})
         if p in {'/api/web/support/tickets/1', '/api/web/support/tickets/2'}:
+            if status is None and p.endswith('/1'):
+                started.set()
+                await release.wait()
             return await route.fulfill(json=ticket(int(p[-1])))
         if p.startswith('/api/'):
             return await route.fulfill(json={})
@@ -53,6 +56,20 @@ async def check(browser, status):
     await page.route('**/*', serve)
     try:
         await page.goto(ORIGIN + '/account/#support/1', wait_until='domcontentloaded')
+        if status is None:
+            # The GET finishes after changing cabinet tabs. Invisible content is not a read receipt.
+            await asyncio.wait_for(started.wait(), 5)
+            await page.locator('[data-tab="profile"]').click()
+            await expect(page.locator('[data-panel="support"]')).to_be_hidden()
+            release.set()
+            await expect(page.locator('[data-sup-msgs]')).to_contain_text('Message 1')
+            seen = "!!JSON.parse(localStorage.getItem('sonar.support.seen')).seen['1']"
+            assert not await page.evaluate(seen), 'hidden ticket was marked as seen'
+            await page.locator('[data-tab="support"]').click()
+            await page.locator('[data-sup-msgs]').scroll_into_view_if_needed()
+            await expect(page.locator('[data-sup-msgs]')).to_be_visible()
+            await page.wait_for_function(seen, timeout=3000)
+            return
         reply = page.locator('[data-sup-reply]')
         body, send = reply.locator('textarea'), page.locator('[data-sup-reply-submit]')
         await expect(page.locator('[data-sup-msgs]')).to_contain_text('Message 1')
@@ -83,10 +100,10 @@ async def check(browser, status):
 async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'), headless=True)
-        for status in (201, 409):
+        for status in (None, 201, 409):
             await check(browser, status)
         await browser.close()
-    print('PASS: stale reply success and failure preserve the other draft, file and ticket')
+    print('PASS: visibility of incoming replies and both stale-POST outcomes')
 
 
 if __name__ == '__main__':
