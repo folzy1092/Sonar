@@ -23,6 +23,7 @@ struct BlendDeckSnapshot: Equatable, Sendable {
     var playing = false
     /// Что известно о рендере: у HLS тапа нет — `нет(HLS)`.
     var render: String?
+    var muted: Bool?
 }
 
 @MainActor
@@ -79,6 +80,7 @@ enum BlendTrace {
         out += " rate=" + (s.rate.map { String(format: "%.3f", $0) } ?? "нет")
         out += " vol=" + (s.vol.map { String(format: "%.2f", $0) } ?? "нет")
         out += " state=\(s.state)"
+        if let muted = s.muted { out += muted ? " muted=1" : " muted=0" }
         if let render = s.render { out += " render=\(render)" }
         return out
     }

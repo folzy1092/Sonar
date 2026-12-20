@@ -132,7 +132,8 @@ final class AudioTapParams: Sendable {
 }
 
 /// Состояние одного элемента плеера. Всё, кроме init, — на звуковом потоке AVFoundation.
-private final class TapContext: @unchecked Sendable {
+// Internal so regression tests can drive the actual tap callback path with owned buffers.
+final class TapContext: @unchecked Sendable {
     private static let bands = Equalizer.frequencies.count
     private static let maxChannels = 8
 
@@ -248,8 +249,23 @@ private final class TapContext: @unchecked Sendable {
 
     func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange) {
         guard ready, frames > 0 else { return }
-        // монитор рендера (docs/BLEND_DIAG.md): время вызова — по нему видно дырку между блоками
-        blend?.noteBlock(frames: frames)
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        // framesOut alone is not evidence that the callback delivered readable PCM for this deck.
+        let arrival = mach_absolute_time()
+        var layout = BlendPCMLayout(frames: frames, channels: channels)
+        var valid = true
+        for b in buffers {
+            if !layout.add(channels: Int(b.mNumberChannels), bytes: Int(b.mDataByteSize), hasData: b.mData != nil) {
+                valid = false
+                break
+            }
+        }
+        var inputSignal: Bool?, outputSignal: Bool?
+        defer {
+            if valid && layout.complete {
+                blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal)
+            }
+        }
         refresh()
         let blending = blend?.begin(startMs: Self.ms(range.start), durationMs: Self.ms(range.duration) ?? 0,
                                     frames: frames) == true
@@ -257,7 +273,7 @@ private final class TapContext: @unchecked Sendable {
         let space = spatializer.flatMap { $0.idle ? nil : $0 }
         let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn
         guard eqOn || effectsOn || levelerBusy else { return }
-        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        var hasInput = false, hasOutput = false
         var sum: Double = 0
         var count = 0
 
@@ -281,6 +297,7 @@ private final class TapContext: @unchecked Sendable {
                 var i = c
                 for frame in 0 ..< length {
                     var x = data[i]
+                    hasInput = hasInput || BlendPCMObservation.signal(x)
                     if let deck { x = deck.process(x, channel: channel, frame: frame) }
                     // 0. коррекция наушников — до своего эквалайзера (PACK_2 §2)
                     if hpN > 0 {
@@ -303,6 +320,8 @@ private final class TapContext: @unchecked Sendable {
             channelBase += stride
         }
 
+        inputSignal = hasInput
+
         // 1б. пространство — по кадру сразу на оба канала: один буфер «через один» или два буфера по каналу
         if let space { Self.spatialize(space, buffers, frames: frames) }
 
@@ -323,12 +342,15 @@ private final class TapContext: @unchecked Sendable {
             var i = 0
             for _ in 0 ..< length {
                 for c in 0 ..< stride {
-                    data[i + c] = Self.soft(data[i + c] * gain)
+                    let sample = Self.soft(data[i + c] * gain)
+                    data[i + c] = sample
+                    hasOutput = hasOutput || BlendPCMObservation.signal(sample)
                 }
                 gain += step
                 i += stride
             }
         }
+        outputSignal = hasOutput
     }
 
     private static func spatialize(_ space: Spatializer, _ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {

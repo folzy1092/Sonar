@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import Sonar
@@ -18,6 +19,66 @@ final class BlendDeckDSPTests: XCTestCase {
     /// B: такт 0 — 0 мс файла, такт — секунда.
     private func program(_ b: BlendDeckCurves) -> BlendDeckProgram {
         BlendDeckProgram(curves: curves(b: b), side: .b, gainMul: 1, map: BlendBarMap(bar0: 0, ms0: 0, msPerBar: 1000))
+    }
+
+    func testPCMLayoutRequiresAllFramesAndChannelsButNotNonzeroSamples() {
+        var planar = BlendPCMLayout(frames: 8, channels: 2)
+        XCTAssertFalse(planar.complete)
+        XCTAssertTrue(planar.add(channels: 1, bytes: 32, hasData: true))
+        XCTAssertFalse(planar.complete)
+        XCTAssertFalse(planar.add(channels: 1, bytes: 32, hasData: false))
+        XCTAssertFalse(planar.add(channels: 1, bytes: 31, hasData: true))
+        XCTAssertFalse(planar.add(channels: 0, bytes: 32, hasData: true))
+        XCTAssertTrue(planar.add(channels: 1, bytes: 32, hasData: true))
+        XCTAssertTrue(planar.complete)
+        XCTAssertFalse(planar.add(channels: 1, bytes: 32, hasData: true))
+        var interleaved = BlendPCMLayout(frames: 8, channels: 2)
+        XCTAssertFalse(interleaved.add(channels: 2, bytes: 32, hasData: true))
+        XCTAssertTrue(interleaved.add(channels: 2, bytes: 64, hasData: true))
+        XCTAssertTrue(interleaved.complete)
+    }
+
+    /// Drive the same non-HLS callback used by AVPlayer. No device/audio output is opened.
+    func testTapRejectsEmptyOrTruncatedBuffersAndStillConfirmsRealSilence() throws {
+        let dsp = BlendDeckDSP()
+        let params = AudioTapParams()
+        params.update(gains: Equalizer.flat, eqEnabled: false, normalize: true)
+        let tap = TapContext(params: params, leveler: true, blend: dsp)
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44100,
+                                                 channels: 2, interleaved: true))
+        tap.prepare(format: format.streamDescription.pointee, maxFrames: 8)
+        let range = CMTimeRange(start: .zero, duration: CMTime(value: 8, timescale: 44100))
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 64, mData: nil))
+        tap.process(&list, frames: 8, range: range)
+        XCTAssertEqual(dsp.latestPCMBlock, 0)
+        var samples = [Float](repeating: 0, count: 16)
+        samples.withUnsafeMutableBufferPointer { data in
+            list.mBuffers.mData = UnsafeMutableRawPointer(data.baseAddress!)
+            list.mBuffers.mDataByteSize = 32
+            tap.process(&list, frames: 8, range: range)
+            XCTAssertEqual(dsp.latestPCMBlock, 0)
+            list.mBuffers.mDataByteSize = 64
+            tap.process(&list, frames: 8, range: range)
+            XCTAssertNotEqual(dsp.latestPCMBlock, 0)
+            XCTAssertEqual(dsp.pcmObservation.inputSignal, false)
+            XCTAssertEqual(dsp.pcmObservation.outputSignal, false)
+            data[1] = 0.3
+            tap.process(&list, frames: 8, range: range)
+            XCTAssertEqual(dsp.pcmObservation.inputSignal, true)
+            XCTAssertEqual(dsp.pcmObservation.outputSignal, true)
+        }
+        tap.unprepare()
+        XCTAssertEqual(dsp.pcmObservation.trace(now: 0), "PCM(нет)")
+    }
+
+    func testPCMTraceDistinguishesUnmeasuredAndSignal() {
+        let observation = BlendPCMObservation(block: 1, inputSignal: true, outputSignal: false)
+        XCTAssertEqual(observation.trace(now: BlendClock.seconds(ticks: 1) + 1),
+                       "PCM(age_ms=1000,in=1,out=0)")
+        XCTAssertEqual(BlendPCMObservation(block: 1).trace(now: 0), "PCM(age_ms=0,in=?,out=?)")
+        XCTAssertFalse(BlendPCMObservation.signal(.infinity))
+        XCTAssertFalse(BlendPCMObservation.signal(.nan))
+        XCTAssertTrue(BlendPCMObservation.signal(-0.2))
     }
 
     // MARK: автоматизация
