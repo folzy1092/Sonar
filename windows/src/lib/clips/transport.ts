@@ -12,6 +12,7 @@ import { Clock, HARD_SYNC } from '../../lyrics/core/clock'
 import { YT_BUFFERING, YT_ENDED, YT_PAUSED, YT_PLAYING, type YtCommand } from './yt-embed'
 
 export const START_TIMEOUT_MS = 4000
+const SEEK_SETTLE_MS = 1500
 
 export interface TransportHost {
   send(func: YtCommand, args?: unknown[]): void
@@ -38,6 +39,7 @@ export class VideoTransport {
   bufferedFraction: number | null = null
   durationSec = 0
   private clock = new Clock()
+  private pendingSeek: { until: number; tolerance: number } | null = null
   private sent: 'playVideo' | 'pauseVideo' | null = null
   private cancelStart: (() => void) | null = null
   private listeners = new Set<() => void>()
@@ -60,6 +62,7 @@ export class VideoTransport {
     this.durationSec = 0
     this.sent = null
     this.clock = new Clock()
+    this.pendingSeek = null
     this.clock.seek(Math.max(0, startSec))
     this.changed()
   }
@@ -112,16 +115,26 @@ export class VideoTransport {
     this.changed()
   }
 
-  onTime(key: string, sec: number) {
-    if (!this.mine(key) || !Number.isFinite(sec) || sec < 0) return
+  /** true, если сводка принята и её можно запомнить как последнюю позицию ролика. */
+  onTime(key: string, sec: number): boolean {
+    if (!this.mine(key) || !Number.isFinite(sec) || sec < 0) return false
     const ts = this.host.now()
-    // перемотали внутри YouTube назад — часы откатываются вместе с видео
-    if (sec < this.clock.now(ts) - HARD_SYNC) {
+    // У seekTo нет ответа: до первой близкой сводки не возвращаем старое время на ползунок и в текст.
+    // Если YouTube не перемотал, после короткого окна его фактическая позиция снова главнее.
+    if (this.pendingSeek) {
+      const expected = Math.min(this.clock.now(ts), this.clock.duration)
+      if (ts < this.pendingSeek.until && Math.abs(sec - expected) > this.pendingSeek.tolerance) return false
+      this.pendingSeek = null
+      this.clock.seek(sec)
+      if (this.playing) this.clock.play(sec, ts)
+    } else if (sec < this.clock.now(ts) - HARD_SYNC) {
+      // перемотали внутри YouTube назад — часы откатываются вместе с видео
       this.clock.seek(sec)
       if (this.playing) this.clock.play(sec, ts)
     } else if (this.playing) this.clock.sample(sec, ts)
     else this.clock.hold(sec)
     this.changed()
+    return true
   }
 
   onBuffered(key: string, fraction: number) {
@@ -153,10 +166,12 @@ export class VideoTransport {
     if (!this.key || !Number.isFinite(sec)) return
     const max = this.durationSec > 0 ? this.durationSec : Infinity
     const to = Math.max(0, Math.min(sec, max))
-    this.host.send('seekTo', [to, true])
     const ts = this.host.now()
+    const delta = Math.abs(to - this.positionSec(ts))
+    if (delta > 0) this.pendingSeek = { until: ts + SEEK_SETTLE_MS, tolerance: Math.min(1, delta / 2) }
     this.clock.seek(to)
     if (this.playing) this.clock.play(to, ts)
+    this.host.send('seekTo', [to, true])
     this.changed()
   }
 
