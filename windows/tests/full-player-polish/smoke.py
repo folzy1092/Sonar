@@ -26,6 +26,17 @@ GEOMETRY = """root => Object.fromEntries([...root.querySelectorAll('.credits,.ti
   .map(e=>{ const r=e.getBoundingClientRect();return [e.classList.contains('timeline')?'timeline':e.className,[r.x,r.y,r.width,r.height]]; }))"""
 
 
+HIT_TEST = """e => {
+  const slider = e.querySelector('input'), r = slider.getBoundingClientRect();
+  const style = getComputedStyle(e);
+  const hits = e.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+  slider.focus({preventScroll:true});
+  const focuses = document.activeElement===slider;
+  if (focuses) slider.blur();
+  return {inert:e.inert, hits, focuses, opacity:Number(style.opacity), delay:style.transitionDelay};
+}"""
+
+
 def wake(page):
     page.mouse.move(42, 153)
     page.mouse.move(47, 159)
@@ -42,31 +53,44 @@ def idle_cycle(page, full, reduced):
     before = full.evaluate(GEOMETRY)
     assert 'timeline' in before and before['timeline'][3] > 8, before
     commands = page.evaluate('fixture.music.slice()')
-    page.wait_for_function("document.querySelector('.fs').classList.contains('away')")
+    page.evaluate(f"""() => {{
+      const root=document.querySelector('.fs'), probe={HIT_TEST};
+      window.hiding=null;
+      const watch=new MutationObserver(() => {{
+        if (!root.classList.contains('away')) return;
+        window.hiding=probe(root.querySelector('.timeline'));
+        watch.disconnect();
+      }});
+      watch.observe(root,{{attributes:true,attributeFilter:['class']}});
+    }}""")
+    page.wait_for_function('window.hiding!==null')
+    result = page.evaluate('hiding')
+    assert result['inert'] and not result['hits'] and not result['focuses'], result
+    assert (result['opacity']==0) if reduced else (result['opacity']>0), result
     assert timeline.evaluate("e=>e.inert && getComputedStyle(e).pointerEvents==='none'")
-    assert timeline.evaluate("""e=>{
-      const slider=e.querySelector('input'), r=slider.getBoundingClientRect();
-      slider.focus();
-      return document.activeElement!==slider && !e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-    }""")
     page.wait_for_function("getComputedStyle(document.querySelector('.timeline')).opacity==='0'")
     current = full.evaluate(GEOMETRY)
     assert current == before, (before, current)
-    page.evaluate("""() => {
-      window.waking = null;
-      document.querySelector('.fs').addEventListener('pointermove', () => {
-        requestAnimationFrame(() => {const e=document.querySelector('.timeline'), s=getComputedStyle(e);
-          window.waking = {delay:s.transitionDelay, opacity:s.opacity, inert:e.inert};});
-      }, {once:true});
-    }""")
+    page.evaluate(f"""() => {{
+      const root=document.querySelector('.fs'), probe={HIT_TEST};
+      window.waking=null;
+      const watch=new MutationObserver(() => {{
+        if (root.classList.contains('away')) return;
+        window.waking=probe(root.querySelector('.timeline'));
+        watch.disconnect();
+      }});
+      watch.observe(root,{{attributes:true,attributeFilter:['class']}});
+    }}""")
     wake(page)
     page.wait_for_function('window.waking!==null')
     result = page.evaluate('waking')
-    assert result == ({'delay': '0s', 'opacity': '1', 'inert': False} if reduced else
-                      {'delay': '0.09s', 'opacity': '0', 'inert': False}), result
+    assert result == ({'delay': '0s', 'opacity': 1, 'inert': False, 'hits': True, 'focuses': True} if reduced else
+                      {'delay': '0.09s', 'opacity': 0, 'inert': True, 'hits': False, 'focuses': False}), result
     current = full.evaluate(GEOMETRY)
     assert current == before, (before, current)
-    assert timeline.evaluate("e=>!e.inert && getComputedStyle(e).pointerEvents!=='none'")
+    page.wait_for_function("()=>{const t=document.querySelector('.timeline'); return !t.inert && Number(getComputedStyle(t).opacity)>0}")
+    result = timeline.evaluate(HIT_TEST)
+    assert result['hits'] and result['focuses'] and result['opacity']>0, result
     expect(timeline.get_by_role('slider')).to_be_visible()
     assert page.evaluate('fixture.music.slice()') == commands
 
@@ -168,10 +192,26 @@ def run(pw, mode, reduced):
     panel=full.get_by_role('dialog',name='Вид и текст',exact=True)
     panel.get_by_role('button',name='Только обложка',exact=True).click()
     expect(full.locator('.clip-lines')).to_have_count(0)
-    panel.get_by_role('button',name='Обложка и текст',exact=True).click()
-    expect(full.locator('.clip-lines')).to_have_count(1)
     page.keyboard.press('Escape')
     expect(panel).to_have_count(0)
+    # A hidden window temporarily yields the official player, but does not exit the clip view preference.
+    page.evaluate('fixture.visibility(true)')
+    page.wait_for_function("fixture.clips.view.kind==='idle' && fixture.player.current.ref==='sc:1'")
+    expect(full.locator('iframe')).to_have_count(0)
+    page.evaluate('fixture.visibility(false)')
+    page.wait_for_function("fixture.clips.view.kind==='video' && fixture.clips.view.ref==='sc:1'")
+    expect(full.locator('iframe')).to_have_count(1)
+    expect(full.locator('.clip-lines')).to_have_count(0)
+    trigger.click()
+    expect(panel.get_by_role('button',name='Только обложка',exact=True)).to_have_attribute('aria-pressed','true')
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    # Exiting, unlike hiding the same window, returns to the ordinary pref and a fresh clip choice.
+    page.evaluate('fixture.clips.ctl.disable()')
+    page.wait_for_function("fixture.clips.view.kind==='off'")
+    expect(full.locator('iframe')).to_have_count(0)
+    assert page.evaluate('fixture.clip()')
+    expect(full.locator('.clip-lines')).to_have_count(1)
     page.set_viewport_size({'width':1058,'height':609})
     expect(full.locator('.clip-lines')).to_be_visible()
     page.evaluate("fixture.player.pos=1")

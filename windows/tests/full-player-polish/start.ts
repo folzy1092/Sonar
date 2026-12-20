@@ -64,6 +64,11 @@ Object.assign(window, {fixture: {
     sidePane.toggle('queue')
   },
   clip() { return clips.ctl.playManual(player.current!.ref, ID) },
+  visibility(hidden: boolean) {
+    if (hidden) Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'})
+    else Reflect.deleteProperty(document, 'visibilityState')
+    document.dispatchEvent(new Event('visibilitychange'))
+  },
   stale() { lyrics.ref = tracks[0].ref; lyrics.data = text; lyrics.status = 'ready' },
   absent() { lyrics.ref = tracks[1].ref; lyrics.data = null; lyrics.status = 'none' },
 }})

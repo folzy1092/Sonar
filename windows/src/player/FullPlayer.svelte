@@ -27,7 +27,7 @@
   import type { Track } from '../lib/api'
   import { lyricPick } from '../lyrics/lyric-pick.svelte'
   import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
-  import { pop } from '../lib/motion'
+  import { pop, reducedMotion } from '../lib/motion'
   import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
   import { player } from './player.svelte'
   import { library } from '../lib/library.svelte'
@@ -79,7 +79,10 @@
     ? offline.on ? t('Нет сети для поиска текста')
       : currentLyrics && (lyrics.status === 'none' || lyrics.status === 'ready') ? t('Текст не найден') : t('Ищу текст…')
     : '')
-  $effect(() => { if (!clipStaged) clipView = null })
+  $effect(() => {
+    // idle означает, в частности, что окно временно скрыто. Это не выход из клипа.
+    if (!clipStaged && clips.view.kind !== 'idle') clipView = null
+  })
   function changeView(next: LyricsViewMode) {
     if (clipStaged) clipView = next
     else lyrics.setView(next)
@@ -265,8 +268,32 @@
   let scrubbing = $state(false)
   let ignoreClick = false
   let lastPosition: [number, number] | null = null
-  // Скрытие управления не меняет размеры кадра и порядок титров, времени и ползунка.
-  const idle = fullscreenIdle(hidden => { away = hidden })
+  let timelineNode = $state<HTMLDivElement>()
+  let timelineReady = $state(true)
+  // Скрытие управления не меняет размеры кадра. До первого видимого кадра входа ползунок недоступен.
+  const idle = fullscreenIdle(hidden => {
+    if (away === hidden) return
+    timelineReady = !hidden && reducedMotion()
+    away = hidden
+  })
+  $effect(() => {
+    const node = timelineNode
+    if (!node || away || timelineReady) return
+    let frame = 0
+    const reveal = () => {
+      if (away || node !== timelineNode) return
+      const visible = Number(getComputedStyle(node).opacity) > 0
+      // При быстром возврате после начала скрытия непрозрачность уже может быть ненулевой.
+      // Все равно дождаться конца задержки именно нового CSS-перехода.
+      const delayed = node.getAnimations().some(animation =>
+        'transitionProperty' in animation && animation.transitionProperty === 'opacity' &&
+        (typeof animation.currentTime !== 'number' || animation.currentTime < (animation.effect?.getTiming().delay ?? 0)))
+      if (visible && !delayed) timelineReady = true
+      else frame = requestAnimationFrame(reveal)
+    }
+    frame = requestAnimationFrame(reveal)
+    return () => cancelAnimationFrame(frame)
+  })
 
   $effect(() => {
     idle.allow((player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
@@ -458,7 +485,7 @@
             </div>
           {/if}
         </div>
-        <div class="seek timeline fullscreen-control" inert={away} bind:offsetHeight={seekH}>
+        <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady} bind:offsetHeight={seekH}>
           {#if driving}<ClipSeek onscrub={ms => { scrubbing = ms !== null }} />
           {:else}<SeekBar onscrub={ms => { scrubbing = ms !== null }} />{/if}
         </div>
@@ -492,7 +519,7 @@
       <WhyLine {track} />
       <FixedTempoBadge controlsVisible={!away} />
 
-      <div class="seek timeline fullscreen-control" inert={away}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
+      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
 
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
@@ -1376,6 +1403,7 @@
   .timeline.fullscreen-control {
     transition: opacity 160ms var(--ease) 90ms;
   }
+  .timeline[inert] { pointer-events: none; }
   .away .timeline.fullscreen-control {
     transition-duration: 140ms;
     transition-delay: 0ms;
