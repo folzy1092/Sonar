@@ -78,7 +78,7 @@ async def open_thread(request: Request, s: Session = Depends(session)):
 async def list_messages(thread_id: str, request: Request, before: int | None = None, limit: int = dm.PAGE,
                         before_id: str | None = None, s: Session = Depends(session)):
     try:
-        return {"messages": dm.messages(request.app.state.con, s.user_id, thread_id, before, limit, before_id)}
+        return dm.message_page(request.app.state.con, s.user_id, thread_id, before, limit, before_id)
     except dm.DMError as e:
         raise _err(e) from None
 

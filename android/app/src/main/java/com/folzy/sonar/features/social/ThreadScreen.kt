@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +67,8 @@ fun ThreadScreen(
         onDispose { dm.clearOpenThread(threadId) }
     }
     LaunchedEffect(threadId) { dm.loadThread(threadId) }
-    LaunchedEffect(threadId, feed.size) { dm.read(threadId) }
+    val historyScope = rememberCoroutineScope()
+    var loadingOlder by remember(threadId) { mutableStateOf(false) }
 
     fun submit() {
         val attachments = SocialLogic.attachments(attach, playback.current)
@@ -80,7 +82,21 @@ fun ThreadScreen(
     Column(
         modifier.fillMaxSize().padding(top = env.padding.calculateTopPadding(), bottom = chatBottomInset(env)),
     ) {
-        ChatFeed(feed, Modifier.weight(1f)) { message ->
+        val onOlder: (() -> Unit)? = if (state.history[threadId]?.more == true) {
+            {
+                if (!loadingOlder) {
+                    loadingOlder = true
+                    historyScope.launch {
+                        try {
+                            dm.loadThread(threadId, older = true)
+                        } finally {
+                            loadingOlder = false
+                        }
+                    }
+                }
+            }
+        } else null
+        ChatFeed(feed, Modifier.weight(1f), onOlder, loadingOlder) { message ->
             MessageBubble(
                 message = message,
                 mine = SocialLogic.isMine(message, state.me),

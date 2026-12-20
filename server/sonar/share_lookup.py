@@ -10,7 +10,7 @@ import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
 from . import shares
-from .api.integrations import clean_url
+from .now_playing import clean_url
 
 SITE_HOSTS = {"try-sonar.ru", "www.try-sonar.ru"}
 SHOWN = ("ym", "sc", "yt")   # кнопки только для этих сервисов; Spotify и прочее не показываем

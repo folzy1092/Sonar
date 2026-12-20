@@ -23,6 +23,44 @@ final class StatsTests: XCTestCase {
         return PlayRow(ref: ref, artist: artist, at: date, ms: ms)
     }
 
+    func testCalendarBoundariesKeepChartAndTotalsInSync() {
+        var zone = utc
+        zone.timeZone = TimeZone(identifier: "America/New_York")!
+        let end = ISO8601DateFormatter().date(from: "2026-03-10T12:00:00Z")!
+        for (period, start) in [(StatsPeriod.week, "2026-03-04T05:00:00Z"), (.month, "2026-02-09T05:00:00Z"), (.year, "2025-04-01T04:00:00Z")] {
+            let first = ISO8601DateFormatter().date(from: start)!
+            let rows = [(-0.001, 200), (0, 100), (0.001, 100)].map { offset, ms in
+                PlayRow(ref: "sc:1", artist: "A", at: first.addingTimeInterval(offset), ms: ms)
+            } + [PlayRow(ref: "sc:1", artist: "A", at: end, ms: 100),
+                 PlayRow(ref: "sc:1", artist: "A", at: end.addingTimeInterval(0.001), ms: 200)]
+            let stats = StatsEngine.compute(rows: rows, tracks: [:], period: period, now: end, calendar: zone)
+            XCTAssertEqual(stats.totalMs, 300)
+            XCTAssertEqual(stats.buckets.map(\.ms).reduce(0, +), stats.totalMs)
+            XCTAssertEqual(stats.buckets.first?.start, first)
+            XCTAssertEqual(stats.deltaPct, 50)
+        }
+    }
+
+    func testNamesakesSuppressLinkAndAvatarInEitherOrder() {
+        let a = makeTrack("sc:1", "Artist")
+        var b = a
+        b.ref = "sc:2"
+        b.artists = [ArtistRef(ref: "sca:2", name: "artist", avatarURL: "https://a/b.png")]
+        let rows = [row(a.ref, "Artist", daysAgo: 0)]
+        for tracks in [[a.ref: a, b.ref: b], [b.ref: b, a.ref: a]] {
+            let stats = StatsEngine.compute(rows: rows, tracks: tracks, period: .week, now: now, calendar: utc)
+            XCTAssertNil(stats.artists.first?.ref)
+            XCTAssertNil(stats.artists.first?.avatarURL)
+        }
+        var c = a
+        c.ref = "sc:3"
+        c.artists[0].avatarURL = "https://a/a.png"
+        var d = c
+        d.ref = "sc:4"
+        d.artists[0].avatarURL = "https://a/z.png"
+        XCTAssertEqual(StatsEngine.artistFaces([a.ref: a, c.ref: c, d.ref: d])["artist"]?.avatarURL, "https://a/a.png")
+    }
+
     func testCalendarHelpers() {
         XCTAssertEqual(utc.component(.weekday, from: now), 3) // вторник
         XCTAssertEqual(StatsEngine.mondayIndex(3), 1)

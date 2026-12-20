@@ -1,5 +1,42 @@
-import { describe, expect, test } from 'vitest'
-import { PAYMENTS_OFF, orderBody, orderFromQuery, pickUsername, readOrder, readPayments } from './pay-live'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { PAYMENTS_OFF, POLL_TRIES, orderBody, orderFromQuery, pickUsername, pollOrder, readOrder, readPayments } from './pay-live'
+
+describe('pollOrder', () => {
+  afterEach(() => vi.useRealTimers())
+
+  test('keeps waiting after a network failure and returns a later payment', async () => {
+    vi.useFakeTimers()
+    const paid = readOrder({ status: 'paid', username: 'bob' })
+    const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(paid)
+    const result = pollOrder(read)
+    await vi.runAllTimersAsync()
+    expect(await result).toEqual(paid)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  test('returns the last pending result even when the final request fails', async () => {
+    vi.useFakeTimers()
+    const pending = readOrder({ status: 'pending' })
+    let calls = 0
+    const read = async () => {
+      if (++calls === POLL_TRIES) throw new Error('offline')
+      return pending
+    }
+    const result = pollOrder(read)
+    await vi.runAllTimersAsync()
+    expect(await result).toEqual(pending)
+    expect(calls).toBe(POLL_TRIES)
+  })
+
+  test('returns the unavailable result after all requests fail', async () => {
+    vi.useFakeTimers()
+    const read = vi.fn().mockResolvedValue(null)
+    const result = pollOrder(read)
+    await vi.runAllTimersAsync()
+    expect(await result).toBeNull()
+    expect(read).toHaveBeenCalledTimes(POLL_TRIES)
+  })
+})
 
 describe('pay-live', () => {
   test('ник на /pay: адрес важнее cookie, иначе cookie, иначе пусто', () => {

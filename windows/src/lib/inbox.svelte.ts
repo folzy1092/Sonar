@@ -2,7 +2,6 @@
 // «Предложить в очередь». Живые события — `live-event` с типом `inbox.item` (live.rs), подписка всё время работы Sonar
 // (`listenGlobal` из App); без живого соединения — опрос `GET /inbox?since=` раз в `POLL_MS`. Правила — `inbox-core.ts`.
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { invoke } from '@tauri-apps/api/core'
 import { serverApi } from './server-api'
 import { isTauri } from './tauri'
 import { account } from './account.svelte'
@@ -12,7 +11,7 @@ import { toast } from './toast.svelte'
 import { errorText, type Track } from './api'
 import { t } from './i18n.svelte'
 import { player } from '../player/player.svelte'
-import { canReact, cardTrack, cursor, mergeItems, newReactions, pending, trackCard, type InboxAnswer, type InboxItem } from './inbox-core'
+import { canReact, cardTrack, mergeItems, newReactions, pending, trackCard, type InboxAnswer, type InboxItem } from './inbox-core'
 
 export const POLL_MS = 60_000
 const TOAST_MS = 4000
@@ -34,6 +33,7 @@ class Inbox {
   private timer: ReturnType<typeof setInterval> | null = null
   private ticker: ReturnType<typeof setInterval> | null = null
   private loading = false
+  private pageAfter: InboxItem | undefined
   /** Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю). */
   private primed = false
   /** Предложения, на которые ответ уже ушёл: второй клик не ставит трек в очередь ещё раз. */
@@ -55,6 +55,7 @@ class Inbox {
     this.items = []
     this.sent = new Map()
     this.primed = false
+    this.pageAfter = undefined
     this.answering = new Set()
   }
 
@@ -63,14 +64,21 @@ class Inbox {
     this.resetIfOtherAccount()
     this.loading = true
     try {
-      const r = await serverApi<{ items: InboxItem[] }>('GET', `inbox?since=${cursor(this.items)}`).catch(() => null)
-      if (r) {
+      const owner = this.owner
+      while (true) {
+        const query = new URLSearchParams({ since: String(this.pageAfter?.updated_at ?? 0) })
+        if (this.pageAfter) query.set('since_id', this.pageAfter.id)
+        const r = await serverApi<{ items: InboxItem[] }>('GET', 'inbox?' + query).catch(() => null)
+        if (!r || !this.usable || this.owner !== owner || account.user?.username !== owner) return
+        const after = r.items.at(-1)
+        if (after) this.pageAfter = after
         const fresh = newReactions(this.items, r.items)
         this.items = mergeItems(this.items, r.items)
         const last = fresh.at(-1)
         if (this.primed && last) this.toastReaction(last)
-        this.primed = true
+        if (r.items.length < 200) break
       }
+      this.primed = true
     } finally {
       this.loading = false
     }
@@ -88,11 +96,7 @@ class Inbox {
       offEvent()
       offState()
     }
-    this.timer = setInterval(async () => {
-      if (!this.usable) return
-      const live = await invoke<boolean>('live_connected').catch(() => false)
-      if (!live) void this.load()
-    }, POLL_MS)
+    this.timer = setInterval(() => void this.load(), POLL_MS)
     void this.load()
   }
 

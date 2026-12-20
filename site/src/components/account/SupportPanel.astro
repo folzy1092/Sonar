@@ -262,7 +262,9 @@ const strings = {
 
         <article class="ticket" data-sup-ticket hidden>
           <header class="ticket__head" data-sup-ticket-head></header>
-          <div class="scroll" data-sup-scroll>
+          <div class="scroll" data-sup-scroll style="overflow-anchor: none">
+            <button class="btn" type="button" data-sup-older hidden>{t('Показать ещё')}</button>
+            <p class="error" role="alert" data-sup-older-error hidden></p>
             <ul class="msgs" data-sup-msgs></ul>
           </div>
 

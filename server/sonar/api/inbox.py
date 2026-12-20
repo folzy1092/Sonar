@@ -94,11 +94,12 @@ async def answer(item_id: str, request: Request, s: Session = Depends(session)):
 
 
 @router.get("/inbox")
-async def listing(request: Request, response: Response, since: int = Query(0, ge=0, le=2**62), s: Session = Depends(session)):
+async def listing(request: Request, response: Response, since: int = Query(0, ge=0, le=2**62),
+                  since_id: str | None = Query(None, max_length=128), s: Session = Depends(session)):
     now = now_ms()
     if len(_polled) > 5000:
         _polled.clear()
     _polled[s.user_id] = time.monotonic()
-    items = inbox.listing(request.app.state.con, s.user_id, since, now)
+    items = inbox.listing(request.app.state.con, s.user_id, since, now, since_id=since_id)
     response.headers["Cache-Control"] = "no-store"
     return {"items": items, "now": now}

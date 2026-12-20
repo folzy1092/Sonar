@@ -161,6 +161,8 @@ def test_snapshot_is_consistent_during_wal_writes(source, tmp_path):
     assert result["backup"] == result["live_now"] == 1 and result["restore"] == 0
 
 
+@pytest.mark.skipif(not all(hasattr(os, flag) for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK"))
+                    or os.open not in os.supports_dir_fd, reason="requires POSIX descriptor-relative attachment reads")
 def test_missing_file_from_gc_is_skipped_but_live_loss_aborts(source, tmp_path, monkeypatch):
     root, database, con = source
     image = _add_attachment(source)
@@ -192,7 +194,12 @@ def test_rejects_attachment_outside_allowlist(source, tmp_path, symlink):
     image = _add_attachment(source, path=None if symlink else outside)
     if symlink:
         image.unlink()
-        image.symlink_to(outside)
+        try:
+            image.symlink_to(outside)
+        except OSError as err:
+            if getattr(err, "winerror", None) != 1314:
+                raise
+            pytest.skip("creating symlinks requires Windows Developer Mode or the symlink privilege")
     stage = tmp_path / "snapshot"
     stage.mkdir()
     with pytest.raises(BackupError, match="^invalid_attachment$"):
@@ -210,6 +217,7 @@ def test_refuses_untrusted_archive_path_before_extraction(tmp_path):
     assert not (tmp_path / "escapes").exists() and not list(stage.iterdir())
 
 
+@pytest.mark.skipif(not hasattr(os, "fchmod"), reason="requires POSIX file permissions on the encrypted staging file")
 def test_ciphertext_never_published_when_age_fails(source, tmp_path, monkeypatch):
     root, database, _ = source
     encrypted = tmp_path / "backup.age"

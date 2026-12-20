@@ -152,6 +152,21 @@ def messages(con: sqlite3.Connection, me: str, thread_id: str, before: int | Non
     return [_message(con, r) for r in reversed(rows)]
 
 
+def message_page(con: sqlite3.Connection, me: str, thread_id: str, before: int | None,
+                 limit: int, before_id: str | None) -> dict:
+    page = messages(con, me, thread_id, before, limit, before_id)
+    if not page:
+        return {"messages": [], "has_older": False, "unread_before": False}
+    first = page[0]
+    older = con.execute(
+        "SELECT MAX(CASE WHEN from_id != ? AND deleted = 0 THEN sent_at END), COUNT(*)"
+        " FROM dm_messages WHERE thread_id = ? AND (sent_at, id) < (?, ?)",
+        (me, thread_id, first["sent_at"], first["id"]),
+    ).fetchone()
+    read_at = con.execute("SELECT read_at FROM dm_members WHERE thread_id = ? AND user_id = ?", (thread_id, me)).fetchone()[0]
+    return {"messages": page, "has_older": older[1] > 0, "unread_before": (older[0] or 0) > read_at}
+
+
 def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int | None = None) -> tuple[dict, bool]:
     """→ (сообщение, новое ли). Повтор с тем же `id` — то же сообщение, `False`."""
     _member_of(con, thread_id, me)
@@ -181,8 +196,6 @@ def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int 
                     " VALUES (?,?,?,?,?,?,NULL,0)", (mid, thread_id, me, text, reply, now))
         con.executemany("INSERT INTO dm_attachments (message_id, idx, kind, data) VALUES (?,?,?,?)",
                         [(mid, i, a["kind"], json.dumps(a, ensure_ascii=False)) for i, a in enumerate(atts)])
-        # своё — прочитано
-        con.execute("UPDATE dm_members SET read_at = MAX(read_at, ?) WHERE thread_id = ? AND user_id = ?", (now, thread_id, me))
     maybe_prune(con)
     return get_message(con, mid), True
 

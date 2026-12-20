@@ -75,7 +75,7 @@ object RecapEngine {
         val faces = StatsEngine.artistFaces(tracks)
         val face = { a: ArtistTotal ->
             val f = faces[a.name.lowercase()]
-            ArtistStat(a.name, f?.ref, f?.avatarUrl, a.ms, a.plays)
+            ArtistStat(a.name, f?.ref, f?.avatarUrl, a.ms.toLong(), a.plays)
         }
         val hourList = hours.toList()
 
@@ -88,7 +88,7 @@ object RecapEngine {
             activeDays = inPeriod.mapTo(HashSet()) { localTime(it.at, zone).toLocalDate() }.size,
             deltaPct = deltaPct,
             topTracks = trackList.take(TOP_CANDIDATES)
-                .mapNotNull { item -> tracks[item.ref]?.let { TrackStat(it, item.plays, item.ms) } }
+                .mapNotNull { item -> tracks[item.ref]?.let { TrackStat(it, item.plays, item.ms.toLong()) } }
                 .take(TOP_N),
             topArtists = artistList.take(TOP_N).map(face),
             newArtist = newArtist(inPeriod, artistList, rows, span.start, zone)?.let { RecapNewArtist(face(it.first), it.second) },
@@ -160,7 +160,7 @@ object RecapEngine {
         for (item in best) {
             val track = tracks[item.key.ref] ?: continue
             return RecapRepeat(
-                TrackStat(track, item.value.count, item.value.ms),
+                TrackStat(track, item.value.count, item.value.ms.toLong()),
                 item.value.count,
                 RecapRef.startOf(item.key.day, zone),
             )

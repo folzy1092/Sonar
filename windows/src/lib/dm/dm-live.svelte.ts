@@ -14,7 +14,7 @@ import { toast } from '../toast.svelte'
 import { errorText } from '../api'
 import { t } from '../i18n.svelte'
 import type { Member } from '../friends-core'
-import { timeline, type DMMessage, type DMThread } from './dm-core'
+import { type DMMessage, type DMThread } from './dm-core'
 import { safeThread } from '../groups/groups-core'
 
 export const POLL_MS = 15_000
@@ -71,6 +71,13 @@ class DMLive {
   private viewing = false
   private gen = 0
   private owner = ''
+  private history = $state<Record<string, { first: DMMessage; last: DMMessage; more: boolean; unreadBefore: boolean }>>({})
+  private fetching = new Set<string>()
+  private refreshPending = new Set<string>()
+
+  hasOlder(id: string): boolean {
+    return this.history[id]?.more ?? false
+  }
   private globalOff: UnlistenFn | null = null
   private timer: ReturnType<typeof setInterval> | null = null
 
@@ -87,6 +94,7 @@ class DMLive {
     this.owner = this.me
     this.threads = []
     this.messages = []
+    this.history = {}
     this.names = new Map()
     this.active = ''
     this.unread = 0
@@ -124,14 +132,44 @@ class DMLive {
     this.loadFailed = false
   }
 
-  /** Лента одного треда (последняя страница). */
-  async loadThread(id: string) {
+  async loadThread(id: string, older = false) {
     if (!this.usable || !id) return
-    const page = await serverApi<{ messages: DMMessage[] }>('GET', `dm/threads/${encodeURIComponent(id)}/messages`).catch(() => null)
-    if (!page) return
-    let all = this.messages
-    for (const m of page.messages) all = upsert(all, m)
-    this.messages = all
+    if (this.fetching.has(id)) {
+      if (!older) this.refreshPending.add(id)
+      return
+    }
+    const previous = this.history[id]
+    if (older && !previous?.more) return
+    const query = older && previous ? '?' + new URLSearchParams({
+      before: String(previous.first.sent_at), before_id: previous.first.id,
+    }) : ''
+    const owner = this.me
+    this.fetching.add(id)
+    try {
+      const page = await serverApi<{ messages: DMMessage[]; has_older?: boolean; unread_before?: boolean }>(
+        'GET', `dm/threads/${encodeURIComponent(id)}/messages${query}`,
+      ).catch(() => null)
+      if (!page || owner !== this.me || !this.usable) return
+      const first = page.messages[0]
+      const last = page.messages.at(-1)
+      if (first && last) {
+        const overlaps = !older && previous && page.messages.some((m) => m.id === previous.last.id)
+        const more = page.has_older ?? page.messages.length === 50
+        const unreadBefore = page.unread_before ?? more
+        this.history[id] = overlaps
+          ? { ...previous, last, unreadBefore: previous.unreadBefore && unreadBefore }
+          : { first, last: older && previous ? previous.last : last, more, unreadBefore }
+        let all = this.messages
+        for (const m of page.messages) all = upsert(all, m)
+        this.messages = all
+      } else if (older && previous) {
+        this.history[id] = { ...previous, more: false, unreadBefore: false }
+      }
+      if (this.viewing && this.active === id) await this.read(id)
+    } finally {
+      this.fetching.delete(id)
+      if (this.refreshPending.delete(id) && this.viewing && this.active === id) void this.loadThread(id)
+    }
   }
 
   /** Живые события — всегда, пока Sonar запущен и вошли (вызывает App): ЛС вне экрана «Сообщество» не теряются. */
@@ -170,9 +208,10 @@ class DMLive {
       this.messages = upsert(this.messages, m)
       if (type === 'dm.message' && m.from !== this.me) {
         const seen = this.viewing && this.active === m.thread_id
+        this.unread += 1
+        this.perThread.set(m.thread_id, (this.perThread.get(m.thread_id) ?? 0) + 1)
+        if (seen && known) void this.loadThread(m.thread_id)
         if (!seen) {
-          this.unread += 1
-          this.perThread.set(m.thread_id, (this.perThread.get(m.thread_id) ?? 0) + 1)
           toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: '🎵 ' + t('Трек'), other: t('Вложение') }), 4000)
         }
       }
@@ -229,12 +268,17 @@ class DMLive {
   }
 
   async read(threadId: string) {
-    const last = timeline(this.messages, threadId).at(-1)
-    const at = Math.max(Date.now(), last?.sent_at ?? 0)
-    this.unread = Math.max(0, this.unread - (this.perThread.get(threadId) ?? 0))
-    this.perThread.set(threadId, 0)
-    this.threads = this.threads.map((th) => (th.id === threadId ? { ...th, my_read_at: at } : th))
-    await serverApi('POST', `dm/threads/${encodeURIComponent(threadId)}/read`, { at }).catch(() => null)
+    const page = this.history[threadId]
+    const thread = this.threads.find((th) => th.id === threadId)
+    if (!page || page.unreadBefore || !thread || page.last.sent_at <= thread.my_read_at) return
+    const owner = this.me
+    const at = page.last.sent_at
+    const result = await serverApi<{ at: number }>('POST', `dm/threads/${encodeURIComponent(threadId)}/read`, { at }).catch(() => null)
+    if (!result || this.me !== owner) return
+    const unread = this.messages.filter((m) => m.thread_id === threadId && m.from !== owner && !m.deleted && m.sent_at > result.at).length
+    this.unread = Math.max(0, this.unread - (this.perThread.get(threadId) ?? 0) + unread)
+    this.perThread.set(threadId, unread)
+    this.threads = this.threads.map((th) => (th.id === threadId ? { ...th, my_read_at: Math.max(th.my_read_at, result.at) } : th))
   }
 }
 

@@ -173,7 +173,8 @@ def test_long_failure_becomes_single_stale_alert(con, tmp_path, monkeypatch):
     asyncio.run(exercise())
 
 
-def test_loop_start_removes_only_stale_backup_workdirs(con, tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_symlink", [False, True])
+def test_loop_start_removes_only_stale_backup_workdirs(con, tmp_path, with_symlink):
     async def exercise():
         async def alert(state, message):
             pass
@@ -197,14 +198,22 @@ def test_loop_start_removes_only_stale_backup_workdirs(con, tmp_path, monkeypatc
         (outside / "keep").write_text("x")
         os.utime(outside, (old, old))
         link = tmp_path / ".backup-link"
-        link.symlink_to(outside, target_is_directory=True)
+        if with_symlink:
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except OSError as err:
+                if getattr(err, "winerror", None) != 1314:
+                    raise
+                pytest.skip("creating symlinks requires Windows Developer Mode or the symlink privilege")
         regular = tmp_path / ".backup-file"
         regular.write_text("x")
 
         await backup_jobs.backup_loop(con, Settings(data_dir=tmp_path), alert)
         assert not any(directory.exists() for directory in stale)
         assert fresh.exists() and other.exists() and similar.exists()
-        assert link.is_symlink() and (outside / "keep").exists() and regular.exists()
+        assert (outside / "keep").exists() and regular.exists()
+        if with_symlink:
+            assert link.is_symlink()
 
     asyncio.run(exercise())
 

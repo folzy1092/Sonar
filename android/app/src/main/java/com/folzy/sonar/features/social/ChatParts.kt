@@ -85,7 +85,13 @@ internal fun chatBottomInset(env: PageEnv): Dp {
 
 /** Лента сообщений: открыта на последнем, новое — плавно к нему; клавиатура поднялась — тоже к последнему. */
 @Composable
-internal fun ChatFeed(feed: List<DMMessage>, modifier: Modifier = Modifier, bubble: @Composable (DMMessage) -> Unit) {
+internal fun ChatFeed(
+    feed: List<DMMessage>,
+    modifier: Modifier = Modifier,
+    onOlder: (() -> Unit)? = null,
+    loadingOlder: Boolean = false,
+    bubble: @Composable (DMMessage) -> Unit,
+) {
     val state = rememberLazyListState()
     val imeInsets = WindowInsets.ime
     val density = LocalDensity.current
@@ -97,13 +103,20 @@ internal fun ChatFeed(feed: List<DMMessage>, modifier: Modifier = Modifier, bubb
         if (shownOnce) state.animateScrollToItem(feed.lastIndex) else state.scrollToItem(feed.lastIndex)
         shownOnce = true
     }
-    LazyColumn(
-        state = state,
-        modifier = modifier,
-        contentPadding = PaddingValues(Sp.s4),
-        verticalArrangement = Arrangement.spacedBy(Sp.s2),
-    ) {
-        items(feed, key = { it.id }) { bubble(it) }
+    Column(modifier) {
+        if (onOlder != null) {
+            androidx.compose.material3.TextButton(onClick = onOlder, enabled = !loadingOlder, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(t("Загрузить предыдущие сообщения"))
+            }
+        }
+        LazyColumn(
+            state = state,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(Sp.s4),
+            verticalArrangement = Arrangement.spacedBy(Sp.s2),
+        ) {
+            items(feed, key = { it.id }) { bubble(it) }
+        }
     }
 }
 

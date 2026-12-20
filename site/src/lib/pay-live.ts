@@ -88,6 +88,20 @@ export function orderFromQuery(search: string): string {
 export const POLL_MS = 3000
 export const POLL_TRIES = 40
 
+/** Временный отказ не расходует заказ: следующая попытка читает тот же статус. */
+export async function pollOrder(read: () => Promise<OrderView | null>): Promise<OrderView | null> {
+  let last: OrderView | null = null
+  for (let attempt = 0; attempt < POLL_TRIES; attempt++) {
+    const view = await read().catch(() => null)
+    if (view) {
+      last = view
+      if (view.state !== 'pending') return view
+    }
+    if (attempt + 1 < POLL_TRIES) await new Promise((done) => setTimeout(done, POLL_MS))
+  }
+  return last
+}
+
 export interface OrderRequest {
   readonly username: string
   readonly plan: string

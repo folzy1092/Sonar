@@ -115,7 +115,7 @@ object InboxCore {
 
 /** Запросы входящих: настоящий — [ApiInbox], в тестах — свой. Ошибки — [ApiError]. */
 interface InboxApi {
-    suspend fun list(since: Long): List<InboxItem>
+    suspend fun list(since: Long, sinceId: String? = null): List<InboxItem>
 
     suspend fun react(to: String, track: Track, emoji: String)
 
@@ -128,8 +128,13 @@ class ApiInbox(private val client: ApiClient) : InboxApi {
     @Serializable
     private class ListBody(val items: List<InboxItem> = emptyList())
 
-    override suspend fun list(since: Long): List<InboxItem> =
-        client.send("GET", "inbox", ListBody.serializer(), query = listOf("since" to since.toString())).items
+    override suspend fun list(since: Long, sinceId: String?): List<InboxItem> {
+        val query = buildList {
+            add("since" to since.toString())
+            if (sinceId != null) add("since_id" to sinceId)
+        }
+        return client.send("GET", "inbox", ListBody.serializer(), query = query).items
+    }
 
     override suspend fun react(to: String, track: Track, emoji: String) {
         val body = ApiClient.obj(
@@ -231,7 +236,10 @@ class InboxStore(
         }
     }
 
+    private var pageAfter: InboxItem? = null
+
     private fun clearLocked(newOwner: String) {
+        pageAfter = null
         owner = newOwner
         itemsFlow.value = emptyList()
         sentFlow.value = emptyMap()
@@ -245,20 +253,24 @@ class InboxStore(
         if (!available || !loading.compareAndSet(false, true)) return
         try {
             resetIfOtherAccount()
-            val fetched = try {
-                api.list(InboxCore.cursor(itemsFlow.value))
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: ApiError) {
-                return
-            }
-            synchronized(lock) {
-                val old = itemsFlow.value
-                val fresh = InboxCore.newReactions(old, fetched)
-                itemsFlow.value = InboxCore.merge(old, fetched)
-                if (primed && fresh.isNotEmpty() && notifyReactions()) toastFlow.value = fresh.last()
-                primed = true
-            }
+            val startedOwner = synchronized(lock) { owner }
+            do {
+                val after = synchronized(lock) { pageAfter }
+                val fetched = try {
+                    api.list(after?.updatedAt ?: 0L, after?.id)
+                } catch (_: ApiError) {
+                    return
+                }
+                synchronized(lock) {
+                    if (owner != startedOwner || myUsername() != startedOwner) return
+                    val old = itemsFlow.value
+                    val fresh = InboxCore.newReactions(old, fetched)
+                    itemsFlow.value = InboxCore.merge(old, fetched)
+                    if (primed && fresh.isNotEmpty() && notifyReactions()) toastFlow.value = fresh.last()
+                    fetched.lastOrNull()?.let { pageAfter = it }
+                    if (fetched.size < 200) primed = true
+                }
+            } while (fetched.size == 200)
         } finally {
             loading.set(false)
         }

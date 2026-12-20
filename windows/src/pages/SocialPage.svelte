@@ -187,7 +187,9 @@
       {unreadOf}
       onsend={(m) => (isGroupThread(m.thread_id) ? groups.send(m) : dmLive.send(m))}
       onreplace={(m) => (isGroupThread(m.thread_id) ? groups.replace(m) : dmLive.replace(m))}
-      onread={(id) => (isGroupThread(id) ? groups.read(chatOf(id) as GroupId) : dmLive.read(id))}
+      onread={(id) => { if (isGroupThread(id)) void groups.read(chatOf(id) as GroupId) }}
+      hasOlder={(id) => !isGroupThread(id) && dmLive.hasOlder(id)}
+      onolder={(id) => dmLive.loadThread(id, true)}
       onopenroom={() => (tab = 'room')}
     />
     <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>

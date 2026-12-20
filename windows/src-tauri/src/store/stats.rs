@@ -74,16 +74,51 @@ pub(super) struct Row {
   pub(super) listened_ms: i64,
 }
 
-/// Начало периода (мс) и шаг корзин графика.
-fn period_start(period: &str, now: i64) -> Option<i64> {
+/// Начала текущего и предыдущего периода по тем же календарным дням и месяцам, что на графике.
+fn period_starts(period: &str, today: i64, tz: i64) -> Option<(i64, i64)> {
+  let at_midnight = |day| day * DAY - tz * 60_000;
+  if let Some(n) = day_count(period) {
+    return Some((at_midnight(today - n + 1), at_midnight(today - 2 * n + 1)));
+  }
+  let n = month_count(period);
+  if period != "half_year" && period != "year" {
+    return None;
+  }
+  let current = month_index(today);
+  let start = |i| at_midnight(month_start(i));
+  Some((start(current - n + 1), start(current - 2 * n + 1)))
+}
+
+fn day_count(period: &str) -> Option<i64> {
   match period {
-    "day" => Some(now - DAY),
-    "week" => Some(now - 7 * DAY),
-    "month" => Some(now - 30 * DAY),
-    "half_year" => Some(now - 182 * DAY),
-    "year" => Some(now - 365 * DAY),
+    "day" => Some(1),
+    "week" => Some(7),
+    "month" => Some(30),
     _ => None,
   }
+}
+
+fn month_count(period: &str) -> i64 {
+  match period {
+    "half_year" => 6,
+    "year" => 12,
+    _ => 24,
+  }
+}
+
+fn month_index(day: i64) -> i64 {
+  let (year, month) = year_month(day);
+  year * 12 + i64::from(month) - 1
+}
+
+fn month_start(index: i64) -> i64 {
+  let month = index.rem_euclid(12) + 1;
+  let year = index.div_euclid(12) - i64::from(month <= 2);
+  let era = year.div_euclid(400);
+  let year_of_era = year.rem_euclid(400);
+  let march_index = (month + 9) % 12;
+  era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
+    + (153 * march_index + 2) / 5 - 719_468
 }
 
 /// Дни от эпохи в местном времени (смещение — минуты к UTC, как `-getTimezoneOffset()`).
@@ -121,7 +156,7 @@ fn buckets(period: &str, rows: &[Row], now: i64, tz: i64) -> Vec<Bucket> {
       v.into_iter().enumerate().map(|(h, ms)| Bucket { label: format!("{h}"), value_ms: ms }).collect()
     }
     "week" | "month" => {
-      let n = if period == "week" { 7 } else { 30 };
+      let n = day_count(period).unwrap() as usize;
       let mut v = vec![0i64; n];
       for r in rows {
         let back = today - local_day(r.played_at, tz);
@@ -140,18 +175,11 @@ fn buckets(period: &str, rows: &[Row], now: i64, tz: i64) -> Vec<Bucket> {
     }
     _ => {
       // по месяцам: полгода — 6, год — 12, всё время — до 24 последних
-      let n = match period {
-        "half_year" => 6,
-        "year" => 12,
-        _ => 24,
-      };
-      let (cy, cm) = year_month(today);
-      let idx = |y: i64, m: u32| y * 12 + m as i64 - 1;
-      let cur = idx(cy, cm);
+      let n = month_count(period) as usize;
+      let cur = month_index(today);
       let mut v = vec![0i64; n];
       for r in rows {
-        let (y, m) = year_month(local_day(r.played_at, tz));
-        let back = cur - idx(y, m);
+        let back = cur - month_index(local_day(r.played_at, tz));
         if (0..n as i64).contains(&back) {
           v[n - 1 - back as usize] += r.listened_ms;
         }
@@ -200,14 +228,18 @@ impl Store {
 
   /// Статистика за период (`day` / `week` / `month` / `half_year` / `year` / `all`).
   pub fn stats(&self, period: &str, tz_min: i64) -> Result<Stats> {
-    let now = now_ms();
-    let from = period_start(period, now);
+    self.stats_at(period, tz_min, now_ms())
+  }
+
+  fn stats_at(&self, period: &str, tz_min: i64, now: i64) -> Result<Stats> {
+    let bounds = period_starts(period, local_day(now, tz_min), tz_min);
+    let from = bounds.map(|(current, _)| current);
     let rows = self.play_rows(from, now + 1)?;
     let total_ms: i64 = rows.iter().map(|r| r.listened_ms).sum();
 
-    let delta_pct = match from {
-      Some(f) => {
-        let prev: i64 = self.play_rows(Some(f - (now - f)), f)?.iter().map(|r| r.listened_ms).sum();
+    let delta_pct = match bounds {
+      Some((current, previous)) => {
+        let prev: i64 = self.play_rows(Some(previous), current)?.iter().map(|r| r.listened_ms).sum();
         (prev > 0).then(|| ((total_ms - prev) as f64 / prev as f64 * 100.0).round() as i64)
       }
       None => None,
@@ -233,20 +265,21 @@ impl Store {
     }
 
     let mut artists: Vec<(String, i64, i64)> = by_artist.into_values().collect();
-    artists.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-    let mut tracks: Vec<(String, i64, i64)> = by_track.into_iter().map(|(r, (n, ms))| (r, n, ms)).collect();
-    tracks.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-    tracks.truncate(10);
+    artists.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+    let mut tracks: Vec<(String, i64, i64)> = by_track.iter().map(|(r, &(n, ms))| (r.clone(), n, ms)).collect();
+    tracks.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
 
-    let cached = self.tracks(&tracks.iter().map(|t| t.0.clone()).collect::<Vec<_>>())?;
-    let by_ref: HashMap<&str, &crate::providers::Track> = cached.iter().map(|t| (t.ref_.as_str(), t)).collect();
-    let top_tracks = tracks
-      .iter()
-      .filter_map(|(r, n, ms)| {
-        let t = by_ref.get(r.as_str())?;
-        Some(TrackStat { ref_: r.clone(), title: t.title.clone(), artist: t.artist.clone(), cover_url: t.cover_url.clone(), plays: *n, ms: *ms })
-      })
-      .collect();
+    let mut top_tracks = Vec::new();
+    for batch in tracks.chunks(32) {
+      let refs: Vec<_> = batch.iter().map(|t| t.0.clone()).collect();
+      for t in self.tracks(&refs)?.into_iter().take(10 - top_tracks.len()) {
+        let (plays, ms) = by_track[&t.ref_];
+        top_tracks.push(TrackStat { ref_: t.ref_, title: t.title, artist: t.artist, cover_url: t.cover_url, plays, ms });
+      }
+      if top_tracks.len() == 10 {
+        break;
+      }
+    }
 
     let mut artist_stats: Vec<ArtistStat> = artists
       .iter()
@@ -373,6 +406,53 @@ mod tests {
     assert_eq!(store.artist_face("Artist").unwrap(), (Some("sca:42".into()), Some("artist-avatar".into())));
     insert("sc:3", "Artist", &[credit("sca:55", "Artist", Some("namesake-avatar"))]);
     assert_eq!(store.artist_face("Artist").unwrap(), (None, None));
+  }
+
+  #[test]
+  fn calendar_boundaries_match_totals_and_graph() {
+    // 20 December 2026 12:00 UTC, with enough offset to advance the local date.
+    let now = 1_798_027_200_000i64;
+    for tz in [-720, 0, 840] {
+      for (period, count) in [("day", 24), ("week", 7), ("month", 30), ("half_year", 6), ("year", 12)] {
+        let (start, previous) = period_starts(period, local_day(now, tz), tz).unwrap();
+        let store = Store::memory().unwrap();
+        for (played_at, listened_ms) in [(previous - 1, 300), (previous, 100), (start - 1, 100),
+          (start, 100), (start + 1, 100), (now, 100), (now + 1, 300)]
+        {
+          store.add_play(&Play { ref_: "sc:1".into(), artist: "A".into(), context: None, played_at, listened_ms }).unwrap();
+        }
+        let stats = store.stats_at(period, tz, now).unwrap();
+        assert_eq!(stats.total_ms, 300, "{period}, {tz}");
+        assert_eq!(stats.delta_pct, Some(50));
+        assert_eq!(stats.buckets.len(), count);
+        assert_eq!(stats.buckets.iter().map(|b| b.value_ms).sum::<i64>(), stats.total_ms);
+      }
+    }
+    assert_eq!(month_start(2026 * 12), 20_454);
+  }
+
+  #[test]
+  fn ties_are_stable_and_the_top_reaches_ten_cached_tracks() {
+    let store = Store::memory().unwrap();
+    let now = 1_798_027_200_000i64;
+    for i in (0..11).rev() {
+      let ref_ = format!("sc:{i:02}");
+      let artist = format!("Artist {i:02}");
+      store.add_play(&Play { ref_: ref_.clone(), artist: artist.clone(), context: None, played_at: now, listened_ms: 100 }).unwrap();
+    }
+    let empty = store.stats_at("week", 0, now).unwrap();
+    assert!(empty.top_tracks.is_empty());
+    assert_eq!(empty.top_artist.unwrap().name, "Artist 00");
+
+    for i in (0..11).filter(|&i| i != 4) {
+      store.db.execute("INSERT INTO tracks (ref, title, artist, duration_ms, fetched_at) VALUES (?1, 'Трек', 'A', 0, 0)",
+        [format!("sc:{i:02}")]).unwrap();
+    }
+    let stats = store.stats_at("week", 0, now).unwrap();
+    let actual: Vec<_> = stats.top_tracks.into_iter().map(|track| track.ref_).collect();
+    let expected: Vec<_> = (0..11).filter(|&i| i != 4).map(|i| format!("sc:{i:02}")).collect();
+    assert_eq!(actual, expected);
+    assert_eq!(stats.more_artists.last().unwrap().name, "Artist 08");
   }
 
   #[test]

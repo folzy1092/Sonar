@@ -28,6 +28,8 @@
     onsend: (m: DMMessage) => void | boolean | Promise<boolean | void>
     onreplace: (m: DMMessage) => void
     onread: (threadId: string) => void
+    hasOlder?: (threadId: string) => boolean
+    onolder?: (threadId: string) => Promise<void>
     onopenroom: () => void
     /** Открытый тред; снаружи — чтобы «Написать» в профиле открывал нужный чат и опрос не сбрасывал выбор. */
     active?: string
@@ -39,7 +41,7 @@
     unreadOf?: (threadId: string) => number
   }
   let {
-    chat, me, names, byRef, onsend, onreplace, onread, onopenroom, titleOf, lockOf, unreadOf,
+    chat, me, names, byRef, onsend, onreplace, onread, hasOlder, onolder, onopenroom, titleOf, lockOf, unreadOf,
     active = $bindable(untrack(() => chat.threads[0]?.id ?? '')),
   }: Props = $props()
   let draft = $state('')
@@ -47,6 +49,7 @@
   let replyTo = $state<string | null>(null)
   let editing = $state<string | null>(null)
   let feed: HTMLElement | undefined = $state()
+  let loadingOlder = $state(false)
   let field: HTMLTextAreaElement | undefined = $state()
 
   const thread = $derived(chat.threads.find((th) => th.id === active))
@@ -75,9 +78,27 @@
     })
   })
   $effect(() => {
-    line.length
-    void tick().then(() => feed?.scrollTo({ top: feed.scrollHeight }))
+    active
+    line.at(-1)?.id
+    const box = feed
+    void tick().then(() => box?.scrollTo({ top: box.scrollHeight }))
   })
+
+  async function loadOlder() {
+    const box = feed
+    const id = active
+    if (!box || !onolder || loadingOlder) return
+    const height = box.scrollHeight
+    const top = box.scrollTop
+    loadingOlder = true
+    try {
+      await onolder(id)
+      await tick()
+      if (active === id && feed === box) box.scrollTop = top + box.scrollHeight - height
+    } finally {
+      loadingOlder = false
+    }
+  }
 
   const trackAttachment = (tr: { ref: string; title: string; artist: string; cover_url: string | null }): DMAttachment => ({
     kind: 'track', ref: tr.ref, title: tr.title, artist: tr.artist, cover_url: tr.cover_url,
@@ -230,7 +251,10 @@
   </aside>
 
   <section class="feed card">
-    <div class="scroll" bind:this={feed}>
+    <div class="scroll" bind:this={feed} style:overflow-anchor="none">
+      {#if hasOlder?.(active)}
+        <button type="button" disabled={loadingOlder} onclick={loadOlder}>{t('Загрузить предыдущие сообщения')}</button>
+      {/if}
       {#each runs as run (run[0].id)}
         {@const mine = run[0].from === me}
         <div class="run" class:mine>

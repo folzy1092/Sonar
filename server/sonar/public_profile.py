@@ -17,7 +17,7 @@ from collections import defaultdict
 from urllib.parse import urlsplit
 
 from . import profile_look
-from .api.integrations import now_json
+from .now_playing import now_json
 from .onboarding_artists import ARTIST_ID
 
 SECTIONS = ("now_playing", "stats", "likes", "playlists")

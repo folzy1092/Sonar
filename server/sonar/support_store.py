@@ -239,10 +239,11 @@ def _preview(text: str | None) -> str:
 def _ticket_json(r) -> dict:
     return {"id": r["id"], "kind": r["kind"], "topic": r["topic"], "platform": r["platform"], "status": _status(r),
             "source": r["source"], "created_at": r["created_at"], "updated_at": r["last_at"] or r["created_at"],
-            "preview": _preview(r["first_text"])}
+            "preview": _preview(r["first_text"]), "last_message_id": r["last_message_id"]}
 
 
 _SUMMARY = ("SELECT t.*,"
+            " (SELECT id FROM support_messages WHERE ticket_id = t.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_message_id,"
             " (SELECT MAX(created_at) FROM support_messages WHERE ticket_id = t.id) AS last_at,"
             " (SELECT author FROM support_messages WHERE ticket_id = t.id ORDER BY created_at DESC, id DESC LIMIT 1) AS last_author,"
             " (SELECT text FROM support_messages WHERE ticket_id = t.id AND author = 'user' AND text IS NOT NULL"
@@ -270,12 +271,17 @@ def _message_json(con: sqlite3.Connection, m) -> dict:
             "files": [file_json(f) for f in files_of(con, ids)], "file_kind": m["file_kind"]}
 
 
-def ticket_card(con: sqlite3.Connection, t) -> dict:
-    """Карточка: сводка + сообщения по порядку. `file_kind` — вложение, присланное ответом из Telegram (скачать нельзя)."""
-    msgs = con.execute("SELECT * FROM support_messages WHERE ticket_id = ? ORDER BY created_at, id LIMIT ?",
-                       (t["id"], MESSAGES_MAX)).fetchall()
+def ticket_card(con: sqlite3.Connection, t, before: tuple[int, int] | None = None) -> dict:
+    """Последние сообщения страницы в хронологическом порядке."""
+    cond = " AND (created_at, id) < (?, ?)" if before else ""
+    rows = con.execute(
+        f"SELECT * FROM support_messages WHERE ticket_id = ?{cond} ORDER BY created_at DESC, id DESC LIMIT ?",
+        (t["id"], *(before or ()), MESSAGES_MAX + 1),
+    ).fetchall()
+    msgs = rows[:MESSAGES_MAX]
+    cursor = f"{msgs[-1]['created_at']}:{msgs[-1]['id']}" if len(rows) > MESSAGES_MAX else None
     return {**_ticket_json(t), "log_code": t["log_code"], "closed_at": t["closed_at"],
-            "messages": [_message_json(con, m) for m in msgs]}
+            "next_before": cursor, "messages": [_message_json(con, m) for m in reversed(msgs)]}
 
 
 def create_ticket(con: sqlite3.Connection, *, user_id: str, tg_id: int | None, kind: str, topic: str | None,

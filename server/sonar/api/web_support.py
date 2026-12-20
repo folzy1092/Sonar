@@ -142,8 +142,15 @@ async def tickets(request: Request, before: str | None = None, limit: str | None
 
 
 @router.get("/support/tickets/{tid}")
-async def ticket(tid: str, request: Request, s: Session = Depends(web_session)):
-    return support_store.ticket_card(request.app.state.con, _own(request, s, tid))
+async def ticket(tid: str, request: Request, before: str | None = None, s: Session = Depends(web_session)):
+    cursor = None
+    if before is not None:
+        at, _, message_id = before.partition(":")
+        if not (at.isascii() and at.isdecimal() and message_id.isascii() and message_id.isdecimal()
+                and len(at) <= 18 and len(message_id) <= 18):
+            raise ApiError(422, "bad_cursor", "Неверный курсор сообщения")
+        cursor = (int(at), int(message_id))
+    return support_store.ticket_card(request.app.state.con, _own(request, s, tid), cursor)
 
 
 def _check_log_code(request: Request, data: dict, user_id: str) -> str | None:

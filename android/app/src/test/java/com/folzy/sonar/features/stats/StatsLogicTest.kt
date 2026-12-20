@@ -16,7 +16,7 @@ class StatsLogicTest {
     private val utc: ZoneId = ZoneOffset.UTC
 
     private fun day(date: LocalDate, ms: Int = 0) =
-        StatsBucket(date.atStartOfDay(utc).toInstant().toEpochMilli(), StatsBucket.Unit.Day, ms)
+        StatsBucket(date.atStartOfDay(utc).toInstant().toEpochMilli(), StatsBucket.Unit.Day, ms.toLong())
 
     private fun month(year: Int, month: Int) =
         StatsBucket(LocalDate.of(year, month, 1).atStartOfDay(utc).toInstant().toEpochMilli(), StatsBucket.Unit.Month, 0)

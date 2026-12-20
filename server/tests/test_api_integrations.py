@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sonar import db, player_order, sessions, sync
 from sonar.api import auth as api_auth
 from sonar.api import integrations
-from sonar.api.integrations import STALE_MS, now_json
+from sonar.now_playing import STALE_MS, now_json
 from sonar.config import Settings
 from sonar.web import create_app
 

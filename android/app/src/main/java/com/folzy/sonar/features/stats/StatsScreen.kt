@@ -324,7 +324,7 @@ private fun StatCard(radius: Dp, modifier: Modifier = Modifier, content: @Compos
 private fun Chart(stats: ListeningStats, modifier: Modifier = Modifier) {
     val buckets = stats.buckets
     var selectedStart by remember(stats) { mutableStateOf<Long?>(null) }
-    val top = maxOf(1, buckets.maxOfOrNull { it.ms } ?: 1)
+    val top = maxOf(1L, buckets.maxOfOrNull { it.ms } ?: 1L)
     val selected = buckets.firstOrNull { it.start == selectedStart }
     val zone = remember { ZoneId.systemDefault() }
     val locale = remember(I18n.lang) { Locale.forLanguageTag(I18n.lang.code) }
@@ -340,7 +340,7 @@ private fun Chart(stats: ListeningStats, modifier: Modifier = Modifier) {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = StatsLogic.durationText(selected?.ms?.toLong() ?: stats.totalMs),
+                    text = StatsLogic.durationText(selected?.ms ?: stats.totalMs),
                     style = TypeScale.small.style(FontWeight.Medium, mono = true),
                     color = Theme.textSecondary,
                     maxLines = 1,
@@ -412,7 +412,7 @@ private fun WeekdaysCard(stats: ListeningStats, modifier: Modifier = Modifier) {
                 for (day in 0 until 7) {
                     val favorite = day == stats.favWeekday
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatBar(StatsLogic.fraction(stats.weekdays[day], top), day, favorite, Modifier.weight(1f).fillMaxWidth())
+                        StatBar(StatsLogic.fraction(stats.weekdays[day].toLong(), top.toLong()), day, favorite, Modifier.weight(1f).fillMaxWidth())
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             // подпись шире столбика не режем: вылезает за него целиком, по центру
                             Text(
@@ -513,7 +513,7 @@ private fun ArtistCard(artist: ArtistStat, index: Int, onOpenArtist: (String, St
             }
         }
         Text(artist.name, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(StatsLogic.durationText(artist.ms.toLong()), style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1)
+        Text(StatsLogic.durationText(artist.ms), style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1)
         Text(plays, style = TypeScale.meta.style(), color = Theme.textTertiary, maxLines = 1)
     }
 }
@@ -557,7 +557,7 @@ private fun Tracks(
                     Text(item.track.artist, style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Box(
                         Modifier
-                            .fillMaxWidth(StatsLogic.fraction(item.plays, top).coerceAtLeast(MIN_TRACK_BAR))
+                            .fillMaxWidth(StatsLogic.fraction(item.plays.toLong(), top.toLong()).coerceAtLeast(MIN_TRACK_BAR))
                             .height(3.dp)
                             .clip(CircleShape)
                             .background(Theme.accent.copy(alpha = 0.55f)),
