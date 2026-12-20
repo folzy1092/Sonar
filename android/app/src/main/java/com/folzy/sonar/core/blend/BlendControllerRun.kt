@@ -79,10 +79,6 @@ private fun BlendController.loaded(stamp: Int, deck: BlendDeckControl?) {
     }
     event("TRANSITION_PREROLL_COMPLETED", host.now() - l.prerollAt, "ok=1")
     l.deckB = deck
-    p.deckA.blendStart(
-        BlendDeckProgram(p.curves, BlendSide.A, p.gainMul, BlendBarMap.a(p.plan, p.anA)),
-        p.curves.echoDelaySec,
-    )
     deck.blendStart(
         BlendDeckProgram(p.curves, BlendSide.B, p.gainMul, BlendBarMap.b(p.plan, p.anB)),
         p.curves.echoDelaySec,
@@ -127,19 +123,40 @@ private fun BlendController.tick() {
     val deckB = l.deckB ?: return
     if (!l.bPlaying && (p.bStartBar - l.bar) * secPerBar <= PLAY_LEAD_SEC) startB(p, deckB)
     val after = live ?: return
-    if (after.bPlaying && !after.crossfadeStarted && after.bar >= 0) {
+    if (after.bAwaitingOutput) {
+        if (now >= after.bOutputDeadline || after.bar >= p.curves.promoteBar) {
+            fallbackForOutput(p, after)
+            return
+        }
+        if (!p.deckA.isActuallyPlaying || !deckB.overlapOutputReady(p.b)) return
+        after.bAwaitingOutput = false
+        after.bOutputConfirmed = true
+        p.deckA.blendStart(
+            BlendDeckProgram(p.curves, BlendSide.A, p.gainMul, BlendBarMap.a(p.plan, p.anA)),
+            p.curves.echoDelaySec,
+        )
+        deckB.unmuteOverlap()
+        event("TRANSITION_B_OUTPUT_READY")
+    }
+    if (after.bOutputConfirmed && !after.crossfadeStarted && after.bar >= 0) {
         after.crossfadeStarted = true
         event("TRANSITION_CROSSFADE_STARTED", "bar=${BlendTrace.fmt("%.2f", after.bar)}")
     }
-    if (after.bPlaying && phase == BlendPhase.PREROLLING && after.bar >= min(0.0, p.bStartBar)) {
+    if (after.bOutputConfirmed && phase == BlendPhase.PREROLLING && after.bar >= min(0.0, p.bStartBar)) {
         phase = BlendPhase.RUNNING
     }
-    if (after.bPlaying && !after.promoted) {
+    if (after.bOutputConfirmed && !after.promoted) {
         syncB(p, deckB, after.bar, secPerBar)
         // во время перемотки время B стоит по делу — окно остановок начинаем заново
         if (host.now() - after.lastSeekAt < SEEK_HOLD_SEC) after.watchB = BlendWatch() else watchStall(after.watchB, "B", deckB, after, now)
     }
-    if (after.bPlaying && !after.promoted && after.bar >= p.curves.promoteBar) promote()
+    if (after.bOutputConfirmed && !after.bAwaitingOutput && !after.promoted && after.bar >= p.curves.promoteBar) {
+        if (!deckB.overlapOutputReady(p.b)) {
+            fallbackForOutput(p, after)
+            return
+        }
+        promote()
+    }
     val end = live
     if (end != null && end.promoted && end.settleFrom == null && end.bar >= p.curves.endBar) wrapUp(A_REST_SEC)
 }
@@ -269,14 +286,30 @@ internal fun rateB(p: Pairing): Double {
 private fun gainB(p: Pairing, bar: Double): Double =
     BlendTimeline.deckValue(p.curves, BlendSide.B, DeckParam.GAIN, bar, p.gainMul)
 
+internal const val BLEND_OUTPUT_WAIT_SEC = 0.65
+
+/** Preserve A and leave the queue untouched; the service will advance it normally when A ends. */
+internal fun BlendController.fallbackForOutput(p: Pairing, l: Live, reason: String = "нет_вывода_B") {
+    failed = p.pairKey
+    failedOutput = p.pairKey
+    fail(reason)
+    p.deckA.blendStart(null, 0.0)
+    setRate(p.deckA, p.rateA)
+    reset()
+    l.deckB?.let(host::release)
+    phase = BlendPhase.FALLBACK
+    onFallback?.invoke(BlendController.stat(p.plan, p.anA, p.anB))
+}
+
 private fun BlendController.startB(p: Pairing, deck: BlendDeckControl) {
     val l = live ?: return
     val atMs = BlendTimeline.expectedB(p.plan, p.anB, l.bar)
     if (atMs < 0) return
-    deck.currentTime = atMs / 1000
     l.bPlaying = true
     l.bStartedAt = host.now()
-    deck.play()
+    l.bAwaitingOutput = true
+    l.bOutputDeadline = l.bStartedAt + BLEND_OUTPUT_WAIT_SEC
+    deck.playForOverlap(p.b, atMs / 1000)
     event("TRANSITION_SECOND_DECK_STARTED", "bar=${BlendTrace.fmt("%.2f", l.bar)}")
 }
 
@@ -307,6 +340,11 @@ private fun BlendController.syncB(p: Pairing, deck: BlendDeckControl, bar: Doubl
             l.seeks += 1
             l.lastSeekAt = now
             // провал громкости на 10 мс, потом перемотка (дек сам): как на ПК, цель — с запасом на этот провал
+            // The corrective seek can reset audio again, even though B was previously proven.
+            // Keep A at full gain until the new output epoch has been confirmed.
+            p.deckA.blendStart(null, 0.0)
+            l.bAwaitingOutput = true
+            l.bOutputDeadline = now + BLEND_OUTPUT_WAIT_SEC
             deck.blendSeek((wantMs + base * DIP_SEC * 1000) / 1000)
             return
         }

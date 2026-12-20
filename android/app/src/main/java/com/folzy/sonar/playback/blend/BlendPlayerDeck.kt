@@ -46,6 +46,8 @@ internal interface DeckPlayer : BlendDeckControl {
     /** Играет прямо сейчас. */
     val isPlaying: Boolean
 
+    override val isActuallyPlaying: Boolean get() = isPlaying
+
     /** Время файла для процессора после перемотки, сделанной не нами (пользователь, уведомление): якорь на [positionMs]. */
     fun anchorTo(positionMs: Long)
 
@@ -77,6 +79,18 @@ internal class BlendPlayerDeck(
     private var savedVolume = 1f
     private var seekJob: Job? = null
     private var pitchPreserved = true
+    private var outputProbe: OutputProbe? = null
+    private var overlapMuted = false
+    private var overlapVolume = 1f
+    private var outputBlockedUntilSeek = false
+
+    private class OutputProbe(
+        val item: MediaItem,
+        val position: Long,
+        val blocks: Long,
+        val epoch: Int,
+        val seek: Boolean,
+    )
     private var ownPitch = 1.0
     private val renderWatch = BlendRenderWatch()
     private var underrunListener: ((Int, Long) -> Unit)? = null
@@ -120,9 +134,11 @@ internal class BlendPlayerDeck(
     override val durationMs: Long get() = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: -1
 
     override var volume: Float
-        get() = if (dipped) savedVolume else exo.volume
+        get() = if (overlapMuted) overlapVolume else if (dipped) savedVolume else exo.volume
         set(value) {
-            if (dipped) savedVolume = value else exo.volume = value
+            if (overlapMuted) overlapVolume = value
+            else if (dipped) savedVolume = value
+            else exo.volume = value
         }
 
     override val ref: String? get() = exo.currentMediaItem?.mediaId
@@ -171,6 +187,42 @@ internal class BlendPlayerDeck(
 
     override fun pause() = exo.pause()
 
+    override fun playForOverlap(ref: String, startSec: Double?) {
+        val item = exo.currentMediaItem ?: return
+        if (item.mediaId != ref) return
+        overlapVolume = volume
+        overlapMuted = true
+        exo.volume = 0f
+        val startMs = startSec?.let { (it * MS_IN_SEC).toLong().coerceAtLeast(0) }
+        val seek = startMs != null && kotlin.math.abs(startMs - positionMs) > MIN_EXTRA_SEEK_MS
+        armOutput(if (seek) checkNotNull(startMs) else positionMs, seek)
+        if (seek) currentTime = checkNotNull(startMs) / MS_IN_SEC
+        exo.play()
+    }
+
+    private fun armOutput(position: Long, seek: Boolean) {
+        outputBlockedUntilSeek = false
+        outputProbe = exo.currentMediaItem?.let {
+            OutputProbe(it, position, dsp.renderedBlocks, dsp.resets, seek)
+        }
+    }
+
+    override fun overlapOutputReady(ref: String): Boolean {
+        val probe = outputProbe ?: return false
+        val blocks = dsp.renderedBlocks
+        val epoch = dsp.resets
+        return !outputBlockedUntilSeek && !dipped && ref == probe.item.mediaId &&
+            exo.currentMediaItem === probe.item && exo.isPlaying &&
+            positionMs >= probe.position + MIN_OUTPUT_POSITION_MS && blocks > probe.blocks &&
+            (!probe.seek || epoch != probe.epoch) && dsp.renderedEpoch == epoch
+    }
+
+    override fun unmuteOverlap() {
+        if (!overlapMuted) return
+        overlapMuted = false
+        volume = overlapVolume
+    }
+
     override fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double) {
         if (program != null) syncPosition()
         dsp.start(program, echoDelaySec)
@@ -182,13 +234,18 @@ internal class BlendPlayerDeck(
 
     /**
      * Перемотка в фазу: громкость плеера в ноль → через `DIP_SEC` перемотка точно (`seekTo` в ExoPlayer — точная по
-     * умолчанию) → громкость назад, когда новый кусок уже играет. Кривые процессора и рампы это не трогает.
+     * умолчанию). Громкость вернет контроллер после подтверждения вывода нового участка.
      */
     override fun blendSeek(toSec: Double) {
+        outputBlockedUntilSeek = true
         seekToken += 1
         val token = seekToken
+        if (!overlapMuted) {
+            overlapVolume = volume
+            overlapMuted = true
+        }
         if (!dipped) {
-            savedVolume = exo.volume
+            savedVolume = 0f
             dipped = true
         }
         exo.volume = 0f
@@ -202,6 +259,7 @@ internal class BlendPlayerDeck(
                 endDip(token)
                 return@launch
             }
+            armOutput((toSec * MS_IN_SEC).toLong().coerceAtLeast(0), seek = true)
             currentTime = toSec
             delay(SEEK_SETTLE_MS)
             endDip(token)
@@ -222,6 +280,9 @@ internal class BlendPlayerDeck(
      * называем сразу — он возьмёт его на первом же блоке.
      */
     fun load(item: MediaItem, startMs: Long) {
+        outputProbe = null
+        overlapMuted = false
+        outputBlockedUntilSeek = false
         renderWatch.noteSeek(clock())
         seekToken += 1
         seekJob?.cancel()
@@ -241,6 +302,9 @@ internal class BlendPlayerDeck(
     }
 
     override fun reset() {
+        outputProbe = null
+        overlapMuted = false
+        outputBlockedUntilSeek = false
         renderWatch.noteSeek(clock())
         seekToken += 1
         seekJob?.cancel()
@@ -280,6 +344,8 @@ internal class BlendPlayerDeck(
         const val MS_IN_SEC = 1000.0
         const val NANOS_IN_SEC = 1_000_000_000.0
         const val SEEK_SETTLE_MS = 80L
+        const val MIN_OUTPUT_POSITION_MS = 12L
+        const val MIN_EXTRA_SEEK_MS = 20L
 
         /** Процессор опережает плеер на буфер вывода: до этого — норма. */
         const val SYNC_AHEAD_MS = 3_000.0

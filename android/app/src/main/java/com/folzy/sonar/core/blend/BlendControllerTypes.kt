@@ -41,6 +41,7 @@ interface BlendDeckControl {
     /** Скорость без смены высоты (у связанного трека — как пластинка). */
     var preservesPitch: Boolean
     val isPaused: Boolean
+    val isActuallyPlaying: Boolean get() = !isPaused
 
     /**
      * Свой (несвязанный) тон дека, множитель частоты: действует при `preservesPitch = true`. Ставится вместе со скоростью,
@@ -53,6 +54,14 @@ interface BlendDeckControl {
     fun play()
 
     fun pause()
+
+    /** Start B muted and arm an output check for this exact item, after the optional final seek. */
+    fun playForOverlap(ref: String, startSec: Double? = null)
+
+    /** New PCM and an advancing player, not a loudness test or a successful call to play(). */
+    fun overlapOutputReady(ref: String): Boolean
+
+    fun unmuteOverlap()
 
     /** Новая программа кривых (null — дек снова обычный). */
     fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double)

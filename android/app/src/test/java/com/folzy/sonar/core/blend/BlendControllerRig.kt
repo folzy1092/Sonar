@@ -26,6 +26,7 @@ class FakeDeck : BlendDeckControl {
 
     /** Время файла стоит столько секунд, хотя дек играет (буфер сети): остановка для `DECK_STALL`. */
     var stallSec = 0.0
+    var hasPcm = true
 
     override var currentTime: Double
         get() = time
@@ -73,6 +74,19 @@ class FakeDeck : BlendDeckControl {
         isPaused = false
     }
 
+    private var overlappedAt = Double.POSITIVE_INFINITY
+
+    override fun playForOverlap(ref: String, startSec: Double?) {
+        startSec?.let { currentTime = it }
+        overlappedAt = currentTime
+        play()
+    }
+
+    override fun overlapOutputReady(ref: String): Boolean =
+        !isPaused && hasPcm && currentTime - overlappedAt >= 0.012
+
+    override fun unmuteOverlap() = Unit
+
     override fun pause() {
         isPaused = true
     }
@@ -95,6 +109,7 @@ class FakeDeck : BlendDeckControl {
     override fun blendSeek(toSec: Double) {
         seekTargets.add(toSec)
         currentTime = toSec
+        overlappedAt = currentTime
     }
 
     fun tick(dt: Double) {

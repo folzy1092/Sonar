@@ -43,6 +43,9 @@ internal class Pairing(
 internal class Live(var bar: Double, var lastNow: Double) {
     var deckB: BlendDeckControl? = null
     var bPlaying = false
+    var bOutputConfirmed = false
+    var bAwaitingOutput = false
+    var bOutputDeadline = 0.0
     var bStartedAt = 0.0
     var promoted = false
     var aReleased = false
@@ -105,6 +108,7 @@ class BlendController(internal val host: BlendHost) {
     internal var pair: Pairing? = null
     internal var live: Live? = null
     internal var failed: String? = null
+    internal var failedOutput: String? = null
 
     /**
      * Для пары не нашлось плана при этих настройках, скорости, темпе и тексте ([key], как ПК `noPlan`): не пересчитываем
@@ -182,6 +186,7 @@ class BlendController(internal val host: BlendHost) {
         if (!l.paused) return
         l.paused = false
         l.lastNow = host.now()
+        if (l.bAwaitingOutput) l.bOutputDeadline = l.lastNow + BLEND_OUTPUT_WAIT_SEC
         if (l.bWasPlaying) l.deckB?.play()
         loop()
     }
@@ -218,8 +223,12 @@ class BlendController(internal val host: BlendHost) {
     /** «Сразу к B»: false — B ещё не играет (тогда переход отменён) или уже текущий. */
     fun finishNow(): Boolean {
         if (live?.promoted == true) return false
-        if (live?.bPlaying != true) {
-            cancel()
+        val p = pair
+        val l = live
+        if (p == null || l == null || !l.bOutputConfirmed || l.bAwaitingOutput ||
+            l.deckB?.overlapOutputReady(p.b) != true
+        ) {
+            if (p != null && l?.bPlaying == true) fallbackForOutput(p, l) else cancel()
             return false
         }
         promote()
@@ -254,8 +263,11 @@ class BlendController(internal val host: BlendHost) {
         val l = live ?: return false
         val deckB = l.deckB
         if (deckB != null && deckB === deck && !l.promoted) {
-            failed = p.pairKey
-            cancel("ошибка_B")
+            if (l.bAwaitingOutput) fallbackForOutput(p, l, "ошибка_B")
+            else {
+                failed = p.pairKey
+                cancel("ошибка_B")
+            }
             return true
         }
         if (p.deckA === deck && l.promoted) {
@@ -295,6 +307,13 @@ class BlendController(internal val host: BlendHost) {
     val isActive: Boolean get() = started()
 
     fun failedFor(a: String, b: String): Boolean = failed == "$a>$b" || noPlan?.pair == "$a>$b"
+
+    internal fun failedOutputFor(a: String, b: String) = failedOutput == "$a>$b"
+
+    internal fun clearOutputFallback() {
+        if (failed == failedOutput) failed = null
+        failedOutput = null
+    }
 
     // MARK: - план
 

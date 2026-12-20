@@ -322,7 +322,7 @@ class BlendControllerTest {
     fun nextWhileBPlaysPromotesAndFadesA() {
         val s = Rig()
         s.toPreroll()
-        s.until { s.bPlaying }
+        s.until { s.named("TRANSITION_B_OUTPUT_READY").isNotEmpty() }
         assertTrue(s.ctl.finishNow())
         assertEquals(1, s.promoted.size)
         assertEquals(BlendRamp.gain(0.0, BlendController.CANCEL_SEC), s.deckA.ramps.last())
@@ -377,11 +377,29 @@ class BlendControllerTest {
     fun bErrorBeforePromoteKeepsAAndSkipsPair() {
         val s = Rig()
         s.toPreroll()
-        s.until { s.bPlaying }
+        s.until { s.named("TRANSITION_B_OUTPUT_READY").isNotEmpty() }
         val b = need(s.deckB)
         assertTrue(s.ctl.onDeckError(b))
         assertEquals(BlendPhase.IDLE, s.ctl.phase)
         assertFalse(s.deckA.isPaused)
+        assertFalse(s.consider())
+    }
+
+    @Test
+    fun bErrorDuringOutputProbeFallsBackOnceAndKeepsA() {
+        val s = Rig()
+        var fallbacks = 0
+        s.ctl.onFallback = { fallbacks++ }
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        assertTrue(s.ctl.onDeckError(b))
+        assertEquals(BlendPhase.FALLBACK, s.ctl.phase)
+        assertEquals(1, fallbacks)
+        assertFalse(s.ctl.onDeckError(b))
+        assertTrue(s.promoted.isEmpty())
+        assertFalse(s.deckA.isPaused)
+        assertEquals(1.0, s.deckA.gain)
         assertFalse(s.consider())
     }
 
@@ -831,6 +849,44 @@ class BlendControllerTest {
     }
 
     /** Остановка B пишется в журнал одной строкой на эпизод, с ID перехода и скоростью дека. */
+    @Test
+    fun frozenSecondDeckDoesNotAdvanceTheQueueAndFallsBackOnce() {
+        for (type in listOf(BlendType.SMOOTH, BlendType.FILTER)) {
+            val s = Rig(RigSetup(type = type, bpmB = 105.0))
+            var fallbacks = 0
+            s.ctl.onFallback = { fallbacks++ }
+            s.toPreroll()
+            s.until { s.bPlaying }
+            val b = need(s.deckB)
+            b.stallSec = 60.0
+            s.advance(1.0)
+            assertTrue(s.promoted.isEmpty())
+            assertTrue(s.deckA.gain > 0.99, "A ran its fade while B was frozen: $type")
+            s.advance(45.0)
+            assertTrue(s.promoted.isEmpty(), "frozen B became current: $type")
+            assertEquals(1, fallbacks, "$type must fall back exactly once")
+            assertFalse(s.released.contains(s.deckA))
+        }
+    }
+
+    @Test
+    fun clockAloneIsNotOutputAndForcingTheNextTrackStillFallsBack() {
+        val s = Rig()
+        var fallbacks = 0
+        s.ctl.onFallback = { fallbacks++ }
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        b.hasPcm = false
+        val before = b.currentTime
+        s.advance(0.20)
+        assertTrue(b.currentTime > before)
+        assertTrue(s.named("TRANSITION_B_OUTPUT_READY").isEmpty())
+        assertFalse(s.ctl.finishNow())
+        assertTrue(s.promoted.isEmpty())
+        assertEquals(1, fallbacks)
+    }
+
     @Test
     fun stallOfBIsNotedOncePerEpisode() {
         val s = Rig()

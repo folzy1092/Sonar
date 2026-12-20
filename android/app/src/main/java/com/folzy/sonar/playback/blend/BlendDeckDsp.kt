@@ -482,6 +482,19 @@ class BlendDeckDsp : BaseAudioProcessor() {
     private var channels = 0
     private var scratch = FloatArray(0)
 
+    // Single audio-thread writer; publish frames after copying/processing, including valid silent PCM.
+    // Order matters: a reader seeing a new serial also sees the epoch of that block.
+    @Volatile var renderedBlocks = 0L
+        private set
+    @Volatile var renderedEpoch = -1
+        private set
+
+    private fun noteOutput(frames: Int) {
+        if (frames <= 0) return
+        renderedEpoch = resets
+        renderedBlocks += 1
+    }
+
     /** Новый переход; null — дек снова обычный. */
     fun start(program: BlendDeckProgram?, echoDelaySec: Double) = core.start(program, echoDelaySec)
 
@@ -523,6 +536,7 @@ class BlendDeckDsp : BaseAudioProcessor() {
         if (frames == 0 || channels > BlendDspCore.MAX_CHANNELS || !core.beginBlock(frames)) {
             output.put(inputBuffer)
             output.flip()
+            noteOutput(frames)
             return
         }
         val samples = frames * channels
@@ -541,6 +555,7 @@ class BlendDeckDsp : BaseAudioProcessor() {
         // хвост блока, не кратный кадру, проходит как есть
         output.put(inputBuffer)
         output.flip()
+        noteOutput(frames)
     }
 
     private companion object {

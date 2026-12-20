@@ -39,6 +39,7 @@ private class FakeTimer(private val onCancel: () -> Unit) : BlendTimer {
 /** Дек без плеера: время идёт только при игре, `reset` как у настоящего (пусто, громкость 1). */
 private class FakeDeck(val name: String) : DeckPlayer {
     var timeSec = 0.0
+    var frozen = false
     override var currentTime: Double
         get() = timeSec
         set(value) {
@@ -69,6 +70,21 @@ private class FakeDeck(val name: String) : DeckPlayer {
     override fun play() {
         isPaused = false
     }
+
+    private var overlapAt = Double.POSITIVE_INFINITY
+
+    override fun playForOverlap(ref: String, startSec: Double?) {
+        if (ref != this.ref) return
+        startSec?.let { currentTime = it }
+        overlapAt = currentTime
+        volume = 0f
+        play()
+    }
+
+    override fun overlapOutputReady(ref: String): Boolean =
+        this.ref == ref && isPlaying && !frozen && currentTime - overlapAt >= 0.012
+
+    override fun unmuteOverlap() = Unit
 
     override fun pause() {
         isPaused = true
@@ -117,7 +133,7 @@ private class FakeDeck(val name: String) : DeckPlayer {
     }
 
     fun step(dt: Double) {
-        if (!isPaused) timeSec += dt * rate
+        if (!isPaused && !frozen) timeSec += dt * rate
     }
 }
 
@@ -338,6 +354,73 @@ class ServiceDecksCrossfadeTest {
         // второй раз не грузим
         r.run(2.0)
         assertEquals(1, r.host.prepares.size)
+    }
+
+    @Test
+    fun frozenCrossfadeDoesNotSwapOrRetryAndKeepsOriginalVolume() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(4.0)
+        assertSame(r.first, r.main)
+        assertEquals(1f, r.first.volume)
+        assertEquals(0, r.host.finishPlays)
+        assertEquals(1, r.host.prepares.size)
+        assertFalse(r.decks.onItemEnded())
+    }
+
+    @Test
+    fun seekCancelsThePendingProbeAndLateOutputCannotPromoteIt() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.20)
+        assertTrue(r.second.isPlaying)
+        r.decks.onSeek(180_000)
+        r.second.frozen = false
+        r.host.advance(1.0)
+        assertEquals(1, r.second.resets)
+        assertSame(r.first, r.main)
+        assertTrue(r.host.promotions.isEmpty())
+    }
+
+    @Test
+    fun replacingTheQueueRejectsLatePcmFromThePrecedingCrossfade() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.20)
+        assertTrue(r.second.isPlaying)
+        r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 180_000))
+        r.decks.onQueueChanged()
+        r.second.frozen = false
+        r.host.advance(1.0)
+        assertEquals(1, r.second.resets)
+        assertSame(r.first, r.main)
+        assertTrue(r.host.promotions.isEmpty())
+    }
+
+    @Test
+    fun crossfadeKeepsTheOldDeckUntilDelayedOutputStarts() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.20)
+        assertSame(r.first, r.main)
+        assertEquals(1f, r.first.volume)
+        assertEquals(0f, r.second.volume)
+        r.second.frozen = false
+        r.run(0.20)
+        assertSame(r.second, r.main)
+        assertEquals(1, r.host.promotions.size)
     }
 
     @Test

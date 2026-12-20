@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback.blend
 
+import com.folzy.sonar.core.blend.BLEND_OUTPUT_WAIT_SEC
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendConsider
 import com.folzy.sonar.core.blend.BlendController
@@ -176,6 +177,10 @@ internal class ServiceDecks(
 
     private class FadeIn(val startSec: Double, val span: Double)
 
+    private class FadeProbe(
+        val from: String, val to: String, val deck: DeckPlayer, val at: Double, val span: Double,
+    )
+
     private val blendHost = BlendHostImpl()
     val blend = BlendController(blendHost).also { it.onFallback = host::blendFallback }
 
@@ -186,6 +191,9 @@ internal class ServiceDecks(
     private var outgoing: Outgoing? = null
     private var fadeIn: FadeIn? = null
     private var fadeTimer: BlendTimer? = null
+    private var fadeProbe: FadeProbe? = null
+    private var probeTimer: BlendTimer? = null
+    private var failedFade: Pair<String, String>? = null
     private var lastOverlap = false
     private var lastPublishSec = Double.NEGATIVE_INFINITY
 
@@ -228,7 +236,7 @@ internal class ServiceDecks(
      * Иначе хватает редкого (`BUSY_WINDOW_SEC` — запас на период редкого тика).
      */
     fun needsFastTick(rate: Double): Boolean {
-        if (outgoing != null || fadeIn != null || blend.isActive) return true
+        if (fadeProbe != null || outgoing != null || fadeIn != null || blend.isActive) return true
         val overlap = overlapSec
         if (overlap <= 0 || host.repeatOne || host.endOfTrack || host.isLoading) return false
         val duration = main.durationMs
@@ -260,6 +268,8 @@ internal class ServiceDecks(
         if (considerBlend(track, positionMs, durationMs, rate, linked)) return true
         val overlap = overlapSec
         if (overlap <= 0 || host.repeatOne || host.endOfTrack || outgoing != null) return false
+        val next = host.upcoming ?: return false
+        if (failedFade == (track.ref to next.ref) || blend.failedOutputFor(track.ref, next.ref)) return false
         if (CrossfadeMath.shouldPrepare(durationMs, positionMs, overlap)) prepareNext()
         startCrossfadeIfDue(durationMs, positionMs, rate, overlap)
         return false
@@ -291,7 +301,7 @@ internal class ServiceDecks(
 
     private fun startCrossfadeIfDue(durationMs: Long, positionMs: Long, rate: Double, overlap: Double) {
         val next = prepared ?: return
-        if (next.forBlend || standby.ref != next.ref || !standby.isReady) return
+        if (fadeProbe != null || next.forBlend || standby.ref != next.ref || !standby.isReady) return
         val span = CrossfadeMath.overlapSpan(overlap, durationMs / MS_IN_SEC, next.durationSec)
         if (CrossfadeMath.shouldStart(durationMs, positionMs, rate, span)) startCrossfade(span)
     }
@@ -319,6 +329,7 @@ internal class ServiceDecks(
 
     /** Выкинуть подгруженное во второй дек. Это B сведения — контроллер сам затихает и отпускает его. */
     fun dropPrepared() {
+        clearFadeProbe()
         val wasPreparing = preparing
         prepToken += 1
         preparing = false
@@ -332,21 +343,55 @@ internal class ServiceDecks(
 
     // MARK: - кроссфейд
 
-    /** Ушедший затихает за [span] секунд, подгруженный во втором деке нарастает; для истории прежний трек дослушан. */
+    /** A stays current and audible until the already prepared B advances its new sound output. */
     private fun startCrossfade(span: Double) {
+        val from = host.currentTrack?.ref ?: return
         val next = prepared ?: return
         if (next.forBlend) return
+        val probe = FadeProbe(from, next.ref, standby, host.nowSec(), span)
+        fadeProbe = probe
+        standby.playForOverlap(probe.to)
+        watchFadeProbe(probe)
+    }
+
+    private fun watchFadeProbe(probe: FadeProbe) {
+        if (fadeProbe !== probe) return
+        if (host.currentTrack?.ref != probe.from || host.upcoming?.ref != probe.to || probe.deck !== standby ||
+            host.isLoading || host.repeatOne || host.endOfTrack || !overlapActive
+        ) {
+            dropPrepared()
+            return
+        }
+        val spent = host.nowSec() - probe.at
+        val span = probe.span - spent
+        if (spent >= BLEND_OUTPUT_WAIT_SEC || span <= FADE_TICK_SEC) {
+            failedFade = probe.from to probe.to
+            dropPrepared()
+            return
+        }
+        if (!main.isPlaying || !probe.deck.overlapOutputReady(probe.to)) {
+            probeTimer = host.after(FADE_TICK_SEC) { watchFadeProbe(probe) }
+            return
+        }
+
+        clearFadeProbe()
         host.finishPlay()
         prepared = null
         val old = main
         swapDecks()
         host.promoted(main, 0.0)
         main.volume = 0f
-        main.play()
+        main.unmuteOverlap()
         val now = host.nowSec()
         outgoing = Outgoing(old, now, span)
         fadeIn = FadeIn(now, span)
         scheduleFade()
+    }
+
+    private fun clearFadeProbe() {
+        probeTimer?.cancel()
+        probeTimer = null
+        fadeProbe = null
     }
 
     private fun scheduleFade() {
@@ -407,6 +452,7 @@ internal class ServiceDecks(
 
     /** Пауза: уходящий затихает сразу; B уже текущий — довести переход, иначе часы перехода и B на паузу. */
     fun onPause() {
+        if (fadeProbe != null) dropPrepared()
         stopOutgoing()
         if (blend.phase == BlendPhase.PROMOTING) blend.abort() else blend.pause()
         publish()
@@ -420,13 +466,17 @@ internal class ServiceDecks(
     fun onNext(): Boolean = blend.isActive && blend.finishNow()
 
     /** A доиграл посреди сведения — сразу на B. true — обработано. */
-    fun onItemEnded(): Boolean = blend.isActive && blend.finishNow()
+    fun onItemEnded(): Boolean {
+        if (fadeProbe != null) dropPrepared()
+        return blend.finishNow()
+    }
 
     /**
      * Перемотка текущего на [positionMs]: уходящий замолкает, сведение отменено, нарастание снято, время файла для DSP
      * переякорено (иначе кривые перехода считались бы от старой позиции).
      */
     fun onSeek(positionMs: Long) {
+        if (fadeProbe != null) dropPrepared()
         main.anchorTo(positionMs)
         stopOutgoing()
         blend.cancel()
@@ -436,6 +486,8 @@ internal class ServiceDecks(
 
     /** Новый трек загружается обычным путём (выбрали сами, ушло по ошибке): всё второе — в покой. */
     fun onLoadCurrent() {
+        failedFade = null
+        blend.clearOutputFallback()
         blend.abort()
         dropPrepared()
         stopOutgoing()
@@ -459,6 +511,7 @@ internal class ServiceDecks(
     fun onDeckError(deck: DeckPlayer): Boolean {
         if (blend.onDeckError(deck)) return true
         if (deck !== standby || (prepared == null && !preparing)) return false
+        fadeProbe?.let { failedFade = it.from to it.to }
         dropPrepared()
         retryAtSec = host.nowSec() + PRELOAD_RETRY_MS / MS_IN_SEC
         return true
@@ -476,6 +529,7 @@ internal class ServiceDecks(
     fun previewAtMs(): Double? = blend.previewAtMs()
 
     fun release() {
+        if (fadeProbe != null) dropPrepared() else clearFadeProbe()
         fadeTimer?.cancel()
         fadeTimer = null
         blend.abort()
