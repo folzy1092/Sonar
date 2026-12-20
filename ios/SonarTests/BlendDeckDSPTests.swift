@@ -73,8 +73,12 @@ final class BlendDeckDSPTests: XCTestCase {
 
     func testPCMTraceDistinguishesUnmeasuredAndSignal() {
         let observation = BlendPCMObservation(block: 1, inputSignal: true, outputSignal: false)
-        XCTAssertEqual(observation.trace(now: BlendClock.seconds(ticks: 1) + 1),
-                       "PCM(age_ms=1000,in=1,out=0)")
+        let blockSec = BlendClock.seconds(ticks: observation.block)
+        let oneSecondLater = blockSec + 1
+        XCTAssertEqual(observation.trace(now: oneSecondLater), "PCM(age_ms=1000,in=1,out=0)")
+        // Recreate the representation error seen with the iOS Mach clock, regardless of the host timebase.
+        XCTAssertEqual(observation.trace(now: oneSecondLater.nextDown), "PCM(age_ms=1000,in=1,out=0)")
+        XCTAssertEqual(observation.trace(now: blockSec + 0.9994), "PCM(age_ms=999,in=1,out=0)")
         XCTAssertEqual(BlendPCMObservation(block: 1).trace(now: 0), "PCM(age_ms=0,in=?,out=?)")
         XCTAssertFalse(BlendPCMObservation.signal(.infinity))
         XCTAssertFalse(BlendPCMObservation.signal(.nan))
