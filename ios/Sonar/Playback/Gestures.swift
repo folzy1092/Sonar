@@ -136,10 +136,8 @@ enum Gestures {
     }
 
     static func fallback(_ tap: CoverTap) -> GestureAction {
-        switch tap {
-        case .double_tap: .like
-        case .triple_tap: .next
-        }
+        // Только явно назначенный мультитап откладывает паузу после первого касания.
+        .off
     }
 
     static func action(_ raw: String, context: GestureContext, direction: SwipeDirection) -> GestureAction {

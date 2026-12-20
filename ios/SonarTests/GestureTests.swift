@@ -15,7 +15,7 @@ final class GestureTests: XCTestCase {
             "gestures.queue.left": "delete", "gestures.queue.right": "delete",
             "gestures.mini.left": "next", "gestures.mini.right": "previous",
             "gestures.player.left": "next", "gestures.player.right": "previous",
-            "gestures.cover.double_tap": "like", "gestures.cover.triple_tap": "next",
+            "gestures.cover.double_tap": "off", "gestures.cover.triple_tap": "off",
         ]
         XCTAssertEqual(Gestures.defaults, expected)
         for (key, value) in expected {
@@ -46,7 +46,7 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(Gestures.action("delete", context: .mini, direction: .left), .next, "не разрешено — умолчание")
         XCTAssertEqual(Gestures.action("fly", context: .queue, direction: .right), .delete)
         XCTAssertEqual(Gestures.action("off", context: .library, direction: .left), .off)
-        XCTAssertEqual(Gestures.action("enqueue", tap: .double_tap), .like)
+        XCTAssertEqual(Gestures.action("enqueue", tap: .double_tap), .off)
         XCTAssertEqual(Gestures.action("previous", tap: .triple_tap), .previous)
     }
 
@@ -69,6 +69,18 @@ final class GestureTests: XCTestCase {
         XCTAssertNil(Gestures.resolve(settings, .library, dx: 20, dy: 0))
         settings.set(Gestures.key(.triple_tap), .string("off"))
         XCTAssertEqual(Gestures.action(settings, .triple_tap), .off)
-        XCTAssertEqual(Gestures.action(settings, .double_tap), .like)
+        XCTAssertEqual(Gestures.action(settings, .double_tap), .off)
+    }
+
+    func testStoredCoverActionsSurviveTheNewDefaults() {
+        let storage = UserDefaults(suiteName: "cover-gestures-\(UUID().uuidString)")!
+        let settings = SettingsStore(storage: storage)
+        XCTAssertEqual(Gestures.action(settings, .double_tap), .off)
+        XCTAssertEqual(Gestures.action(settings, .triple_tap), .off)
+        settings.set(Gestures.key(.double_tap), .string("like"))
+        settings.set(Gestures.key(.triple_tap), .string("next"))
+        let reopened = SettingsStore(storage: storage)
+        XCTAssertEqual(Gestures.action(reopened, .double_tap), .like)
+        XCTAssertEqual(Gestures.action(reopened, .triple_tap), .next)
     }
 }

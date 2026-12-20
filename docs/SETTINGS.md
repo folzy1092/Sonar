@@ -455,8 +455,8 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | `gestures.mini.right` | `previous` |
 | `gestures.player.left` | `next` |
 | `gestures.player.right` | `previous` |
-| `gestures.cover.double_tap` | `like` |
-| `gestures.cover.triple_tap` | `next` |
+| `gestures.cover.double_tap` | `off` |
+| `gestures.cover.triple_tap` | `off` |
 
 Все — sync. `delete` в Медиатеке = убрать из плейлиста/лайков (с «Отменить» 4 с — на iPhone пока без «Отменить»).
 
@@ -466,6 +466,8 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 тапы по обложке — `off` / `like` / `next` / `previous`. «Влево» — палец едет влево. Двойной тап `like` только
 ставит лайк (с большим сердцем), не снимает. iPhone (Профиль → Жесты, `GesturesSettingsView`): свайпы по
 строкам треков (`TrackRow`), «Далее» в очереди, мини-плееру и обложке полного плеера; тапы — по обложке.
+Если оба мультитапа выключены, пауза по обложке срабатывает на отпускании. Явно назначенные действия сохраняются;
+для них одиночный тап ожидает распознавания серии (420 мс с первого отпускания).
 
 ## Вкладки PC — `tabs.*` (Интерфейс → Вид → «Вкладки», с 2026-11-18; раньше — отдельный пункт)
 

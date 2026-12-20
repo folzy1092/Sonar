@@ -55,7 +55,8 @@ struct GesturesSettingsView: View {
                 .cascade(index)
             }
 
-            PlayerCard(title: "Обложка плеера", footer: "Двойной тап ставит лайк с большим сердцем; тройной выключен, поэтому двойной срабатывает без ожидания") {
+            PlayerCard(title: t("Обложка плеера"),
+                       footer: t("Один тап ставит на паузу сразу. Если назначить двойной или тройной тап, плеер подождет, чтобы их различить.")) {
                 ForEach(CoverTap.allCases, id: \.self) { tap in
                     if tap == .triple_tap { PlayerRowDivider() }
                     row(.tap(tap), label: tap.title, gestureIcon: tap.icon)

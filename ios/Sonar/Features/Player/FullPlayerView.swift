@@ -23,7 +23,7 @@ struct FullPlayerView: View {
     @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
-    @State private var pendingCoverTaps = 0
+    @State private var coverTapSequence = CoverTapSequence()
     @State private var coverTapTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Где обложка — свайп вбок считается, только если начат на ней.
@@ -210,7 +210,10 @@ struct FullPlayerView: View {
         // В покое системы совпадают, поэтому начало свайпа проверяется по исходной рамке обложки.
         .coordinateSpace(.named(Self.viewportSpace))
         .onChange(of: dragging || headerDragging) { _, now in
-            guard !now else { return }
+            if now {
+                cancelCoverTaps()
+                return
+            }
             // жест прервали без onEnded (смена трека, системный жест) — плеер на место
             Task {
                 guard router.playerOpen, !dragging, !headerDragging, dragDown != 0 else { return }
@@ -239,10 +242,10 @@ struct FullPlayerView: View {
             lastTouch = Date()
         }
         // другой трек — выбранные строки уже не его
-        .onChange(of: engine.current?.ref) { _, _ in
-            cancelCoverTaps()
-            LyricPick.shared.cancel()
-        }
+        .onChange(of: engine.current?.ref) { _, _ in LyricPick.shared.cancel() }
+        .onChange(of: coverPlaybackKey) { _, _ in cancelCoverTaps() }
+        .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
+        .onChange(of: style) { _, _ in cancelCoverTaps() }
         .onDisappear {
             cancelCoverTaps()
             LyricPick.shared.cancel()
@@ -433,10 +436,19 @@ struct FullPlayerView: View {
             }
         }
         .padding(.vertical, style == .large ? 0 : 18)
-        .contentShape(Rectangle())
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
-        .gesture(TapGesture().onEnded { coverTap() })
-        .overlay { likeBurstView }
+        .contentShape(Rectangle())
+        .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,
+                                 release: coverTap, cancel: cancelCoverTaps))
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(coverPlaybackKey == nil)
+        .accessibilityLabel(t(engine.isPlaying ? "Пауза" : "Играть"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            guard coverPlaybackKey != nil else { return }
+            coverToggle()
+        }
+        .overlay { likeBurstView.accessibilityHidden(true) }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
     }
 
@@ -461,56 +473,79 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Одно окно от первого тапа, без вложенных системных таймаутов тройного и двойного жестов.
-    private func coverTap() {
-        guard let ref = engine.current?.ref else { return }
-        let double = Gestures.action(settings, .double_tap)
-        let triple = Gestures.action(settings, .triple_tap)
-        pendingCoverTaps += 1
-        if let result = CoverTapSequence.result(count: pendingCoverTaps, double: double != .off,
-                                                triple: triple != .off, expired: false) {
-            finishCoverTaps(result, double: double, triple: triple)
-        } else if coverTapTask == nil {
-            let deadline = ContinuousClock.now.advanced(by: CoverTapSequence.window)
-            coverTapTask = Task { @MainActor in
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                guard engine.current?.ref == ref, !showLyrics, !RemoteControl.shared.isActive else {
-                    cancelCoverTaps()
-                    return
-                }
-                if let result = CoverTapSequence.result(count: pendingCoverTaps, double: double != .off,
-                                                        triple: triple != .off, expired: true) {
-                    finishCoverTaps(result, double: double, triple: triple)
+    private struct CoverTapBindings: Equatable {
+        let double: GestureAction
+        let triple: GestureAction
+    }
+
+    private var coverPlaybackKey: CoverPlaybackPress.Key? {
+        guard router.playerOpen, !showLyrics, !RemoteControl.shared.isActive, let ref = engine.current?.ref else { return nil }
+        return .init(ref: ref, generation: engine.timelineGeneration)
+    }
+
+    private var coverTapBindings: CoverTapBindings {
+        .init(double: Gestures.action(settings, .double_tap), triple: Gestures.action(settings, .triple_tap))
+    }
+
+    private func beginCoverTap() {
+        // Не даем таймеру предыдущего тапа сработать во время новой попытки свайпа или удержания.
+        coverTapTask?.cancel()
+        coverTapTask = nil
+        coverTapSequence.begin(at: ContinuousClock.now)
+    }
+
+    private func coverTap(_ key: CoverPlaybackPress.Key) {
+        guard coverPlaybackKey == key else { cancelCoverTaps(); return }
+        let bindings = coverTapBindings
+        let update = coverTapSequence.release(at: ContinuousClock.now, double: bindings.double != .off, triple: bindings.triple != .off)
+        if case let .wait(deadline) = update {
+            // Таймер нужен только для явно настроенного двойного/тройного тапа.
+            if coverTapTask == nil {
+                coverTapTask = Task { @MainActor in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    coverTapTask = nil
+                    guard coverPlaybackKey == key, coverTapBindings == bindings else { cancelCoverTaps(); return }
+                    let update = coverTapSequence.expire(at: deadline, double: bindings.double != .off,
+                                                        triple: bindings.triple != .off)
+                    finishCoverTap(update, bindings: bindings)
                 }
             }
+        } else {
+            finishCoverTap(update, bindings: bindings)
         }
     }
 
-    private func finishCoverTaps(_ result: CoverTapSequence.Result, double: GestureAction, triple: GestureAction) {
-        cancelCoverTaps()
+    private func finishCoverTap(_ update: CoverTapSequence.Update, bindings: CoverTapBindings) {
+        guard case let .perform(result) = update else { return }
         switch result {
         case .toggle: coverToggle()
-        case .double: coverTapped(double)
-        case .triple: coverTapped(triple)
+        case .double, .triple:
+            cancelCoverTaps()
+            coverTapped(result == .double ? bindings.double : bindings.triple)
         }
     }
 
     private func cancelCoverTaps() {
         coverTapTask?.cancel()
         coverTapTask = nil
-        pendingCoverTaps = 0
+        coverTapSequence.cancel()
     }
 
     /// Тап по обложке: пауза / играть и короткая отдача — сжатие и возврат (≈150 мс); «Меньше движения» — без сжатия.
     private func coverToggle() {
         guard engine.current != nil else { return }
-        engine.toggle()
+        togglePlayback()
         guard !reduceMotion else { return }
         withAnimation(.easeOut(duration: CoverTapFeedback.pressDuration)) { tapSqueeze = true }
         Task {
             try? await Task.sleep(for: .seconds(CoverTapFeedback.pressDuration))
             withAnimation(.easeOut(duration: CoverTapFeedback.releaseDuration)) { tapSqueeze = false }
         }
+    }
+
+    private func togglePlayback() {
+        cancelCoverTaps()
+        engine.toggle()
     }
 
     private func coverTapped(_ action: GestureAction) {
@@ -1340,10 +1375,7 @@ struct FullPlayerView: View {
             Spacer(minLength: 0)
             Button { engine.previous() } label: { skipIcon(.prev) }
             Spacer(minLength: 0)
-            Button {
-                cancelCoverTaps()
-                engine.toggle()
-            } label: {
+            Button(action: togglePlayback) {
                 playButton
                     .frame(width: m.playCircle, height: m.playCircle)
             }

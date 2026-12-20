@@ -138,14 +138,51 @@ enum CoverTapFeedback {
 
 
 /// Все тапы в одной последовательности; более длинный распознаватель не добавляет второго окна ожидания.
-enum CoverTapSequence {
-    enum Result { case toggle, double, triple }
+struct CoverTapSequence {
+    enum Result: Equatable { case toggle, double, triple }
+    enum Update: Equatable { case none, wait(ContinuousClock.Instant), perform(Result) }
     static let window: Duration = .milliseconds(420)
+
+    private(set) var deadline: ContinuousClock.Instant?
+    private var down = false
+    private var count = 0
+
+    mutating func begin(at now: ContinuousClock.Instant) {
+        // В очереди UI мог накопиться старый таймер; новое касание не должно присоединиться к нему.
+        if let deadline, now >= deadline { cancel() }
+        down = true
+    }
+
+    mutating func release(at now: ContinuousClock.Instant, double: Bool, triple: Bool) -> Update {
+        guard down else { return .none }
+        down = false
+        if !double && !triple { return finish(.toggle) }
+        let until = deadline ?? now.advanced(by: Self.window)
+        deadline = until
+        count += 1
+        let expired = now >= until
+        let result = Self.result(count: count, double: double, triple: triple, expired: expired)
+        if expired || result != nil { return finish(result) }
+        return .wait(until)
+    }
+
+    mutating func expire(at expected: ContinuousClock.Instant, double: Bool, triple: Bool) -> Update {
+        // Пока палец не отпущен, это может быть свайп или удержание; не вмешиваемся в звук.
+        guard deadline == expected, !down else { return .none }
+        return finish(Self.result(count: count, double: double, triple: triple, expired: true))
+    }
+
+    mutating func cancel() { self = Self() }
+
+    private mutating func finish(_ result: Result?) -> Update {
+        cancel()
+        return result.map { .perform($0) } ?? .none
+    }
 
     static func result(count: Int, double: Bool, triple: Bool, expired: Bool) -> Result? {
         switch count {
         case 1 where expired || (!double && !triple): .toggle
-        case 2 where expired || !triple: .double
+        case 2 where double && (expired || !triple): .double
         case 3 where triple: .triple
         default: nil
         }
