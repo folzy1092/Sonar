@@ -104,7 +104,8 @@
   }
   .with-handoff { container-type: inline-size; }
   .with-handoff:not(:has(.pin, .handoff > :global(.resume))) { display: none; }
-  .with-handoff ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* Пустое место между полкой и очередью не растягивает закрепы. */
+  .with-handoff ul { --pin-width: 232px; grid-template-columns: repeat(3, minmax(0, var(--pin-width))); }
   /* Место №6 остаётся в правом краю, даже если на первой строке нет закрепов. */
   .with-handoff ul:has(.handoff > :global(.resume)) { grid-auto-rows: minmax(calc(max(48px, var(--ctl-l)) + 2 * var(--sp-2)), auto); }
   .handoff {
@@ -115,12 +116,12 @@
     grid-row: 2;
   }
   .handoff:has(> :global(.resume)) { display: block; }
-  @container (max-width: 620px) {
-    .with-handoff ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @container (width < 712px) {
+    .with-handoff ul { grid-template-columns: repeat(2, minmax(0, var(--pin-width))); }
     .handoff { grid-column: 2; grid-row: 3; }
   }
-  @container (max-width: 360px) {
-    .with-handoff ul { grid-template-columns: minmax(0, 1fr); }
+  @container (width < 472px) {
+    .with-handoff ul { grid-template-columns: minmax(0, var(--pin-width)); }
     .handoff { grid-column: 1; grid-row: auto; }
   }
   .pin {

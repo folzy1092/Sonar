@@ -42,8 +42,9 @@ export function recentColumns(width: number, gap = 8): number {
 }
 
 export function recentLayoutForColumns(count: number, columns: number) {
-  const visible = Math.min(count, columns * 5)
-  return { columns, visible, rows: Math.ceil(visible / columns) }
+  // До 30 реальных треков независимо от окна: лишние колонки листаются, а не отбрасываются.
+  const visible = Math.min(count, 30)
+  return { columns, visible, rows: Math.min(5, Math.ceil(visible / columns)) }
 }
 
 export function recentLayout(count: number, width: number, gap = 8) {

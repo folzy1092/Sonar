@@ -108,7 +108,6 @@
         <button data-discovery class="choice" type="button" aria-pressed={picked.discovery === item.id}
           onclick={() => settings.set('wave.discovery', item.id)}>
           <span>{t(item.title)}<small>{t(item.detail)}</small></span>
-          {#if picked.discovery === item.id}<Icon name="check" size={16} />{/if}
         </button>
       {/each}
     </fieldset>
@@ -151,11 +150,17 @@
   legend { color:var(--text); font-weight:650; padding:0 0 5px }
   button:not(.trigger) { text-align:left; color:var(--text); border-radius:9px; padding:7px 9px }
   .choice { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:42px }
-  button:not(.trigger):hover, button[aria-pressed=true]:not(.trigger) { background:var(--hover) }
+  button:not(.trigger):hover { background:var(--hover) }
+  /* Рамка сохраняется без наведения; состояние меняет контраст, а не размеры кнопки. */
+  .panel button[aria-pressed] { border:1px solid color-mix(in srgb, currentColor 40%, transparent); background:transparent }
+  .panel button[aria-pressed]:hover { border-color:color-mix(in srgb, currentColor 66%, transparent); background:var(--hover) }
+  .panel button[aria-pressed=true] { border-color:currentColor; box-shadow:inset 0 0 0 1px currentColor }
+  .panel button[aria-pressed]:focus-visible { outline:2px solid currentColor; outline-offset:2px }
+  @media (forced-colors: active) { .panel button[aria-pressed=true] { border:2px solid Highlight; padding:6px 8px } }
   small { display:block; font-size:12px; color:var(--text-2) }
   h3 { margin:0 0 12px; font-size:1.05rem; color:var(--text) }
   .chips button { display:inline-flex; align-items:center; gap:5px }
-  .chips { display:flex; flex-wrap:wrap; gap:4px }
+  .chips { display:flex; flex-wrap:wrap; gap:6px }
   .notice { position:absolute; top:calc(100% + 4px); left:0; z-index:2; color:var(--text-2); font-size:12px; background:var(--surface-1, var(--surface-0)); border-radius:8px; padding:0 6px }
   .notice button,.reset { color:var(--text); text-decoration:underline }
 </style>

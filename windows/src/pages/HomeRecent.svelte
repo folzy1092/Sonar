@@ -2,6 +2,7 @@
   import type { Track } from '../lib/api'
   import { trackArtists } from '../lib/home-mixes'
   import { recentColumns, recentLayoutForColumns } from '../lib/home-clock'
+  import { hscroll } from '../lib/hscroll'
   import { trackMenu } from '../lib/menu.svelte'
   import { t } from '../lib/i18n.svelte'
   import { openRef, router } from '../app/router.svelte'
@@ -29,7 +30,7 @@
 {#if tracks.length}
   <section class="recent" bind:clientWidth={width}>
     <h2><button class="heading" onclick={() => router.go('mix', 'recent')}>{t('Недавнее')} <Icon name="chevronRight" size={18} /></button></h2>
-    <ol style:--rows={layout.rows} style:--columns={layout.columns} class:single={visible.length === 1}>
+    <ol use:hscroll={{ wheel: true }} style:--rows={layout.rows} style:--columns={layout.columns} class:single={visible.length === 1}>
       {#each visible as track, index (track.ref)}
         {@const title = track.title.trim() || t('Неизвестный трек')}
         <li oncontextmenu={(e) => context(e, track)}>
@@ -59,9 +60,11 @@
   h2 { margin: 0 0 var(--head-gap); font-size: calc(var(--fs-sub) * var(--fs, 1)); }
   .heading { display: inline-flex; align-items: center; gap: var(--sp-2); font: inherit; }
   ol { padding: 0; margin: 0; list-style: none; display: grid; grid-auto-flow: column;
-    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+    /* У колонок за границей окна та же ширина, что и у первых видимых. */
+    grid-auto-columns: calc((100% + 8px) / var(--columns) - 8px);
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
     grid-template-rows: repeat(var(--rows), auto); column-gap: 8px; }
-  ol.single { max-width: 360px; grid-template-columns: minmax(0, 1fr); }
+  ol.single { max-width: 360px; grid-auto-columns: 100%; }
   li { min-width: 0; min-height: 56px; padding: 0 var(--sp-2); display: grid;
     grid-template-columns: 40px minmax(0, 1fr) max-content max-content; align-items: center;
     column-gap: var(--sp-2); border-radius: var(--radius-m); }

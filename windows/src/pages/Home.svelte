@@ -123,7 +123,7 @@
 <section class="block lead">
   <h2>{t('Для тебя')}</h2>
   {#if forYou.length}
-    <Shelf wheel key={forYou.length}>
+    <Shelf wheel trapWheel key={forYou.length}>
       {#each forYou as id (id)}
         <MixCard
           title={mixes.title(id)}
@@ -176,7 +176,7 @@
       {/if}
     </div>
     {#if home.similar.length}
-      <Shelf key={home.similar.length}>
+      <Shelf wheel key={home.similar.length}>
         {#each home.similar as t, i (t.ref)}
           <Tile title={t.title} subtitle={t.artist} image={t.cover_url} source={t.ref} onclick={() => playSimilar(i)} />
         {/each}
