@@ -12,6 +12,10 @@ TITLE = {
 def pins_geometry(p):
     return p.locator('.pins .pin').evaluate_all('es => es.map(e => {const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})')
 
+def pins_in_shelf(p):
+    grid_y = p.locator('.pins ul').bounding_box()['y']
+    return [(x,y-grid_y,w,h) for x,y,w,h in pins_geometry(p)]
+
 def no_overflow(p):
     for selector in ('main.card > .scroll', '.pins', '.handoff .resume-main', '.handoff .text b'):
         assert p.locator(selector).evaluate('e=>e.scrollWidth<=e.clientWidth+1'), selector
@@ -20,29 +24,27 @@ def settled(p):
     p.evaluate('document.fonts.ready')
     p.wait_for_function('[document.querySelector("main.card > .scroll"), ...document.querySelectorAll(".pins li")].every(e=>e.getAnimations().every(a=>a.playState==="finished"))')
 
-def geometry(p, wide):
+def geometry(p, n):
     settled(p)
     resume = p.locator('.handoff .resume').bounding_box()
-    layout = p.locator('.pins .pins-layout').bounding_box()
-    first = p.locator('.pins .pin').first.bounding_box()
-    last = max(y+h for _,y,_,h in pins_geometry(p))
-    if wide:
-        assert abs(first['y']-resume['y']) <= 1, (first, resume)
-        pins = pins_geometry(p)
-        if len(pins) == 1:
-            gap = p.locator('.pins .pins-layout').evaluate('e=>parseFloat(getComputedStyle(e).columnGap)')
-            assert abs(resume['x'] - (first['x']+first['width']+gap)) <= 1, (first, resume, gap)
+    grid = p.locator('.pins ul').bounding_box()
+    gap = p.locator('.pins ul').evaluate('e=>parseFloat(getComputedStyle(e).columnGap)')
+    width = min(grid['width'], 232)
+    cols = min(4, int((grid['width']+gap+0.01)//(width+gap)))
+    assert abs(resume['width']-width) <= 1, (grid, resume)
+    assert abs(resume['x'] - (grid['x'] + (n % cols)*(width+gap))) <= 1, (n, cols, grid, resume)
+    if n:
+        x, y, w, h = pins_geometry(p)[-1]
+        if n % cols:
+            assert abs(resume['y']-y) <= 1, (n, cols, resume, y)
+            assert abs(resume['x']-x-w-gap) <= 1, (n, cols, resume, x, w)
         else:
-            assert abs(layout['x']+layout['width']-resume['x']-resume['width']) <= 1, (layout, resume)
-            assert resume['x'] >= max(x+w for x,_,w,_ in pins)+15, resume
-    else:
-        assert resume['y'] >= last+11, (last, resume)
-        assert abs(first['x']-resume['x'])<=1, resume
+            assert resume['y'] >= y+h+gap-1, (n, cols, resume, y, h)
     if p.locator('.pane-slot .pane').count():
         pane=p.locator('.pane-slot .pane').bounding_box()
         assert resume['x']+resume['width'] < pane['x'], (pane,resume)
     no_overflow(p)
-    return resume,first
+    return resume, cols
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=['--disable-gpu','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'])
@@ -65,18 +67,21 @@ with sync_playwright() as pw:
 
     for width in (1500,1297,1280,960,920):
         page.set_viewport_size({'width':width,'height':920})
-        for n in (1,2,3,5,1):
+        for n in (0,1,2,3,4,5,1):
             page.evaluate('n=>testPins(n)', n)
             expect(page.locator(".pins .pin")).to_have_count(n)
-            closed,_=geometry(page,width>=1280 or n<=2)
-            old=pins_geometry(page)
+            closed, cols_closed=geometry(page,n)
+            old=pins_in_shelf(page)
             queue.click(); expect(page.locator('.pane-slot .pane')).to_be_visible()
-            opened,_=geometry(page,width==1500 or width in (1297,1280) and n<=2)
-            if width>=1280:
-                assert pins_geometry(page)==old,(width,n,old,pins_geometry(page))
+            opened, cols_open=geometry(page,n)
+            if n<=cols_open or cols_open==cols_closed:
+                assert pins_in_shelf(page)==old,(width,n,old,pins_in_shelf(page))
             queue.click(); expect(page.locator('.pane-slot .pane')).to_have_count(0)
-            if width==1500:
-                print(f'{width}px, {n} pins: top aligned with queue open and closed, pins unchanged; handoff x {closed["x"]:.0f} → {opened["x"]:.0f}')
+            if width==1297 and 1<=n<=3:
+                action_title = resume.locator('b')
+                assert action_title.evaluate('e=>{const r=new Range();r.selectNodeContents(e);return r.getClientRects().length===1}'), 'iPhone label wraps'
+                assert abs(closed['height']-old[0][3])<=1, (closed,old)
+                print(f'{width}px, {n} pins: {closed["width"]:.0f}px handoff directly in grid at x={closed["x"]:.0f}')
     page.evaluate('testPins(0)')
     expect(page.locator('.pins h2')).to_have_count(0)
     expect(resume).to_be_visible()
@@ -122,6 +127,6 @@ with sync_playwright() as pw:
         expect(action.locator('small')).to_have_attribute('title',f'{track} · Контур')
         expect(action.locator('b')).to_have_text(template.format(device))
         assert action.locator('b').evaluate("e=>getComputedStyle(e).whiteSpace==='normal' && e.clientHeight>2*parseFloat(getComputedStyle(e).fontSize)")
-        geometry(page,False)
+        geometry(page,5)
     print('Handoff: fallback at real width, no phantom pins, keyboard focus, 1 resume, 1 dismiss, 6 locales and long text passed.')
     browser.close()

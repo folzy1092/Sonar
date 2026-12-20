@@ -84,7 +84,7 @@
   <!-- Пробел на этих кнопках выполняет выбранное действие, а не общую паузу приложения. -->
   <div class="resume" data-local-menu="handoff">
     <button class="resume-main press" aria-labelledby="{uid}-title" aria-describedby="{uid}-detail" onclick={resume} disabled={busy} aria-busy={busy}>
-      <Cover url={offer.state.track?.cover_url ?? null} size={44} />
+      <Cover url={offer.state.track?.cover_url ?? null} size={36} />
       <span class="text">
         <b id="{uid}-title">{t('Продолжить с {device}', { device: deviceName })}</b>
         <small id="{uid}-detail" title={detail}>{detail}</small>
@@ -99,7 +99,6 @@
   .resume {
     display: flex;
     align-items: center;
-    padding: 0 var(--sp-1) 0 0;
     border-radius: var(--radius-m);
     background: var(--plate);
     box-shadow: inset 0 0 0 1px var(--card-line);
@@ -111,6 +110,7 @@
     flex-direction: column;
   }
   .text b {
+    font-size: calc(13px * var(--fs, 1));
     overflow-wrap: anywhere;
   }
   .text small {
@@ -126,8 +126,8 @@
     flex: 1;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2);
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2);
     border-radius: var(--radius-m);
     text-align: left;
   }

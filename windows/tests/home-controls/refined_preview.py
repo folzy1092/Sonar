@@ -36,7 +36,7 @@ with sync_playwright() as pw:
     queue=page.locator('.player-slot').get_by_role('button',name='Очередь',exact=True)
     for theme in ['dark','light']:
         page.evaluate('v=>testTheme(v)',theme)
-        for width,height,n in [(1297,820,1),(1297,820,2),(1500,920,3),(1280,920,3),(920,920,3)]:
+        for width,height,n in [(1297,820,1),(1297,820,2),(1297,820,3),(1500,920,3),(1280,920,3),(920,920,3)]:
             page.evaluate('n=>testPins(n)', n)
             page.set_viewport_size(dict(width=width,height=height))
             for state in ['closed','open'] if width!=1297 else ['closed']:

@@ -63,38 +63,36 @@
     {#if shown.length}
       <h2 bind:this={heading} tabindex="-1">{t('Закреплённое')}</h2>
     {/if}
-    <div class="pins-layout">
-      {#if shown.length}
-        <ul style:--pin-cols={Math.min(3, shown.length)} use:cascade={shown.map((p) => p.ref).join('|')}>
-          {#each shown as p (p.ref)}
-            {@const kind = pinKind(p.ref)}
-            <li>
-              <button
-                class="pin press"
-                title={t('Открепить правым кликом')}
-                onclick={() => open(p)}
-                oncontextmenu={(e) => {
-                  e.preventDefault()
-                  pins.toggle(p)
-                }}
-              >
-                {#if kind === 'liked'}
-                  <span class="art"><NavIcon name="heart" active size={22} /></span>
-                {:else if kind === 'downloads'}
-                  <span class="art"><Icon name="cloudDown" size={22} /></span>
-                {:else if kind === 'wave'}
-                  <span class="art" class:on={wave.active}><Icon name="waveform" size={22} /></span>
-                {:else}
-                  <Cover url={p.cover} size={48} radius={kind === 'artist' ? '50%' : 'var(--radius-s)'} />
-                {/if}
-                <span class="meta"><b>{title(p)}</b><small>{sub(p)}</small></span>
-              </button>
-            </li>
-          {/each}
-        </ul>
+    <ul use:cascade={shown.map((p) => p.ref).join('|')}>
+      {#each shown as p (p.ref)}
+        {@const kind = pinKind(p.ref)}
+        <li>
+          <button
+            class="pin press"
+            title={t('Открепить правым кликом')}
+            onclick={() => open(p)}
+            oncontextmenu={(e) => {
+              e.preventDefault()
+              pins.toggle(p)
+            }}
+          >
+            {#if kind === 'liked'}
+              <span class="art"><NavIcon name="heart" active size={22} /></span>
+            {:else if kind === 'downloads'}
+              <span class="art"><Icon name="cloudDown" size={22} /></span>
+            {:else if kind === 'wave'}
+              <span class="art" class:on={wave.active}><Icon name="waveform" size={22} /></span>
+            {:else}
+              <Cover url={p.cover} size={48} radius={kind === 'artist' ? '50%' : 'var(--radius-s)'} />
+            {/if}
+            <span class="meta"><b>{title(p)}</b><small>{sub(p)}</small></span>
+          </button>
+        </li>
+      {/each}
+      {#if withHandoff}
+        <li class="handoff"><HomeServer onRestoreFocus={restoreFocus} /></li>
       {/if}
-      {#if withHandoff}<div class="handoff"><HomeServer onRestoreFocus={restoreFocus} /></div>{/if}
-    </div>
+    </ul>
   </section>
 {/if}
 
@@ -116,36 +114,17 @@
   }
   .with-handoff {
     --pin-width: 232px;
-    container: home-pins / inline-size;
     margin-top: var(--sp-5);
     padding-bottom: var(--sp-4);
     border-bottom: 1px solid var(--card-line);
   }
   .with-handoff:not(:has(.pin, :global(.resume))) { display: none; }
-  .with-handoff .pins-layout {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--sp-3) var(--sp-4);
-  }
-  /* Один закреп и продолжение стоят рядом. Если закрепов больше, у плашки снова правый край. */
-  .with-handoff .pins-layout:has(ul > li:nth-child(2)) { justify-content: space-between; }
+  /* Продолжение занимает следующую плитку, а не отдельную правую колонку. */
   .with-handoff ul {
-    flex: none;
-    width: min(100%, calc(var(--pin-cols) * var(--pin-width) + (var(--pin-cols) - 1) * var(--sp-2)));
+    max-width: calc(4 * var(--pin-width) + 3 * var(--sp-2));
     grid-template-columns: repeat(auto-fill, minmax(0, min(100%, var(--pin-width))));
   }
-  .handoff {
-    display: none;
-    /* Соседа определяет минимальная ширина; свободное место справа расширяет плашку до 404 px. */
-    flex: 1 0 min(100%, 240px);
-    max-width: min(100%, max(240px, min(33%, 404px)));
-    min-width: 0;
-  }
-  .handoff:has(:global(.resume)) { display: block; }
-  @container home-pins (width >= 712px) {
-    .pins-layout:not(:has(ul)) { justify-content: flex-end; }
-  }
+  .handoff:not(:has(:global(.resume))) { display: none; }
   .pin {
     width: 100%;
     display: flex;
