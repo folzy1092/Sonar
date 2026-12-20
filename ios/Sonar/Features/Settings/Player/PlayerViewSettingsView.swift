@@ -94,8 +94,7 @@ struct PlayerViewSettingsView: View {
                     .font(.system(size: 16, weight: on ? .semibold : .regular))
                     .foregroundStyle(on ? Theme.text : Theme.textSecondary)
                     .frame(width: 96, alignment: .leading)
-                PlayerSlider(style: slider, fraction: 0.45, playing: on && engine.isPlaying, seed: "sonar",
-                             onScrub: { _ in }, onCommit: {})
+                PlayerSlider(style: slider, fraction: 0.45, playing: on && engine.isPlaying, seed: "sonar")
                     .allowsHitTesting(false)
                 SonarIcon(.check, size: 22)
                     .foregroundStyle(Theme.accent)
@@ -152,8 +151,7 @@ private struct PlayerPreview: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: frame)
-                PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying, seed: track?.ref ?? "sonar",
-                             onScrub: { _ in }, onCommit: {})
+                PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying, seed: track?.ref ?? "sonar")
                     .allowsHitTesting(false)
                 playButton
                     .frame(maxWidth: .infinity, alignment: frame)

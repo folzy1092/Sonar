@@ -24,7 +24,14 @@ final class RemoteControl {
     private(set) var target: RemotePC?
     private(set) var phase: Phase = .idle
     /// Что играет на ПК; `receivedAt` — когда пришло (позицию досчитываем своими часами).
-    private(set) var state: RemoteState?
+    private(set) var state: RemoteState? {
+        didSet {
+            if oldValue?.track?.ref != state?.track?.ref || oldValue?.device?.id != state?.device?.id {
+                timelineGeneration &+= 1
+            }
+        }
+    }
+    private(set) var timelineGeneration = 0
     private(set) var receivedAt = Date()
     /// Код не подошёл / устарел — показываем под полем кода.
     private(set) var codeError: String?

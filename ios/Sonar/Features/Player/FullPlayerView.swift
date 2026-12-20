@@ -1145,22 +1145,29 @@ struct FullPlayerView: View {
         router.push(.artist(ref: artist.ref, name: artist.name), on: chrome.tab, chrome: chrome)
     }
 
+    private var timelinePlayback: RelativeTimelineScrub.Playback? {
+        guard router.playerOpen, !RemoteControl.shared.isActive, engine.duration > 0,
+              let ref = engine.current?.ref else { return nil }
+        return .init(key: .init(ref: ref, generation: engine.timelineGeneration),
+                     position: engine.position, duration: engine.duration)
+    }
+
     private var slider: some View {
         let value = scrubbing ?? engine.position
         let fraction = engine.duration > 0 ? min(1, max(0, value / engine.duration)) : 0
         return PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying,
                             seed: engine.current?.ref ?? "", scrubbing: scrubbing != nil,
                             extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
-                            onScrub: { part in withAnimation(Motion.quick) { scrubbing = part * engine.duration } },
-                            onCommit: {
-                                if let scrubbing { engine.seek(to: scrubbing) }
-                                withAnimation(Motion.quick) { scrubbing = nil }
-                            })
+                            touch: .init(playback: { timelinePlayback },
+                                         preview: { scrubbing = $0 },
+                                         seek: { engine.seek(to: $0) }))
             // В режиме обложки линия и её рамка на 2 pt толще, касание остаётся шире.
             // «Волновой» выше линии и держит свою высоту
             .frame(height: SliderStyle.current(settings) == .wave_bars ? nil : PlayerMetrics.Bottom.barHeight
                    + (showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra))
             .animation(Motion.spring, value: SliderStyle.current(settings))
+            .onChange(of: timelinePlayback?.key) { _, _ in scrubbing = nil }
+            .onDisappear { scrubbing = nil }
     }
 
     private func close() {

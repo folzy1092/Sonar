@@ -12,8 +12,7 @@ struct PlayerSlider: View {
     var seed = ""
     var scrubbing = false
     var extraThickness: CGFloat = 0
-    let onScrub: @MainActor (Double) -> Void
-    let onCommit: @MainActor () -> Void
+    var touch: TimelineTouchSurface.Actions?
 
     var body: some View {
         GeometryReader { proxy in
@@ -23,14 +22,11 @@ struct PlayerSlider: View {
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in onScrub(max(0, min(1, drag.location.x / max(1, width)))) }
-                    .onEnded { _ in onCommit() }
-            )
+            .overlay {
+                if let touch { TimelineTouchSurface(actions: touch).accessibilityHidden(true) }
+            }
         }
         .frame(height: style == .wave_bars ? PlayerMetrics.LyricsField.waveSliderHeight : 24)
-        .animation(Motion.quick, value: scrubbing)
         .accessibilityElement()
         .accessibilityLabel("Перемотка")
         .accessibilityValue("\(Int(fraction * 100)) %")
@@ -50,9 +46,9 @@ struct PlayerSlider: View {
         case .smooth:
             ZStack(alignment: .leading) {
                 line(width: width, done: done, height: (scrubbing ? 8 : 6) + extraThickness)
-                    .animation(.linear(duration: 0.25), value: fraction)
+                    .animation(scrubbing ? nil : .linear(duration: 0.25), value: fraction)
                 knob(size: scrubbing ? 20 : 14, at: done)
-                    .animation(.linear(duration: 0.25), value: fraction)
+                    .animation(scrubbing ? nil : .linear(duration: 0.25), value: fraction)
             }
         case .wavy:
             WavyLine(done: done, width: width, playing: playing, thick: scrubbing, extraThickness: extraThickness)
@@ -86,7 +82,7 @@ struct PlayerSlider: View {
                 Capsule()
                     .fill(past ? Color.white : Color.white.opacity(0.22))
                     .frame(height: max(4, (scrubbing ? 34 : 28) * heights[i]))
-                    .animation(Motion.quick, value: past)
+                    .animation(scrubbing ? nil : Motion.quick, value: past)
             }
         }
         .frame(width: width)

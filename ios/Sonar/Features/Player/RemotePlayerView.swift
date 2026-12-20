@@ -7,6 +7,7 @@ struct RemotePlayerView: View {
     @Binding var showDevices: Bool
     @Environment(Router.self) private var router
     @State private var scrubbing: Double?
+    @State private var nativeScrubbing: Double?
     @State private var volume: Double?
     @GestureState(resetTransaction: Transaction(animation: Motion.spring)) private var dragDown: CGFloat = 0
     @State private var dismissedAt: CGFloat = 0
@@ -162,16 +163,42 @@ struct RemotePlayerView: View {
         .transition(.opacity.combined(with: .offset(y: 8)))
     }
 
+    private var timelinePlayback: RelativeTimelineScrub.Playback? {
+        guard router.playerOpen, remote.isActive, remote.isConnected,
+              let state = remote.state, state.duration > 0, let ref = state.track?.ref else { return nil }
+        return .init(key: .init(ref: ref, generation: remote.timelineGeneration),
+                     position: remote.position(at: Date()), duration: state.duration)
+    }
+
     private func progress(_ state: RemoteState, now: Date) -> some View {
         let duration = max(state.duration, 1)
-        let position = scrubbing ?? remote.position(at: now)
+        let position = scrubbing ?? nativeScrubbing ?? remote.position(at: now)
         return VStack(spacing: 6) {
-            Slider(value: Binding(get: { min(position, duration) }, set: { scrubbing = $0 }), in: 0...duration) { editing in
-                guard !editing, let target = scrubbing else { return }
+            Slider(value: Binding(get: { min(position, duration) }, set: { nativeScrubbing = $0 }),
+                   in: 0...duration) { editing in
+                guard !editing, let target = nativeScrubbing else { return }
                 remote.send(.seek(ms: Int(target * 1000)))
-                scrubbing = nil
+                nativeScrubbing = nil
             }
             .tint(Theme.accent)
+            // Системный Slider остается доступным VoiceOver. Касания
+            // пальцем обрабатывает тот же распознаватель, что на iPhone.
+            .overlay {
+                TimelineTouchSurface(actions: .init(
+                    playback: { timelinePlayback },
+                    preview: { scrubbing = $0 },
+                    seek: { remote.send(.seek(ms: Int($0 * 1000))) }
+                ))
+                .accessibilityHidden(true)
+            }
+            .onChange(of: timelinePlayback?.key) { _, _ in
+                scrubbing = nil
+                nativeScrubbing = nil
+            }
+            .onDisappear {
+                scrubbing = nil
+                nativeScrubbing = nil
+            }
             HStack {
                 Text(FullPlayerView.time(position))
                 Spacer()

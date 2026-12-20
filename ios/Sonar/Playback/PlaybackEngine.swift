@@ -225,6 +225,8 @@ final class PlaybackEngine {
     @ObservationIgnored private var outgoing: (deck: AVQueuePlayer, start: Date, span: Double, gain: Double)?
     @ObservationIgnored private var fadeIn: (start: Date, span: Double)?
     @ObservationIgnored private var loadToken = 0
+    /// Даже повторный запуск того же ref не принимает жест предыдущей загрузки.
+    var timelineGeneration: Int { loadToken }
     @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused
     @ObservationIgnored private var retried = false
     /// Третья попытка: поток не открылся и со свежей ссылкой — берём попроще (mp3 вместо FLAC, SC без двойника).
