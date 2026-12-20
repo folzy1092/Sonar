@@ -163,6 +163,15 @@ final class PlaybackEngine {
         order.indices.contains(pos) ? order[(pos + 1)...].map { tracks[$0] } : []
     }
 
+    /// Для нижней капсулы плеера: именно естественный следующий слот,
+    /// а не первый элемент списка при повторе одного или таймере до конца.
+    var nextTrackPreview: Track? {
+        guard let next = PlayerNextFooterSelection.position(
+            pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true
+        ) else { return nil }
+        return tracks[order[next]]
+    }
+
     /// Играет уже трек автоплея («Авто похожие»), а не твоей очереди — плейлист доиграл.
     var isInAuto: Bool {
         current.map { autoRefs.contains($0.ref) } ?? false

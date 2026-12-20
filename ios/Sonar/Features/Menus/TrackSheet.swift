@@ -8,6 +8,7 @@ import UIKit
 /// название, Настроение трека (свои теги), Не интересно, «Чаще · Реже · Никогда» для артиста, Удалить из плейлиста (если трек в списке). «+» — свои плейлисты Sonar (`AddToPlaylistSheet`).
 struct TrackSheet: View {
     let item: TrackMenuItem
+    var showsPlaybackQuality = false
     @Environment(PlaybackEngine.self) private var engine
     @Environment(LibraryStore.self) private var library
     @Environment(ChromeState.self) private var chrome
@@ -61,6 +62,25 @@ struct TrackSheet: View {
         return keys.map(TrackMoods.label).joined(separator: ", ")
     }
 
+    /// Это формат текущего потока, а не выбор качества. Строка не нажимается.
+    private func playbackQualityRow(_ quality: String) -> some View {
+        HStack(spacing: 18) {
+            SonarIcon(.waveLine, size: 22)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 32)
+                .accessibilityHidden(true)
+            Text(t("Качество аудио"))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 8)
+            Text(verbatim: quality)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .padding(.vertical, 9)
+        .accessibilityElement(children: .combine)
+    }
+
     var body: some View {
         scrollingMenu {
             VStack(alignment: .leading, spacing: 0) {
@@ -76,6 +96,9 @@ struct TrackSheet: View {
                         SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
                             engine.enqueue(track, next: true)
                             done("Сыграет следующим")
+                        }
+                        if showsPlaybackQuality, isCurrent, let quality = PlayerPlaybackQualityLabel.display(engine.quality) {
+                            playbackQualityRow(quality)
                         }
                         SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {
                             engine.playWave(from: track)

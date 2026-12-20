@@ -44,6 +44,7 @@ struct FullPlayerView: View {
     private var style: PlayerStyle { .current(settings) }
     @State private var scrubbing: Double?
     @State private var showQueue = false
+    @State private var timeRowHeight = PlayerMetrics.Bottom.timeRowHeight
     @State private var showSpeed = false
     /// Звук — одна панель для эквалайзера и сведения, четвёртая кнопка капсулы.
     @State private var soundPanel = PlayerSoundPanelState()
@@ -133,11 +134,6 @@ struct FullPlayerView: View {
                 }
                 // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
                 if let track = engine.current, !showLyrics {
-                    if style != .large, let next = engine.upNext.first {
-                        upNextChip(next)
-                            .padding(.bottom, PlayerMetrics.Title.chipToTitle)
-                            .layoutPriority(1)
-                    }
                     // блок названия не сжимается: ужимается обложка «Обычный» / «Пластинка» (PLAYER_D4 §2.3)
                     titleBlock(track)
                         .padding(.horizontal, titleSideInset)
@@ -280,7 +276,7 @@ struct FullPlayerView: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(item: $trackMenu) { item in
-            TrackSheet(item: item)
+            TrackSheet(item: item, showsPlaybackQuality: true)
         }
         .sheet(isPresented: $addToPlaylist) {
             if let track = engine.current {
@@ -612,9 +608,7 @@ struct FullPlayerView: View {
                         translation: lyricsStore.translation,
                         // слой начинается у верхней и кончается у нижней безопасной зоны (PLAYER_D4 §3.2)
                         topInset: PlayerMetrics.LyricsField.topInset,
-                        bottomInset: PlayerMetrics.LyricsField.layerBottomInset(
-                            chromeHidden: chromeHidden, waveSlider: SliderStyle.current(settings) == .wave_bars,
-                            safeBottom: safeBottom),
+                        bottomInset: lyricsPlaybackBottomInset,
                         onSeek: { engine.seek(to: $0) },
                         onTouch: touched,
                         onLineChange: { _ in lineChanged() }
@@ -649,9 +643,7 @@ struct FullPlayerView: View {
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                         .frame(height: chromeHidden ? Self.lyricsFadeBottom : PlayerMetrics.LyricsField.bottomFade)
                     Color.clear
-                        .frame(height: chromeHidden ? 0 : PlayerMetrics.LyricsField.layerBottomInset(
-                            chromeHidden: false, waveSlider: SliderStyle.current(settings) == .wave_bars,
-                            safeBottom: safeBottom))
+                        .frame(height: chromeHidden ? 0 : lyricsPlaybackBottomInset)
                 }
                 .animation(Motion.spring, value: chromeHidden)
             }
@@ -663,6 +655,14 @@ struct FullPlayerView: View {
                 showLyricsMenu = true
             }
         }
+    }
+
+    private var lyricsPlaybackBottomInset: CGFloat {
+        let base = PlayerMetrics.LyricsField.layerBottomInset(
+            chromeHidden: chromeHidden, waveSlider: SliderStyle.current(settings) == .wave_bars, safeBottom: safeBottom)
+        return chromeHidden ? base : base + PlayerFooterGeometry.bottomGrowth(
+            height: timeRowHeight, baseHeight: PlayerMetrics.Bottom.timeRowHeight,
+            baseGap: PlayerMetrics.Bottom.timeToBar, hasNext: engine.nextTrackPreview != nil)
     }
 
     /// Высота затухания текста под шапкой (шапка — 52 pt).
@@ -943,7 +943,7 @@ struct FullPlayerView: View {
         let m = PlayerMetrics.CoverHeader.self
         let context = engine.contextLabel
         let queue = t("Очередь")
-        // На большой обложке это единственная кнопка очереди: действие видно до потенциального усечения источника.
+        // На большой обложке действие видно до потенциального усечения источника.
         let title = style == .large && context != queue ? "\(queue) · \(context)" : context
         return Button { showQueue = true } label: {
             CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
@@ -967,12 +967,7 @@ struct FullPlayerView: View {
             }
             .foregroundStyle(Color(m.foreground))
             .frame(height: m.contextHeight)
-            .background {
-                // тёмное стекло: заливка поверх размытия, как у капсулы значков внизу (материал тёмный и в светлой теме)
-                Capsule().fill(Color(m.contextFill))
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .environment(\.colorScheme, .dark)
-            }
+            .background(PlayerMatteFill.context, in: Capsule())
         }
         .buttonStyle(PressableStyle())
         .animation(Motion.spring, value: engine.shuffle)
@@ -1046,21 +1041,11 @@ struct FullPlayerView: View {
                 .transition(.opacity.combined(with: .offset(y: 4)))
                 .accessibilityLabel("Почему этот трек: \(reason)")
             }
-            if let quality = engine.quality {
-                Text(quality)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.1), in: Capsule())
-                    .transition(.opacity)
-            }
             if let parts = engine.ownSoundParts {
                 OwnSoundChip(parts: parts) { showSpeed = true }
             }
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
-        .animation(Motion.spring, value: engine.quality)
         .animation(Motion.spring, value: engine.servedBy)
         .animation(Motion.spring, value: engine.ownSoundParts)
         .animation(Motion.spring, value: align)
@@ -1107,40 +1092,6 @@ struct FullPlayerView: View {
         .accessibilityLabel("Исполнитель: \(track.artist)")
     }
 
-    /// Чип «Далее» над названием, по центру экрана (PLAYER_D4 §2.3): обложка следующего · «Далее: название». В последние
-    /// 10 с (`queue.preview`) — «через N с: название» и подсветка акцентом. Тап — очередь. Без большой обложки.
-    private func upNextChip(_ next: Track) -> some View {
-        let m = PlayerMetrics.Title.self
-        let left = engine.duration - (scrubbing ?? engine.position)
-        let soon = settings.bool("queue.preview") && engine.duration > 0 && left <= m.previewSeconds && left > 0
-        let lead = soon ? t("через {n} с", ["n": "\(Int(left.rounded(.up)))"]) : t("Далее")
-        return Button { showQueue = true } label: {
-            // ширина по тексту, не больше экрана минус 48; название обрезается многоточием
-            CappedWidth(limit: PlayerMetrics.widthLimit(screenWidth: playerSize.width, inset: m.chipWidthInset)) {
-                HStack(spacing: m.chipGap) {
-                    CoverImage(url: next.coverURL, cornerRadius: m.chipCoverRadius)
-                        .frame(width: m.chipCover, height: m.chipCover)
-                    Text(verbatim: "\(lead): \(next.title)")
-                        .lineLimit(1)
-                }
-                .padding(.leading, m.chipLeading)
-                .padding(.trailing, m.chipTrailing)
-            }
-            .font(.system(size: m.chipFont, weight: .medium))
-            .foregroundStyle(Color(m.titleColor))
-            .frame(height: m.chipHeight)
-            .background(Theme.accent.opacity(soon ? 0.35 : 0), in: Capsule())
-            .background(Color(m.chipFill), in: Capsule())
-            .background {
-                // материал тёмный и в светлой теме, как у капсулы контекста
-                Capsule().fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, .dark)
-            }
-        }
-        .buttonStyle(PressableStyle())
-        .frame(maxWidth: .infinity)
-    }
-
     private func openArtist(_ artist: ArtistRef) {
         router.push(.artist(ref: artist.ref, name: artist.name), on: chrome.tab, chrome: chrome)
     }
@@ -1178,28 +1129,35 @@ struct FullPlayerView: View {
         router.playerOpen = false
     }
 
-    private var timeRow: some View {
-        HStack {
-            Text(Self.time(scrubbing ?? engine.position))
-                .layoutPriority(1)
-            Spacer()
-            Text(Self.time(engine.duration))
-                .layoutPriority(1)
+    private func timeRow(next: Track?) -> some View {
+        let position = scrubbing ?? engine.position
+        let remaining = engine.duration - position
+        let countdown = settings.bool("queue.preview") && scrubbing == nil && remaining > 0
+            && remaining <= PlayerMetrics.Title.previewSeconds ? Int(remaining.rounded(.up)) : nil
+        return PlayerTimeRowLayout {
+            Text(Self.time(position)).fixedSize(horizontal: true, vertical: false)
+            Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
+            if let next {
+                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL, countdown: countdown) {
+                    touched()
+                    showQueue = true
+                }
+            }
         }
-        .font(.system(size: PlayerMetrics.Bottom.timeFont).monospacedDigit())
+        .font(.caption.monospacedDigit())
         .foregroundStyle(onArt ? Color(PlayerMetrics.Bottom.timeColor) : Theme.textSecondary)
-        // строка 16 (PLAYER_D4 §2.1): только два времени
-        .frame(height: PlayerMetrics.Bottom.timeRowHeight)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { timeRowHeight = $0 }
     }
 
     /// На обложке полоса толще, а до транспорта больше воздуха; в полном тексте геометрия прежняя.
     private var bottomBlock: some View {
         let m = PlayerMetrics.Bottom.self
+        let next = engine.nextTrackPreview
         return VStack(spacing: 0) {
             slider
                 .padding(.horizontal, m.edgeInset)
-            timeRow
-                .padding(.top, m.timeToBar)
+            timeRow(next: next)
+                .padding(.top, next == nil ? m.timeToBar : PlayerFooterGeometry.nextRowTopGap)
                 .padding(.horizontal, m.edgeInset)
             transport
                 .padding(.top, m.transportToTime + (showLyrics ? 0 : m.coverTransportExtra))
@@ -1211,18 +1169,6 @@ struct FullPlayerView: View {
         .padding(.top, PlayerMetrics.Title.toBar)
         .padding(.bottom, -PlayerMetrics.Bottom.capsuleOverlap(safeBottom: safeBottom))
         .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
-    }
-
-    /// Тёмное стекло капсулы значков: заливка, размытие фона, рамка и тень (PLAYER_D4 §2.1).
-    private var capsuleGlass: some View {
-        let c = PlayerMetrics.Bottom.IconCapsule.self
-        let shape = RoundedRectangle(cornerRadius: c.radius, style: .continuous)
-        return shape.fill(Color(c.glassFill))
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(shape.strokeBorder(Color(c.borderColor), lineWidth: c.borderWidth))
-            .shadow(color: Color(c.shadowColor), radius: c.shadowRadius, y: c.shadowY)
-            // материал тёмный и в светлой теме: капсула лежит на затемнённой обложке
-            .environment(\.colorScheme, .dark)
     }
 
     /// Одна капсула из пяти равных колонок: ♥ · ＋ · Т · звук · «1×». Колонка нажимается вся, подписей нет.
@@ -1237,7 +1183,7 @@ struct FullPlayerView: View {
         }
         .padding(.horizontal, c.innerPadding)
         .frame(height: PlayerMetrics.Bottom.capsuleHeight)
-        .background { capsuleGlass }
+        .background(PlayerMatteFill.controls, in: RoundedRectangle(cornerRadius: c.radius, style: .continuous))
     }
 
     /// Колонка капсулы: на всю свою долю ширины, высота кнопки, нажимается вся.

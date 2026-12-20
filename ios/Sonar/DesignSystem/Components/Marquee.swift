@@ -9,6 +9,7 @@ struct MarqueeText: View {
     /// Скорость, pt/с.
     var speed: Double = 28
     var gap: CGFloat = 36
+    var initialPause: Double = 1.6
     /// На время жеста текст остается в текущей позиции относительно обложки, без покадровой перерисовки.
     var pausedAt: Date? = nil
 
@@ -30,9 +31,9 @@ struct MarqueeText: View {
                 if overflows, !reduceMotion {
                     TimelineView(.animation(paused: pausedAt != nil)) { context in
                         let cycle = Double(textWidth + gap) / speed
-                        let pause = 1.6
-                        let t = (pausedAt ?? context.date).timeIntervalSince(start).truncatingRemainder(dividingBy: cycle + pause)
-                        let shift = t < pause ? 0 : CGFloat((t - pause) / cycle) * (textWidth + gap)
+                        let t = (pausedAt ?? context.date).timeIntervalSince(start)
+                            .truncatingRemainder(dividingBy: cycle + initialPause)
+                        let shift = t < initialPause ? 0 : CGFloat((t - initialPause) / cycle) * (textWidth + gap)
                         HStack(spacing: gap) {
                             label
                             label

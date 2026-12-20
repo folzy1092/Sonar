@@ -1,0 +1,56 @@
+import Foundation
+import XCTest
+@testable import Sonar
+
+final class PlayerMatteFooterTests: XCTestCase {
+    func testCompactNormalWidthKeepsQueueBetweenTimeLabels() {
+        let arrange = PlayerFooterGeometry.arrange(width: 320 - 2 * 24, leading: 25, trailing: 32)
+        XCTAssertEqual(arrange, .init(inline: true, queueWidth: 188))
+    }
+
+    func testAsymmetricTimesReserveTheLargerWidthOnBothSides() {
+        XCTAssertEqual(PlayerFooterGeometry.idealWidth(leading: 20, trailing: 50), 304)
+        XCTAssertFalse(PlayerFooterGeometry.arrange(width: 303, leading: 20, trailing: 50).inline)
+        XCTAssertTrue(PlayerFooterGeometry.arrange(width: 304, leading: 50, trailing: 20).inline)
+    }
+
+    func testLargeTypeAndNarrowWidthStackWithoutWideningTimingRow() {
+        let accessible = PlayerFooterGeometry.arrange(width: 320 - 2 * 24, leading: 73, trailing: 76)
+        XCTAssertEqual(accessible, .init(inline: false, queueWidth: 188))
+        let narrow = PlayerFooterGeometry.arrange(width: 160, leading: 41, trailing: 39)
+        XCTAssertEqual(narrow, .init(inline: false, queueWidth: 160))
+    }
+
+    func testTimingButtonDoesNotClaimTheOverflowingSliderTouchArea() {
+        let defaultTrack = CGFloat(4)
+        let sliderTouch = CGFloat(24)
+        XCTAssertGreaterThanOrEqual(PlayerFooterGeometry.nextRowTopGap, (sliderTouch - defaultTrack) / 2)
+    }
+
+    func testLyricsSpaceTracksActuallyMeasuredFooterHeight() {
+        XCTAssertEqual(PlayerFooterGeometry.bottomGrowth(height: 16, baseHeight: 16, baseGap: 7, hasNext: false), 0)
+        XCTAssertEqual(PlayerFooterGeometry.bottomGrowth(height: 44, baseHeight: 16, baseGap: 7, hasNext: true), 32)
+        XCTAssertEqual(PlayerFooterGeometry.bottomGrowth(height: 80, baseHeight: 16, baseGap: 7, hasNext: true), 68)
+    }
+
+    func testNextPreviewFollowsNaturalQueueWithoutInventingATrack() {
+        let next = PlayerNextFooterSelection.position
+        XCTAssertEqual(next(0, 3, .off, false), 1)
+        XCTAssertEqual(next(2, 3, .all, false), 0)
+        XCTAssertNil(next(2, 3, .off, false))
+        XCTAssertNil(next(0, 3, .one, false))
+        XCTAssertNil(next(0, 3, .off, true))
+        XCTAssertNil(next(0, 1, .all, false))
+        XCTAssertNil(next(0, 0, .off, false))
+    }
+
+    func testPlaybackQualityIgnoresTransportAndUnknownBitrate() {
+        for unknown in [nil, "", "HLS", "HLS · SoundCloud", "Офлайн", "     "] as [String?] {
+            XCTAssertNil(PlayerPlaybackQualityLabel.display(unknown))
+        }
+        XCTAssertEqual(PlayerPlaybackQualityLabel.display("AAC 256 · SoundCloud"), "AAC 256")
+        XCTAssertEqual(PlayerPlaybackQualityLabel.display("MP3 0"), "MP3")
+        XCTAssertEqual(PlayerPlaybackQualityLabel.display("FLAC"), "FLAC")
+        XCTAssertEqual(PlayerPlaybackQualityLabel.display(" opus 160 "), "OPUS 160")
+    }
+}
