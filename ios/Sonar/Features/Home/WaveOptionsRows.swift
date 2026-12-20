@@ -22,6 +22,21 @@ enum MixOptions {
     }
 }
 
+// Один язык выбора у настроений и фильтров: спокойный фон и контур только у выбранного.
+struct MixChoiceSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(Theme.raised, in: shape)
+            .overlay {
+                if selected { shape.strokeBorder(Theme.text, lineWidth: 2).allowsHitTesting(false) }
+            }
+            .contentShape(shape)
+    }
+}
+
 struct WaveOptionsRows: View {
     private let settings = SettingsStore.shared
 
@@ -64,7 +79,8 @@ struct WaveOptionsRows: View {
             Text(t(title)).font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 5) { buttons(key, current, options) }
+                HStack(spacing: 6) { buttons(key, current, options) }
+                    .fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 4) { buttons(key, current, options) }
             }
         }
@@ -77,16 +93,16 @@ struct WaveOptionsRows: View {
             Button {
                 settings.set(key, .string(value))
             } label: {
-                Label((key == MixOptions.language ? (value == "en" ? "🇺🇸 " : value == "ru" ? "🇷🇺 " : "") : "") + t(label), systemImage: active ? "checkmark" : "circle")
+                Text((key == MixOptions.language ? (value == "en" ? "🇺🇸 " : value == "ru" ? "🇷🇺 " : "") : "") + t(label))
+                    .foregroundStyle(Theme.text)
                     .font(.subheadline)
                     .multilineTextAlignment(.leading)
                     // длинный перевод переносится, а не обрезается
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .frame(minHeight: 44)
-                    .background(Theme.raised, in: Capsule())
-                    .contentShape(Capsule())
+                    .modifier(MixChoiceSurface(shape: Capsule(), selected: active))
             }
             .buttonStyle(PressableStyle(scale: 0.96))
             .accessibilityAddTraits(active ? .isSelected : [])
