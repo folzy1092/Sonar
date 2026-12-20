@@ -227,6 +227,49 @@ mod tests {
   }
 
   #[test]
+  fn deleting_selected_local_style_keeps_export_and_preview_valid_without_sync() {
+    const STYLE:&str="appearance.style";
+    const LIST:&str="appearance.custom_styles";
+    for selected_in_overlay in [true,false] {
+      let mut db=setup();
+      let axes=json!({"surface":"classic","font":"Manrope Variable","font_display":"Manrope Variable","title_style":"plain",
+        "icon_stroke":1.75,"anim_track":"classic","anim_like":"classic","anim_nav":"plate","progress_look":"line","loading":"color"});
+      let selected=json!({"id":"local1","name":"Selected","axes":axes.clone()});
+      let kept=json!({"id":"local2","name":"Kept","axes":axes});
+      let catalog=codec::wire_from_base(LIST,&json!([selected.clone(),kept.clone()])).unwrap();
+      for (key,value) in [(STYLE,json!("custom:local1")),(LIST,json!([selected.clone()]))] {
+        db.execute("INSERT INTO settings (user_id,key,value_json,rev) VALUES('local',?1,?2,17)",params![key,value.to_string()]).unwrap();
+      }
+      let mut imports=Pairs::from([(LIST.into(),catalog),("appearance.mode".into(),json!("light"))]);
+      if selected_in_overlay {imports.insert(STYLE.into(),json!("custom:local1"));}
+      apply(&mut db,"A","local",None,&imports).unwrap();
+      apply(&mut db,"B","local",None,&imports).unwrap();
+
+      let renamed=json!({"id":"local1","name":"Renamed","axes":selected["axes"]});
+      let changed=manual_setting(&mut db,"A","local",LIST,&json!([renamed,kept.clone()]),111).unwrap();
+      assert_eq!(changed.values.get(STYLE),imports.get(STYLE));
+      let deleted=manual_setting(&mut db,"A","local",LIST,&json!([kept]),112).unwrap();
+      assert!(deleted.local_only);
+      assert_eq!(deleted.values[STYLE],"custom");
+      assert_eq!(deleted.values["appearance.mode"],"light");
+      assert_eq!(deleted.values[LIST].as_array().unwrap().len(),1);
+
+      let current=snapshot(&db,"A","local",None).unwrap();
+      let file=encode(&current).unwrap();
+      let preview=parse(&file).unwrap();
+      assert_eq!(preview[STYLE],"custom");
+      assert_eq!(codec::plan_import(&current,&preview).unwrap().allowed[STYLE],"custom");
+      assert_eq!(snapshot(&db,"B","local",None).unwrap()[STYLE],"custom:local1");
+
+      let (saved,rev)=db.query_row("SELECT value_json,rev FROM settings WHERE key='appearance.style'",[],
+        |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).unwrap();
+      assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(),"custom:local1");
+      assert_eq!(rev,17);
+      assert_eq!(db.query_row("SELECT value FROM sync_rev",[],|r|r.get::<_,i64>(0)).unwrap(),17);
+    }
+  }
+
+  #[test]
   fn overlay_survives_base_pull_and_clear_is_account_scoped() {
     let mut db=setup();
     let a=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("large"))]);
@@ -273,14 +316,38 @@ pub(crate) fn manual_setting(
   let tx=storage(conn.transaction())?;
   if matches!(key,"appearance.custom_styles"|"audio.eq_presets") {
     let wire=codec::wire_from_base(key,value).ok_or(ProfileError::Invalid)?;
+    let mut values=storage(load_overrides(&tx,scope))?;
+    // Команда пришла из редактора импортированной коллекции. Если пользователь уже
+    // сбросил override, старый полный список не должен записаться в синхронизацию.
+    let previous=values.get(key).ok_or(ProfileError::Stale)?;
+    let reset_style=if key=="appearance.custom_styles" {
+      let selected=if let Some(value)=values.get("appearance.style") {
+        value.as_str().map(str::to_owned)
+      } else {
+        storage(tx.query_row("SELECT value_json FROM settings WHERE user_id=?1 AND key='appearance.style'",
+          [local_user],|r|r.get::<_,String>(0)).optional())?.and_then(|v|serde_json::from_str::<String>(&v).ok())
+      };
+      let contains=|list:&Value,id:&str|list.as_array().is_some_and(|rows|rows.iter().any(|row|row[0].as_str()==Some(id)));
+      selected.as_deref().and_then(|v|v.strip_prefix("custom:"))
+        .is_some_and(|id|contains(previous,id) && !contains(&wire,id))
+    } else {false};
     let replaced=storage(tx.execute(
       "UPDATE settings_profile_overrides SET wire_json=?3 WHERE scope=?1 AND key=?2",
       params![scope,key,wire.to_string()],
     ))?;
-    // Команда пришла из редактора импортированной коллекции. Если пользователь уже
-    // сбросил override, старый полный список не должен записаться в синхронизацию.
     if replaced!=1 {return Err(ProfileError::Stale)}
-    let values=storage(load_overrides(&tx,scope))?;
+    values.insert(key.to_owned(),wire);
+    if reset_style {
+      // Оси вида не меняются. Ручной стиль теперь несохраненный, а выбор другого
+      // устройства/аккаунта и его ревизия остаются как были.
+      let unsaved=json!("custom");
+      storage(tx.execute(
+        "INSERT INTO settings_profile_overrides(scope,key,wire_json) VALUES(?1,'appearance.style',?2)
+         ON CONFLICT(scope,key) DO UPDATE SET wire_json=excluded.wire_json",
+        params![scope,unsaved.to_string()],
+      ))?;
+      values.insert("appearance.style".into(),unsaved);
+    }
     storage(tx.commit())?;
     return Ok(ManualSetting {values,local_only:true})
   }
