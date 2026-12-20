@@ -363,7 +363,7 @@
   {#if clipVideo && !offline.on}
     <!-- YouTube не предоставляет кадры для подсветки. Постер клипа, без второго плеера или чтения iframe. -->
     {#key clipVideo.video.id}
-      <img class="clip-poster" src={'https://i.ytimg.com/vi/' + clipVideo.video.id + '/hqdefault.jpg'}
+      <img class="clip-poster" src={offline.src('https://i.ytimg.com/vi/' + clipVideo.video.id + '/hqdefault.jpg')}
         alt="" aria-hidden="true" referrerpolicy="no-referrer" onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
     {/key}
   {/if}
