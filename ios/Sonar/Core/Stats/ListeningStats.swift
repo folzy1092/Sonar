@@ -157,7 +157,7 @@ enum StatsEngine {
         case .week, .month:
             let n = period == .week ? 7 : 30
             guard let first = periodStart(period, today: today, calendar: calendar) else { return [] }
-            let starts = (0 ..< n).compactMap { calendar.date(byAdding: .day, value: $0, to: first) }
+            let starts = (0 ..< n).compactMap { shiftedStart(.day, by: $0, from: first, calendar: calendar) }
             var ms = [Int](repeating: 0, count: starts.count)
             let index = Dictionary(uniqueKeysWithValues: starts.enumerated().map { ($1, $0) })
             for row in rows {
@@ -168,8 +168,8 @@ enum StatsEngine {
             let n = period == .year ? 12 : 24
             let month = calendar.dateInterval(of: .month, for: today)?.start ?? today
             guard let first = periodStart(period, today: today, calendar: calendar)
-                ?? calendar.date(byAdding: .month, value: 1 - n, to: month) else { return [] }
-            let starts = (0 ..< n).compactMap { calendar.date(byAdding: .month, value: $0, to: first) }
+                ?? shiftedStart(.month, by: 1 - n, from: month, calendar: calendar) else { return [] }
+            let starts = (0 ..< n).compactMap { shiftedStart(.month, by: $0, from: first, calendar: calendar) }
             var ms = [Int](repeating: 0, count: starts.count)
             let index = Dictionary(uniqueKeysWithValues: starts.enumerated().map { ($1, $0) })
             for row in rows {
@@ -184,15 +184,23 @@ enum StatsEngine {
         }
     }
 
+    /// В некоторых поясах день начинается в 01:00. Переносим календарную дату, а не этот час:
+    /// для каждого столбика отдельно берём действительное начало его дня или месяца.
+    private static func shiftedStart(_ unit: Calendar.Component, by n: Int, from date: Date, calendar: Calendar) -> Date? {
+        guard let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date),
+              let shifted = calendar.date(byAdding: unit, value: n, to: noon) else { return nil }
+        return calendar.dateInterval(of: unit, for: shifted)?.start
+    }
+
     private static func periodStart(_ period: StatsPeriod, today: Date, calendar: Calendar, previous: Bool = false) -> Date? {
         let windows = previous ? 2 : 1
         switch period {
         case .week, .month:
             let days = period == .week ? 7 : 30
-            return calendar.date(byAdding: .day, value: 1 - windows * days, to: today)
+            return shiftedStart(.day, by: 1 - windows * days, from: today, calendar: calendar)
         case .year:
             guard let month = calendar.dateInterval(of: .month, for: today)?.start else { return nil }
-            return calendar.date(byAdding: .month, value: 1 - windows * 12, to: month)
+            return shiftedStart(.month, by: 1 - windows * 12, from: month, calendar: calendar)
         case .all:
             return nil
         }

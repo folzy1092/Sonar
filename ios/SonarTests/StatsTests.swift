@@ -41,6 +41,28 @@ final class StatsTests: XCTestCase {
         }
     }
 
+    func testWeekAroundMissingMidnightKeepsEveryPlayInItsLocalDay() throws {
+        var zone = utc
+        zone.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        let formatter = ISO8601DateFormatter()
+        func date(_ iso: String) throws -> Date { try XCTUnwrap(formatter.date(from: iso)) }
+        // 8 Sep 2024 jumps from 23:59 to 01:00; 9 Sep has a normal midnight.
+        let gapDay = try date("2024-09-08T04:00:00Z")
+        let nextDay = try date("2024-09-09T03:00:00Z")
+        let plays = [gapDay, nextDay].map { PlayRow(ref: "sc:1", artist: "A", at: $0, ms: 100) }
+        let week = StatsEngine.compute(rows: plays, tracks: [:], period: .week,
+                                       now: try date("2024-09-14T15:00:00Z"), calendar: zone)
+        XCTAssertEqual(Array(week.buckets.prefix(2).map(\.start)), [gapDay, nextDay])
+        XCTAssertEqual(Array(week.buckets.prefix(2).map(\.ms)), [100, 100])
+        XCTAssertEqual(week.buckets.map(\.ms).reduce(0, +), week.totalMs)
+
+        let priorMonday = try date("2024-09-02T04:00:00Z")
+        let startingAtOne = StatsEngine.compute(rows: [PlayRow(ref: "sc:1", artist: "A", at: priorMonday, ms: 100)],
+                                               tracks: [:], period: .week, now: gapDay, calendar: zone)
+        XCTAssertEqual(startingAtOne.buckets.first?.start, priorMonday)
+        XCTAssertEqual(startingAtOne.totalMs, 100)
+    }
+
     func testNamesakesSuppressLinkAndAvatarInEitherOrder() {
         let a = makeTrack("sc:1", "Artist")
         var b = a
