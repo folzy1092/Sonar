@@ -1,4 +1,5 @@
 name: Windows
+run-name: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && !inputs.refresh_latest && !inputs.announce && inputs.expected_sha == github.sha && format('Sonar candidate {0}', github.sha) || '' }}
 
 # Push и обычный ручной запуск: тесты и проверочный NSIS-установщик только в Actions.
 # Подписанный кандидат Releases: ручной publish или отдельный запрос владельца в main.
@@ -184,6 +185,7 @@ jobs:
         if: steps.ver.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE_ONLY: ${{ !inputs.refresh_latest && !inputs.announce }}
           HAS_TAURI_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
         run: |
@@ -191,6 +193,16 @@ jobs:
           TAG='${{ steps.ver.outputs.tag }}'
           V='${{ steps.ver.outputs.version }}'
           N='${{ steps.ver.outputs.build }}'
+          # Номер Windows зависит от номера запуска. Два одновременных запроса
+          # одного SHA не должны создавать две записи в списке. Подписывающие
+          # jobs последовательно входят в windows-release-main до checkout с тегами.
+          if [[ "$CANDIDATE_ONLY" == true ]]; then
+            older="$(git tag --points-at "$SOURCE_SHA" --list 'windows-v[0-9]*')"
+            while IFS= read -r old_tag; do
+              [[ -z "$old_tag" || "$old_tag" == "$TAG" ]] && continue
+              echo "::error::На этот коммит уже есть тег Windows: $old_tag. Проверьте прежний кандидат."; exit 1
+            done <<<"$older"
+          fi
           # --target влияет только на создание нового тега, а не исправляет старый.
           tag_ref="refs/tags/$TAG"
           existing="$(git ls-remote --tags origin "$tag_ref" "$tag_ref^{}")"

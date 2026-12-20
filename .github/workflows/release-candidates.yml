@@ -1,0 +1,35 @@
+name: Sonar · все сборки для бота
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  candidates:
+    # Повторный запуск также должен быть явным действием владельца.
+    if: github.repository == 'folzy1092/Sonar' && github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    concurrency:
+      group: sonar-release-candidates-${{ github.sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Подготовить проверку формата пакетов и подписей
+        run: python -m pip install 'aiohttp>=3.9,<4' 'cryptography>=43' 'PyYAML>=6,<7'
+      - name: Проверить сценарии запуска без публикации
+        run: python .github/scripts/test-release-candidates.py
+      - name: Запустить и проверить комплект
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
+        run: python .github/scripts/release_candidates.py

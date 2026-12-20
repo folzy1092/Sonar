@@ -1,4 +1,5 @@
 name: Android
+run-name: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && !inputs.refresh_latest && !inputs.announce && inputs.expected_sha == github.sha && format('Sonar candidate {0}', github.sha) || '' }}
 
 # Сборка Android-клиента (docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK (артефакт прогона).
 # Push и обычный ручной запуск: тесты и debug-APK только в Actions.
@@ -35,8 +36,9 @@ on:
       - '.github/workflows/android.yml'
 
 concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+  # Не прерывать подписываемый кандидат обычной проверочной сборкой.
+  group: android-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.publish && 'release' || 'preview' }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
 permissions:
   contents: read
