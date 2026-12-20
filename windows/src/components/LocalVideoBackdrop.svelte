@@ -8,6 +8,29 @@
   } = $props()
   let pageVisible = $state(false), element = $state<HTMLVideoElement | undefined>(), src = $state('')
   let failed = $state(false), duration = $state(0), showing = $state(false)
+  let tint = $state('')
+  // Собственный blob-файл уже декодируется в этом video. Два усредненных цвета, без второго декодера/звука.
+  $effect(() => {
+    const video = element, url = src
+    if (!video || !showing || !pageVisible || !url.startsWith('blob:')) { tint = ''; return }
+    const surface = document.createElement('canvas')
+    surface.width = 2; surface.height = 1
+    const ctx = surface.getContext('2d', { willReadFrequently: true })
+    let timer: ReturnType<typeof setInterval> | undefined
+    const sample = () => {
+      if (!ctx || video.currentSrc !== url || video.readyState < 2) return
+      try {
+        ctx.drawImage(video, 0, 0, 2, 1)
+        const c = ctx.getImageData(0, 0, 2, 1).data
+        tint = 'linear-gradient(90deg,rgba('+[c[0],c[1],c[2],.32]+'),transparent 36%,transparent 64%,rgba('+[c[4],c[5],c[6],.32]+'))'
+      } catch { clearInterval(timer); tint = '' }
+    }
+    sample()
+    if (playing && !matchMedia('(prefers-reduced-motion: reduce)').matches && !document.documentElement.classList.contains('no-motion'))
+      timer = setInterval(sample, 500)
+    video.addEventListener('seeked', sample); video.addEventListener('loadeddata', sample)
+    return () => { clearInterval(timer); video.removeEventListener('seeked', sample); video.removeEventListener('loadeddata', sample) }
+  })
   const entry = $derived(deviceVideo.entry(trackRef))
   const file = $derived(deviceVideo.enabled && visible && pageVisible ? entry.file : undefined)
 
@@ -56,11 +79,13 @@
       ondurationchange={(event) => duration = event.currentTarget.duration}
       onended={() => showing = false}
       onerror={(event) => { if (event.currentTarget.getAttribute('src') === src) { failed = true; showing = false } }}></video>
+    {#if tint}<div class="edge-light" style:background={tint}></div>{/if}
   {/if}
 </div>
 
 <style>
   .local-video { position: absolute; inset: 0; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .22s ease-out; }
+  .edge-light { position: absolute; inset: 0; pointer-events: none; }
   .local-video.showing { opacity: 1; }
   video { width: 100%; height: 100%; object-fit: cover; filter: brightness(.48); display: block; }
   @media (prefers-reduced-motion: reduce) { .local-video { transition: none; } }

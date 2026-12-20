@@ -67,6 +67,8 @@ describe('встройка YouTube', () => {
     expect(url.searchParams.get('autoplay')).toBe('0')
     expect(url.searchParams.get('origin')).toBe('http://tauri.localhost')
     expect(url.searchParams.get('start')).toBe('42')
+    expect(url.searchParams.has('cc_load_policy')).toBe(false) // не включать CC вопреки настройке YouTube
+    expect(parseYtMessage({event: 'onAutoplayBlocked'})).toEqual([{type:'blocked'}])
     expect(new URL(embedUrl('clipAAAAAA1', 'javascript:alert(1)')!).searchParams.has('origin')).toBe(false)
   })
   it('разбор сообщений плеера', () => {

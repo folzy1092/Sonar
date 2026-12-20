@@ -18,7 +18,7 @@ function setup(opts: { local?: string[]; blending?: boolean; transitioning?: boo
   const timers: (() => void)[] = []
   let memory: ClipMemory = readClipMemory(null)
   const state = { offline: false, playing: true, current: null as string | null, pauses: 0, resumes: 0, nexts: 0,
-    blending: !!opts.blending, transitioning: !!opts.transitioning, posMs: 0, seeks: [] as number[] }
+    commands: [] as string[], available: true, blending: !!opts.blending, transitioning: !!opts.transitioning, posMs: 0, seeks: [] as number[] }
   const host: ClipHost = {
     offline: () => state.offline,
     search: q => new Promise((resolve, reject) => { calls.push({ q, resolve, reject }) }),
@@ -27,6 +27,8 @@ function setup(opts: { local?: string[]; blending?: boolean; transitioning?: boo
     writeMemory: m => { memory = m },
     playing: () => state.playing,
     currentRef: () => state.current,
+    frameAvailable: () => state.available,
+    frameCommand: cmd => { state.commands.push(cmd) },
     pause: () => { state.pauses++; state.playing = false },
     resume: () => { state.resumes++; state.playing = true },
     next: () => { state.nexts++ },
@@ -354,9 +356,9 @@ describe('звук: одна дорожка за раз', () => {
     await playing(s)
     const id = 'clipAAAAAA1'
     s.ctl.videoReady(A.ref, id)
-    const cued = s.ctl.view
     expect(s.ctl.playManual(A.ref, id)).toBe(true)
-    expect(s.ctl.view).toBe(cued)
+    expect(s.ctl.view).toMatchObject({ phase: 'starting' })
+    expect(s.state.commands).toEqual(['playVideo'])
     s.ctl.videoState(A.ref, id, YT_PLAYING)
     s.ctl.videoTime(A.ref, id, 23)
     const active = s.ctl.view
@@ -372,8 +374,8 @@ describe('звук: одна дорожка за раз', () => {
     expect(retry).toMatchObject({ kind: 'video', phase: 'loading' })
     if (active.kind === 'video' && retry.kind === 'video') expect(retry.instance).not.toBe(active.instance)
     s.ctl.videoReady(A.ref, id)
-    expect(s.ctl.view).toMatchObject({ phase: 'cued' })
-    expect(s.state.pauses).toBe(1)
+    expect(s.ctl.view).toMatchObject({ phase: 'starting' })
+    expect(s.state.pauses).toBe(2)
   })
 
   it('ручная ссылка — тот же плеер, выбор запоминается; чужой трек — отказ', async () => {
@@ -492,5 +494,42 @@ describe('клип — единственный источник: пауза, в
     s.ctl.videoState(A.ref, 'clipAAAAAA1', YT_ENDED)
     expect(s.state.nexts).toBe(1)
     expect(s.state.resumes).toBe(0)
+  })
+})
+
+describe('один явный запуск клипа и поиск в меню', () => {
+  it('подтверждение вместо сведения отправляет play один раз; отказ возвращает звук Sonar', async () => {
+    const s = setup({blending:true}); await open(s,A)
+    s.calls[0].resolve({items:[ok(A,'clipAAAAAA1')]}); await flush()
+    s.ctl.confirm(); s.ctl.videoReady(A.ref,'clipAAAAAA1'); s.ctl.videoReady(A.ref,'clipAAAAAA1')
+    expect(s.state.commands).toEqual(['playVideo'])
+    expect(s.ctl.driving).toBe(false); expect(s.state.pauses).toBe(1)
+    s.ctl.videoBlocked(A.ref,'clipAAAAAA1')
+    expect(s.state.playing).toBe(true); expect(s.state.resumes).toBe(1)
+    expect(s.ctl.view).toMatchObject({phase:'blocked'})
+    s.ctl.videoState(A.ref,'clipAAAAAA1',YT_PLAYING)
+    expect(s.ctl.driving).toBe(true); expect(s.state.playing).toBe(false)
+  })
+  it('«Смотреть» из меню для уже готового кадра: одна попытка после закрытия, не при каждом наведении', async () => {
+    const s = setup(); await open(s,A)
+    s.calls[0].resolve({items:[ok(A,'clipAAAAAA1')]}); await flush()
+    s.ctl.videoReady(A.ref,'clipAAAAAA1'); s.state.available=false
+    s.ctl.playManual(A.ref,'clipAAAAAA1')
+    expect(s.state.commands).toEqual([]); expect(s.state.playing).toBe(true)
+    s.state.available=true; s.ctl.frameUncovered(); s.ctl.frameUncovered()
+    expect(s.state.commands).toEqual(['playVideo'])
+    expect(s.ctl.view).toMatchObject({phase:'starting'})
+  })
+  it('ручной запрос: только по нажатию, выдача без автозапуска, прошлый трек не побеждает', async () => {
+    const s = setup(); await open(s,A); s.calls[0].resolve({items:[]}); await flush()
+    expect(s.ctl.searchFor(A.ref,'  ')).toBe(false)
+    expect(s.ctl.searchFor(A.ref,' my clip ')).toBe(true)
+    expect(s.calls[1].q).toEqual({title:'my clip',artists:[]})
+    s.calls[1].resolve({items:[ok(A,'clipAAAAAA1'),clip('clipBBBBBB1','private',{embeddable:false})]}); await flush()
+    expect(s.ctl.view).toMatchObject({kind:'choose',options:[{id:'clipAAAAAA1'}]})
+    expect(s.state.commands).toEqual([])
+    s.ctl.searchFor(A.ref,'next result'); await s.play(B)
+    s.calls[2].resolve({items:[ok(A,'clipAAAAAA1')]}); await flush()
+    expect(s.ctl.view).toEqual({kind:'searching',ref:B.ref})
   })
 })

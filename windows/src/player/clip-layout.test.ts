@@ -57,6 +57,14 @@ describe('кадр клипа: всё влезает без обрезки и п
   })
 })
 
+describe('освободившееся место, когда управление скрыто', () => {
+  for (const [label,w,h] of SIZES) it(label, () => {
+    const shown = at(w,h), idle = at(w,h,{idle:true})
+    expect(idle.frameH).toBeGreaterThan(shown.frameH)
+    expect(idle.used).toBeLessThanOrEqual(h)
+  })
+})
+
 describe('чёлки окна', () => {
   it('широкий кадр не заходит под чёлки: встаёт между ними или ниже — где кадр крупнее', () => {
     for (const [, w, h] of SIZES) for (const extra of [{}, noText]) {

@@ -25,6 +25,7 @@ export interface ClipVideo {
   channel?: string
   /** С какой секунды открыть: возврат на экран продолжает с того же места. */
   startSec: number
+  playOnReady?: boolean
 }
 export type ClipNone = 'offline' | 'unconfigured' | 'quota' | 'limit' | 'unavailable' | 'signed_out' | 'error' | 'not_found' | 'weak'
 export type ClipView =
@@ -39,7 +40,7 @@ export type ClipView =
   /** loading — плеер грузится, играет Sonar; held — ждём конца перехода; cued — ждём нажатия в кадре; playing — источник звука и времени видео
    *  (в том числе на ручной паузе); yielded — Sonar заиграл сам, видео уступило; blocked — окно не дало запустить
    *  видео без нажатия, играет Sonar, пока не нажмут «играть» в кадре. */
-  | { kind: 'video'; ref: string; video: ClipVideo; instance: number; phase: 'loading' | 'held' | 'cued' | 'playing' | 'yielded' | 'blocked' }
+  | { kind: 'video'; ref: string; video: ClipVideo; instance: number; phase: 'loading' | 'held' | 'cued' | 'starting' | 'playing' | 'yielded' | 'blocked' }
   | { kind: 'failed'; ref: string; video: ClipVideo; failure: ClipFailure }
 
 export interface ClipHost {
@@ -52,6 +53,8 @@ export interface ClipHost {
   writeMemory(memory: ClipMemory): void
   playing(): boolean
   currentRef(): string | null
+  frameCommand(cmd: 'playVideo' | 'pauseVideo'): void
+  frameAvailable(): boolean
   pause(): void
   resume(): void
   /** Позиция музыки Sonar, мс: запоминается при входе в клип и возвращается при выходе. */
@@ -92,6 +95,8 @@ export class ClipController {
   private pausedFor: string | null = null
   private musicMs: number | null = null
   private userPaused = false
+  private queuedStart: number | null = null
+  private cancelStart: (() => void) | null = null
   private confirmed = false
   private ended: string | null = null
   private cancelHold: (() => void) | null = null
@@ -246,7 +251,7 @@ export class ClipController {
     const v = this.view
     if (v.kind !== 'confirm') return
     this.confirmed = true
-    this.set({ kind: 'video', ref: v.ref, video: v.video, instance: ++this.frameInstance, phase: 'loading' })
+    this.set({ kind: 'video', ref: v.ref, video: { ...v.video, playOnReady: true }, instance: ++this.frameInstance, phase: 'loading' })
   }
 
   private current(ref: string, id: string) {
@@ -256,7 +261,7 @@ export class ClipController {
     return v.kind === 'video' && v.ref === ref && v.video.id === id ? v : null
   }
 
-  /** Готова лишь оболочка YouTube (не воспроизведение). Трек не останавливаем и не отправляем playVideo. */
+  /** Готовность кадра сама не включает видео. Ручной выбор передает один запрос на запуск. */
   videoReady(ref: string, id: string) {
     const v = this.current(ref, id)
     if (!v || v.phase !== 'loading' && v.phase !== 'held') return
@@ -267,6 +272,41 @@ export class ClipController {
       return
     }
     this.set({ ...v, phase: 'cued' })
+    if (v.video.playOnReady) this.queuedStart = v.instance
+    this.frameUncovered()
+  }
+
+  /** «Смотреть» может закрывать меню, под которым тот же кадр уже готов. Дождаться именно этого кадра. */
+  frameUncovered() {
+    const v = this.view
+    if (v.kind !== 'video' || this.queuedStart !== v.instance || !this.host.frameAvailable()) return
+    this.startFromButton()
+  }
+
+  /** Готовность кадра сама по себе его не включает. Только выбор, подтверждение или кнопка Sonar. */
+  startFromButton(): boolean {
+    const v = this.view
+    if (v.kind !== 'video' || !this.current(v.ref, v.video.id) ||
+        !['cued', 'blocked', 'yielded'].includes(v.phase) || !this.host.frameAvailable() || this.host.transitioning()) return false
+    this.queuedStart = null
+    this.takeOver(v.ref)
+    this.set({ ...v, phase: 'starting' })
+    this.cancelStart = this.host.later(() => this.videoBlocked(v.ref, v.video.id), 4000)
+    this.host.frameCommand('playVideo')
+    return true
+  }
+
+  private clearStart() { this.cancelStart?.(); this.cancelStart = null }
+
+  cancelStarting(stayPaused = false) {
+    const v = this.view
+    if (v.kind !== 'video' || v.phase !== 'starting') return false
+    this.clearStart()
+    this.host.frameCommand('pauseVideo')
+    if (stayPaused) this.userPaused = true
+    this.restore()
+    this.set({ ...v, phase: 'cued' })
+    return true
   }
 
   private takeOver(ref: string) {
@@ -296,14 +336,17 @@ export class ClipController {
       this.userPaused = false
       this.set({ kind: 'skipped', ref })
       if (this.host.currentRef() === ref) this.host.next()
-    } else if (state === YT_PLAYING && (v.phase === 'cued' || v.phase === 'yielded' || v.phase === 'blocked')) {
+    } else if (state === YT_PLAYING && (v.phase === 'starting' || v.phase === 'cued' || v.phase === 'yielded' || v.phase === 'blocked')) {
       // Пользователь нажал ▶ в видимой встройке (autoplay=0). Загрузка или буферизация сюда не попадают.
       if (this.host.transitioning()) {
+        this.clearStart()
+        if (v.phase === 'starting') this.restore()
         this.set({ ...v, phase: 'held' })
         this.videoReady(ref, id)
         return
       }
-      this.takeOver(ref)
+      this.clearStart()
+      if (v.phase !== 'starting') this.takeOver(ref)
       this.set({ ...v, phase: 'playing' })
     }
   }
@@ -317,7 +360,9 @@ export class ClipController {
   /** Видео не пошло после команды «играть» (окно не дало запустить без нажатия): музыка — как была. */
   videoBlocked(ref: string, id: string) {
     const v = this.current(ref, id)
-    if (!v || v.phase !== 'playing' || this.userPaused) return
+    if (!v || (v.phase !== 'playing' && v.phase !== 'starting') || this.userPaused) return
+    this.clearStart()
+    this.host.frameCommand('pauseVideo')
     this.restore()
     this.set({ ...v, phase: 'blocked' })
   }
@@ -330,6 +375,7 @@ export class ClipController {
   videoError(ref: string, id: string, code: number | 'timeout') {
     const v = this.current(ref, id)
     if (!v) return
+    this.clearStart()
     const failure = code === 'timeout' ? 'timeout' : ytFailure(code)
     if (lastingFailure(failure)) this.host.writeMemory(rememberClip(this.memory(), ref, id, 'unavailable'))
     this.restore()
@@ -339,7 +385,13 @@ export class ClipController {
   /** Sonar заиграл сам (пользователь, медиаклавиша), пока шло видео: видео уступает, двух дорожек нет. */
   sonarStarted() {
     const v = this.view
-    if (v.kind !== 'video' || v.phase !== 'playing') return
+    if (v.kind !== 'video') return
+    if (v.phase === 'starting') {
+      // Пользователь/пульт вновь запустил музыку, пока приходил ответ кадра: старой попытке больше не даем забирать звук.
+      this.skip()
+      return
+    }
+    if (v.phase !== 'playing') return
     this.pausedFor = null
     this.musicMs = null
     this.userPaused = false
@@ -394,6 +446,27 @@ export class ClipController {
     this.search(++this.seq, track, show)
   }
 
+  /** Ручной поиск не меняет кэш автоподбора для этой записи. */
+  searchFor(ref: string, raw: string): boolean {
+    const title = raw.trim()
+    if (!title || title.length > 200 || this.host.offline() || !this.visible || !this.enabled ||
+        this.host.currentRef() !== ref || this.track?.ref !== ref ||
+        (this.view.kind !== 'choose' && this.view.kind !== 'none')) return false
+    const id = ++this.seq
+    this.set({ kind: 'searching', ref })
+    this.host.search({ title, artists: [] }).then(result => {
+      if (!this.fresh(id, ref) || this.host.currentRef() !== ref || this.host.offline()) return
+      const { excluded } = clipChoices(this.memory(), ref)
+      const list = serverClips(result).filter(c => c.embeddable && c.syndicated && !excluded.has(c.id))
+      const options = list.map(c => ({ id: c.id, title: c.title, channel: c.channel, durationSec: c.duration_s }))
+      this.set({ kind: 'choose', ref, close: false, options })
+    }, e => {
+      if (this.fresh(id, ref) && this.host.currentRef() === ref)
+        this.set({ kind: 'none', ref, reason: this.host.offline() ? 'offline' : searchFailure(e), options: [] })
+    })
+    return true
+  }
+
   /** Выбор из списка — запомнить для записи и показать. */
   pick(id: string) {
     const v = this.view
@@ -402,7 +475,7 @@ export class ClipController {
     if (!option) return
     this.host.writeMemory(rememberClip(this.memory(), v.ref, id, 'choose'))
     this.seq++
-    this.start(v.ref, { id, source: 'chosen', title: option.title, channel: option.channel, startSec: 0 })
+    this.start(v.ref, { id, source: 'chosen', playOnReady: true, title: option.title, channel: option.channel, startSec: 0 })
   }
 
   /** Ручная ссылка YouTube (`ManualClipLink`): тот же плеер, выбор запоминается для записи. */
@@ -412,7 +485,14 @@ export class ClipController {
     if (clipChoices(memory, ref).selected !== id) this.host.writeMemory(rememberClip(memory, ref, id, 'choose'))
     // Уже показанный плеер второй onReady не пришлёт. Сохраняем его фазу, часы и владельца звука.
     // После ошибки current() пуст: повторная попытка получит новый iframe, даже для того же адреса.
-    if (this.current(ref, id)) return true
+    const current = this.current(ref, id)
+    if (current) {
+      if (current.phase !== 'playing' && current.phase !== 'starting') {
+        this.queuedStart = current.instance
+        this.frameUncovered()
+      }
+      return true
+    }
     this.skipped.delete(ref)
     this.seq++
     this.leave()
@@ -420,7 +500,7 @@ export class ClipController {
     if (!this.visible) { this.set({ kind: 'idle' }); return true }
     if (this.host.offline()) { this.set({ kind: 'none', ref, reason: 'offline', options: [] }); return true }
     this.positions.delete(ref + '|' + id)
-    this.start(ref, { id, source: 'manual', startSec: 0 })
+    this.start(ref, { id, source: 'manual', startSec: 0, playOnReady: true })
     return true
   }
 
@@ -438,6 +518,8 @@ export class ClipController {
 
   /** Остановить встройку. `trackChanged` — ушли на другой трек: Sonar уже играет сам, паузу клипа забываем. */
   private leave(trackChanged = false) {
+    this.queuedStart = null
+    this.clearStart()
     this.cancelHold?.()
     this.cancelHold = null
     if (trackChanged) { this.pausedFor = null; this.musicMs = null; this.userPaused = false; return }
