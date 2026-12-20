@@ -125,10 +125,11 @@
   .with-handoff .pins-layout {
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
     align-items: flex-start;
     gap: var(--sp-3) var(--sp-4);
   }
+  /* Один закреп и продолжение стоят рядом. Если закрепов больше, у плашки снова правый край. */
+  .with-handoff .pins-layout:has(ul > li:nth-child(2)) { justify-content: space-between; }
   .with-handoff ul {
     flex: none;
     width: min(100%, calc(var(--pin-cols) * var(--pin-width) + (var(--pin-cols) - 1) * var(--sp-2)));

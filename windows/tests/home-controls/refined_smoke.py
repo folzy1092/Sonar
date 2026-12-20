@@ -28,8 +28,13 @@ def geometry(p, wide):
     last = max(y+h for _,y,_,h in pins_geometry(p))
     if wide:
         assert abs(first['y']-resume['y']) <= 1, (first, resume)
-        assert abs(layout['x']+layout['width']-resume['x']-resume['width']) <= 1, (layout, resume)
-        assert resume['x'] >= max(x+w for x,_,w,_ in pins_geometry(p))+15, resume
+        pins = pins_geometry(p)
+        if len(pins) == 1:
+            gap = p.locator('.pins .pins-layout').evaluate('e=>parseFloat(getComputedStyle(e).columnGap)')
+            assert abs(resume['x'] - (first['x']+first['width']+gap)) <= 1, (first, resume, gap)
+        else:
+            assert abs(layout['x']+layout['width']-resume['x']-resume['width']) <= 1, (layout, resume)
+            assert resume['x'] >= max(x+w for x,_,w,_ in pins)+15, resume
     else:
         assert resume['y'] >= last+11, (last, resume)
         assert abs(first['x']-resume['x'])<=1, resume
@@ -60,20 +65,18 @@ with sync_playwright() as pw:
 
     for width in (1500,1297,1280,960,920):
         page.set_viewport_size({'width':width,'height':920})
-        for n in (1,3,5):
+        for n in (1,2,3,5,1):
             page.evaluate('n=>testPins(n)', n)
             expect(page.locator(".pins .pin")).to_have_count(n)
-            closed,_=geometry(page,width>=1280 or n==1)
-            if width==1297:
-                assert 826 <= closed['x'] <= 890, closed
+            closed,_=geometry(page,width>=1280 or n<=2)
             old=pins_geometry(page)
             queue.click(); expect(page.locator('.pane-slot .pane')).to_be_visible()
-            opened,_=geometry(page,width==1500 or width in (1297,1280) and n==1)
+            opened,_=geometry(page,width==1500 or width in (1297,1280) and n<=2)
             if width>=1280:
                 assert pins_geometry(page)==old,(width,n,old,pins_geometry(page))
             queue.click(); expect(page.locator('.pane-slot .pane')).to_have_count(0)
             if width==1500:
-                print(f'{width}px, {n} pins: top aligned with queue open and closed, pins unchanged; right x {closed["x"]:.0f} → {opened["x"]:.0f}')
+                print(f'{width}px, {n} pins: top aligned with queue open and closed, pins unchanged; handoff x {closed["x"]:.0f} → {opened["x"]:.0f}')
     page.evaluate('testPins(0)')
     expect(page.locator('.pins h2')).to_have_count(0)
     expect(resume).to_be_visible()
