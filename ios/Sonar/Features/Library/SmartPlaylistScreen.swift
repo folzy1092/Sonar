@@ -57,13 +57,6 @@ struct SmartPlaylistScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                topBar
-                    .padding(.top, 8)
-                if searching {
-                    searchField
-                        .padding(.top, 12)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
                 artwork
                     .frame(maxWidth: .infinity)
                     .padding(.top, 34)
@@ -91,8 +84,15 @@ struct SmartPlaylistScreen: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
         }
+        .playlistToolbar {
+            topBar
+            if searching {
+                searchField
+                    .padding(.top, 12)
+                    .transition(.opacity)
+            }
+        }
         .pageBackground()
-        .statusBarBackdrop(page: true)
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: outcome)
         .task(id: recomputeKey) { recompute() }
@@ -126,7 +126,7 @@ struct SmartPlaylistScreen: View {
             HeaderTitleCapsule(title: title)
             CircleButton(icon: searching ? .close : .search, label: t("Найти")) {
                 searching.toggle()
-                if searching { searchFocused = true } else { query = "" }
+                if !searching { query = "" }
             }
             Menu {
                 Button(t("Изменить правила"), action: openEditor)
@@ -151,6 +151,7 @@ struct SmartPlaylistScreen: View {
             SonarIcon(.search, size: 20).foregroundStyle(Theme.textSecondary)
             TextField(t("Найти"), text: $query)
                 .focused($searchFocused)
+                .onAppear { searchFocused = true }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .foregroundStyle(Theme.text)

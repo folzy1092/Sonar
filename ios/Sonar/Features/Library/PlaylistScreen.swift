@@ -159,13 +159,6 @@ struct PlaylistScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                topBar
-                    .padding(.top, 8)
-                if searching, !editing {
-                    searchField
-                        .padding(.top, 12)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
                 artwork
                     .frame(maxWidth: .infinity)
                     .padding(.top, editing ? 24 : 34)
@@ -202,9 +195,17 @@ struct PlaylistScreen: View {
             glowScroll.update(offset)
             if !editing { chrome.scrolled(to: offset) }
         }
+        .pullRefresh(enabled: canRefresh) { await refresh() }
+        .playlistToolbar {
+            topBar
+            if searching, !editing {
+                searchField
+                    .padding(.top, 12)
+                    .transition(.opacity)
+            }
+        }
         .background { if let glow = systemGlow { ScrollingGlow(colors: glow, covers: meltCovers, scroll: glowScroll) } }
         .pageBackground()
-        .statusBarBackdrop(page: true, enabled: systemGlow == nil)
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel
@@ -218,7 +219,6 @@ struct PlaylistScreen: View {
         .animation(Motion.spring, value: tracks.count)
         .task(id: source) { await load() }
         .task(id: glowCovers) { await loadLikedGlow() }
-        .pullRefresh(enabled: canRefresh) { await refresh() }
         .onChange(of: own == nil) { _, gone in
             // свой плейлист удалили (здесь или синком) — назад
             if gone, case .sonar = source { dismiss() }
@@ -333,7 +333,7 @@ struct PlaylistScreen: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: isSystemList || editing ? 12 : 6) {
             if editing {
                 CircleButton(icon: .close, label: "Отменить") { finishEditing(apply: false) }
                     .transition(.scale.combined(with: .opacity))
@@ -344,11 +344,11 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
                 if isSystemList {
                     Spacer()
-                    searchButton
-                    filterMenu
                 } else {
                     HeaderTitleCapsule(title: title)
                 }
+                searchButton
+                filterMenu
                 CircleButton(icon: .more, label: "Меню списка", action: openMenu)
             }
         }
@@ -414,7 +414,7 @@ struct PlaylistScreen: View {
     private var searchButton: some View {
         CircleButton(icon: searching ? .close : .search, label: "Поиск в списке") {
             searching.toggle()
-            if searching { searchFocused = true } else { query = "" }
+            if !searching { query = "" }
         }
     }
 
@@ -440,6 +440,7 @@ struct PlaylistScreen: View {
                 if playlistMenu.entry == nil { query = value }
             }))
                 .focused($searchFocused)
+                .onAppear { searchFocused = true }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .foregroundStyle(Theme.text)
@@ -496,7 +497,7 @@ struct PlaylistScreen: View {
 
     /// Сколько круглых кнопок в `secondaryActions` (условия — те же, что там).
     private var circleCount: Int {
-        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1) + (isSystemList ? 0 : 2)
+        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1)
     }
 
     private var listenButton: some View {
@@ -514,11 +515,6 @@ struct PlaylistScreen: View {
     private var secondaryActions: some View {
         CircleButton(icon: .shuffle, label: t("Перемешать")) { play(shuffle: true) }
             .disabled(tracks.isEmpty)
-        // у обычного плейлиста поиск и фильтр не в шапке, а рядом со «Слушать»
-        if !isSystemList {
-            searchButton
-            filterMenu
-        }
         if editable {
             CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
                 .disabled(tracks.isEmpty)
