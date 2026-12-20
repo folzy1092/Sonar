@@ -8,7 +8,6 @@ import UIKit
 struct HomeView: View {
     var active: Bool
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var clockEpoch = 0
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
@@ -76,8 +75,8 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showModes) {
             WaveModeSheet()
-                // При особо крупном тексте не начинать в низкой шторке, которую ещё надо догадаться растянуть.
-                .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(440), .large])
+                // В одной панели десять настроений и три группы фильтров. Сразу открываем её полностью.
+                .presentationDetents([.large])
                 .presentationContentInteraction(.scrolls)
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
