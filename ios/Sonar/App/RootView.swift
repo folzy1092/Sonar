@@ -585,7 +585,6 @@ struct BottomChrome: View {
 
                 if hasMini {
                     MiniPlayer(compact: collapsed, open: openPlayer)
-                        .background(MiniPlayerSurface(height: miniHeight))
                         .frame(width: max(0, miniRight - miniLeft), height: miniHeight)
                         .onboardingTip("player")
                         .position(x: (miniLeft + miniRight) / 2, y: miniY)

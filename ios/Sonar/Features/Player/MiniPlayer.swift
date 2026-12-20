@@ -1,216 +1,325 @@
 import SwiftUI
 
-/// Мини-плеер (`IMG_6768`): капсула в цвет обложки — обложка кружком в кольце прогресса (`IMG` 09:53), название и исполнитель, лайк,
-/// пауза. Свёрнутая панель (`IMG_6769`): уже, без лайка, название бежит строкой. Тап — полный плеер,
-/// свайп вбок — действие из Профиль → Жесты → Мини-плеер (по умолчанию следующий / предыдущий). За 10 с до
-/// конца вместо исполнителя — «Дальше · …» (`queue.preview`). Форма и размер задаёт `BottomChrome`.
+/// Вся капсула — одна страница: обложка, подписи, кнопки и ее собственный фон.
 struct MiniPlayer: View {
-    /// Полоска прогресса «Линия внизу»: толщина и отступ от нижнего края капсулы.
-    static let lineHeight: CGFloat = 2.5
-    static let lineBottom: CGFloat = 5
-
     var compact = false
     let open: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
-    @Environment(LibraryStore.self) private var library
     @Environment(SettingsStore.self) private var settings
-    /// Карусель (COMMUNITY Э9): обложка с названием едут строкой за пальцем, соседний трек — следом.
-    @State private var shift: CGFloat = 0
-    /// Палец на капсуле. GestureState сам гаснет, даже если жест прервали (смена трека, прокрутка) — тогда
-    /// застрявший сдвиг возвращаем сами (раньше содержимое уезжало мимо капсулы).
-    @GestureState private var dragging = false
-    /// Отпустили и карусель доезжает — «прерванный жест» её не трогает.
-    @State private var settling = false
-    /// Ширина полосы карусели (обложка + название).
-    @State private var stripWidth: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Тап по плашке «Свой звук» — лист скорости с этим треком.
+    @GestureState private var touching = false
+    @State private var frozen: Snapshot?
+    @State private var shift: CGFloat = 0
+    @State private var settling = false
+    @State private var ignoreUntilLift = false
+    @State private var generation = 0
     @State private var showSpeed = false
 
-    /// Вид (Профиль → Мини-плеер): фон, прогресс, обложка, скругление.
-    private var style: MiniStyle { MiniStyle.current(settings) }
-    private var indicators: Set<ProgressIndicator> { style.progress }
-
-    /// «Дальше»: последние 10 секунд трека, если в очереди есть следующий.
-    private var previewNext: Track? {
-        guard settings.bool("queue.preview"), engine.duration > 0, engine.position > 0,
-              engine.duration - engine.position <= 10 else { return nil }
-        return engine.upNext.first
+    private struct Page: Identifiable {
+        let id: String
+        let track: Track
+        let slot: Int
     }
+    private struct Snapshot {
+        let position: Int
+        let readout: MiniReadout
+        let pages: [Page] // сначала текущая; порядок/дубли не меняются, пока едет лента
+        let left: GestureAction
+        let right: GestureAction
 
-    private var progress: Double {
-        engine.duration > 0 ? min(1, max(0, engine.position / engine.duration)) : 0
-    }
-
-    var body: some View {
-        // пульт: играет ПК — мини-плеер показывает его («Играет на …»)
-        if RemoteControl.shared.isActive {
-            RemoteMiniPlayer(compact: compact, open: open)
-                .transition(.opacity)
-        } else {
-            localBody
+        func neighbor(_ direction: SwipeDirection) -> Page? {
+            pages.first { $0.slot == CoverCarousel.slot(direction) }
         }
     }
 
-    @ViewBuilder
-    private var localBody: some View {
-        if let track = engine.current {
-            // компактный вид (IOS_COMPACT Э4): обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40
-            HStack(spacing: compact ? Sp.s2 : 10) {
-                carousel(current: track)
-                if !compact {
-                    Button {
-                        withAnimation(Motion.spring) { library.toggleLike(track) }
-                    } label: {
-                        SonarIcon(.heart, filled: library.isLiked(track), size: 22)
-                            .foregroundStyle(library.isLiked(track) ? Theme.accent : Theme.text)
-                            .scaleEffect(library.isLiked(track) ? 1.06 : 1)
-                            .frame(width: 40, height: 40)
-                            .contentShape(Rectangle())
+    var body: some View {
+        if RemoteControl.shared.isActive {
+            RemoteMiniPlayer(compact: compact, open: open)
+                .background(MiniPlayerSurface(height: compact ? BottomChrome.circle : BottomChrome.miniHeight))
+                .transition(.opacity)
+        } else if let track = engine.current {
+            GeometryReader { geo in
+                let width = geo.size.width
+                let height = geo.size.height
+                let idle = Page(id: track.ref, track: track, slot: 0)
+                let pages = reduceMotion ? [idle] : (frozen?.pages ?? [idle])
+                ZStack(alignment: .leading) {
+                    ForEach(pages) { page in
+                        MiniTrackCard(track: page.track, compact: compact, live: frozen == nil,
+                                      captured: page.slot == 0 ? frozen?.readout : nil,
+                                      open: open, showSpeed: $showSpeed)
+                            .frame(width: width, height: height)
+                            .allowsHitTesting(frozen == nil && page.slot == 0)
+                            .accessibilityHidden(page.slot != 0)
+                            .offset(x: CGFloat(page.slot) * CoverCarousel.step(width: width))
                     }
-                    .buttonStyle(PressableStyle(scale: 0.82))
-                    .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    .accessibilityLabel(library.isLiked(track) ? t("Убрать из Любимых") : t("В Любимые"))
                 }
-                Button {
-                    engine.toggle()
-                } label: {
-                    SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 22)
-                        .foregroundStyle(Theme.text)
-                        .contentTransition(.opacity)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableStyle(scale: 0.82))
-                .accessibilityLabel(engine.isPlaying ? t("Пауза") : t("Играть"))
-            }
-            .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
-            .padding(.trailing, compact ? Sp.s1 : 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(alignment: .leading) {
-                // «Заливка фона»: пройденная часть капсулы светлее
-                if indicators.contains(.fill) {
-                    GeometryReader { proxy in
-                        Rectangle()
-                            .fill(Theme.text.opacity(0.12))
-                            .frame(width: proxy.size.width * progress)
-                            .animation(.linear(duration: 0.25), value: progress)
+                .offset(x: reduceMotion ? 0 : shift)
+                .frame(width: width, height: height, alignment: .leading)
+                .clipped()
+                .contentShape(Rectangle())
+                .gesture(pan(width: width))
+                .onChange(of: touching) { _, down in
+                    guard !down else { return }
+                    let token = generation
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard token == generation, !touching else { return }
+                        ignoreUntilLift = false
+                        if !settling, frozen != nil { finish(at: 0) }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
-                    .transition(.opacity)
                 }
+                .onChange(of: width) { _, _ in interrupt() }
+                .onChange(of: engine.pos) { _, _ in queueChanged() }
+                .onChange(of: track.ref) { _, _ in queueChanged() }
+                .onDisappear { reset() }
             }
-            .overlay(alignment: .bottom) {
-                // «Линия внизу»: полоска внутри капсулы — от краёв не ближе радиуса скругления, чтобы не лежала на
-                // нижней рамке (FIXES Э5б §3.3); концы скруглены, под ней — тихая дорожка
-                if indicators.contains(.line) {
-                    let radius = style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight)
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Theme.text.opacity(0.12))
-                            Capsule()
-                                .fill(Theme.accent)
-                                .frame(width: max(Self.lineHeight, proxy.size.width * progress))
-                                .animation(.linear(duration: 0.25), value: progress)
-                        }
-                    }
-                    .frame(height: Self.lineHeight)
-                    // начинается там же, где название, а не под обложкой (владелец 2026-12-07: полоса под обложкой
-                    // смотрится ужасно); справа — от скругления
-                    .padding(.leading, lineLeading(radius: radius))
-                    .padding(.trailing, max(radius, Sp.s4))
-                    .padding(.bottom, Self.lineBottom)
-                    .transition(.opacity)
-                }
-            }
-            .animation(Motion.spring, value: style)
-            .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
-            .contentShape(Rectangle())
-            .onTapGesture(perform: open)
             .sheet(isPresented: $showSpeed) {
                 SpeedSheet()
                     .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
                     .presentationBackground(.ultraThinMaterial)
             }
-            .gesture(
-                DragGesture(minimumDistance: 20)
-                    .updating($dragging) { _, state, _ in state = true }
-                    .onChanged { value in
-                        let dx = value.translation.width
-                        guard abs(dx) > abs(value.translation.height) else { return }
-                        settling = false
-                        let direction: SwipeDirection = dx < 0 ? .left : .right
-                        shift = CoverCarousel.offset(dx: dx, width: stripWidth, free: carouselFree(direction))
-                    }
-                    .onEnded { value in
-                        released(dx: value.translation.width, dy: value.translation.height,
-                                 predicted: value.predictedEndTranslation.width, velocity: value.velocity.width, track: track)
-                    }
-            )
-            .onChange(of: dragging) { _, now in
-                guard !now else { return }
-                // жест прервали без onEnded — следующий проход: если никто не повёз карусель, вернуть на место
-                Task {
-                    guard !settling, shift != 0 else { return }
-                    withAnimation(Motion.spring) { shift = 0 }
+        }
+    }
+
+    private func snapshot(_ track: Track) -> Snapshot {
+        let left = Gestures.action(settings, .mini, .left)
+        let right = Gestures.action(settings, .mini, .right)
+        var pages = [Page(id: track.ref, track: track, slot: 0)]
+        for (direction, action) in [(SwipeDirection.left, left), (.right, right)] {
+            if let neighbor = engine.neighbor(for: action) {
+                let slot = CoverCarousel.slot(direction)
+                let id = CoverCarousel.pageID(neighbor.ref, slot: slot, taken: pages.map(\.id))
+                pages.append(Page(id: id, track: neighbor, slot: slot))
+            }
+        }
+        return Snapshot(position: engine.pos, readout: MiniReadout(track, engine, settings), pages: pages, left: left, right: right)
+    }
+
+    private func pan(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .local)
+            .updating($touching) { _, state, _ in state = true }
+            .onChanged { value in
+                let dx = value.translation.width
+                guard !ignoreUntilLift, width > 0, let current = engine.current,
+                      (frozen != nil && !settling) || abs(dx) > abs(value.translation.height) else { return }
+                if settling { reset() } // новый жест не ждет окончания предыдущей анимации
+                let frame: Snapshot
+                if let captured = frozen { frame = captured } else {
+                    frame = snapshot(current)
+                    generation &+= 1
+                    frozen = frame
+                }
+                guard !reduceMotion else { return }
+                let free = frame.neighbor(dx < 0 ? .left : .right) != nil
+                shift = MiniPageMotion.offset(dx: dx, width: width, free: free)
+            }
+            .onEnded { value in
+                defer { ignoreUntilLift = false }
+                guard !ignoreUntilLift, !settling, let frame = frozen else { return }
+                let dx = value.translation.width
+                guard frame.position == engine.pos, frame.pages[0].track.ref == engine.current?.ref,
+                      abs(dx) > abs(value.translation.height),
+                      let direction = CoverSwipe.direction(dx: dx, predicted: value.predictedEndTranslation.width, width: width)
+                else { finish(at: 0); return }
+                let action = direction == .left ? frame.left : frame.right
+                if let neighbor = frame.neighbor(direction), engine.neighbor(for: action)?.ref == neighbor.track.ref {
+                    settling = true
+                    Haptics.tap()
+                    engine.swipe(to: action) // звук переключается один раз, не после анимации
+                    finish(at: -CGFloat(neighbor.slot) * CoverCarousel.step(width: width))
+                } else {
+                    if action == .like { GestureRunner.perform(action, track: frame.pages[0].track) }
+                    finish(at: 0)
                 }
             }
-            .animation(Motion.spring, value: track.ref)
-            .animation(Motion.spring, value: library.isLiked(track))
+    }
+
+    private func queueChanged() {
+        // Во время отпускания страницы уже заморожены. Завершение всегда открывает реальный текущий трек.
+        guard let frame = frozen, !settling,
+              engine.pos != frame.position || engine.current?.ref != frame.pages[0].track.ref else { return }
+        interrupt()
+    }
+
+    private func interrupt() {
+        let held = touching
+        reset()
+        ignoreUntilLift = held
+    }
+
+    private func finish(at target: CGFloat) {
+        guard !reduceMotion, shift != target else { reset(); return }
+        settling = true
+        let token = generation
+        withAnimation(.easeOut(duration: 0.20), completionCriteria: .removed) {
+            shift = target
+        } completion: {
+            guard generation == token else { return }
+            reset()
+        }
+    }
+
+    private func reset() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            generation &+= 1
+            frozen = nil
+            shift = 0
+            settling = false
+            ignoreUntilLift = false
         }
     }
 }
 
-// MARK: - Карусель мини-плеера (COMMUNITY Э9 п.3)
+/// Значения исходной карточки на момент касания: прогресс и подпись не перескакивают
+/// на начало новой песни, даже когда звук уже переключился, а старая капсула еще уезжает.
+private struct MiniReadout {
+    let fraction: Double
+    let artist: String
+    let nextTitle: String?
+    let sound: [String]?
+    let loading: Bool
+    let playing: Bool
+    let instant: Date
 
-extension MiniPlayer {
+    @MainActor init(_ track: Track, _ engine: PlaybackEngine, _ settings: SettingsStore) {
+        instant = Date()
+        fraction = engine.duration > 0 ? min(1, max(0, engine.position / engine.duration)) : 0
+        let name = ReuploadStore.shared.artistLine(for: track)
+        artist = engine.playsFrom(for: track).map { "\(name) · \($0)" } ?? name
+        nextTitle = settings.bool("queue.preview") && engine.duration > 0 && engine.position > 0
+            && engine.duration - engine.position <= 10 ? Self.nextInQueue(engine)?.title : nil
+        sound = engine.ownSoundParts
+        loading = engine.isLoading
+        playing = engine.isPlaying
+    }
+
+    /// Очередь может содержать тысячи песен. Для подписи нужен только один индекс, не массив upNext.
+    @MainActor static func nextInQueue(_ engine: PlaybackEngine) -> Track? {
+        let next = engine.pos + 1
+        guard engine.order.indices.contains(next) else { return nil }
+        let index = engine.order[next]
+        guard engine.tracks.indices.contains(index) else { return nil }
+        return engine.tracks[index]
+    }
+}
+
+private struct MiniTrackCard: View {
+    /// Полоска прогресса «Линия внизу»: толщина и отступ от нижнего края капсулы.
+    static let lineHeight: CGFloat = 2.5
+    static let lineBottom: CGFloat = 5
+
+    let track: Track
+    let compact: Bool
+    let live: Bool
+    let captured: MiniReadout?
+    let open: @MainActor () -> Void
+    @Binding var showSpeed: Bool
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(LibraryStore.self) private var library
+    @Environment(SettingsStore.self) private var settings
     /// Кегли строки (IOS_COMPACT Э4): название 15 semibold, исполнитель 13 — у текущего и у соседей одинаковые.
     static let titleFont = Font.system(size: 15, weight: .semibold)
     static let artistFont = Font.system(size: 13)
-    /// Страница карусели: id — ref трека (при смене трека вид соседа становится текущим, а не строится заново).
-    struct StripPage: Identifiable {
-        /// Обычно — ref (вид соседа становится текущим без перестройки); тот же трек соседом — ref + место
-        /// (`CoverCarousel.pageID`).
-        let id: String
-        let track: Track
-        /// −1 — слева, 0 — текущий, 1 — справа.
-        let slot: Int
+    /// Вид (Профиль → Мини-плеер): фон, прогресс, обложка, скругление.
+    private var style: MiniStyle { MiniStyle.current(settings) }
+    private var indicators: Set<ProgressIndicator> { style.progress }
+
+    /// «Дальше»: последние 10 секунд трека, если в очереди есть следующий.
+    private var nextTitle: String? {
+        if let captured { return captured.nextTitle }
+        guard live, settings.bool("queue.preview"), engine.duration > 0, engine.position > 0,
+              engine.duration - engine.position <= 10 else { return nil }
+        return MiniReadout.nextInQueue(engine)?.title
     }
 
-    /// Текущий трек и соседи по сторонам (куда уйдёт свайп по `Gestures`). «Меньше движения» — без соседей.
-    func pages(current: Track) -> [StripPage] {
-        var pages = [StripPage(id: current.ref, track: current, slot: 0)]
-        guard !reduceMotion else { return pages }
-        for direction in [SwipeDirection.left, .right] {
-            guard let track = engine.neighbor(for: Gestures.action(settings, .mini, direction)) else { continue }
-            let slot = CoverCarousel.slot(direction)
-            pages.append(StripPage(id: CoverCarousel.pageID(track.ref, slot: slot, taken: pages.map(\.id)), track: track, slot: slot))
+    private var progress: Double {
+        if let captured { return captured.fraction }
+        return live && engine.duration > 0 ? min(1, max(0, engine.position / engine.duration)) : 0
+    }
+
+    var body: some View {
+        // компактный вид (IOS_COMPACT Э4): обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40
+        HStack(spacing: compact ? Sp.s2 : 10) {
+            strip(track, current: live || captured != nil)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !compact {
+                Button {
+                    withAnimation(Motion.spring) { library.toggleLike(track) }
+                } label: {
+                    SonarIcon(.heart, filled: library.isLiked(track), size: 22)
+                        .foregroundStyle(library.isLiked(track) ? Theme.accent : Theme.text)
+                        .scaleEffect(library.isLiked(track) ? 1.06 : 1)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.82))
+                .transition(.scale(scale: 0.4).combined(with: .opacity))
+                .accessibilityLabel(library.isLiked(track) ? t("Убрать из Любимых") : t("В Любимые"))
+            }
+            Button {
+                engine.toggle()
+            } label: {
+                SonarIcon((captured?.playing ?? engine.isPlaying) ? .pause : .play, filled: true, size: 22)
+                    .foregroundStyle(Theme.text)
+                    .contentTransition(.opacity)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.82))
+            .accessibilityLabel(engine.isPlaying ? t("Пауза") : t("Играть"))
         }
-        return pages
-    }
-
-    /// В эту сторону карусель едет свободно: жест — смена трека и сосед есть.
-    func carouselFree(_ direction: SwipeDirection) -> Bool {
-        engine.neighbor(for: Gestures.action(settings, .mini, direction)) != nil
-    }
-
-    /// Обложка и название — строкой; соседние строки — на шаг левее / правее, за краем полосы не видны.
-    func carousel(current: Track) -> some View {
-        let step = CoverCarousel.step(width: stripWidth)
-        return ZStack(alignment: .leading) {
-            ForEach(pages(current: current)) { page in
-                strip(page.track, current: page.slot == 0)
-                    .offset(x: reduceMotion ? 0 : shift + CGFloat(Double(page.slot) * step))
-                    .transition(.opacity)
+        .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
+        .padding(.trailing, compact ? Sp.s1 : 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(alignment: .leading) {
+            // «Заливка фона»: пройденная часть капсулы светлее
+            if indicators.contains(.fill) {
+                GeometryReader { proxy in
+                    Rectangle()
+                        .fill(Theme.text.opacity(0.12))
+                        .frame(width: proxy.size.width * progress)
+                        .animation(.linear(duration: 0.25), value: progress)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
+                .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .clipped()
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
+        .overlay(alignment: .bottom) {
+            // «Линия внизу»: полоска внутри капсулы — от краёв не ближе радиуса скругления, чтобы не лежала на
+            // нижней рамке (FIXES Э5б §3.3); концы скруглены, под ней — тихая дорожка
+            if indicators.contains(.line) {
+                let radius = style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight)
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Theme.text.opacity(0.12))
+                        Capsule()
+                            .fill(Theme.accent)
+                            .frame(width: max(Self.lineHeight, proxy.size.width * progress))
+                            .animation(.linear(duration: 0.25), value: progress)
+                    }
+                }
+                .frame(height: Self.lineHeight)
+                // начинается там же, где название, а не под обложкой (владелец 2026-12-07: полоса под обложкой
+                // смотрится ужасно); справа — от скругления
+                .padding(.leading, lineLeading(radius: radius))
+                .padding(.trailing, max(radius, Sp.s4))
+                .padding(.bottom, Self.lineBottom)
+                .transition(.opacity)
+            }
+        }
+        .animation(Motion.spring, value: style)
+        .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
+        .background(MiniPlayerSurface(height: compact ? BottomChrome.circle : BottomChrome.miniHeight, pageTrack: track))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
     }
 
     /// Исполнитель текущего трека; у трека Spotify — ещё «· играет с SoundCloud».
     private func artistLine(_ track: Track) -> String {
+        if let captured { return captured.artist }
         let artist = ReuploadStore.shared.artistLine(for: track)
         guard let from = engine.playsFrom(for: track) else { return artist }
         return "\(artist) · \(from)"
@@ -228,81 +337,44 @@ extension MiniPlayer {
             if style.cover != .hidden {
                 CoverRing(url: track.coverURL, progress: current ? progress : 0, side: 40,
                           ring: indicators.contains(.ring), round: style.cover == .circle,
-                          loading: current && engine.isLoading)
+                          loading: captured?.loading ?? (live && engine.isLoading))
             } else {
                 Color.clear.frame(width: 6, height: 1)
             }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     if current {
-                        MarqueeText(text: ReuploadStore.shared.title(for: track), font: Self.titleFont, color: Theme.text)
+                        MarqueeText(text: ReuploadStore.shared.title(for: track), font: Self.titleFont, color: Theme.text, pausedAt: captured?.instant)
                     } else {
                         // сосед за краем: бегущая строка ему не нужна — без своего покадрового таймера
-                        Text(track.title)
+                        Text(ReuploadStore.shared.title(for: track))
                             .font(Self.titleFont)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
                     }
-                    if current, let parts = engine.ownSoundParts {
+                    if current, let parts = (live ? engine.ownSoundParts : captured?.sound) {
                         // в капсуле тесно — без слов «Свой звук», только что отличается (полностью — в плеере)
                         OwnSoundChip(parts: parts, short: true) { showSpeed = true }
                     }
                 }
-                .animation(Motion.spring, value: engine.ownSoundParts)
                 Group {
-                    if current, let next = previewNext {
-                        MarqueeText(text: "\(t("Дальше")) · \(next.title)", font: .system(size: 13, weight: .medium), color: Theme.accent)
-                            .id("next-\(next.ref)")
+                    if current, let next = nextTitle {
+                        MarqueeText(text: "\(t("Дальше")) · \(next)", font: .system(size: 13, weight: .medium), color: Theme.accent, pausedAt: captured?.instant)
+                            .id("next-\(next)")
                     } else if current {
-                        MarqueeText(text: artistLine(track), font: Self.artistFont, color: Theme.textSecondary)
+                        MarqueeText(text: artistLine(track), font: Self.artistFont, color: Theme.textSecondary, pausedAt: captured?.instant)
                             .id("artist")
                     } else {
-                        Text(track.artist)
+                        Text(artistLine(track))
                             .font(Self.artistFont)
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }
                 }
-                .transition(.opacity.combined(with: .offset(y: 6)))
             }
-            .animation(Motion.spring, value: previewNext?.ref)
         }
     }
 
-    /// Отпустили палец. Засчитано (`CoverSwipe`) и есть сосед — трек меняется сразу, карусель доезжает пружиной со
-    /// скоростью пальца; засчитан лайк — лайк и назад; не засчитано — пружиной на место.
-    func released(dx: Double, dy: Double, predicted: Double, velocity: Double, track: Track) {
-        let direction = abs(dx) > abs(dy) ? CoverSwipe.direction(dx: dx, predicted: predicted, width: stripWidth) : nil
-        let action = direction.map { Gestures.action(settings, .mini, $0) } ?? .off
-        settling = true
-        if let direction, action == .next || action == .previous, engine.neighbor(for: action) != nil {
-            Haptics.tap()
-            if reduceMotion {
-                // без сдвига: перекрёстная смена прозрачности
-                shift = 0
-                withAnimation(.easeInOut(duration: 0.25)) { engine.swipe(to: action) }
-                settling = false
-                return
-            }
-            var still = Transaction()
-            still.disablesAnimations = true
-            withTransaction(still) {
-                shift = CoverCarousel.rebased(shift: shift, direction: direction, width: stripWidth)
-                engine.swipe(to: action)
-            }
-        } else if direction != nil, action == .like {
-            GestureRunner.perform(action, track: track)
-        }
-        let spring = Animation.interpolatingSpring(
-            duration: CoverCarousel.duration(velocity: velocity), bounce: 0,
-            initialVelocity: CoverCarousel.relativeVelocity(velocity, from: shift, to: 0))
-        // следующий проход: смена трека без анимации уже применилась, пружина стартует с места, где стоит строка
-        Task {
-            withAnimation(spring) { shift = 0 }
-            try? await Task.sleep(for: .seconds(CoverCarousel.slowDuration))
-            settling = false
-        }
-    }
 }
 
 /// Обложка кружком, вокруг — кольцо прогресса цветом темы по тусклой дорожке; грузится — крутилка.

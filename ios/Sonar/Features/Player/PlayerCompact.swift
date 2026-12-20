@@ -34,6 +34,15 @@ enum CoverSwipe {
     }
 }
 
+/// Мини-плеер показывает не более одного соседа за жест, даже при длинном свайпе в компактной панели.
+enum MiniPageMotion {
+    static func offset(dx: Double, width: Double, free: Bool) -> Double {
+        guard width > 0 else { return 0 }
+        let limit = CoverCarousel.step(width: width)
+        return min(limit, max(-limit, CoverCarousel.offset(dx: dx, width: width, free: free)))
+    }
+}
+
 /// Карусель обложек (COMMUNITY Э9 п.3, как в Spotify / Apple Music / Яндекс Музыке): текущая обложка едет за пальцем
 /// 1:1, с края уже видна соседняя (куда уйдёт свайп в эту сторону по `Gestures`). Засчитанный свайп (`CoverSwipe`)
 /// сразу переключает трек, а карусель доезжает до соседней обложки пружиной со скоростью пальца; не дотянул — пружиной
