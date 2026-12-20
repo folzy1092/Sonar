@@ -2731,7 +2731,10 @@ extension PlaybackEngine: BlendHost {
             s.state = item.isPlaybackBufferEmpty ? "buffering" : "waiting(\(p.reasonForWaitingToPlay?.rawValue ?? "-"))"
         @unknown default: s.state = "none"
         }
-        if blendDecks[ObjectIdentifier(item)]?.hls == true { s.render = "нет(HLS)" }
+        if let deck = blendDecks[ObjectIdentifier(item)] {
+            s.render = deck.hls ? "нет(HLS)" : deck.dsp.pcmObservation.trace(now: BlendClock.now())
+        }
+        s.muted = p.isMuted
         return s
     }
 
