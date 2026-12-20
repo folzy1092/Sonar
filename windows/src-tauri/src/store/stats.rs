@@ -410,8 +410,8 @@ mod tests {
 
   #[test]
   fn calendar_boundaries_match_totals_and_graph() {
-    // 20 December 2026 12:00 UTC, with enough offset to advance the local date.
-    let now = 1_798_027_200_000i64;
+    // Keep the clock past midnight in every test zone so both sides of the start fit before now.
+    let now = 1_798_027_200_000i64 + HOUR;
     for tz in [-720, 0, 840] {
       for (period, count) in [("day", 24), ("week", 7), ("month", 30), ("half_year", 6), ("year", 12)] {
         let (start, previous) = period_starts(period, local_day(now, tz), tz).unwrap();

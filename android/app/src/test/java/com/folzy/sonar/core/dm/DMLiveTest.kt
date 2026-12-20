@@ -70,6 +70,8 @@ class DMLiveTest {
 
     @Volatile
     private var threadsReply = threadsJson()
+
+    @Volatile
     private var messagesReply = """{"messages":[]}"""
 
     /** Пока ворота закрыты, GET /api/dm/threads висит (запрос уже записан в `requests`); открыл — ответ уходит. */

@@ -74,7 +74,7 @@ final class RecapTests: XCTestCase {
         XCTAssertEqual(r.topTracks.first?.plays, 3)
         XCTAssertEqual(r.topArtists.map(\.name), ["Alpha", "Gamma", "Beta"])
         XCTAssertEqual(r.topArtists.first?.ms, 700_000)
-        XCTAssertNotNil(r.topArtists.first?.ref) // лицо артиста — из сохранённых треков
+        XCTAssertNil(r.topArtists.first?.ref) // одно имя у разных ref в SoundCloud и Яндекс Музыке
         XCTAssertNil(r.topArtists[1].ref) // Gamma нет среди сохранённых
     }
 
