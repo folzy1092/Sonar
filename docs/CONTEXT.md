@@ -1,5 +1,7 @@
 # Sonar — справочник проекта (перенесён из прежних корневых инструкций 2026-12-05)
 
+2026-12-21 — [панель без текста](SONAR_WINDOWS_HOME_CLIPS_FOLLOWUP.md) и плеер Windows используют общий признак `lyrics.hasText`. Обложка временно заменяет отсутствующий текст без записи в `lyrics.view`.
+
 2026-12-21 — [память владельца](SONAR_PROJECT_MEMORY.md) и [реализация по этапам](SONAR_PROGRESS.md). На ветке codex/sonar-next условия Q проверяются на примерах shared/playlist-access-v1.json. В HTTP ограничения не включены. Для общей паузы комнаты нужен хост. Для [локального макета Q7–Q8](../windows/tests/playlist-access/preview.mjs) из корня выполнить `node windows/tests/playlist-access/preview.mjs /tmp/playlist.html` после установки зависимостей Windows.
 
 Windows (2026-12-21) — автоматическую палитру с порогом покрытия 8% считает `theme/palette.ts` (`coverPalette`), гостевой поиск выбирает `commands.rs` (`use_guest_clips`). Приглашение из личного чата ведёт `lib/rooms/room-live.svelte.ts` (`inviteFromChat`). Подтверждение комнаты предшествует отправке карточки, первое `room.state` запускает добавление трека. API и роли прежние.

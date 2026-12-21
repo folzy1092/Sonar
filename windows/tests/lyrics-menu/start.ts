@@ -42,3 +42,28 @@ api.lyricsTranslate = async (lines) => ({ lines: lines.map((_, i) => `Translatio
 theme.init()
 Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings } })
 mount(FullPlayer, { target: document.querySelector('#fixture')! })
+
+// Управляем ответами IPC, оставляя реальные смену трека, кеш, повтор и экран.
+if (location.search === '?lookup') {
+  const pending: Array<(value: string) => void> = []
+  api.lyricsOffset = async () => 0
+  api.lyrics = (song, refresh) => new Promise((resolve, reject) => {
+    calls.refresh = refresh
+    pending.push(value => {
+      if (value === 'failed') return reject(new Error('offline'))
+      const empty = value === 'missing' || value === 'error'
+      resolve({
+        lyrics: empty ? null : { source: 'sonar', isSynced: false, lines: [
+          { text: value === 'blank' ? '   ' : value, time: 0, duration: 3, isBackground: false },
+        ] },
+        revision: 2,
+        refresh_outcome: value === 'error' ? 'error' : empty || value === 'blank' ? 'missing' : 'found',
+      })
+    })
+    calls.track = song.ref
+  })
+  const select = (ref: string) => { player.tracks = [{ ...track, ref, title: ref }] }
+  Object.assign(window, { lookupTest: { select, pending } })
+  select('sc:100')
+  lyrics.init()
+}

@@ -14,7 +14,7 @@
 
   import OffsetSlider from '../components/OffsetSlider.svelte'
   import SonarSelect from '../components/SonarSelect.svelte'
-  let { at, opener, onclose, trackRef, currentView = lyrics.view, onview = (v: LyricsViewMode) => lyrics.setView(v), clipTextNote = '' }: { currentView?: LyricsViewMode; onview?: (v: LyricsViewMode) => void; trackRef?: string; clipTextNote?: string; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
+  let { at, opener, onclose, currentView = lyrics.view, onview = (v: LyricsViewMode) => lyrics.setView(v) }: { currentView?: LyricsViewMode; onview?: (v: LyricsViewMode) => void; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
   let el = $state<HTMLDivElement>()
   let down = $state(false)
   const uid = $props.id()
@@ -26,8 +26,16 @@
   ]
   const sampleSize = { S: 15, M: 17, L: 20, XL: 24 }
   // Неподвижный образец: меняется от настройки или нового текста, а не с каждой строкой в плеере.
-  const hasText = $derived(lyrics.status === 'ready' && (!trackRef || lyrics.ref === trackRef))
-  const sample = $derived((hasText && lyrics.data?.lines.find((l) => l.text.trim() && !l.isBackground)?.text) || t('Здесь появится строка песни'))
+  const hasText = $derived(lyrics.hasText)
+  const sample = $derived(lyrics.data?.lines.find(l => l.text.trim() && !l.isBackground)?.text
+    ?? lyrics.data?.lines.find(l => l.text.trim())?.text)
+  const note = $derived(offline.on ? t('Нет сети для поиска текста')
+    : lyrics.checking || lyrics.status === 'loading' ? t('Ищу текст…')
+    : lyrics.lookupFailed ? t('Не удалось проверить') : t('Текст не найден'))
+  // Удаление открытого списка не должно поглотить следующее нажатие Escape.
+  $effect(() => {
+    if (!hasText) list = null
+  })
   const offsetMs = $derived(toMs(lyrics.offset))
   const syncMode = $derived(lyrics.hasWords && lyrics.mode === 'words' ? 'words' : 'lines')
   const feedback: Record<LyricsRefreshOutcome, string> = {
@@ -35,7 +43,7 @@
     sync_updated: 'Синхронизация обновлена', missing: 'Текст не найден',
     retained: 'Оставили текущий текст', error: 'Не удалось проверить', superseded: 'Найти текст заново',
   }
-  const searchLabel = $derived(lyrics.checking ? t('Ищу текст…') : lyrics.checkResult === 'missing' && hasText ? t('Другой текст не найден') :
+  const searchLabel = $derived(!hasText ? t('Найти текст заново') : lyrics.checking ? t('Ищу текст…') : lyrics.checkResult === 'missing' && hasText ? t('Другой текст не найден') :
     lyrics.checkResult ? t(feedback[lyrics.checkResult]) : t('Найти текст заново'))
 
   function adjust(ms: number) {
@@ -117,75 +125,80 @@
   </header>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (скролл панели доступен с клавиатуры) -->
   <div class="scroll" role="region" aria-label={t('Вид и текст')} tabindex="0">
-    <section class="section" aria-labelledby="{uid}-appearance">
-      <h3 class="sr-only" id="{uid}-appearance">{t('Внешний вид')}</h3>
-      <div class="choices views" role="group" aria-label={t('Вид')} use:indicator={{ key: currentView, kind: 'pill' }}>
-        {#each views as v (v.id)}
-          <button class:on={currentView === v.id} aria-pressed={currentView === v.id} aria-label={t(v.label)} title={t(v.label)} onclick={() => onview(v.id)}>
-            <Icon name={v.icon} size={16} /><span>{t(v.short)}</span>
-          </button>
-        {/each}
-      </div>
-
-    </section>
-
-    <section class="section" aria-labelledby="{uid}-lyrics">
-      <h3 id="{uid}-lyrics">{t('Текст песни')}</h3>
-      {#if clipTextNote}<p class="text-note" role="status">{clipTextNote}</p>{/if}
-      <div class="sample">
-        <div class="sample-head">
-          <span id="{uid}-size" class="name">{t('Размер текста')}</span>
-          <div class="choices sizes" role="group" aria-labelledby="{uid}-size" use:indicator={{ key: lyrics.size, kind: 'pill' }}>
-            {#each lyricsSizes as size (size)}
-              <button class:on={lyrics.size === size} aria-pressed={lyrics.size === size} onclick={() => lyrics.setSize(size)}>{size}</button>
-            {/each}
-          </div>
+    {#if hasText}
+      <section class="section" aria-labelledby="{uid}-appearance">
+        <h3 class="sr-only" id="{uid}-appearance">{t('Внешний вид')}</h3>
+        <div class="choices views" role="group" aria-label={t('Вид')} use:indicator={{ key: currentView, kind: 'pill' }}>
+          {#each views as v (v.id)}
+            <button class:on={currentView === v.id} aria-pressed={currentView === v.id} aria-label={t(v.label)} title={t(v.label)} onclick={() => onview(v.id)}>
+              <Icon name={v.icon} size={16} /><span>{t(v.short)}</span>
+            </button>
+          {/each}
         </div>
-        <p class="sample-line" title={sample} style:font-size="calc({sampleSize[lyrics.size]}px * var(--fs, 1))">{sample}</p>
-      </div>
 
-      <SonarSelect label={t('Стиль текста')} name="style" value={lyrics.style} bind:open={styleList.get, styleList.set}
-        options={Object.entries(lyricsStyles).map(([id, label]) => ({ id: id as LyricsStyle, label: t(label) }))}
-        onchange={(v) => lyrics.setStyle(v)} />
-      <SonarSelect label={t('Анимация')} name="motion" value={lyrics.animation} bind:open={motionList.get, motionList.set}
-        options={Object.entries(lyricsAnimations).map(([id, label]) => ({ id: id as LyricsAnimation, label: t(label) }))}
-        onchange={(v) => lyrics.setAnimation(v)} />
-      <div class="switches">
-        <Switch title={t('Перевод')} hint={lyrics.translating ? t('Перевожу…') : t('Перевод строк на язык интерфейса')}
-          on={lyrics.translateOn} disabled={!hasText} onchange={() => lyrics.toggleTranslate()} />
-        {#if lyrics.hasTranslit}
-          <Switch title={t('Транслитерация')} on={lyrics.translitOn} onchange={() => lyrics.toggleTranslit()} />
-        {/if}
-      </div>
-      {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
-    </section>
+      </section>
 
-    <section class="section" aria-labelledby="{uid}-sync">
-      <h3 id="{uid}-sync">{t('Синхронизация')}</h3>
-      <SonarSelect label={t('Подсветка текста')} name="sync" value={syncMode} bind:open={syncList.get, syncList.set}
-        options={[
-          { id: 'lines', label: t('По строкам') },
-          { id: 'words', label: t('По словам'), disabled: !lyrics.hasWords, hint: lyrics.hasWords ? undefined : t('У этого текста нет разметки по словам') },
-        ]}
-        onchange={(v) => lyrics.setMode(v)} />
+      <section class="section" aria-labelledby="{uid}-lyrics">
+        <h3 id="{uid}-lyrics">{t('Текст песни')}</h3>
+        <div class="sample">
+          <div class="sample-head">
+            <span id="{uid}-size" class="name">{t('Размер текста')}</span>
+            <div class="choices sizes" role="group" aria-labelledby="{uid}-size" use:indicator={{ key: lyrics.size, kind: 'pill' }}>
+              {#each lyricsSizes as size (size)}
+                <button class:on={lyrics.size === size} aria-pressed={lyrics.size === size} onclick={() => lyrics.setSize(size)}>{size}</button>
+              {/each}
+            </div>
+          </div>
+          <p class="sample-line" title={sample} style:font-size="calc({sampleSize[lyrics.size]}px * var(--fs, 1))">{sample}</p>
+        </div>
 
-      <div class="offset-card">
-        <OffsetSlider label={t('Смещение')} sliderLabel={t('Смещение текста, мс')} value={offsetMs} disabled={!hasText} onchange={adjust} />
-      </div>
-    </section>
+        <SonarSelect label={t('Стиль текста')} name="style" value={lyrics.style} bind:open={styleList.get, styleList.set}
+          options={Object.entries(lyricsStyles).map(([id, label]) => ({ id: id as LyricsStyle, label: t(label) }))}
+          onchange={(v) => lyrics.setStyle(v)} />
+        <SonarSelect label={t('Анимация')} name="motion" value={lyrics.animation} bind:open={motionList.get, motionList.set}
+          options={Object.entries(lyricsAnimations).map(([id, label]) => ({ id: id as LyricsAnimation, label: t(label) }))}
+          onchange={(v) => lyrics.setAnimation(v)} />
+        <div class="switches">
+          <Switch title={t('Перевод')} hint={lyrics.translating ? t('Перевожу…') : t('Перевод строк на язык интерфейса')}
+            on={lyrics.translateOn} onchange={() => lyrics.toggleTranslate()} />
+          {#if lyrics.hasTranslit}
+            <Switch title={t('Транслитерация')} on={lyrics.translitOn} onchange={() => lyrics.toggleTranslit()} />
+          {/if}
+        </div>
+        {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
+      </section>
 
-    <div class="text-actions" role="group" aria-label={t('Действия с текстом')}>
-      <button class="line act" disabled={!hasText} onclick={() => { lyricPick.start(); onclose(false) }}>
-        <span class="ic"><Icon name="photo" size={16} /></span>
-        <span class="name">{t('Карточка со строками')}</span>
-      </button>
+      <section class="section" aria-labelledby="{uid}-sync">
+        <h3 id="{uid}-sync">{t('Синхронизация')}</h3>
+        <SonarSelect label={t('Подсветка текста')} name="sync" value={syncMode} bind:open={syncList.get, syncList.set}
+          options={[
+            { id: 'lines', label: t('По строкам') },
+            { id: 'words', label: t('По словам'), disabled: !lyrics.hasWords, hint: lyrics.hasWords ? undefined : t('У этого текста нет разметки по словам') },
+          ]}
+          onchange={(v) => lyrics.setMode(v)} />
+
+        <div class="offset-card">
+          <OffsetSlider label={t('Смещение')} sliderLabel={t('Смещение текста, мс')} value={offsetMs} onchange={adjust} />
+        </div>
+      </section>
+    {:else}
+      <p class="text-note" role="status">{note}</p>
+    {/if}
+
+    <div class="text-actions" class:single={!hasText} role="group" aria-label={t('Действия с текстом')}>
+      {#if hasText}
+        <button class="line act" onclick={() => { lyricPick.start(); onclose(false) }}>
+          <span class="ic"><Icon name="photo" size={16} /></span>
+          <span class="name">{t('Карточка со строками')}</span>
+        </button>
+      {/if}
       <button class="line act search" onclick={() => void lyrics.reload()}
-        aria-label={offline.on ? t('Нет сети для поиска текста') : lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
+        aria-label={!hasText ? searchLabel : offline.on ? t('Нет сети для поиска текста') : lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
         aria-busy={lyrics.checking}
-        aria-disabled={!lyrics.canCheck || lyrics.checking || (!!lyrics.checkResult && lyrics.checkResult !== 'error')}>
-        <span class="ic" class:spinning={lyrics.checking}><Icon name={lyrics.checkResult && ['found','current','text_updated','sync_updated'].includes(lyrics.checkResult) ? 'check' : 'refresh'} size={16} /></span>
-        <span class="name" role="status">{offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
-        {#if lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
+        aria-disabled={lyrics.retryDisabled}>
+        <span class="ic" class:spinning={lyrics.checking}><Icon name={hasText && lyrics.checkResult && ['found','current','text_updated','sync_updated'].includes(lyrics.checkResult) ? 'check' : 'refresh'} size={16} /></span>
+        <span class="name" role="status">{hasText && offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
+        {#if hasText && lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
       </button>
     </div>
   </div>
@@ -264,6 +277,7 @@
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px;
     padding-top: 5px; border-top: 1px solid var(--border);
   }
+  .text-actions.single { grid-template-columns: minmax(0, 1fr); border: 0; }
   .text-actions .line { column-gap: 5px; }
   @container (max-width: 260px) { .text-actions { grid-template-columns: minmax(0, 1fr); } }
   .act { min-height: 40px; background: var(--plate); }

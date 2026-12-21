@@ -119,7 +119,7 @@ with sync_playwright() as pw:
     expect(mode).to_have_text("Текст")
     mode.focus()
     page.keyboard.press("Tab")
-    expect(panel.locator("button[aria-controls=lyrics-video]")).to_be_focused()
+    expect(panel.get_by_role("button", name="S", exact=True)).to_be_focused()
     mode.press("Space")
     expect(mode).to_have_attribute("aria-pressed", "true")
     assert page.evaluate("fixture.calls['lyrics.view']") == "lyrics"
@@ -172,13 +172,9 @@ with sync_playwright() as pw:
     panel.get_by_role("button", name="Сбросить смещение").click()
     expect(slider).to_have_attribute("aria-valuenow", "0")
 
-    video = panel.locator("button[aria-controls=lyrics-video]")
-    video.click()
-    expect(panel.get_by_role("button", name="Выбрать видеофайл")).to_be_visible()
-    link = panel.get_by_role("textbox", name="Ссылка на YouTube")
-    link.fill("https://youtu.be/abcdefghijk")
-    expect(panel.get_by_role("button", name="Включить в плеере")).to_be_enabled()
-    video.click()
+    # По действующей политике клипы не входят в меню текста.
+    expect(panel.locator("button[aria-controls=lyrics-video]")).to_have_count(0)
+    expect(panel.get_by_role("textbox", name="Ссылка на YouTube")).to_have_count(0)
 
     translation = panel.get_by_role("switch", name="Перевод", exact=False)
     translation.press("Space")
@@ -199,39 +195,31 @@ with sync_playwright() as pw:
     page.evaluate("fixture.lyricPick.cancel()")
 
     # Right click near the top opens below the pointer, not at a stale button position.
-    page.evaluate("fixture.lyrics.data = null; fixture.lyrics.status = 'none'")
+    page.evaluate("window.originalText = fixture.lyrics.data; fixture.lyrics.data = null; fixture.lyrics.status = 'none'")
     page.mouse.click(100, 60, button="right")
     expect(panel).to_be_visible()
     page.wait_for_function("document.querySelector('.looks').getAnimations().every(a => a.playState === 'finished')")
     check_bounds(panel, 1058, 609)
     assert panel.bounding_box()["y"] >= 69
-    expect(panel.get_by_role("slider")).to_have_attribute("aria-disabled", "true")
-    expect(panel.get_by_role("button", name="Карточка со строками")).to_be_disabled()
-    sync.click()
-    expect(panel.get_by_role("option", name="По словам")).to_be_disabled()
+    expect(panel.get_by_role("slider")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Найти текст заново")).to_be_visible()
     page.mouse.click(800, 70)
     expect(panel).to_be_hidden()
     expect(trigger).to_have_attribute("aria-expanded", "false")
 
+    page.evaluate("fixture.lyrics.data = originalText; fixture.lyrics.status = 'ready'")
     trigger, panel = open_menu(page)
     localized = page.locator('[data-local-menu="lyrics"]')
     for code, appearance, heading in [
-        ("en", "Appearance", "Lyrics"), ("uk", "Зовнішній вигляд", "Текст пісні"),
-        ("es", "Apariencia", "Letra de la canción"), ("de", "Aussehen", "Songtext"), ("pl", "Wygląd", "Tekst piosenki"),
+        ("en", "View and lyrics", "Lyrics"), ("uk", "Вигляд і текст", "Текст пісні"),
+        ("es", "Vista y letra", "Letra de la canción"), ("de", "Ansicht und Songtext", "Songtext"), ("pl", "Widok i tekst", "Tekst piosenki"),
     ]:
         page.evaluate("code => fixture.settings.set('general.language', code)", code)
         expect(localized.get_by_role("region", name=appearance, exact=True)).to_be_visible()
         expect(localized.get_by_role("heading", name=heading, exact=True)).to_be_visible()
         check_bounds(localized, 1058, 609)
-    # Проверяем реальную кнопку текущей версии. Ссылка открывается в Sonar, сайт не запрашиваем.
-    page.evaluate("fixture.settings.set('general.language', 'ru')")
-    page.route("https://www.youtube-nocookie.com/embed/**", lambda route: route.fulfill(content_type="text/html", body="<body></body>"))
-    page.route("https://i.ytimg.com/**", lambda route: route.abort())
-    video.click()
-    link.fill("https://youtu.be/abcdefghijk")
-    panel.get_by_role("button", name="Включить в плеере").click()
-    expect(panel).to_be_hidden()
-    expect(page.locator('iframe[src*="/embed/abcdefghijk"]')).to_have_count(1)
+    expect(page.locator('iframe[src*="/embed/"]')).to_have_count(0)
     # Same FullPlayer and actual global listeners: neighboring controls must keep Space.
     page.close()
     page = browser.new_page(viewport={"width": 1322, "height": 761}, locale="ru-RU")
@@ -253,4 +241,4 @@ with sync_playwright() as pw:
     assert page.evaluate("fixture.calls.playToggle") == 1
     assert not errors, errors
     browser.close()
-    print("PASS: FullPlayer › appearance; 9 viewports, light/dark, 125%, motion, keyboard, offset, video, actions, 6 locales")
+    print("PASS: FullPlayer › appearance; 9 viewports, light/dark, 125%, motion, keyboard, offset, clips off, actions, 6 locales")

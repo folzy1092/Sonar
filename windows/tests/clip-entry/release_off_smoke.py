@@ -67,6 +67,17 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     expect(appearance.locator('button[aria-controls=lyrics-video]')).to_have_count(0)
     expect(appearance.get_by_role('textbox', name='Ссылка на YouTube')).to_have_count(0)
     assert appearance.evaluate("e => getComputedStyle(e).scrollbarWidth") == 'none'
+    expect(appearance.get_by_role('button', name='Найти текст заново')).to_be_visible()
+    assert appearance.evaluate("e => e.scrollHeight <= e.clientHeight")
+    # Only a track with lyrics has enough settings to scroll.
+    p.evaluate("""async () => {
+      const {lyrics} = fixture
+      lyrics.ref = fixture.player.current.ref
+      lyrics.status = 'ready'
+      lyrics.data = {source:'sonar', isSynced:true, lines:[{text:'Line',time:0,duration:3,isBackground:false}]}
+    }""")
+    expect(appearance.get_by_role('button', name='Только обложка', exact=True)).to_be_visible()
+    expect(appearance.locator('button[aria-controls=lyrics-video]')).to_have_count(0)
     assert appearance.evaluate("e => e.scrollHeight > e.clientHeight")
     appearance.hover()
     p.mouse.wheel(0, 100)

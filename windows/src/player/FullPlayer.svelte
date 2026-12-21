@@ -71,16 +71,11 @@
   useClipScreen(() => clipTrack(track, shown))
   const clipsOff = $derived(clips.unavailable)
   const clipStaged = $derived(!clipsOff && clips.staged)
-  const currentLyrics = $derived(!!track && lyrics.ref === track.ref)
-  const hasLyrics = $derived(currentLyrics && lyrics.status === 'ready' && !!lyrics.data?.lines.some(line => line.text.trim()))
+  const hasLyrics = $derived(lyrics.hasText)
   // В клипе по умолчанию показываем текст под кадром, если пользователь не отключил его в настройках вида.
   // Явный выбор внутри клипа не меняет обычный плеер.
   const effectiveView = $derived(clipStaged ? clipView ?? (lyrics.view === 'cover' ? 'cover' : 'both') : lyrics.view)
   const withText = $derived(clipStaged ? effectiveView !== 'cover' && hasLyrics : lyrics.shown)
-  const clipTextNote = $derived(clipStaged && effectiveView !== 'cover' && !hasLyrics
-    ? offline.on ? t('Нет сети для поиска текста')
-      : currentLyrics && (lyrics.status === 'none' || lyrics.status === 'ready') ? t('Текст не найден') : t('Ищу текст…')
-    : '')
   $effect(() => {
     // idle означает, в частности, что окно временно скрыто. Это не выход из клипа.
     if (!clipStaged && clips.view.kind !== 'idle') clipView = null
@@ -660,7 +655,7 @@
     <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
   {/if}
   {#if menuAt}
-    <LyricsMenu currentView={effectiveView} onview={changeView} trackRef={track?.ref} {clipTextNote} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
+    <LyricsMenu currentView={effectiveView} onview={changeView} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />

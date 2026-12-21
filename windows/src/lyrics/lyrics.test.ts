@@ -89,6 +89,29 @@ describe('команда «Найти текст заново»', () => {
     fake.translate.mockReset().mockResolvedValue({ source: 'en', lines: ['перевод'] })
   })
 
+  it.each(['lyrics', 'both'] as const)('ошибка, пустой ответ и немедленный повтор сохраняют %s', async view => {
+    const { lyrics } = await import('./lyrics.svelte')
+    lyrics.view = view
+    fake.lyrics.mockRejectedValueOnce(new Error('offline'))
+    track(lyrics, 'sc:missing')
+    await settle()
+    expect(lyrics.lookupFailed).toBe(true)
+    expect(lyrics.coverShown).toBe(true)
+    fake.lyrics.mockResolvedValueOnce({ ...snapshot('  ', 2), refresh_outcome: 'missing' })
+    void lyrics.reload()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.lookupFailed).toBe(false)
+    expect(lyrics.status).toBe('none')
+    expect(lyrics.shown).toBe(false)
+    fake.lyrics.mockResolvedValueOnce({ ...snapshot('нашлось', 3), refresh_outcome: 'found' })
+    void lyrics.reload()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.view).toBe(view)
+    expect(lyrics.shown).toBe(true)
+    expect(lyrics.coverShown).toBe(view === 'both')
+    expect(fake.lyrics).toHaveBeenCalledTimes(3)
+  })
+
   it('сохраняет экран и перевод при пустом ответе, ошибке и повторном неизменном результате', async () => {
     const original = snapshot('first lyrics', 1)
     fake.lyrics.mockResolvedValueOnce(original)
