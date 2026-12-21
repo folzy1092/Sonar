@@ -120,6 +120,9 @@ MESSAGES = {
     "pay_need_reason": "Причина обязательна: впиши, почему зачитываешь вручную", "pay_reason_long": "Причина длиннее 300 знаков",
     "pay_already": "Заказ уже оплачен: второй раз не зачитываю", "pay_not_creditable": "Из этого статуса вручную не зачесть",
     "pay_no_user": "Аккаунт покупателя удалён: зачесть некому", "pay_credited": "Заказ зачтён вручную, подписка выдана",
+    "pay_test_need_reason": "Укажите результат сверки с кассой",
+    "pay_test_not_reviewable": "Закрыть так можно только незачисленное тестовое пополнение с расхождением",
+    "pay_test_reviewed": "Сверка закрыта без зачисления. Новый тест доступен в профиле",
     "pay_not_closable": "Закрыть можно только заказ, который ждёт оплаты", "pay_closed": "Заказ закрыт как неудачный",
     "pay_not_refundable": "Вернуть можно только оплаченный заказ", "pay_refund_sent": "Касса приняла возврат. Подписка снимется, когда касса подтвердит его колбэком (или нажми «Сверить сейчас»)",
     "pay_refund_running": "Возврат по этому платежу у кассы уже выполняется: второй раз не запускал",
@@ -143,6 +146,7 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
            "grant_staff": "Выданы права", "revoke_staff": "Забраны права",
+           "pay_test_review": "Тестовое пополнение сверено без зачисления",
            "pay_reconcile": "Оплата: сверка с кассой", "pay_credit": "Оплата: зачтено вручную", "pay_close": "Оплата: закрыт как неудачный",
            "pay_refund": "Оплата: возврат отправлен в кассу", "pay_refund_refused": "Оплата: касса отказала в возврате",
            "balance_adjust": "Баланс: корректировка вручную",
@@ -748,7 +752,7 @@ async def settings_submit(request: Request):
 
 # ---- оплаты ----
 
-PAY_ACTIONS = ("check", "credit", "close", "refund")
+PAY_ACTIONS = ("check", "credit", "close", "refund", "close-test-review")
 
 
 def _pay_query(f: dict[str, str]) -> str:
@@ -835,6 +839,10 @@ async def payment_action(request: Request, order_id: str, action: str):
             msg = await payments.refund(st, s.admin.login, order_id, form.get("reason", ""))
         elif action == "credit":
             msg = await payments.credit(st, s.admin.login, order_id, form.get("reason", ""))
+        elif action == "close-test-review":
+            if form.get("confirm") != "1":
+                return _go(request, path, e="pay_no_confirm")
+            msg = payments.close_test_mismatch(st.con, s.admin.login, order_id, form.get("reason", ""))
         else:
             msg = payments.close_failed(st.con, s.admin.login, order_id, form.get("reason", ""))
     except payments.PayAdminError as err:

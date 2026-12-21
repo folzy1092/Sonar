@@ -75,8 +75,9 @@ const inviteStrings = {
         <article class="owner-topup card" data-owner-topup hidden>
           <h3>Тестовое пополнение</h3>
           <p>Баланс: <strong data-topup-balance></strong></p>
+          <p id="owner-topup-amount">Реальный платеж: 10 ₽ через СБП.</p>
           <p class="muted" data-topup-status aria-live="polite"></p>
-          <button type="button" class="btn btn--primary" data-topup-start hidden>Пополнить на 10 ₽ через СБП</button>
+          <button type="button" class="btn btn--primary" data-topup-start aria-describedby="owner-topup-amount" hidden>Сделать тестовый платеж</button>
           <button type="button" class="btn" data-topup-recheck hidden>Проверить оплату</button>
           <p role="alert" data-topup-error hidden></p>
         </article>

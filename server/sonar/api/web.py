@@ -210,11 +210,7 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
     """Только владелец видит баланс и единственный проверочный заказ; запрос провайдера не чаще обычной сверки."""
     st = request.app.state
     user = _test_topup_account(request, s)
-    row = st.con.execute(
-        "SELECT id FROM payments WHERE user_id = ? AND plan = ?",
-        (user.id, payments.TEST_TOPUP_PLAN),
-    ).fetchone()
-    order = payments.get(st.con, row["id"]) if row else None
+    order, can_start = payments.current_test_topup(st.con, user.id)
     if order is not None and order.status == "pending" and order.provider_id:
         # Atomic even across web workers: claim a refresh before the outbound request.
         now = now_ms()
@@ -232,9 +228,11 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
         if current is None or current.id != s.id:
             raise ApiError(401, "unauthorized", "Нет или неверная сессия", headers=_PRIVATE)
         _test_topup_account(request, current)
-        order = payments.get(st.con, order.id)
+        order, can_start = payments.current_test_topup(st.con, user.id)
     return JSONResponse({"enabled": True, "balance": payments.balance(st.con, user.id),
-                         "order_id": order.id if order else None, "status": order.status if order else None},
+                         "order_id": order.id if order else None,
+                         "status": (payments.TEST_TOPUP_REVIEWED if can_start else order.status) if order else None,
+                         "can_start": can_start},
                         headers=_PRIVATE)
 
 
