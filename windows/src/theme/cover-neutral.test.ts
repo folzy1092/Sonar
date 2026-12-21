@@ -157,10 +157,38 @@ it('после таймаута старый цвет не возвращает�
     expect(classes.has('neutral-cover')).toBe(false)
     expect(vars.get('--accent')).toBe(themeFrom([62, 207, 142], 'classic').vars['--accent'])
     await load('replacement')
+    const a = load('dark-a')
+    const b = load('dark-b')
+    const last = load('dark-c')
+    expect(classes.has('neutral-cover')).toBe(true)
+    data = pixels([32, 14, 14], 100)
+    requests[6].onload!(new Event('load'))
+    await last
+    expect(classes.has('neutral-cover')).toBe(false)
+    const red = vars.get('--bg')
+    data = pixels([14, 21, 40], 100)
+    requests[5].onload!(new Event('load'))
+    requests[4].onload!(new Event('load'))
+    await Promise.all([a, b])
+    expect(vars.get('--bg')).toBe(red)
     await load(null)
     expect(classes.has('neutral-cover')).toBe(false)
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  }
+})
+
+it.each([
+  { dark: [32, 14, 14] as RGB, glow: [122, 24, 28] as RGB, hue: 25 },
+  { dark: [14, 21, 40] as RGB, glow: [29, 52, 140] as RGB, hue: 265 },
+])('сохраняет тёмное поле $dark и контраст при разной силе цвета', ({ dark, glow, hue }) => {
+  const info = coverPalette([...pixels(dark, 72), ...pixels(glow, 23), ...pixels(ink, 5)])!
+  expect(info.automaticNeutral).toBe(false)
+  for (const strength of COVER_STRENGTHS) {
+    const theme = themeFrom(info.accent, 'classic', false, { strength, lightness: info.lightness }, { tint: 'full', tone: info.base })
+    expect(theme.lch.bg.c).toBeGreaterThan(0)
+    expect(Math.abs(theme.lch.bg.h - hue)).toBeLessThan(30)
+    expect(keepsContrast(theme, themeFrom(null, 'classic', false))).toBe(true)
   }
 })

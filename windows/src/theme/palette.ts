@@ -111,6 +111,9 @@ const MAX_LOGO_SHARE = 0.08
 // нейтральному: цвет лица, блики или отдельный объект не должны красить всё окно. Не усредняем
 // оттенки: даже очень разные оттенки считаются цветом, если образуют большую часть обложки.
 const NEUTRAL_MEDIAN_CHROMA = 0.04
+// В тёмном поле та же насыщенность даёт меньшую абсолютную цветность.
+// Сохраняем порог площади и отсечение шума в почти чёрных тенях.
+const DARK_FIELD_CHROMA = 0.03
 
 /** Один проход для светлоты, исходного правила малой доли и проверки медианы без сортировки. */
 function coverage(px: Uint8ClampedArray | number[]) {
@@ -124,7 +127,7 @@ function coverage(px: Uint8ClampedArray | number[]) {
     sum += l
     count++
     if (l >= 0.15 && c >= 0.025) colored++ // не усиливаем шум в тенях
-    if (l >= 0.15 && c > NEUTRAL_MEDIAN_CHROMA) aboveMedianCutoff++
+    if (l >= 0.15 && c > (l < 0.45 ? DARK_FIELD_CHROMA : NEUTRAL_MEDIAN_CHROMA)) aboveMedianCutoff++
   }
   if (!count) return null
   const smallSwatch = colored <= count * MAX_LOGO_SHARE
