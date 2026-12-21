@@ -218,6 +218,18 @@ const inviteStrings = {
     cursor: pointer;
     transition: background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
   }
+  /* loadImage открывает баннер только после загрузки. При ошибке остаётся компактный ряд. */
+  .hero:has(.hero__banner[hidden]) {
+    min-height: 0;
+    align-items: center;
+  }
+  .hero:has(.hero__banner[hidden]) .hero__row { padding-block: 20px; }
+  .hero:has(.hero__banner[hidden]) .hero__logout {
+    position: static;
+    flex: none;
+    order: 1;
+    margin-inline-end: clamp(16px, 3vw, 28px);
+  }
   .hero__logout:hover { background: color-mix(in srgb, var(--bg) 80%, transparent); }
   .hero__logout:active { transform: scale(0.94); }
   .hero__logout:disabled { opacity: 0.5; cursor: default; }
