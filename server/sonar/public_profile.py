@@ -347,7 +347,7 @@ def playlist_tracks(con: sqlite3.Connection, uid: str, viewer_id: str | None, pi
     meta = next((v for key, v in _rows(con, uid, "playlist") if key == pid), None)
     if meta is None:
         return None
-    rows = sorted((v for _, v in _rows(con, uid, "playlist_item") if v.get("playlist_id") == pid), key=_position)
+    rows = _ordered_items((k, v) for k, v in _rows(con, uid, "playlist_item") if v.get("playlist_id") == pid)
     cards = [it["track"] for it in rows if isinstance(it.get("track"), dict)]
     shown = [t for card in cards if (t := public_track(card))]
     covers = list(dict.fromkeys(c for card in cards if (c := _text(card.get("cover_url")))))[:COVERS_MAX]
@@ -357,9 +357,15 @@ def playlist_tracks(con: sqlite3.Connection, uid: str, viewer_id: str | None, pi
             "tracks": shown[:PLAYLIST_TRACKS_MAX], "truncated": len(shown) > PLAYLIST_TRACKS_MAX}
 
 
-def _position(item: dict) -> float:
-    p = item.get("position")
-    return p if isinstance(p, (int, float)) else 0
+def _ordered_items(items) -> list[dict]:
+    """Тот же порядок при одновременной вставке, что в PlaylistSync на обоих телефонах."""
+    def order(pair):
+        key, item = pair
+        pos = item.get("position")
+        added = item.get("added_at")
+        return (pos if isinstance(pos, (int, float)) else 0, added if type(added) is int else 0, key)
+
+    return [value for _, value in sorted(items, key=order)]
 
 
 def playlists(con: sqlite3.Connection, user_id: str, settings: dict) -> tuple[list[dict] | None, int]:
@@ -368,12 +374,12 @@ def playlists(con: sqlite3.Connection, user_id: str, settings: dict) -> tuple[li
     if not lists:
         return None, 0
     items = defaultdict(list)
-    for _, v in _rows(con, user_id, "playlist_item"):
+    for key, v in _rows(con, user_id, "playlist_item"):
         if v.get("playlist_id") in lists:
-            items[v["playlist_id"]].append(v)
+            items[v["playlist_id"]].append((key, v))
     out = []
     for pid, v in lists.items():
-        rows = sorted(items[pid], key=_position)
+        rows = _ordered_items(items[pid])
         cards = [it["track"] for it in rows if isinstance(it.get("track"), dict)]
         covers = list(dict.fromkeys(c for card in cards if (c := _text(card.get("cover_url")))))[:COVERS_MAX]
         out.append({"id": pid, "name": _text(v.get("name")) or "Плейлист", "track_count": len(rows),

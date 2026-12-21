@@ -753,7 +753,7 @@ impl Store {
   fn playlist_collage(&self, id: &str) -> Result<Vec<String>> {
     let mut st = self.db.prepare(
       "SELECT t.cover_url, t.artist, t.album_json FROM playlist_items i JOIN tracks t ON t.ref = i.ref
-       WHERE i.playlist_id = ?1 AND i.deleted = 0 AND t.cover_url IS NOT NULL ORDER BY i.position",
+       WHERE i.playlist_id = ?1 AND i.deleted = 0 AND t.cover_url IS NOT NULL ORDER BY i.position, i.added_at, i.id",
     )?;
     let mut rows = st.query([id])?;
     let mut items: Vec<(String, String, Option<String>)> = Vec::new();
@@ -799,7 +799,7 @@ impl Store {
     let Some(mut p) = p else { return Ok(None) };
     self.fill_stats(&mut p)?;
     let mut st = self.db.prepare(
-      "SELECT id, ref, added_at, added_by FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position",
+      "SELECT id, ref, added_at, added_by FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position, added_at, id",
     )?;
     let items: Vec<(String, String, i64, Option<String>)> =
       st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -1191,6 +1191,20 @@ mod tests {
     s.put_catalog("ymalb:9", "album", &serde_json::json!({"ref": "ymalb:9", "title": "Come Over"})).unwrap();
     s.set_like("ymalb:9", true).unwrap();
     assert_eq!(s.liked_catalog("album").unwrap()[0]["title"], "Come Over");
+  }
+
+  #[test]
+  fn playlist_sync_ties_match_mobile_order() {
+    let mut s = Store::memory().unwrap();
+    let id = s.create_playlist("Микс", &[], None).unwrap();
+    for (item, added) in [("a", 2), ("c", 1), ("b", 1)] {
+      s.db.execute(
+        "INSERT INTO playlist_items (id, playlist_id, ref, position, added_at, rev) VALUES (?1, ?2, ?3, 1, ?4, 0)",
+        params![item, id, format!("sc:{item}"), added],
+      ).unwrap();
+    }
+    let tracks = s.playlist(&id).unwrap().unwrap().tracks.unwrap();
+    assert_eq!(tracks.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
   }
 
   #[test]

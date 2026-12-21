@@ -76,7 +76,7 @@ impl Store {
         }
         let mut st = self
           .db
-          .prepare("SELECT ref, added_at FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position")?;
+          .prepare("SELECT ref, added_at FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position, added_at, id")?;
         st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
       }
       Source::Played => {

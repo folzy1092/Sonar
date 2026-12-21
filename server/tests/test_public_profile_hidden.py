@@ -96,3 +96,14 @@ def test_public_profile_and_api_import_in_either_order():
             [sys.executable, "-c", f"import sonar.{first}; import sonar.{second}"],
             cwd=server, check=True, timeout=30,
         )
+
+
+def test_playlist_ties_match_mobile_order(con):
+    make_user(con)
+    put(con, "playlist", "pl", {"name": "Микс"})
+    for key, added in [("a", 2), ("c", 1), ("b", 1)]:
+        put(con, "playlist_item", key, {"playlist_id": "pl", "position": 1, "added_at": added,
+                                        "ref": "sc:" + key, "track": card("sc:" + key, "https://c/" + key)})
+    playlist = public_profile.playlist_tracks(con, UID, None, "pl")
+    assert [t["ref"] for t in playlist["tracks"]] == ["sc:b", "sc:c", "sc:a"]
+    assert build(con)["playlists"][0]["covers"] == playlist["covers"] == ["https://c/b", "https://c/c", "https://c/a"]
