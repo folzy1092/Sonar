@@ -16,6 +16,7 @@ const settingWrites: unknown[] = []
 let delayed: (() => void) | null = null
 let hold = false
 let fail = false
+let failPublish = false
 
 function user(id: string) {
   account.sessionGeneration++
@@ -32,6 +33,10 @@ mockIPC(async (cmd, input) => {
   const { method, path, body } = (input ?? {}) as { method: string; path: string; body: unknown }
   if (cmd === 'account_api') {
     requests.push({ user: account.user?.id, method, path, body })
+    if (method === 'POST' && failPublish) {
+      failPublish = false
+      throw new Error('test disconnection')
+    }
     if (method === 'POST') return { ...first, ...body as object, id: 'mine', author_display_name: 'Свое имя', is_mine: true }
     if (method === 'DELETE') return null
     if (fail) { fail = false; throw new Error('test disconnection') }
@@ -51,6 +56,7 @@ Object.assign(window, {
   fixture: {
     requests, settingWrites, eq, user, offline, settingsPanel,
     hold: () => { hold = true },
+    failPublish: () => { failPublish = true },
     fail: () => { fail = true },
     release: () => { delayed?.(); delayed = null },
     get waiting() { return !!delayed },

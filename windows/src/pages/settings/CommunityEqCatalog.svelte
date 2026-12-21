@@ -6,7 +6,8 @@
     EQ_COMMUNITY_NAME_LIMIT, communityEqName, mergeCommunityEq, normalizeCommunityEqName, validCommunityEqGains, type CommunityEqPreset,
   } from '../../lib/community-eq'
   import { t } from '../../lib/i18n.svelte'
-  import { eq } from '../../player/eq.svelte'
+  import Select from '../../components/settings/Select.svelte'
+  import { eq, type EqPreset } from '../../player/eq.svelte'
   import CommunityEqCurve from './CommunityEqCurve.svelte'
 
   let { ticket }: { ticket: string } = $props()
@@ -20,9 +21,21 @@
   let problem = $state('')
   let publishOpen = $state(false)
   let name = $state('')
-  let gains = $state<number[]>([])
-  let source = $state('current')
-  let sources = $state<{ name: string; gains: number[] }[]>([])
+  let selected = $state.raw<EqPreset | null>(null)
+  const sources = $derived(eq.userPresets.filter((p) => validCommunityEqGains(p.gains)))
+  // Имена не уникальны. При удалении нельзя незаметно выбрать соседнюю кривую.
+  const missing = $derived(selected !== null && !sources.includes(selected))
+  const source = $derived(selected ? String(sources.indexOf(selected)) : 'current')
+  const gains = $derived(selected?.gains ?? eq.gains)
+  const options = $derived.by(() => {
+    const current = t('Текущая кривая')
+    const names = sources.map((preset) => preset.name.trim() || t('Без имени'))
+    const counts = new Map([[current, 1]])
+    for (const label of names) counts.set(label, (counts.get(label) ?? 0) + 1)
+    return [{ id: 'current', label: current }, ...names.map((label, i) => ({
+      id: String(i), label: counts.get(label)! > 1 ? label + ' · ' + (i + 1) : label,
+    }))]
+  })
   let confirmRemove = $state<string | null>(null)
   let nameField = $state<HTMLInputElement>()
   let publishToggle = $state<HTMLButtonElement>()
@@ -63,13 +76,8 @@
 
   async function openPublish() {
     if (busy) return
-    if (publishOpen) {
-      nameField?.focus()
-      return
-    }
-    sources = eq.userPresets.filter((p) => validCommunityEqGains(p.gains)).map((p) => ({ name: p.name, gains: [...p.gains] }))
-    source = 'current'
-    gains = [...eq.gains]
+    selected = null
+    feedback = ''
     publishOpen = true
     problem = ''
     await tick()
@@ -78,17 +86,18 @@
 
   async function closePublish() {
     publishOpen = false
+    problem = ''
+    selected = null
     name = ''
     await tick()
     publishToggle?.focus()
   }
 
-  function pickSource(e: Event) {
-    const next = (e.currentTarget as HTMLSelectElement).value
-    const preset = sources[Number(next)]
-    source = next
-    gains = next === 'current' ? [...eq.gains] : [...(preset?.gains ?? [])]
-    name = next === 'current' ? '' : preset?.name ?? ''
+  function pickSource(next: string) {
+    if (busy === 'publish') return
+    selected = next === 'current' ? null : sources[Number(next)]
+    name = selected?.name ?? ''
+    problem = ''
   }
 
   /** Старый нативный мост возвращает текст API, а не HTTP-код. Не показываем сырой ответ. */
@@ -104,12 +113,12 @@
 
   async function publish(e: SubmitEvent) {
     e.preventDefault()
-    if (!current() || busy || !normalized || !validCommunityEqGains(gains)) return
+    if (!current() || busy || missing || !normalized || !validCommunityEqGains(gains)) return
     busy = 'publish'
     feedback = ''
     problem = ''
     try {
-      const item = await communityEqTransport.publish({ name: normalized, gains })
+      const item = await communityEqTransport.publish({ name: normalized, gains: [...gains] })
       if (!current()) return
       rows = mergeCommunityEq([item], rows)
       feedback = t('Пресет опубликован')
@@ -164,33 +173,43 @@
 </script>
 
 <div class="catalog" bind:this={catalog}>
-  <div class="bar">
-    <p>{t('Добавь пресет к себе и примени его из эквалайзера, когда захочешь.')}</p>
-    <button class="pill primary" type="button" bind:this={publishToggle} aria-disabled={busy !== null}
-      aria-expanded={publishOpen} onclick={openPublish}>
-      <Icon name="plus" size={16} /> {t('Опубликовать свой')}
-    </button>
-  </div>
-
-  {#if publishOpen}
+  {#if !publishOpen}
+    <div class="bar">
+      <p>{t('Добавь пресет к себе и примени его из эквалайзера, когда захочешь.')}</p>
+      <button class="pill primary" type="button" bind:this={publishToggle} aria-disabled={busy !== null}
+        onclick={openPublish}>
+        <Icon name="plus" size={16} /> {t('Опубликовать свой')}
+      </button>
+    </div>
+  {:else}
     <form class="publish" onsubmit={publish}>
       <div class="fields">
-        <label>{t('Кривая')}
-          <select value={source} onchange={pickSource} disabled={busy === 'publish'}>
-            <option value="current">{t('Текущая кривая')}</option>
-            {#each sources as preset, i (i)}<option value={String(i)}>{preset.name}</option>{/each}
-          </select>
-        </label>
+        <div class="source">
+          {#if missing}
+            <p class="problem" role="alert">{t('Пресет больше недоступен. Выбери другую кривую.')}</p>
+            <button type="button" class="pill" onclick={() => pickSource('current')}>{t('Текущая кривая')}</button>
+          {:else if !validCommunityEqGains(gains)}
+            <p class="problem" role="alert">{t('Проверь значения эквалайзера перед публикацией.')}</p>
+          {:else}
+            {#if sources.length}
+              <Select title={t('Кривая')} value={source} {options} onchange={pickSource} disabled={busy === 'publish'} />
+            {:else}
+              <b>{t('Текущая кривая')}</b>
+              <p>{t('Ты опубликуешь текущие настройки эквалайзера.')}</p>
+            {/if}
+            <CommunityEqCurve {gains} />
+          {/if}
+        </div>
         <label>{t('Название')}
           <input bind:this={nameField} bind:value={name} aria-invalid={name.length > 0 && !normalized} aria-describedby="community-eq-name-hint"
             autocomplete="off" disabled={busy === 'publish'} />
-          <small id="community-eq-name-hint">{t('От 1 до 24 символов')} · {nameLength}/{EQ_COMMUNITY_NAME_LIMIT}</small>
+          <small id="community-eq-name-hint" class:problem={name.length > 0 && !normalized}>
+            {nameLength > 0 && nameLength <= EQ_COMMUNITY_NAME_LIMIT && !normalized ? t('Убери служебные символы из названия') : t('От 1 до 24 символов')} · {nameLength}/{EQ_COMMUNITY_NAME_LIMIT}</small>
         </label>
       </div>
-      <CommunityEqCurve {gains} />
       <p>{t('Другие пользователи Sonar увидят название, кривую и твое имя из профиля.')}</p>
       <div class="actions">
-        <button class="pill primary" type="submit" disabled={busy !== null || !normalized || !validCommunityEqGains(gains)}>{t('Опубликовать пресет')}</button>
+        <button class="pill primary" type="submit" disabled={busy !== null || missing || !normalized || !validCommunityEqGains(gains)}>{t('Опубликовать пресет')}</button>
         <button class="pill" type="button" disabled={busy === 'publish'} onclick={closePublish}>{t('Отмена')}</button>
       </div>
     </form>
@@ -254,13 +273,13 @@
     border-radius: 10px; background: var(--plate); border: 1px solid var(--card-line); font-weight: 600;
     transition: background var(--fast) var(--ease), color var(--fast) var(--ease); }
   .pill:not(:disabled):not([aria-disabled="true"]):hover { background: var(--hover); }
-  .pill:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .pill:focus-visible, input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .pill.primary { background: var(--text); color: var(--on-text); }
   .pill.primary:focus-visible { outline-color: var(--text); }
   .pill.primary:not(:disabled):hover { background: var(--text-2); }
   .pill:disabled, .pill[aria-disabled="true"] { opacity: .64; cursor: default; }
   .pill.icon { width: 34px; padding: 0; }
-  .problem, .danger { color: var(--danger, #e87171); }
+  .problem, label small.problem, .danger { color: var(--danger, #e87171); }
   .entries { display: grid; gap: 7px; padding: 0; margin: 0; list-style: none; }
   .entry { display: grid; grid-template-columns: minmax(0, 1fr) min(140px, 20%) auto; gap: 12px; align-items: center; min-height: 62px; }
   .entry, .publish, .empty { border: 1px solid var(--card-line); border-radius: 14px; padding: 10px 12px; background: var(--plate); }
@@ -270,7 +289,13 @@
   .publish { display: grid; gap: 10px; }
   .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
   label { display: grid; align-content: start; gap: 5px; font-size: calc(13px * var(--fs, 1)); font-weight: 600; min-width: 0; }
-  input, select { width: 100%; min-width: 0; min-height: 34px; padding: 5px 8px; border-radius: 8px;
+  .source { display: grid; gap: 4px; min-width: 0; align-content: start; font-size: calc(14px * var(--fs, 1)); }
+  .source :global(.set-row) { padding: 0; --set-label-min: 100%; row-gap: 5px; }
+  .source :global(.set-text b) { font-size: calc(13px * var(--fs, 1)); }
+  .source :global([role="listbox"]) { min-width: 100%; max-width: 100%; }
+  .source .pill { justify-self: start; }
+  input[aria-invalid="true"] { border-color: var(--danger, #e87171); }
+  input { width: 100%; min-width: 0; min-height: 34px; padding: 5px 8px; border-radius: 8px;
     background: var(--surface-2); color: var(--text); border: 1px solid var(--border-strong); }
   @media (max-width: 820px) {
     .entry { grid-template-columns: minmax(0, 1fr) auto; }
