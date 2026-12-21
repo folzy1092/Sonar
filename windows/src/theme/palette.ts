@@ -97,36 +97,46 @@ export function kmeans(px: Uint8ClampedArray | number[], k = 5, iters = 8): { co
 
 export interface CoverInfo {
   lightness: number
-  /** Нейтральная обложка сохраняет светлоту, но не задаёт ни акцент, ни основной цвет. */
+  /** Кластеры сохраняются для локальных акцентов обложек, не связанных с темой окна. */
   accent: RGB | null
   base: RGB | null
+  /** Теме окна передаём только светлоту, если типичный пиксель почти серый. */
+  automaticNeutral: boolean
 }
 
 /** Цвет занимает не больше 8% площади: отделяем маленькие надписи и логотипы от цветного поля.
  *  Считаем до кластеризации: смешанные края надписи могут попасть в тот же кластер, что и буквы. */
 const MAX_LOGO_SHARE = 0.08
+// Нижняя медиана OKLCH C. При равных долях нейтрального и цветного поля отдаём приоритет
+// нейтральному: цвет лица, блики или отдельный объект не должны красить всё окно. Не усредняем
+// оттенки: даже очень разные оттенки считаются цветом, если образуют большую часть обложки.
+const NEUTRAL_MEDIAN_CHROMA = 0.04
 
-/** Один проход по пикселям для светлоты и покрытия. Шум в тенях учитываем только в светлоте. */
+/** Один проход для светлоты, исходного правила малой доли и проверки медианы без сортировки. */
 function coverage(px: Uint8ClampedArray | number[]) {
   let sum = 0
   let count = 0
   let colored = 0
+  let aboveMedianCutoff = 0
   for (let i = 0; i + 3 < px.length; i += 4) {
     if (px[i + 3] <= 128) continue // как в kmeans
     const { l, c } = rgbToOklch([px[i], px[i + 1], px[i + 2]])
     sum += l
     count++
-    if (l >= 0.15 && c >= 0.025) colored++
+    if (l >= 0.15 && c >= 0.025) colored++ // не усиливаем шум в тенях
+    if (l >= 0.15 && c > NEUTRAL_MEDIAN_CHROMA) aboveMedianCutoff++
   }
-  return count ? { lightness: sum / count, neutral: colored <= count * MAX_LOGO_SHARE } : null
+  if (!count) return null
+  const smallSwatch = colored <= count * MAX_LOGO_SHARE
+  return { lightness: sum / count, smallSwatch, automaticNeutral: smallSwatch || aboveMedianCutoff * 2 <= count }
 }
 
 /** null — нет видимых пикселей. Для серого изображения сохраняем сдвиг светлоты во всех режимах. */
 export function coverPalette(px: Uint8ClampedArray | number[]): CoverInfo | null {
   const area = coverage(px)
   if (!area) return null
-  const { lightness } = area
-  if (area.neutral) return { lightness, accent: null, base: null }
+  const { lightness, automaticNeutral } = area
+  if (area.smallSwatch) return { lightness, accent: null, base: null, automaticNeutral }
 
   let accent: RGB | null = null
   let base: RGB | null = null
@@ -145,7 +155,7 @@ export function coverPalette(px: Uint8ClampedArray | number[]): CoverInfo | null
       accent = color
     }
   }
-  return { lightness, accent, base }
+  return { lightness, accent, base, automaticNeutral: automaticNeutral || (!accent && !base) }
 }
 
 export function pickAccent(px: Uint8ClampedArray | number[]): RGB | null {
