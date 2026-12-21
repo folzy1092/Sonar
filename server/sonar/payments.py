@@ -157,7 +157,7 @@ def _exact_topup(amount, currency) -> bool:
         return False
 
 
-def _apply_topup(con, order, status, amount, currency, now, signed_confirmation):
+def _apply_topup(con, order, status, amount, currency, now):
     """Только после сверки привязанной транзакции. Денежная проводка и состояние — одна транзакция."""
     if order.status in ("refunded", "chargeback"):
         return "noop"
@@ -180,21 +180,18 @@ def _apply_topup(con, order, status, amount, currency, now, signed_confirmation)
     if status == "CANCELED" and order.status in OPEN:
         _set(con, order.id, "canceled", now)
         return "canceled"
-    if status != "CONFIRMED" or order.status == "paid":
+    # По документации первоначальный CONFIRMED и снятие спора неразличимы, даже с верными заголовками.
+    # Запоздавший повтор исходного callback не может раскрыть замороженный остаток.
+    if status != "CONFIRMED" or order.status in ("paid", "disputed"):
         return "noop"
-    if order.status == "disputed" and not signed_confirmation:
-        return "noop"   # GET остаётся CONFIRMED и во время спора
     if not order.user_id or not _exact_topup(amount, currency):
-        if order.status == "disputed":
-            return "noop"   # не разблокировать уже начисленные деньги неподтверждённым сообщением
         _set(con, order.id, "mismatch", now)
         return "mismatch"
-    # Спор мог прийти и до первого CONFIRMED, и после зачисления; уникальный ключ запрещает второй кредит.
     con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
                 " VALUES (?,?,'topup_test',?,?)", (order.user_id, TEST_TOPUP_RUB, order.id, now))
     con.execute("UPDATE payments SET status = 'paid', paid_at = COALESCE(paid_at, ?), updated_at = ? WHERE id = ?",
                 (now, now, order.id))
-    return "released" if order.status == "disputed" else "paid"
+    return "paid"
 
 
 def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None) -> None:
@@ -244,7 +241,7 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | N
         if order.plan == TEST_TOPUP_PLAN:
             if not verified_provider or not order.provider_id:
                 return "noop"
-            return _apply_topup(con, order, status, amount, currency, now, from_callback)
+            return _apply_topup(con, order, status, amount, currency, now)
         if status == "CONFIRMED":
             return _on_confirmed(con, order, amount, currency, now, from_callback)
         if status == "CANCELED":

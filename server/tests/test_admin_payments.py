@@ -557,7 +557,7 @@ def test_topup_money_can_pay_for_deep_without_bonus_reset_or_double_reversal(sit
 
 
 @pytest.mark.parametrize("dispute_first", [False, True])
-def test_topup_dispute_requires_exact_signed_release_and_partial_is_not_full_debit(site, dispute_first):
+def test_topup_signed_duplicate_cannot_release_dispute_and_partial_is_not_full_debit(site, dispute_first):
     from test_payments import FakePlatega as Checkout, HOOK
     from sonar.admin.payments import attention
 
@@ -569,8 +569,9 @@ def test_topup_dispute_requires_exact_signed_release_and_partial_is_not_full_deb
     tx = {"id": "tx", "paymentMethod": "SBPQR", "payload": order.id, "status": "CONFIRMED", "paymentDetails": {"amount": 10, "currency": "RUB"}}
     site.app.state.platega.states["tx"] = tx
     def callback(status, signed=True, **extra):
-        r = client.post("/api/pay/platega/callback", json={"id": "tx", "status": status, **extra},
-                        headers=HOOK if signed else {})
+        data = {"id": "tx", "payload": order.id, "amount": 10, "currency": "RUB", "paymentMethod": 2,
+                "status": status, **extra}
+        r = client.post("/api/pay/platega/callback", json=data, headers=HOOK if signed else {})
         assert r.status_code == 200, r.text
     if not dispute_first:
         callback("CONFIRMED")
@@ -584,20 +585,23 @@ def test_topup_dispute_requires_exact_signed_release_and_partial_is_not_full_deb
     callback("CONFIRMED")
     assert payments.get(con, order.id).status == "disputed" and payments.balance(con, owner) == 0
     tx["paymentDetails"]["amount"] = 10
-    callback("CONFIRMED")
-    assert payments.balance(con, owner) == 10
+    callback("CONFIRMED")  # дословная поздняя копия первоначального подписанного callback
+    assert payments.get(con, order.id).status == "disputed" and payments.balance(con, owner) == 0
+    assert act(client, order.id, "check").status_code == 303
+    assert payments.get(con, order.id).status == "disputed" and payments.balance(con, owner) == 0
     # Документированный GET не содержит refundStatus, итог операции приходит подписанным callback.
     for _ in range(2):
         callback("PARTIALLY_REFUNDED", refundStatus="Succeeded", refundId="r1")
     callback("CONFIRMED")  # paymentDetails.amount = 10 — это исходная сумма, не остаток
     assert payments.get(con, order.id).status == "partial_review" and payments.balance(con, owner) == 0
     assert attention(con)["partial_review"] == 1
-    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == int(not dispute_first)
     tx["status"] = "CHARGEBACKED"
     callback("CHARGEBACKED")
     callback("CHARGEBACKED")
     assert payments.get(con, order.id).status == "chargeback" and payments.balance(con, owner) == 0
-    assert [r[0] for r in con.execute("SELECT delta FROM balance_ledger WHERE payment_id=? ORDER BY id", (order.id,))] == [10, -10]
+    assert [r[0] for r in con.execute("SELECT delta FROM balance_ledger WHERE payment_id=? ORDER BY id", (order.id,))] == ([] if dispute_first else [10, -10])
+
 
 def test_topup_exact_provider_json_not_binary_float(site):
     from sonar.platega import _STATUS_JSON
