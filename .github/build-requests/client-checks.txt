@@ -1,0 +1,1 @@
+Проверочные сборки Sonar из dev: Windows, iOS и Android. Без Releases и рассылки.

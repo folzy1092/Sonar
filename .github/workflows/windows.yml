@@ -11,6 +11,7 @@ on:
       - 'windows/**'
       - 'shared/settings-profile*.ts'
       - '.github/workflows/windows.yml'
+      - '.github/build-requests/client-checks.txt'
       - '.github/release-requests/windows.txt'
   workflow_dispatch:
     inputs:

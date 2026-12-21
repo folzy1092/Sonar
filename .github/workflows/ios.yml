@@ -16,6 +16,7 @@ on:
       - 'ios/**'
       - 'windows/src/i18n/**'
       - '.github/workflows/ios.yml'
+      - '.github/build-requests/client-checks.txt'
   pull_request:
     paths:
       - 'ios/**'

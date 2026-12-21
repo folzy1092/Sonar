@@ -24,6 +24,7 @@ on:
       - 'android/**'
       - 'windows/src/i18n/**'
       - '.github/workflows/android.yml'
+      - '.github/build-requests/client-checks.txt'
   pull_request:
     paths:
       - 'android/**'
