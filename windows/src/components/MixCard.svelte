@@ -33,7 +33,7 @@
   <span class="art">
     {#if covers.length >= 4}
       <span class="grid">
-        {#each covers as c, i (c)}<img src={offline.src(c, 110)} alt="" loading="lazy" draggable="false" style:--i={i} onerror={(e) => retryFullCover(e.currentTarget, offline.src(c))} />{/each}
+        {#each covers as c (c)}<img src={offline.src(c, 110)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(c))} />{/each}
       </span>
     {:else if covers.length}
       <img class="one" src={offline.src(covers[0], 220)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(covers[0]))} />
@@ -90,30 +90,26 @@
       inset 0 0 0 1px var(--card-line),
       0 14px 30px rgba(0, 0, 0, 0.35);
   }
-  .mix:active .art {
-    transform: scale(0.97);
-  }
+  .mix:hover .art:has(.grid) { transform: scale(1.024); }
+  .mix:active .art, .mix:active .art:has(.grid) { transform: scale(0.97); }
   .grid {
+    position: absolute;
+    inset: 0;
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 2px;
-    width: 100%;
-    height: 100%;
+    grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
   }
   img {
     width: 100%;
     height: 100%;
+    min-width: 0;
+    min-height: 0;
     object-fit: cover;
     display: block;
   }
-  .grid img {
-    animation: tile-in var(--normal) var(--ease) both;
-    animation-delay: calc(var(--i) * 40ms);
-    transition: transform var(--slow, 0.5s) var(--ease);
+  @media (prefers-reduced-motion: reduce) {
+    .mix:is(:hover, :active) .art:has(.grid) { transform: none; }
   }
-  .mix:hover .grid img {
-    transform: scale(1.04);
-  }
+  :global(.no-motion) .mix:is(:hover, :active) .art:has(.grid) { transform: none; }
   .one {
     animation: tile-in var(--normal) var(--ease) both;
   }

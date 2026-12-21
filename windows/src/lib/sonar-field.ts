@@ -42,8 +42,8 @@ export function phaseAt(t: number): { index: number; k: number } {
   return { index, k: local < HOLD ? 0 : smooth((local - HOLD) / MORPH) }
 }
 
-/** Насколько низы музыки надувают капли слизи (на полном басе радиус ×1.4 — капли заметно сливаются). */
-export const SLIME_SWELL = 0.4
+/** Насколько низы музыки надувают капли слизи (на полном басе радиус примерно ×1.55 — капли заметно сливаются). */
+export const SLIME_SWELL = 0.55
 
 /** «Слизь»: четыре капли плавают по своим орбитам и сливаются, когда сходятся (метаболы). */
 /** `swell` 0…1 — низы музыки: капли надуваются. */
@@ -375,8 +375,8 @@ export function isQuiet(levels: Bands): boolean {
 /** Множитель яркости точки от музыки: низы — дыхание, верха — рябь от центра (`d` — расстояние до него).
  *  На нулевых уровнях совпадает с тихим дыханием без музыки — переход незаметен. */
 export function audioSwell(a: Bands, d: number, t: number): number {
-  const breath = 1 + 0.05 * Math.sin(t * 1.4) + 0.32 * a.low + 0.08 * a.mid
-  const ripple = 1 - 0.22 * a.high * (0.5 - 0.5 * Math.sin(d * 9 - t * 6))
+  const breath = 1 + 0.05 * Math.sin(t * 1.4) + 0.46 * a.low + 0.13 * a.mid
+  const ripple = 1 - 0.29 * a.high * (0.5 - 0.5 * Math.sin(d * 9 - t * 6))
   return breath * ripple
 }
 
