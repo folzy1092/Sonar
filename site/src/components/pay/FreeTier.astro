@@ -1,8 +1,6 @@
 ---
-// «Бесплатно без подписки» (SITE.md §4): честно, что остаётся без Deep. Пределы — из plans.json; цифры скрыты,
-// пока оплата выключена (решение 2026-12-06): `pay.ts` открывает их после `/api/config` с payments.enabled.
+// Оплата и применение квот — разные решения. Тестовые пределы не являются условиями тарифа.
 import { useT, type Lang } from '../../i18n'
-import { FREE_LIMITS } from '../../lib/plans'
 import Icon from '../Icon.astro'
 
 interface Props {
@@ -10,24 +8,22 @@ interface Props {
 }
 
 const { lang } = Astro.props
-const { t, tn } = useT(lang)
+const { t } = useT(lang)
 
-const ITEMS: { icon: string; title: string; plain: string; limited?: string }[] = [
+const ITEMS: { icon: string; title: string; plain: string }[] = [
   { icon: 'mc:music-2-line', title: t('Вся музыка'), plain: t('Поиск и звук из всех подключённых сервисов, Sonar Mix, тексты песен, эквалайзер.') },
   {
     icon: 'mc:heart-line',
     title: t('Лайки и плейлисты'),
     plain: t('Свои лайки и свои смешанные плейлисты.'),
-    limited: tn(FREE_LIMITS.playlists, 'Свои лайки и до {n} смешанного плейлиста.|Свои лайки и до {n} смешанных плейлистов.|Свои лайки и до {n} смешанных плейлистов.'),
   },
   {
     icon: 'mc:transfer-line',
     title: t('Перенос плейлистов'),
-    plain: t('Из других сервисов: плейлисты переносятся целиком.'),
-    limited: tn(FREE_LIMITS.import_tracks, 'Из других сервисов: до {n} трека за раз.|Из других сервисов: до {n} треков за раз.|Из других сервисов: до {n} треков за раз.'),
+    plain: t('Вставь ссылку на плейлист. Sonar покажет, какие треки удалось найти.'),
   },
-  { icon: 'mc:refresh-2-line', title: t('Синхронизация'), plain: t('Лайки, плейлисты и история одинаковы на ПК и iPhone.') },
-  { icon: 'mc:download-2-line', title: t('Скачивание треков'), plain: t('Бесплатно и без ограничений.') },
+  { icon: 'mc:refresh-2-line', title: t('Синхронизация'), plain: t('Войди в один аккаунт на ПК и телефоне, чтобы синхронизировать лайки, плейлисты и историю.') },
+  { icon: 'mc:download-2-line', title: t('Скачивание треков'), plain: t('Сохраняй доступные треки для прослушивания без интернета.') },
 ]
 
 // Сетка из 6 долей без сирот: на широком экране по 3 в ряд, на среднем по 2; неполный последний ряд делит ширину
@@ -41,8 +37,6 @@ function span(i: number, perRow: number): number {
 <section class="free" aria-labelledby="free-title">
   <div class="free__head" data-reveal>
     <h2 id="free-title" class="free__title">{t('Бесплатно без подписки')}</h2>
-    {/* Пределы действуют, только когда сервер включил оплату: показывает pay.ts после `/api/config` */}
-    <p class="muted" data-free-note hidden>{t('Без подписки есть только два предела: на смешанные плейлисты и на перенос из других сервисов. Остальное без ограничений.')}</p>
   </div>
   <ul class="free__list" role="list" data-reveal-group>
     {
@@ -53,8 +47,7 @@ function span(i: number, perRow: number): number {
           </span>
           <span>
             <span class="free__name">{item.title}</span>
-            <span class="free__text muted" data-free-plain>{item.plain}</span>
-            {item.limited && <span class="free__text muted" data-free-limit hidden>{item.limited}</span>}
+            <span class="free__text muted">{item.plain}</span>
           </span>
         </li>
       ))

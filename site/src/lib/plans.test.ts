@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import * as app from '../../../windows/src/lib/subscription'
 import {
@@ -30,6 +31,15 @@ describe('plans.json совпадает с приложением (windows/src/l
     expect(PERKS).toEqual(app.PERKS)
     expect(FREE_LIMITS.playlists).toBe(app.FREE_LIMITS.playlists)
     expect(FREE_LIMITS.import_tracks).toBe(app.FREE_LIMITS.import_tracks)
+  })
+
+  test('оплата не меняет условия Free, пока квоты в клиентах выключены', () => {
+    const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8')
+    expect(read('../../../windows/src/lib/access.ts')).toMatch(/const FREE_QUOTAS_LIVE = false/)
+    expect(read('../../../ios/Sonar/Core/Account/SonarDeepAccess.swift')).toMatch(/let freeQuotasLive = false/)
+    expect(read('../../../android/app/src/main/java/com/folzy/sonar/core/account/DeepAccess.kt')).toMatch(/val FREE_QUOTAS_LIVE = false/)
+    expect(read('../scripts/pay.ts')).not.toContain('data-free-')
+    expect(read('../components/pay/FreeTier.astro')).not.toMatch(/FREE_LIMITS|data-free-limit/)
   })
 
   test('утверждённые владельцем цены: 150 / 285 / 425 / 570 ₽', () => {

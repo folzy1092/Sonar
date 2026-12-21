@@ -20,6 +20,7 @@ export interface Period {
 export const PLANS = data.plans as readonly Plan[]
 export const PERIODS = data.periods as readonly Period[]
 export const PERKS: readonly string[] = data.perks
+// Только для проверки согласованности тестовых чисел. Доступность оплаты не включает пределы.
 export const FREE_LIMITS = data.free_limits
 export const PAYMENT_PROVIDERS: readonly string[] = data.payment_providers
 
