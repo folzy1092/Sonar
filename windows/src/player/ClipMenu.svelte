@@ -136,6 +136,7 @@
     width: 300px;
     max-height: calc(100vh - 96px);
     overflow-y: auto;
+    scrollbar-width: none;
     padding: var(--sp-2);
     border-radius: var(--radius-l);
     background: var(--surface-2);
@@ -144,6 +145,7 @@
     color: var(--text);
     transform-origin: bottom right;
   }
+  .clip-menu::-webkit-scrollbar { display: none; }
   .src {
     display: flex;
     align-items: center;

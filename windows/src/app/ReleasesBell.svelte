@@ -1,5 +1,5 @@
 <script lang="ts">
-  // «Новинки» — колокольчик в чёлке рядом с историей (lib/new-releases.svelte.ts): число — сколько
+  // «Новинки» — колокольчик в чёлке (lib/new-releases.svelte.ts): число — сколько
   // свежих релизов любимых исполнителей ещё не открывали. Клик — всплывашка со списком за неделю,
   // клик по строке — альбом открывается, трек SoundCloud играет. Открывается и закрывается только кликом.
   import Icon from '../components/Icon.svelte'
@@ -28,7 +28,7 @@
 
 <div class="wrap" bind:this={root}>
   <button class="ctl press" class:on={open} aria-label={t('Новинки')} title={t('Новинки исполнителей')} aria-expanded={open} onclick={toggle}>
-    <Icon name="bell" size={16} stroke={1.8} />
+    <Icon name="bell" size={20} stroke={1.8} />
     {#if newReleases.unread > 0}<span class="badge" in:pop>{newReleases.unread > 9 ? '9+' : newReleases.unread}</span>{/if}
   </button>
   {#if open}
@@ -59,15 +59,16 @@
     position: relative;
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 32px;
     border-radius: 8px;
-    color: color-mix(in srgb, var(--text-2) 70%, transparent);
+    color: var(--text-2);
     transition:
       color var(--fast) var(--ease),
       transform var(--fast) var(--ease);
   }
   .ctl:hover,
+  .ctl:focus-visible,
   .ctl.on {
     color: var(--text);
   }
@@ -89,7 +90,7 @@
   .pop {
     position: absolute;
     top: calc(100% + 8px);
-    right: -100px;
+    right: -108px;
     z-index: 40;
     width: 330px;
     padding: 12px 6px 6px 12px;

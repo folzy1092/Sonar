@@ -13,6 +13,7 @@
   import IconButton from '../components/IconButton.svelte'
   import Cover from '../components/Cover.svelte'
   import WindowControls from '../app/WindowControls.svelte'
+  import Volume from './Volume.svelte'
   import SeekBar from './SeekBar.svelte'
   import Wave from './Wave.svelte'
   import WhyLine from './WhyLine.svelte'
@@ -423,7 +424,7 @@
         </div>
       {/if}
     </div>
-    <div class="win fullscreen-control top-control" inert={away}><div class="notch right"><WindowControls history={false} /></div></div>
+    <div class="win fullscreen-control top-control" inert={away}><div class="notch right"><WindowControls extras={false} /></div></div>
   </header>
 
   {#snippet pickbar()}
@@ -553,22 +554,7 @@
       {#each transport as b (b)}{@render control(b)}{/each}
     </div>
     <div class="right">
-      <div
-        class="volume"
-        title={t('Громкость {n}%', { n: Math.round(player.volume * 100) })}
-        onwheel={(e) => player.setVolume(player.volume + (e.deltaY < 0 ? 0.05 : -0.05))}
-      >
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          value={player.volume}
-          aria-label={t('Громкость')}
-          style:--fill="{player.volume * 100}%"
-          oninput={(e) => player.setVolume(Number(e.currentTarget.value))}
-        />
-      </div>
+      <Volume inline />
       <!-- сведение, скорость и звук трека: плашка «Свой звук» открывает всплывашку скорости -->
       <div class="group speed-slot">{#each screenGroup as b (b)}{@render control(b)}{/each}</div>
     </div>
@@ -1375,26 +1361,6 @@
   }
   .own-slot > :global(.own) {
     margin-top: 10px;
-  }
-  .volume {
-    display: flex;
-    align-items: center;
-    width: min(200px, 14vw);
-    height: 20px;
-  }
-  .volume input {
-    flex: 1;
-    height: 4px;
-    margin: 0;
-    appearance: none;
-    border-radius: 4px;
-    background: linear-gradient(to right, #fff var(--fill), rgba(255, 255, 255, 0.22) var(--fill));
-    cursor: pointer;
-  }
-  .volume input::-webkit-slider-thumb {
-    appearance: none;
-    width: 4px;
-    height: 4px;
   }
   @media (prefers-reduced-motion: reduce) {
     .col,

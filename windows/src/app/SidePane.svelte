@@ -75,7 +75,13 @@
     </div>
   {/if}
   {#key mode}
-    <div class="body" in:fly={{ y: reducedMotion() ? 0 : 8, duration: 220 }}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (the named queue is keyboard-scrollable) -->
+    <div
+      class="body"
+      role={mode === 'queue' ? 'region' : undefined}
+      aria-label={mode === 'queue' ? t('Очередь') : undefined}
+      tabindex={mode === 'queue' ? 0 : undefined}
+      in:fly={{ y: reducedMotion() ? 0 : 8, duration: 220 }}>
       {#if mode === 'lyrics'}
         <div class="lyr"><LyricsView /></div>
       {:else}
@@ -136,8 +142,10 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-width: none;
     padding: 10px 8px;
   }
+  .body::-webkit-scrollbar { display: none; }
   .lyr {
     height: 100%;
     /* текст в узкой панели — мельче, чем на весь экран */

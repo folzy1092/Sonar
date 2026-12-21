@@ -142,7 +142,7 @@
 
   {#if open}
     <div class="pop" class:down bind:this={panel} style:max-height="{room}px" style:width="{wide}px" style:right="{edge}px"
-      data-local-menu="speed" role="dialog" aria-label={t('Скорость и тональность')} tabindex="-1" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
+      data-local-menu="speed" role="dialog" aria-label={t('Скорость и тональность')} tabindex="0" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
       <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
         {#each SPEED_PRESETS as p (p)}
           <button class:on={tempo.rate === p} aria-pressed={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
@@ -287,8 +287,9 @@
     box-shadow: 0 22px 50px -12px rgba(0, 0, 0, 0.7);
     transform-origin: bottom right;
     overflow-y: auto;
-    scrollbar-width: thin;
+    scrollbar-width: none;
   }
+  .pop::-webkit-scrollbar { display: none; }
   .pop.down {
     top: calc(100% + 10px);
     bottom: auto;
