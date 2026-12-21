@@ -169,6 +169,7 @@ pub async fn search(
 
 #[derive(Serialize)]
 pub struct StreamUrl {
+  preview: bool,
   kind: &'static str,
   url: String,
   /// Что реально играет: «AAC 160», «MP3 320», «FLAC», «Opus 160 · YouTube Music».
@@ -201,13 +202,13 @@ pub async fn stream_url(
     };
     let url = crate::stream::track_url(port.0, "file", &track_ref);
     let source = db.0.lock().unwrap().track_source(&track_ref).unwrap_or(None);
-    return Ok(StreamUrl { kind: "file", url, quality: quality.into(), via: None, source });
+    return Ok(StreamUrl { preview: false, kind: "file", url, quality: quality.into(), via: None, source });
   }
   // офлайн: свои файлы с диска играют, всё прочее — только из кэша (выше)
   if crate::offline::is_on() && !crate::local::is_local_ref(&track_ref) {
     return Err(OFFLINE_MISSING.into());
   }
-  playable_url(&core, &db, port.0, &track_ref, track, false).await
+  playable_url(&core, &db, port.0, &track_ref, track, false, None).await
 }
 
 /// Ошибка плеера в офлайне: трека нет на диске (не сетевая — `docs/OFFLINE.md` §6.6).
@@ -238,9 +239,10 @@ pub async fn stream_fallback(
   port: State<'_, StreamPort>,
   track_ref: String,
   track: Option<Track>,
+  ended_preview: Option<String>,
 ) -> Res<StreamUrl> {
   crate::offline::guard()?;
-  playable_url(&core, &db, port.0, &track_ref, track, true).await
+  playable_url(&core, &db, port.0, &track_ref, track, true, ended_preview.as_deref()).await
 }
 
 /// «Поделиться»: тот же трек в YouTube Music, SoundCloud и Яндексе для ссылки на сайт
@@ -282,7 +284,9 @@ pub async fn share_twins(
   Ok(twins)
 }
 
-async fn playable_url(core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool) -> Res<StreamUrl> {
+async fn playable_url(
+  core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool, ended_preview: Option<&str>,
+) -> Res<StreamUrl> {
   let (known, meta, pin) = {
     let db = db.0.lock().unwrap();
     let known = db.track_aliases(track_ref).unwrap_or_else(|e| {
@@ -298,7 +302,10 @@ async fn playable_url(core: &Core, db: &Db, port: u16, track_ref: &str, track: O
   };
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
-  let played = core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await;
+  let played = match ended_preview {
+    Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
+    None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
+  };
   // найденные пары, «не нашлось» и переставшие играть — на диск, даже когда замены нет
   let writes = core.fallback.take_writes();
   if !writes.is_empty() {
@@ -321,7 +328,10 @@ async fn playable_url(core: &Core, db: &Db, port: u16, track_ref: &str, track: O
   };
   let own = crate::providers::registry::parse_ref(track_ref).map(|(i, _)| i.id);
   let source = pin.and_then(|_| played.via.as_ref().map(|v| v.service).or(own));
-  Ok(StreamUrl { kind, url: crate::stream::track_url(port, path, track_ref), quality, via: played.via, source })
+  let mut url = crate::stream::track_url(port, path, track_ref);
+  // Под исходным ref уже мог лежать прослушанный отрывок.
+  if ended_preview.is_some() { url.push_str("&continuation=true"); }
+  Ok(StreamUrl { preview: played.preview, kind, url, quality, via: played.via, source })
 }
 
 #[derive(Serialize)]

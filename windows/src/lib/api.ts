@@ -263,6 +263,8 @@ export interface ServiceState {
 }
 
 export interface StreamUrl {
+  /** Признак звучащего потока. via.reason описывает заменённый источник. */
+  preview?: boolean
   kind: 'file' | 'hls'
   url: string
   /** Что реально играет: «AAC 160», «MP3 320», «FLAC», «Opus 160 · YouTube Music». */
@@ -533,7 +535,8 @@ export const api = {
   /** Свой поток открылся, но не играет — тот же трек из резервного сервиса (или ошибка). */
   /** «Поделиться»: тот же трек в YouTube Music, SoundCloud и Яндексе (services/share.rs, ≤ 4 с). */
   shareTwins: (trackRef: string, track?: Track) => call<ShareTwins>('share_twins', { trackRef, track: track ?? null }),
-  streamFallback: (trackRef: string, track?: Track) => call<StreamUrl>('stream_fallback', { trackRef, track: track ?? null }),
+  streamFallback: (trackRef: string, track?: Track, endedPreview?: string) =>
+    call<StreamUrl>('stream_fallback', { trackRef, track: track ?? null, endedPreview: endedPreview ?? null }),
 
   cacheTracks: (tracks: Track[]) => call<void>('cache_tracks', { tracks }),
   /** «Sonar Mix офлайн»: следующие треки — в кэш треков заранее (фоном; кэш выключен — ничего). */

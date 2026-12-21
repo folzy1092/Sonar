@@ -44,7 +44,7 @@ import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
-import { isCutShort, isShortStream } from './truncated'
+import { isCutShort, streamExtent } from './truncated'
 
 
 type RestoreMode = 'none' | 'track' | 'queue'
@@ -210,8 +210,7 @@ class Player {
   private loadToken = 0
   /** Загрузка, для которой обрезку потока уже лечили (тот же трек из резерва с места обрыва): второй раз — дальше. */
   private truncatedTried = -1
-  /** Свой поток короче трека из метаданных (<60%) — похоже на отрывок; до его конца сведение и кроссфейд не стартуют. */
-  private shortStream = false
+  private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
   private lastTick = 0
@@ -426,8 +425,10 @@ class Player {
     })
     addEventListener('durationchange', () => {
       if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
-      // свой поток короче трека из метаданных — отрывок без флага: сведение не стартуем, на конце пойдём в резерв
-      this.shortStream = this.via === null && !!this.current && isShortStream(this.current.duration_ms, a.duration * 1000)
+      // Длительность может уточниться уже после подготовки B.
+      if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
+        this.blend.abort()
+      }
     })
     addEventListener('timeupdate', () => this.onTime())
     // до метаданных currentTime = 0 ничего не значит (смена src) — держим позицию из place()
@@ -1158,7 +1159,7 @@ class Player {
     this.error = null
     this.fallbackNeeded = false
     this.via = null
-    this.shortStream = false
+    this.explicitPreview = false
     this.source = null
     this.loading = true
     this.stage(0)
@@ -1214,7 +1215,7 @@ class Player {
       return
     }
     hls?.on(Hls.Events.ERROR, (_e, data) => {
-      if (data.fatal && token === this.loadToken) void this.onMediaError(`HLS: ${data.details}`)
+      if (data.fatal && token === this.loadToken && hls === this.hls) void this.onMediaError(`HLS: ${data.details}`)
     })
     hls?.on(Hls.Events.MANIFEST_PARSED, () => token === this.loadToken && this.loadProgress !== null && this.stage(0.6))
     hls?.on(Hls.Events.FRAG_LOADED, () => token === this.loadToken && this.loadProgress !== null && this.stage(0.9))
@@ -1246,6 +1247,7 @@ class Player {
 
   /** Плашка качества и всплывашка «Играет из YouTube Music — в SoundCloud недоступен» (одна на трек, 4 с). */
   private announce(s: StreamUrl, ref: string) {
+    this.explicitPreview = s.preview === true
     this.quality = s.quality
     this.via = s.via
     this.source = s.source ?? null
@@ -1277,9 +1279,12 @@ class Player {
     if (track && this.provisionalRef === track.ref) return this.onError(message)
     const token = this.loadToken
     const tries = this.fallbackTried === token ? this.fallbackCount : 0
-    const canRetry = track && !isLocalRef(track.ref) && tries < 2 && settings.get('audio.fallback')
+    // Резерв мог открыться только со второй попытки. Поиск после ended ограничен отдельно в cutShortAtEnd.
+    const canRetry = track && !isLocalRef(track.ref) && (orNext || tries < 2) && settings.get('audio.fallback')
     // `orNext` — отрывок дослушан до конца, а не сбой: замены нет — идём дальше, трек в ошибке не залипает
-    if (!track || !canRetry) return orNext && track ? void this.next(false) : this.onError(message)
+    if (!track || !canRetry) return orNext && track ? this.finishPreview() : this.onError(message)
+    const endedRef = orNext ? (this.via?.ref ?? track.ref) : undefined
+    this.blend.abort()
     this.fallbackTried = token
     this.fallbackCount = tries + 1
     // на конце потока <audio> уже на паузе (`playing` false), но слушали до этого — продолжаем играть
@@ -1288,8 +1293,13 @@ class Player {
     const intent = this.pendingLoad = loadIntent(resume, this.positionMs)
     this.loading = resume
     try {
-      const s = await api.streamFallback(track.ref, track)
+      const s = await api.streamFallback(track.ref, track, endedRef)
       if (token !== this.loadToken || this.pendingLoad !== intent) return
+      if (orNext && (s.preview || (s.via?.ref ?? track.ref) === endedRef || !settings.get('audio.fallback'))) {
+        if (intent.autoplay) this.finishPreview()
+        return
+      }
+      this.durationMs = track.duration_ms
       this.hls?.destroy()
       this.hls = null
       this.error = null
@@ -1297,7 +1307,7 @@ class Player {
       await this.attach(s, track.ref, token, intent)
     } catch {
       if (token !== this.loadToken || this.pendingLoad !== intent) return
-      if (orNext && intent.autoplay) void this.next(false)
+      if (orNext && intent.autoplay) this.finishPreview()
       else this.onError(message)
     } finally {
       if (this.pendingLoad === intent) this.pendingLoad = null
@@ -1354,10 +1364,9 @@ class Player {
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
     if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
-    // отрывок вместо трека: дать дойти до конца — там onEnded продолжит этот же трек из резерва, а не уйдёт на другой
-    if (this.shortStream && this.via === null && this.truncatedTried !== this.loadToken && settings.get('audio.fallback')) return
-    const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration * 1000 : this.durationMs
-    if (!dur || dur < 20_000) return
+    // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
+    const dur = a.duration * 1000
+    if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     const next = p === null ? null : (this.tracks[this.order[p]] ?? null)
     const blendOn = this.blendOn
@@ -1457,7 +1466,6 @@ class Player {
     this.fallbackNeeded = false
     this.loading = false
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
-    this.shortStream = s.via === null && isShortStream(track.duration_ms, el.duration * 1000)
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
     this.startedAt = Date.now() - listenedMs
@@ -1481,20 +1489,27 @@ class Player {
     // Конец старого декодера может уже стоять в очереди событий при передаче клипу (или смене src).
     // Очередь продвигает только настоящий конец текущего источника.
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
+    if (this.pendingLoad && !this.pendingLoad.issued) return
     if (this.cutShortAtEnd()) return
     void this.next(false)
   }
 
-  /** Поток кончился, не доиграв и 60% трека из метаданных: это отрывок без флага. Тот же трек из резервного сервиса
-   *  с места обрыва (`onMediaError`); замены нет — дальше по очереди. Один раз на загрузку (`truncatedTried`). */
+  private finishPreview() {
+    toast.show(t('Только отрывок'))
+    void this.next(false)
+  }
+
+  /** Продолжить A с места обрыва один раз за загрузку. Это не обычный повтор сбойной ссылки. */
   private cutShortAtEnd(): boolean {
     const track = this.current
     const a = this.audio
-    if (!track || !a || isLocalRef(track.ref) || this.via !== null || this.crossing || this.blend.started()) return false
-    if (!settings.get('audio.fallback') || this.truncatedTried === this.loadToken) return false
-    // на конце потока currentTime = длительность элемента; если уже сброшен — последняя позиция из timeupdate
-    const endMs = a.currentTime * 1000 > 0 ? a.currentTime * 1000 : this.positionMs
-    if (!isCutShort(track.duration_ms, endMs)) return false
+    if (!track || !a || isLocalRef(track.ref) || this.crossing || this.blend.started()) return false
+    const endMs = a.currentTime > 0 ? a.currentTime * 1000 : this.positionMs
+    if (!this.explicitPreview && !isCutShort(track.duration_ms, endMs)) return false
+    if (!settings.get('audio.fallback') || this.truncatedTried === this.loadToken) {
+      this.finishPreview()
+      return true
+    }
     this.truncatedTried = this.loadToken
     this.positionMs = endMs
     void this.onMediaError(t('Только отрывок'), true)
