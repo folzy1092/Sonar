@@ -15,6 +15,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from . import collab, player_order, profile_look
+from .collection_policy import Trial, partition
 from .db import kv_get, kv_set, now_ms, tx
 from .sessions import Session
 
@@ -146,7 +147,7 @@ def _mass_delete_keys(con: sqlite3.Connection, user_id: str, ops: list[Op], rece
 
 
 def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | None = None,
-         allow_mass_delete: bool = False) -> tuple[int, list[str]]:
+         allow_mass_delete: bool = False, *, trial: Trial | None = None) -> tuple[int, list[str]]:
     """→ (rev, applied): подтверждаются все op_id — и новые, и повторы, и проигравшие настройки.
     `liked` — сюда складываются карточки треков, которые только что попали в Любимые (вебхук `track.liked`).
     Массовое удаление лайков (см. `MASS_DELETE_*`) не применяется: op подтверждается, а строка получает новый rev —
@@ -156,6 +157,9 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
     with tx(con):
         recent = _recent_deletes(con, user_id, now)
         blocked_keys = set() if allow_mass_delete else _mass_delete_keys(con, user_id, ops, sum(c for _, c in recent))
+        # Q9. Только синтетические проверки. Публичный маршрут не передаёт trial.
+        if trial is not None:
+            ops, rejected = partition(con, user_id, ops, trial.policy, blocked_keys)
         blocked = done = 0
         for o in ops:
             fresh = con.execute("INSERT OR IGNORE INTO sync_ops (user_id, op_id, at) VALUES (?,?,?)",
@@ -187,6 +191,8 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
             kv_set(con, f"massdel:{user_id}", json.dumps(kept))
         if blocked:
             log.warning("sync.push: заблокировано %d удалений лайков (массовое удаление), user=%s", blocked, user_id)
+    if trial is not None:
+        trial.rejected = rejected
     return current_rev(con), applied
 
 

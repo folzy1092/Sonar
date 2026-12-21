@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "cases": [
+    {"tier":"free", "size":0, "playable":0, "space":500},
+    {"tier":"free", "size":1, "playable":1, "space":499},
+    {"tier":"free", "size":473, "playable":473, "space":27},
+    {"tier":"free", "size":499, "playable":499, "space":1},
+    {"tier":"free", "size":500, "playable":500, "space":0},
+    {"tier":"free", "size":501, "playable":500, "space":0},
+    {"tier":"free", "size":2000, "playable":500, "space":0},
+    {"tier":"free", "size":2000, "remove":[1], "playable":500, "space":0, "promoted":[501]},
+    {"tier":"free", "size":2000, "remove":[500], "playable":500, "space":0, "promoted":[501]},
+    {"tier":"free", "size":2000, "remove":[501], "playable":500, "space":0, "promoted":[]},
+    {"tier":"free", "size":2000, "remove":[15,499,780], "playable":500, "space":0, "promoted":[501,502]},
+    {"tier":"free", "size":501, "remove":[40], "playable":500, "space":0, "promoted":[501]},
+    {"tier":"free", "size":500, "remove":[40], "playable":499, "space":1},
+    {"tier":"deep", "size":1999, "playable":1999, "space":1},
+    {"tier":"deep", "size":2000, "playable":2000, "space":0},
+    {"tier":"deep", "size":2001, "playable":2001, "space":0},
+    {"tier":"deep", "size":5001, "playable":5001, "space":0},
+    {"tier":"off", "size":5001, "playable":5001, "space":null}
+  ]
+}
