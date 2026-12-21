@@ -307,3 +307,49 @@ def test_history_incidents_newest_first_and_days_without_checks_absent(con, tmp_
     assert [i["from"] for i in h["incidents"]] == [b, a]
     dates = [d["date"] for d in h["days"]]
     assert dates == sorted(dates) and len(dates) == 2           # 19-го проверок нет, и дня в ответе нет (20-й — «сейчас»)
+
+
+def test_public_monitor_distinguishes_missing_probe_from_outage(con, tmp_path):
+    from sonar.api.status import CHECK_EVERY_MS, history, summary
+    from sonar.bot.s_admin import status as card
+
+    st = Status(con, tmp_path, Settings())
+    now = now_ms()
+    start = now - 5 * CHECK_EVERY_MS
+    con.executemany("INSERT INTO status_checks (ts, item, state, ms) VALUES (?, ?, ?, ?)",
+                    [(start, "main", OK, 5), (start, "apple", OK, 120), (start, "storage", DOWN, None),
+                     (start, "genius", PARTIAL, None)])
+    report = summary(st, con)
+    assert report["state"] == "ok" and report["checked_at"] == start
+    assert "storage" not in {i["id"] for i in report["infra"]}
+    probes = {i["id"]: i for i in report["platforms"]}
+    assert "genius" not in probes
+    assert "iTunes" in probes["apple"]["name"]
+    items = {"apple": Item("apple", OK, 120), "storage": Item("storage", DOWN)}
+    assert "Хранилище" in card(items, 0, 0, None, True).html
+    public = card(items, 0, 0, None, False).html
+    assert "Хранилище" not in public and "Только импорт" in public and "iTunes" in public
+    assert all("genius" not in day["items"] for day in history(st, con, 30)["days"])
+
+    for n, state in enumerate([OK, DOWN, DOWN, DOWN, OK], 1):
+        con.execute("INSERT INTO status_checks (ts, item, state, ms) VALUES (?, 'genius', ?, ?)",
+                    (start + n * CHECK_EVERY_MS, state, 120 if state == OK else None))
+        current = summary(st, con)
+        assert current["state"] == "ok"
+        assert next(i for i in current["platforms"] if i["id"] == "genius")["state"] == state
+    data = history(st, con, 30)
+    assert data["incidents"][0]["id"] == "genius" and not data["incidents"][0]["ongoing"]
+    assert any("genius" in day["items"] for day in data["days"])
+
+
+def test_genius_probe_refusal_is_not_uptime(con, tmp_path):
+    from sonar.api.status import DAY_MS, history
+
+    st = Status(con, tmp_path, Settings())
+    today = now_ms() // DAY_MS * DAY_MS
+    con.executemany("INSERT INTO status_checks (ts, item, state, ms) VALUES (?, ?, ?, ?)",
+                    [(today - DAY_MS, "genius", OK, 100), (today, "genius", PARTIAL, None),
+                     (today, "main", OK, 2)])
+    days = history(st, con, 30)["days"]
+    assert days[0]["items"]["genius"] == 100
+    assert days[1]["items"] == {"api": 100}

@@ -47,15 +47,14 @@ export interface StatusGroup {
 export const SONAR_ROWS: readonly StatusRow[] = [
   { id: 'api', name: 'Основной', icon: 'mc:server-line' },
   { id: 'bot', name: 'Бот', icon: 'mc:robot-line' },
-  { id: 'storage', name: 'Хранилище', icon: 'mc:storage-line' },
   { id: 'site', name: 'Сайт', icon: 'mc:globe-line' },
 ]
 
-/** Блок «Сервисы»: id совпадают с `platforms[].id` из API; чего сервер не прислал — «Нет данных». */
+/** Блок «Сервисы»: id совпадают с `platforms[].id` из API; пустые строки скрыты. */
 export const SERVICE_GROUPS: readonly StatusGroup[] = [
   {
     id: 'sound',
-    title: 'Поиск и звук',
+    title: 'Музыка',
     rows: [
       { id: 'soundcloud', name: 'SoundCloud', icon: 'svc:sc' },
       { id: 'yandex', name: 'Яндекс Музыка', icon: 'svc:ym' },
@@ -72,7 +71,7 @@ export const SERVICE_GROUPS: readonly StatusGroup[] = [
     ],
   },
   { id: 'other', title: 'Другое', rows: [{ id: 'telegram', name: 'Telegram', icon: 'si:telegram' }] },
-  { id: 'import', title: 'Только импорт', rows: [{ id: 'apple', name: 'Apple Music', icon: 'svc:am' }] },
+  { id: 'import', title: 'Только импорт', rows: [{ id: 'apple', name: 'Apple Music · поиск iTunes', icon: 'svc:am' }] },
 ]
 
 export const HISTORY_DAYS = 30
@@ -199,4 +198,17 @@ export function formatUptime(pct: number | null, locale: string): string {
     Math.floor(pct * 100) / 100,
   )
   return `${num} %`
+}
+
+/** Два пропущенных цикла по пять минут и запас на кеш и опрос страницы. */
+export function currentReport(report: StatusReport | null, now: number): StatusReport | null {
+  if (!report || report.checkedAt <= 0 || now - report.checkedAt > 12 * MINUTE_MS) return null
+  return SONAR_ROWS.some(({ id }) => report.items.has(id)) ? report : null
+}
+
+/** Старые серверы присылали постоянный отказ пробы Genius без единого успешного наблюдения. */
+export function rowState(id: string, report: StatusReport | null, avg: number | null): State {
+  const item = report?.items.get(id)
+  if (!item || (id === 'genius' && item.state === 'degraded' && item.ms === null && avg === null)) return 'none'
+  return item.state
 }

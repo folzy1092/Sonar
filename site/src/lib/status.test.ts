@@ -3,6 +3,8 @@ import {
   SERVICE_GROUPS,
   SONAR_ROWS,
   averageUptime,
+  currentReport,
+  rowState,
   formatDuration,
   formatUptime,
   lastDays,
@@ -177,10 +179,33 @@ describe('formatting', () => {
 })
 
 describe('rows', () => {
-  it('lists the four Sonar parts and every service group from SITE.md, with unique ids', () => {
-    expect(SONAR_ROWS.map((r) => r.id)).toEqual(['api', 'bot', 'storage', 'site'])
-    expect(SERVICE_GROUPS.map((g) => g.title)).toEqual(['Поиск и звук', 'Тексты', 'Другое', 'Только импорт'])
+  it('lists only public Sonar parts and every service group from SITE.md, with unique ids', () => {
+    expect(SONAR_ROWS.map((r) => r.id)).toEqual(['api', 'bot', 'site'])
+    expect(SERVICE_GROUPS.map((g) => g.title)).toEqual(['Музыка', 'Тексты', 'Другое', 'Только импорт'])
     const ids = [...SONAR_ROWS, ...SERVICE_GROUPS.flatMap((g) => g.rows)].map((r) => r.id)
     expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe('public monitoring', () => {
+  it('rejects stale, empty and uninitialized summaries without affecting the generic parser', () => {
+    const now = API_EXAMPLE.checked_at
+    const fresh = parseStatus(API_EXAMPLE)
+    expect(currentReport(fresh, now)).toBe(fresh)
+    expect(currentReport(fresh, now + 13 * 60_000)).toBeNull()
+    expect(currentReport(parseStatus({ ...API_EXAMPLE, checked_at: 0 }), now)).toBeNull()
+    expect(currentReport(parseStatus({ ...API_EXAMPLE, infra: [] }), now)).toBeNull()
+  })
+
+  it('distinguishes denied probes, first observation, failures and recovery', () => {
+    const sample = (state: string, ms: number | null) =>
+      parseStatus({ ...API_EXAMPLE, platforms: [{ id: 'genius', state, ms }] })
+    expect(rowState('genius', sample('degraded', null), null)).toBe('none')
+    expect(rowState('genius', sample('degraded', null), 98)).toBe('degraded')
+    expect(rowState('genius', sample('degraded', 3000), null)).toBe('degraded')
+    expect(rowState('genius', sample('ok', null), null)).toBe('ok')
+    expect(rowState('genius', sample('down', null), 0)).toBe('down')
+    expect(rowState('genius', sample('ok', 50), 95)).toBe('ok')
+    expect(rowState('yandex', parseStatus(API_EXAMPLE), null)).toBe('degraded')
   })
 })

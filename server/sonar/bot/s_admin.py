@@ -39,8 +39,7 @@ def _tree(lines: list[str]) -> str:
 
 
 STATUS_PLATFORMS = [("soundcloud", "SoundCloud", "logo_soundcloud"), ("yandex", "Яндекс Музыка", "logo_yandex_music"),
-                    ("youtube", "YouTube Music", "logo_youtube"), ("spotify", "Spotify", "logo_spotify"),
-                    ("apple", "Apple Music", "logo_apple_music")]
+                    ("youtube", "YouTube Music", "logo_youtube"), ("spotify", "Spotify", "logo_spotify")]
 
 
 def status(items: dict[str, Item], online: int, users: int, uptime: float | None, owner: bool,
@@ -75,13 +74,15 @@ def status(items: dict[str, Item], online: int, users: int, uptime: float | None
     if day is not None:
         people.append(f"{e('profile')} Слушателей за 24 часа: <b>{day}</b>")
     people += [f"{e('users')} Пользователей: <b>{users}</b>", f"{e('time')} Аптайм: <b>{up}</b>"]
-    # SoundCloud и Яндекс — с чем Sonar работает; остальные — видит ли их сервер (подключатся позже).
+    # Импорт Apple Music не означает вход в аккаунт или воспроизведение.
     platforms = [f"{e(icon_key)} {name}: {_mark(g(k), owner)}" for k, name, icon_key in STATUS_PLATFORMS
                  if k in ("soundcloud", "yandex") or g(k)]
     html = (f"{head}\n"
             + quote("\n".join(people))
             + quote(_tree(infra), "Инфраструктура:")
             + quote(_tree(platforms), "Музыкальные платформы:"))
+    if g("apple"):
+        html += quote(f"{e('logo_apple_music')} Apple Music · поиск iTunes: {_mark(g('apple'), owner)}", "Только импорт")
     if owner:
         other = [f"{e('lyrics')} lrclib: {_mark(g('lrclib'), True)}", f"{e('lyrics')} Genius: {_mark(g('genius'), True)}"]
         other.append(f"{e('logo_telegram')} Telegram: {_mark(g('telegram'), True)}")

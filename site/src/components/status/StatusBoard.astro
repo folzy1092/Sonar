@@ -23,7 +23,7 @@ const strings = {
     degraded: t('Есть сбои'),
     down: t('Не работает'),
     error: t('Не удалось получить статус'),
-    errorText: t('Сервер статуса не ответил. Попробуем ещё раз через минуту.'),
+    errorText: t('Свежих данных нет. Попробуем ещё раз через минуту.'),
   },
   ago: t('Обновлено {n} минуту назад|Обновлено {n} минуты назад|Обновлено {n} минут назад'),
   justNow: t('Обновлено только что'),
@@ -64,23 +64,23 @@ const legend = [
     </div>
   </section>
 
-  <ul class="legend" data-reveal aria-label={t('Цвета полосок')}>
+  <ul class="legend" data-legend hidden data-reveal aria-label={t('Цвета полосок')}>
     {legend.map((l) => <li><i class={`swatch swatch--${l.state}`} aria-hidden="true"></i>{l.label}</li>)}
   </ul>
 
-  <section class="block" data-reveal aria-labelledby="status-sonar">
+  <section class="block" data-section hidden data-reveal aria-labelledby="status-sonar">
     <h2 class="eyebrow block__title" id="status-sonar">Sonar</h2>
     <ul class="card list">
       {SONAR_ROWS.map((row) => <StatusRow lang={lang} row={row} days={days} />)}
     </ul>
   </section>
 
-  <section class="block" data-reveal aria-labelledby="status-services">
+  <section class="block" data-section hidden data-reveal aria-labelledby="status-services">
     <h2 class="eyebrow block__title" id="status-services">{t('Сервисы')}</h2>
     <div class="card groups">
       {
         SERVICE_GROUPS.map((group) => (
-          <div class="group">
+          <div class="group" data-group>
             <h3 class="group__title">{t(group.title)}</h3>
             <ul class="list">
               {group.rows.map((row) => <StatusRow lang={lang} row={row} days={days} />)}
@@ -109,6 +109,7 @@ const legend = [
 </div>
 
 <style>
+  .board [hidden] { display: none !important; }
   .board { display: grid; gap: clamp(22px, 3.4vw, 34px); }
 
   .banner {
@@ -159,7 +160,7 @@ const legend = [
   .block__title { margin: 0; }
   .list { margin: 0; padding: 0; list-style: none; }
   .card.list, .groups { padding: 0; overflow: hidden; }
-  .group + .group { border-top: 1px solid var(--border); }
+  .group:not([hidden]) ~ .group:not([hidden]) { border-top: 1px solid var(--border); }
   .group__title {
     margin: 0; padding: 16px clamp(14px, 2.4vw, 22px) 0;
     font-family: var(--font); font-size: 14px; font-weight: 500; color: var(--text-3);

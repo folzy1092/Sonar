@@ -5,6 +5,8 @@ import {
   HISTORY_DAYS,
   UPTIME_DEGRADED,
   averageUptime,
+  currentReport,
+  rowState,
   formatDuration,
   formatUptime,
   lastDays,
@@ -103,21 +105,23 @@ function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string,
   text.hidden = report !== null
   meta.hidden = report === null
   if (report) {
-    const uptime = fill(s.uptime, { pct: formatUptime(report.uptime30d, locale) })
+    const uptime = report.uptime30d === null ? '' : fill(s.uptime, { pct: formatUptime(report.uptime30d, locale) })
     const num = new Intl.NumberFormat(locale)
     const people = (['online', 'day', 'users'] as const).flatMap((k) => {
       const n = report.people[k]
       return n === null ? [] : [fill(s.people[k], { n: num.format(n) })]
     })
-    meta.textContent = [agoText(s, lang, report.checkedAt), uptime, ...people].join(' · ')
+    meta.textContent = [agoText(s, lang, report.checkedAt), uptime, ...people].filter(Boolean).join(' · ')
   }
 }
 
-function renderRow(row: HTMLElement, s: Strings, locale: string, report: StatusReport, history: readonly HistoryDay[]): void {
+function renderRow(row: HTMLElement, s: Strings, locale: string, report: StatusReport | null, history: readonly HistoryDay[]): void {
   const id = row.dataset.row ?? ''
-  const state: State = report.items.get(id)?.state ?? 'none'
   const byDate = new Map(history.map((d) => [d.date, d.items[id]]))
   const avg = averageUptime(history, id)
+  const state = rowState(id, report, avg)
+  row.hidden = state === 'none' && avg === null
+  for (const part of row.querySelectorAll<HTMLElement>('[data-bars], [data-foot]')) part.hidden = avg === null
   row.dataset.state = state
   const word = row.querySelector<HTMLElement>('[data-row-word]')
   if (word) word.textContent = s.words[state]
@@ -209,28 +213,28 @@ function renderIncidents(
   )
   list.hidden = incidents.length === 0
   empty.hidden = incidents.length > 0
-  emptyText.textContent = s.noIncidents
+  emptyText.textContent = history.some((day) => Object.keys(day.items).length) ? s.noIncidents : s.words.none
 }
 
 async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string, api: string): Promise<void> {
-  try {
-    const [status, history] = await Promise.all([
-      getJson(`${api}/status`),
-      getJson(`${api}/status/history?days=${HISTORY_DAYS}`),
-    ])
-    const report = parseStatus(status)
-    if (!report) throw new Error('status: неожиданный ответ')
-    const days = parseHistory(history)
-    renderBanner(root, s, lang, locale, report)
-    for (const row of rows(root)) renderRow(row, s, locale, report, days)
-    renderIncidents(root, s, locale, days, parseIncidents(history))
-  } catch (err) {
-    console.warn('Sonar status:', err)
-    renderBanner(root, s, lang, locale, null)
-    // журнал не пришёл — не оставлять «Загружаем журнал…» навсегда
-    const emptyText = root.querySelector<HTMLElement>('[data-incidents-text]')
-    if (emptyText) emptyText.textContent = s.words.none
+  const [status, history] = await Promise.allSettled([
+    getJson(`${api}/status`),
+    getJson(`${api}/status/history?days=${HISTORY_DAYS}`),
+  ])
+  const now = Date.now()
+  const report = currentReport(status.status === 'fulfilled' ? parseStatus(status.value) : null, now)
+  const journal = history.status === 'fulfilled' ? history.value : null
+  const visible = new Set(lastDays(now, HISTORY_DAYS))
+  const days = parseHistory(journal).filter((day) => visible.has(day.date))
+  relabelDays(root)
+  renderBanner(root, s, lang, locale, report)
+  for (const row of rows(root)) renderRow(row, s, locale, report, days)
+  for (const block of root.querySelectorAll<HTMLElement>('[data-group], [data-section]')) {
+    block.hidden = !block.querySelector('[data-row]:not([hidden])')
   }
+  const legend = root.querySelector<HTMLElement>('[data-legend]')
+  if (legend) legend.hidden = !root.querySelector('[data-bars]:not([hidden])')
+  renderIncidents(root, s, locale, days, parseIncidents(journal))
 }
 
 export function initStatus(root: HTMLElement): void {
@@ -239,11 +243,19 @@ export function initStatus(root: HTMLElement): void {
   const s = JSON.parse(raw) as Strings
   const lang = (root.dataset.lang ?? 'ru') as Lang
   const locale = LOCALES[lang] ?? LOCALES.ru
-  relabelDays(root)
   initHints(root, s, locale)
   if (!s.api) return
   const api = s.api.replace(/\/+$/, '')
-  const load = () => void refresh(root, s, lang, locale, api)
+  let loading = false
+  const load = async () => {
+    if (loading) return
+    loading = true
+    try {
+      await refresh(root, s, lang, locale, api)
+    } finally {
+      loading = false
+    }
+  }
   // Первый раз — сразу; дальше — раз в минуту, пока вкладку видно, и при возвращении на неё.
   load()
   setInterval(() => {

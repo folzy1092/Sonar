@@ -20,7 +20,7 @@ const name = t(row.name)
 const [kind, id] = row.icon.split(':')
 ---
 
-<li class="row" data-row={row.id} data-state="none" style={`--bars: ${HISTORY_DAYS}`}>
+<li class="row" hidden data-row={row.id} data-state="none" style={`--bars: ${HISTORY_DAYS}`}>
   <div class="row__head">
     <span class="row__icon">
       {kind === 'svc' ? <ServiceIcon id={id as ServiceId} size={22} /> : <Icon name={row.icon} size={18} />}
@@ -31,10 +31,10 @@ const [kind, id] = row.icon.split(':')
       <span data-row-word>{t('Нет данных')}</span>
     </span>
   </div>
-  <div class="bars" data-bars role="img" aria-label={t('{name}: аптайм за 30 дней — нет данных', { name })}>
+  <div class="bars" hidden data-bars role="img" aria-label={t('{name}: аптайм за 30 дней — нет данных', { name })}>
     {days.map((date, i) => <i class="bar" data-date={date} data-state="none" style={`--i: ${i}`}></i>)}
   </div>
-  <div class="row__foot" aria-hidden="true">
+  <div class="row__foot" hidden data-foot aria-hidden="true">
     <span>{t('30 дней назад')}</span>
     <span class="row__hint" data-row-hint></span>
     <span>{t('Сегодня')}</span>
@@ -42,14 +42,15 @@ const [kind, id] = row.icon.split(':')
 </li>
 
 <style>
+  [hidden] { display: none !important; }
   .row { display: grid; gap: 10px; padding: 16px clamp(14px, 2.4vw, 22px); }
-  .row + .row { border-top: 1px solid var(--border); }
+  .row:not([hidden]) ~ .row:not([hidden]) { border-top: 1px solid var(--border); }
   .row__head { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .row__icon {
     flex: none; display: grid; place-items: center; width: 32px; height: 32px;
     border-radius: var(--r-sm); background: var(--surface-2); color: var(--text-2);
   }
-  .row__name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row__name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; line-height: 1.35; }
   .row__state {
     display: inline-flex; align-items: center; gap: 8px; flex: none;
     font-size: 14px; color: var(--text-2); transition: color var(--t) var(--ease);

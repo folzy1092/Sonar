@@ -52,7 +52,7 @@ HTTP = HttpState()
 # Хранилище — только владельцу в боте (решение 2026-11-25), на публичную страницу не идёт.
 INFRA = [("main", "api", "Основной", "🗄"), ("bot", "bot", "Бот", "🤖"), ("site", "site", "Сайт", "🌐")]
 PLATFORMS = [("soundcloud", "SoundCloud", "🌐"), ("yandex", "Яндекс Музыка", "🌐"), ("youtube", "YouTube Music", "🌐"),
-             ("spotify", "Spotify", "🌐"), ("apple", "Apple Music", "🌐"), ("lrclib", "lrclib", "📝"),
+             ("spotify", "Spotify", "🌐"), ("apple", "Apple Music · поиск iTunes", "🌐"), ("lrclib", "lrclib", "📝"),
              ("genius", "Genius", "📝"), ("telegram", "Telegram", "✈️")]
 # С чем Sonar работает сейчас: их сбой портит шапку, остальные платформы — нет (как в боте).
 CORE = {"soundcloud", "yandex"}
@@ -94,7 +94,10 @@ def summary(status: Status, con) -> dict:
         return {"id": id_, "name": name, "icon": icon, "state": state, "ms": i.ms if i and state != "unset" else None}
 
     infra = [row(k, id_, n, ic, infra=True) for k, id_, n, ic in INFRA]
-    platforms = [row(k, k, n, ic) for k, n, ic in PLATFORMS if k in CORE or k in items]
+    # Genius может отклонять серверную пробу, хотя тексты на устройствах работают.
+    # Подтверждённый сбой после успешных измерений всё равно показываем.
+    platforms = [row(k, k, n, ic) for k, n, ic in PLATFORMS
+                 if (k in CORE or k in items) and not (k == "genius" and k in unset)]
     down = [r["name"] for r in infra if r["state"] == "down" and r["id"] in ("api", "bot")]
     shaky = any(r["state"] in ("degraded", "down") for r in infra) or \
         any(r["state"] in ("degraded", "down") for r in platforms if r["id"] in CORE)
@@ -108,7 +111,7 @@ def summary(status: Status, con) -> dict:
         "listeners_24h": accounts.listeners_24h(con),
         "users": accounts.users_count(con),
         "avatars": avatars(con),
-        "checked_at": now_ms(),
+        "checked_at": con.execute("SELECT MAX(ts) FROM status_checks WHERE item = 'main'").fetchone()[0] or 0,
         "infra": infra,
         "platforms": platforms,
     }
@@ -152,7 +155,7 @@ def history(status: Status, con, days: int) -> dict:
                           "ongoing": latest and now - run[-1] <= ONGOING_MS})
 
     if keep:
-        rows = con.execute(f"SELECT item, ts, state FROM status_checks WHERE ts >= ? AND item IN ({','.join('?' * len(keep))})"
+        rows = con.execute(f"SELECT item, ts, state, ms FROM status_checks WHERE ts >= ? AND item IN ({','.join('?' * len(keep))})"
                            " ORDER BY item, ts", (since, *keep)).fetchall()
         cur, run, prev = None, [], 0
         for r in rows:
@@ -165,6 +168,11 @@ def history(status: Status, con, days: int) -> dict:
                 close(cur, run, False)
                 run = []
             prev = ts
+            if item == "genius" and r["state"] == PARTIAL and r["ms"] is None:
+                # Отказ пробы прерывает серию, но не даёт ни успеха, ни простоя.
+                close(cur, run, False)
+                run = []
+                continue
             d = total.setdefault(ts // DAY_MS, {})
             d[item] = d.get(item, 0) + 1
             if r["state"] == DOWN:
