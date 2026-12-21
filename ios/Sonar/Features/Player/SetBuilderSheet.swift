@@ -140,8 +140,9 @@ struct SetBuilderSheet: View {
 
     private var actions: some View {
         let blendOff = RemoteFlags.shared.isOff(RemoteFlags.blend)
+        let blendLocked = SonarDeep.locked(SonarDeep.mine())
         let hasResult = store.result != nil
-        let ready = hasResult && !blendOff
+        let ready = hasResult && !blendOff && !blendLocked
         return VStack(spacing: Sp.s2) {
             if blendOff {
                 Text(t("Сведение временно отключено. Ваша настройка сохранится."))
@@ -149,8 +150,11 @@ struct SetBuilderSheet: View {
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if blendLocked {
+                HintCard(icon: .lock, text: SonarDeep.deepReason)
             }
             Button {
+                guard !RemoteFlags.shared.isOff(RemoteFlags.blend), !SonarDeep.locked(SonarDeep.mine()) else { return }
                 store.play(engine)
                 dismiss()
             } label: {

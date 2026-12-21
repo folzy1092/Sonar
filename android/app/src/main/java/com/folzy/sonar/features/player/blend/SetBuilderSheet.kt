@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -27,13 +28,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.blend.SetCurve
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.blend.SetBuilder
@@ -81,6 +85,8 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
     val ready = result != null
     // отключено дистанционно (`core/flags/RemoteFlags.kt`): «Играть со сведением» неактивна, «В мои плейлисты» работает
     val blendOff = rememberBlendRemoteOff()
+    val deepUser = rememberBlendDeepUser()
+    val blendLocked = BlendDeepLock.locked(deepUser)
     val savedText = t("Сохранено в мои плейлисты")
     val copyWord = t("копия")
 
@@ -105,10 +111,19 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
                 itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
             }
         }
-        if (blendOff) Text(BlendScreensLogic.remoteOffNote(), style = TypeScale.meta.style(), color = Theme.textTertiary)
+        if (blendOff) {
+            Text(BlendScreensLogic.remoteOffNote(), style = TypeScale.meta.style(), color = Theme.textTertiary)
+        } else if (blendLocked) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                Icon(painterResource(R.drawable.ic_lock), contentDescription = null, modifier = Modifier.size(16.dp),
+                    tint = Theme.textSecondary)
+                Text(FreeTestMode.deepReason(FreeTestMode.activeFor(deepUser?.id)),
+                    style = TypeScale.meta.style(), color = Theme.textSecondary)
+            }
+        }
         Actions(
             ready = ready,
-            canPlay = ready && !blendOff,
+            canPlay = ready && !blendOff && !blendLocked,
             onPlay = {
                 store.play(SonarApp.blendBridge)
                 onDismiss()
