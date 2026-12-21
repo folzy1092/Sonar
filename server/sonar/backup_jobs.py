@@ -80,9 +80,11 @@ def run_backup(settings: Settings) -> BackupResult:
 
 async def backup_loop(
     con: sqlite3.Connection, settings: Settings,
-    notify: Callable[[str, str], Awaitable[None]], check_every_s: int = 600,
+    notify: Callable[[str, str], Awaitable[None]], check_every_s: int = 600, *,
+    startup_missing_logged: bool = False, startup_missing_sent: bool = False,
+    startup_missing_group_explicit: bool = True,
 ) -> None:
-    def record(state: str, message: str) -> None:
+    def record(state: str, message: str, *, logged: bool = False) -> None:
         current, previous = kv_get(con, CURRENT_STATE), kv_get(con, STATE)
         pending = kv_get(con, PENDING_NOTICE)
         with tx(con):
@@ -97,7 +99,8 @@ async def backup_loop(
             elif state != current or not pending:
                 kv_set(con, PENDING_NOTICE, message)
                 kv_set(con, NOTICE_RETRY_AT, "0")
-                (log.info if state == "ok" else log.warning)("%s", message)
+                if not logged:
+                    (log.info if state == "ok" else log.warning)("%s", message)
             elif message != pending:
                 kv_set(con, PENDING_NOTICE, message)  # после перезапуска причина могла уточниться
 
@@ -131,7 +134,21 @@ async def backup_loop(
     if not settings.backup_remote or not settings.backup_recipients:
         missing = [name for name, value in (("SONAR_BACKUP_REMOTE", settings.backup_remote),
                                            ("SONAR_BACKUP_RECIPIENTS", settings.backup_recipients)) if not value]
-        record("unconfigured", "Для резервных копий не заданы: " + ", ".join(missing) + ".")
+        if startup_missing_sent or not startup_missing_group_explicit:
+            # Either the consolidated report already arrived, or no explicit
+            # operator group was set. Do not send this configuration warning
+            # via the scheduler's default group; runtime backup alerts are unchanged.
+            if not startup_missing_sent and not startup_missing_logged:
+                log.warning("Для резервных копий не заданы: %s.", ", ".join(missing))
+            with tx(con):
+                kv_set(con, CURRENT_STATE, "unconfigured")
+                if startup_missing_sent:
+                    kv_set(con, STATE, "unconfigured")
+                kv_set(con, PENDING_NOTICE, "")
+                kv_set(con, NOTICE_RETRY_AT, "0")
+            return
+        record("unconfigured", "Для резервных копий не заданы: " + ", ".join(missing) + ".",
+               logged=startup_missing_logged)
         while kv_get(con, PENDING_NOTICE):
             await deliver()
             if kv_get(con, PENDING_NOTICE):

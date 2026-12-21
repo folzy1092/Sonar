@@ -97,7 +97,7 @@ def _rollout_guard_mode(raw: str) -> str:
     return value
 
 
-def load(env_file: Path | None = None) -> Settings:
+def load(env_file: Path | None = None, *, startup_report: bool = False) -> Settings:
     load_dotenv(env_file or SERVER_DIR / ".env")
     s = Settings(
         bot_token=os.getenv("SONAR_BOT_TOKEN", "").strip(),
@@ -117,7 +117,7 @@ def load(env_file: Path | None = None) -> Settings:
     _payments(s)
     if backup_config := os.getenv("SONAR_BACKUP_RCLONE_CONFIG", "").strip():
         s.backup_rclone_config = Path(backup_config)
-    s.admin_host, s.admin_path, s.admin_access_team, s.admin_access_aud = _admin_hidden(s.public_url)
+    s.admin_host, s.admin_path, s.admin_access_team, s.admin_access_aud = _admin_hidden(s.public_url, warn=not startup_report)
     s.deep_chat_id = _int("SONAR_DEEP_CHAT_ID")
     if os.getenv("SONAR_DATA_DIR"):
         s.data_dir = Path(os.environ["SONAR_DATA_DIR"])
@@ -155,25 +155,29 @@ def _is_public_host(host: str, public_url: str) -> bool:
     return bool(public) and host.removeprefix("www.") == public.removeprefix("www.")
 
 
-def _admin_hidden(public_url: str = "") -> tuple[str, str, str, str]:
+def _admin_hidden(public_url: str = "", *, warn: bool = True) -> tuple[str, str, str, str]:
     """(хост, путь, команда Access, aud) админки из SONAR_ADMIN_*. Нужны хост, путь и обе настройки Cloudflare Access —
     иначе админка выключена (путь ""): без проверки подписи Access обходится запросом прямо на IP хостинга. Само значение
     пути в журнал не пишем."""
     host = _bare_host(os.getenv("SONAR_ADMIN_HOST", ""))
     path = os.getenv("SONAR_ADMIN_PATH", "").strip()
     if not _ADMIN_HOST_RE.match(host) or "." not in host:
-        log.warning("админка выключена: SONAR_ADMIN_HOST не задан или не похож на хост")
+        if warn:
+            log.warning("админка выключена: SONAR_ADMIN_HOST не задан или не похож на хост")
         return "", "", "", ""
     if _is_public_host(host, public_url):
-        log.warning("админка выключена: SONAR_ADMIN_HOST совпадает с основным доменом — сайт и API стали бы 404")
+        if warn:
+            log.warning("админка выключена: SONAR_ADMIN_HOST совпадает с основным доменом — сайт и API стали бы 404")
         return "", "", "", ""
     if len(path) < ADMIN_PATH_MIN or not _ADMIN_PATH_RE.match(path):
-        log.warning("админка выключена: SONAR_ADMIN_PATH не задан или короче %d символов", ADMIN_PATH_MIN)
+        if warn:
+            log.warning("админка выключена: SONAR_ADMIN_PATH не задан или короче %d символов", ADMIN_PATH_MIN)
         return host, "", "", ""
     team = normalize_team(os.getenv("SONAR_ADMIN_ACCESS_TEAM", ""))
     aud = os.getenv("SONAR_ADMIN_ACCESS_AUD", "").strip()
     if not team or not aud:
-        log.warning("админка выключена: не заданы SONAR_ADMIN_ACCESS_TEAM / SONAR_ADMIN_ACCESS_AUD")
+        if warn:
+            log.warning("админка выключена: не заданы SONAR_ADMIN_ACCESS_TEAM / SONAR_ADMIN_ACCESS_AUD")
         return host, "", "", ""
     return host, path, team, aud
 

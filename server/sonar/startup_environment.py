@@ -1,0 +1,264 @@
+"""One private startup report about effective environment; never renders a raw value."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import logging
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from aiogram.utils.token import TokenValidationError, validate_token
+from cryptography.fernet import Fernet
+
+from . import config
+from .admin.access import normalize_team
+from .backup_archive import RECIPIENT
+from .backup_store import BackupStore, BackupStoreError
+from .payments import METHODS
+
+log = logging.getLogger("sonar.config")
+SEND_TIMEOUT_S = 5
+DECISION_KEY_FILE_MAX = 16 * 1024
+
+
+@dataclass(frozen=True)
+class Finding:
+    name: str
+    state: str
+    impact: str
+    critical: bool = False
+
+    def line(self) -> str:
+        severity = "критично, " if self.critical else ""
+        return f"{self.name}: {severity}{self.state}. {self.impact}"
+
+
+def _value(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def _integer(text: str, *, lo: int, hi: int) -> bool:
+    try:
+        return bool(re.fullmatch(r"[+-]?[0-9]{1,20}", text)) and lo <= int(text) <= hi
+    except ValueError:
+        return False
+
+
+def _bot_token(text: str) -> bool:
+    try:
+        return validate_token(text)
+    except TokenValidationError:
+        return False
+
+
+def _https(text: str) -> bool:
+    try:
+        url = urlsplit(text)
+        return bool(url.scheme == "https" and url.hostname and not url.username and not url.password
+                    and not any(ch.isspace() for ch in text) and not url.query and not url.fragment)
+    except ValueError:
+        return False
+
+
+def _fernet(text: str) -> bool:
+    try:
+        Fernet(text.encode("ascii"))
+        return True
+    except (ValueError, UnicodeError):
+        return False
+
+
+def _remote(text: str) -> bool:
+    try:
+        BackupStore(text)
+        return True
+    except BackupStoreError:
+        return False
+
+
+def _recipients(text: str) -> bool:
+    recipients = [part.strip() for part in text.split(",") if part.strip()]
+    return bool(1 <= len(recipients) <= 16 and all(RECIPIENT.fullmatch(part) for part in recipients))
+
+
+def _methods(text: str) -> bool:
+    parts = [part.strip() for part in text.split(",") if part.strip()]
+    return bool(parts) and all(part in {str(method) for method in METHODS} for part in parts)
+
+
+def _file(text: str) -> bool:
+    try:
+        return Path(text).is_file() and os.access(text, os.R_OK)
+    except (OSError, ValueError):
+        return False
+
+
+def _data_dir(text: str) -> bool:
+    if "\0" in text:
+        return False
+    try:
+        # A fresh data directory is allowed when mkdir can use its existing parent.
+        path = Path(text).absolute()
+        while not path.exists() and path.parent != path:
+            if path.is_symlink():
+                return False
+            path = path.parent
+        return path.is_dir() and os.access(path, os.R_OK | os.W_OK | os.X_OK)
+    except (OSError, ValueError):
+        return False
+
+
+def _decision_key_file(text: str) -> bool:
+    # Metadata only: do not follow a final symlink, open a FIFO/device, parse
+    # credentials, or warm the actual signer cache as a startup side effect.
+    try:
+        info = Path(text).lstat()
+        return (stat.S_ISREG(info.st_mode) and 0 < info.st_size <= DECISION_KEY_FILE_MAX
+                and os.access(text, os.R_OK, follow_symlinks=False))
+    except (OSError, ValueError, NotImplementedError):
+        return False
+
+
+def _ci_key_list(text: str) -> bool:
+    if len(text) > 16 * 1024:
+        return False
+    for part in text.split(","):
+        token = part.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return False
+        try:
+            raw = base64.urlsafe_b64decode(token + "=")
+        except (ValueError, binascii.Error):
+            return False
+        if base64.urlsafe_b64encode(raw).decode().rstrip("=") != token:
+            return False
+    return True
+
+
+def inspect() -> tuple[Finding, ...]:
+    """Run after dotenv load. The optional report must never block normal startup."""
+    try:
+        return _inspect()
+    except Exception:  # noqa: BLE001 — no raw exception; diagnostics cannot prevent startup
+        return (Finding("Диагностика окружения", "не завершилась", "Проверь настройки запуска вручную"),)
+
+
+def _inspect() -> tuple[Finding, ...]:
+    issues: list[Finding] = []
+
+    def check(name, impact, validator=bool, *, required=True, critical=False):
+        text = _value(name)
+        if not text and required:
+            issues.append(Finding(name, "не задано", impact, critical))
+        elif text and not validator(text):
+            issues.append(Finding(name, "неверный формат или недоступно", impact, critical))
+
+    check("SONAR_BOT_TOKEN", "Бот и сервер не запустятся", _bot_token, critical=True)
+    check("SONAR_OWNER_TG_ID", "Недоступны команды владельца в боте",
+          lambda value: _integer(value, lo=1, hi=2**63 - 1))
+    check("PORT", "HTTP может не запуститься", lambda value: _integer(value, lo=1, hi=65535), required=False)
+    check("SONAR_DATA_DIR", "Не удастся открыть базу данных и хранилище Sonar", _data_dir, required=False, critical=True)
+    hosted = bool(_value("SONAR_HOME") or _value("SONAR_PUBLIC_URL"))
+    check("SONAR_PUBLIC_URL", "Внешние ссылки бота и проверка публичного адреса могут не работать", _https, required=hosted)
+    check("SONAR_FERNET_KEY", "Используется ключ в каталоге данных или недоступна расшифровка токенов сервисов",
+          _fernet, required=hosted)
+    check("SONAR_LOG_CHAT_ID", "Нельзя доставить отчет запуска в явную группу оператора",
+          lambda value: _integer(value, lo=-(2**63), hi=-1), required=hosted)
+    check("SUPPORT_GROUP_ID", "Обращения пользователей и журнал оплат могут быть недоступны",
+          lambda value: _integer(value, lo=-(2**63), hi=-1), required=False)
+    check("SONAR_DEEP_CHAT_ID", "Бот не сможет управлять группой подписчиков",
+          lambda value: _integer(value, lo=-(2**63), hi=-1), required=False)
+    check("SONAR_CI_TOKEN", "Сервер может отклонять запросы CI о готовых сборках",
+          lambda value: len(value) >= 32 and not any(ch.isspace() for ch in value), required=False)
+
+    admin_names = ("SONAR_ADMIN_HOST", "SONAR_ADMIN_PATH", "SONAR_ADMIN_ACCESS_TEAM", "SONAR_ADMIN_ACCESS_AUD")
+    if hosted or any(_value(name) for name in admin_names):
+        def admin_host(text: str) -> bool:
+            host = config._bare_host(text)
+            return bool(config._ADMIN_HOST_RE.fullmatch(host) and "." in host
+                        and not config._is_public_host(host, _value("SONAR_PUBLIC_URL")))
+        impact = "Скрытая админка выключена"
+        check(admin_names[0], impact, admin_host)
+        check(admin_names[1], impact, lambda text: len(text) >= config.ADMIN_PATH_MIN and bool(config._ADMIN_PATH_RE.fullmatch(text)))
+        check(admin_names[2], impact, normalize_team)
+        check(admin_names[3], impact)
+
+    payments_required = _value("PAYMENTS_ENABLED") == "1"
+    def toggle(name: str, impact: str) -> None:
+        check(name, impact, lambda text: text in ("0", "1"), required=False)
+
+    toggle("PAYMENTS_ENABLED", "Прием новых платежей Sonar Deep и тестовое пополнение выключены")
+    toggle("SONAR_TEST_TOPUP_ENABLED", "Тестовое пополнение выключено")
+    toggle("SONAR_LAUNCH_TELEMETRY_ENABLED", "Наблюдения за запусками не будут приниматься")
+    toggle("SONAR_MONITOR_ENABLED", "Используется режим мониторинга по умолчанию")
+    if payments_required:
+        for name in ("PLATEGA_MERCHANT_ID", "PLATEGA_SECRET"):
+            check(name, "Прием новых платежей Sonar Deep не включится",
+                  lambda value: not any(ch.isspace() for ch in value))
+        check("PLATEGA_BASE_URL", "Запросы к кассе могут не работать", _https, required=False)
+        check("PLATEGA_METHODS", "Выбор способа оплаты может не работать", _methods, required=False)
+    if _value("SONAR_TEST_TOPUP_ENABLED") == "1":
+        if _value("PAYMENTS_ENABLED") in ("", "0"):
+            issues.append(Finding("PAYMENTS_ENABLED", "не включено", "Тестовое пополнение недоступно"))
+        methods = _value("PLATEGA_METHODS")
+        if methods and _methods(methods) and "2" not in {part.strip() for part in methods.split(",")}:
+            issues.append(Finding("PLATEGA_METHODS", "СБП не выбрана", "Тестовое пополнение недоступно"))
+
+    backup_impact = "Автоматические резервные копии не будут отправляться"
+    check("SONAR_BACKUP_REMOTE", backup_impact, _remote)
+    check("SONAR_BACKUP_RECIPIENTS", backup_impact, _recipients)
+    check("SONAR_BACKUP_RCLONE_CONFIG", backup_impact, _file, required=False)
+
+    ci = "SONAR_UPDATE_CI_PUBLIC_KEYS"
+    decision = "SONAR_UPDATE_DECISION_KEY_FILE"
+    ci_impact = "Не проверяются подписанные пакеты CI для ленты обновлений"
+    decision_impact = "Не выдаются решения об обновлении и удаленные флаги функций"
+    if hosted or _value(ci) or _value(decision):
+        check(ci, ci_impact, _ci_key_list)
+        check(decision, decision_impact, _decision_key_file)
+
+    if _value("SONAR_LAUNCH_TELEMETRY_ENABLED") == "1":
+        check("SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "Наблюдения за запусками не будут приниматься",
+              lambda text: len(text.encode("utf-8")) >= 32)
+    return tuple(issues)
+
+
+def configured_log_group() -> int | None:
+    """Never use a fallback group or DM for configuration diagnostics."""
+    raw = _value("SONAR_LOG_CHAT_ID")
+    return int(raw) if _integer(raw, lo=-(2**63), hi=-1) else None
+
+
+def configured_bot_token() -> str | None:
+    """Allows the already configured bot to alert even if another setting prevents startup."""
+    raw = _value("SONAR_BOT_TOKEN")
+    return raw if _bot_token(raw) else None
+
+
+def console(issues: tuple[Finding, ...]) -> None:
+    if issues:
+        log.warning("Проверка настроек запуска Sonar:\n%s", "\n".join(f"• {item.line()}" for item in issues))
+
+
+def schedule_group(bot, issues: tuple[Finding, ...]) -> asyncio.Task[bool] | None:
+    chat_id = configured_log_group()
+    if chat_id and issues:
+        return asyncio.create_task(group(bot, chat_id, issues), name="startup-environment-report")
+    return None
+
+
+async def group(bot, chat_id: int | None, issues: tuple[Finding, ...]) -> bool:
+    if not chat_id or not issues:
+        return False
+    text = "⚠️ Настройки запуска Sonar\n\n" + "\n".join(f"• {item.line()}" for item in issues)
+    try:
+        await asyncio.wait_for(bot.send_message(chat_id=chat_id, text=text), SEND_TIMEOUT_S)
+        return True
+    except Exception:  # noqa: BLE001 — Telegram errors may contain routing or request information
+        log.warning("Проверка настроек запуска Sonar: не удалось доставить отчет в группу оператора")
+        return False
