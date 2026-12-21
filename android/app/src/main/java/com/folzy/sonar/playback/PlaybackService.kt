@@ -148,11 +148,11 @@ class PlaybackService : MediaLibraryService() {
     private var loadGen = 0
     private var resolveJob: Job? = null
     internal var loading = false
-    private var wantPlay = false
+    private val pendingLoad = PendingLoadTransport()
 
     /** Выбрали «Sonar Mix» в машине: пока волна подбирает очередь, `play()` сессии идёт в [QueueHost.setWantPlay], а не в старый трек. */
     internal var autoHold = false
-    internal var loadStartMs = 0L
+    internal val loadStartMs: Long get() = pendingLoad.positionMs
     private var attempt = Attempt.Plain
 
     private var failures = 0
@@ -563,8 +563,8 @@ class PlaybackService : MediaLibraryService() {
         touched()
         if (currentTrack == null) return
         if (loading) {
-            wantPlay = !wantPlay
-            room.onPlayWanted(wantPlay, inRoom)
+            pendingLoad.wantsPlay = !pendingLoad.wantsPlay
+            room.onPlayWanted(pendingLoad.wantsPlay, inRoom)
             publish()
             return
         }
@@ -592,7 +592,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Stop both decks and prevent an in-flight resolution from starting audio. No data/prefs removal. */
     private fun pauseForBuildAccess() {
-        wantPlay = false
+        pendingLoad.wantsPlay = false
         decks.onLoadCurrent()
         exo.pause()
     }
@@ -601,7 +601,7 @@ class PlaybackService : MediaLibraryService() {
         // флаг «из снимка» не снимаем: пауза (в том числе офлайн-чистка очереди, блокировка) — не действие человека, как на Windows и iPhone
         Actions.note(Action.PAUSE)
         if (loading) {
-            wantPlay = false
+            pendingLoad.wantsPlay = false
             room.onPlayWanted(false, inRoom)
             publish()
             return
@@ -698,8 +698,12 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun seek(positionMs: Long) {
         touched()
-        if (loading || currentTrack == null) return
-        if (exo.mediaItemCount == 0) {
+        if (currentTrack == null) return
+        if (loading) {
+            // Следующий элемент еще не установлен: не перематываем старый дек.
+            pendingLoad.seek(positionMs)
+            publish()
+        } else if (exo.mediaItemCount == 0) {
             // поднятая из снимка очередь ещё не открыта: двигаем секунду, с которой откроется
             restoredPositionMs = positionMs.coerceAtLeast(0)
             publish()
@@ -842,7 +846,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun isWantingToPlay(): Boolean =
-        if (loading) wantPlay else exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && exo.playbackState != Player.STATE_ENDED
+        if (loading) pendingLoad.wantsPlay else exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && exo.playbackState != Player.STATE_ENDED
 
     /** Разрешить поток текущего трека и поставить его в ExoPlayer одним элементом. */
     internal fun loadCurrent(
@@ -868,8 +872,7 @@ class PlaybackService : MediaLibraryService() {
         // новый трек — скорость 1×; повтор со свежей ссылкой того же трека (`fresh`) не трогает, как `load(fresh:)` на iPhone
         if (resetRate) resetTrackRate()
         loading = true
-        wantPlay = autoplay
-        loadStartMs = startMs
+        pendingLoad.begin(autoplay, startMs)
         // звук — стоп сразу; старый элемент снимаем, когда есть ссылка на новый. Свой wake lock ExoPlayer на паузе
         // отпускает — держим свой, пока идёт запрос
         loadLock.acquire()
@@ -919,12 +922,12 @@ class PlaybackService : MediaLibraryService() {
             }
             val item = mediaItemOf(track, source, cover)
             val gate = shared?.takeIf { it.audio === prepared }?.decoder
-            exo.setMediaItem(if (gate == null) item else item.buildUpon().setTag(gate.tag).build(), startMs.coerceAtLeast(0))
+            exo.setMediaItem(if (gate == null) item else item.buildUpon().setTag(gate.tag).build(), loadStartMs)
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
             if (gen != loadGen) return@launch // a synchronous decoder error may have rolled the queue back
             applySound()
-            exo.playWhenReady = wantPlay && SonarApp.buildPlaybackAllowed()
+            exo.playWhenReady = pendingLoad.wantsPlay && SonarApp.buildPlaybackAllowed()
             loading = false
             // дальше звук держит сам ExoPlayer (`WAKE_MODE_NETWORK`)
             loadLock.release()
@@ -945,8 +948,9 @@ class PlaybackService : MediaLibraryService() {
             stopAtCurrent()
             return
         }
+        val autoplay = pendingLoad.playAfterFailure(loading, exo.playWhenReady)
         pos = skipTo
-        loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+        loadCurrent(autoplay = autoplay, newAttempt = Attempt.Plain, startMs = 0)
     }
 
     /** Таймер «до конца трека» сработал: следующий трек открывается на паузе (нет следующего — тот же, с начала). */
@@ -967,8 +971,10 @@ class PlaybackService : MediaLibraryService() {
     /** Встать на текущем треке без загрузки: ExoPlayer в IDLE — «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний. */
     private fun stopAtCurrent() {
         shared?.let { finishShared(it.result, false); return }
+        loadGen += 1
+        resolveJob?.cancel()
         loading = false
-        wantPlay = false
+        pendingLoad.clear()
         exo.stop()
         loadLock.release()
         publish()
@@ -1137,7 +1143,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val retry = attempt.afterFailure
             if (retry != null) {
-                loadCurrent(autoplay = true, newAttempt = retry, startMs = exo.currentPosition)
+                loadCurrent(autoplay = exo.playWhenReady, newAttempt = retry, startMs = exo.currentPosition)
             } else {
                 failCurrent(error)
             }
@@ -1393,7 +1399,7 @@ class PlaybackService : MediaLibraryService() {
         exo.stop()
         exo.clearMediaItems()
         loading = false
-        wantPlay = false
+        pendingLoad.clear()
         loadLock.release()
         restoredPositionMs = 0
         fromSnapshot = false
@@ -1437,7 +1443,7 @@ class PlaybackService : MediaLibraryService() {
         override fun previous() = this@PlaybackService.previous()
 
         override fun setWantPlay(play: Boolean) {
-            wantPlay = play
+            pendingLoad.wantsPlay = play
             room.onPlayWanted(play, inRoom)
             publish()
         }
