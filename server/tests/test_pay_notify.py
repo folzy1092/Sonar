@@ -339,7 +339,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     order = payments.create_test_topup(con, owner)
     payments.attach(con, order.id, "topup-tx")
     provider = {"id": "topup-tx", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
-                "paymentDetails": {"amount": Decimal("10.10"), "currency": "RUB"},
+                "paymentDetails": {"amount": Decimal("10.1000000000"), "currency": "RUB"},
                 "secret": "credential_PRIVATE", "checkout": "https://private.test/?token=PRIVATE"}
     app.state.platega.states["topup-tx"] = provider
     called = []
@@ -359,6 +359,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     message = bot.sent[0]["text"]
     assert bot.sent[0]["chat_id"] == GROUP
     assert "Тестовое пополнение" in message and "10 RUB" in message and "10.10 RUB" in message
+    assert "paymentDetails.amount_type=number" in caplog.text
     assert "stage=callback outcome=mismatch" in caplog.text and "stage=poll outcome=mismatch" in caplog.text
     for forbidden in ("owner_topup_private", "credential_PRIVATE", "https://private.test", "topup-tx"):
         assert forbidden not in message and forbidden not in caplog.text
@@ -423,3 +424,97 @@ def test_unattached_order_with_only_untrusted_callback_payload_does_not_notify(c
     assert client.post(CALLBACK, json=payload).status_code == 503
     assert bot.sent == [] and payments.get(con, order.id).status == "created"
     assert "outcome=identity_mismatch" in caplog.text
+
+
+@pytest.mark.parametrize(("patch", "cause", "expected"), [
+    ({"paymentDetails": {"currency": "RUB"}, "amount": 10}, "amount_missing", "pending"),
+    ({"paymentDetails": {"amount": None, "currency": "RUB"}}, "amount_missing", "pending"),
+    ({"paymentDetails": {"amount": "  ", "currency": "RUB"}}, "amount_missing", "pending"),
+    ({"paymentDetails": {"amount": "PRIVATE", "currency": "RUB"}}, "amount_invalid", "pending"),
+    ({"paymentDetails": {"amount": "1_0", "currency": "RUB"}}, "amount_invalid", "pending"),
+    ({"paymentDetails": {"amount": True, "currency": "RUB"}}, "amount_invalid", "pending"),
+    ({"paymentDetails": {"amount": "10.10", "currency": "RUB"}}, "amount_mismatch", "mismatch"),
+    ({"paymentDetails": {"amount": "10.00000000000001", "currency": "RUB"}}, "amount_mismatch", "mismatch"),
+    ({"paymentDetails": {"amount": 10}}, "currency_missing", "pending"),
+    ({"paymentDetails": {"amount": 10, "currency": "USD"}}, "currency_mismatch", "mismatch"),
+    ({"status": None}, "status_missing", "pending"),
+    ({"paymentMethod": "CARD"}, "method_unverified", "pending"),
+    ({"id": "PRIVATE"}, "transaction_mismatch", "pending"),
+    ({"payload": "PRIVATE"}, "payload_mismatch", "pending"),
+])
+def test_topup_unverified_details_are_not_credited(client, app, con, bot, caplog, patch, cause, expected):
+    uid = add_user(con, "topup_incomplete")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "provider_PRIVATE")
+    provider = {"id": "provider_PRIVATE", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
+                "paymentDetails": {"amount": 10, "currency": "RUB"}, **patch}
+    app.state.platega.states["provider_PRIVATE"] = provider
+    # Вебхук содержит 10 RUB, но суммы самого GET может не быть.
+    event = {"id": "provider_PRIVATE", "payload": order.id, "status": "CONFIRMED", "amount": 10, "currency": "RUB"}
+    for _ in range(2):
+        client.post(CALLBACK, headers=HOOK, json=event)
+    asyncio.run(pay.check_order(app.state, payments.get(con, order.id)))
+    assert payments.get(con, order.id).status == expected
+    assert con.execute("SELECT count(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
+    assert len(bot.sent) == 1
+    alert = bot.sent[0]["text"]
+    assert cause in caplog.text
+    assert "PRIVATE" not in caplog.text + alert
+    if cause == "amount_mismatch":
+        assert patch["paymentDetails"]["amount"] + " RUB" in alert
+    if cause in ("amount_missing", "amount_invalid"):
+        assert "расхождение" not in alert.lower()
+        assert "сумм" in alert.lower()
+        provider["paymentDetails"] = {"amount": "10.000000000", "currency": "RUB"}
+        assert asyncio.run(pay.check_order(app.state, payments.get(con, order.id))) == "paid"
+        assert client.post(CALLBACK, headers=HOOK, json=event).status_code == 200
+        assert payments.balance(con, uid) == 10
+        assert len(bot.sent) == 2
+
+
+@pytest.mark.parametrize("conflict", [
+    {"amount": "10.10"}, {"currency": "USD"}, {"status": "CANCELED"}, {"payload": "another"},
+    {"paymentMethod": "CARD"},
+])
+def test_topup_conflicting_signed_event_cannot_be_cleared_by_poll(client, app, con, bot, conflict):
+    uid = add_user(con, "topup_conflict")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "provider")
+    app.state.platega.states["provider"] = {
+        "id": "provider", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
+        "paymentDetails": {"amount": 10, "currency": "RUB"}}
+    event = {"id": "provider", "status": "CONFIRMED", "amount": 10, "currency": "RUB", "payload": order.id, **conflict}
+    assert client.post(CALLBACK, headers=HOOK, json=event).status_code == 200
+    asyncio.run(pay.check_order(app.state, payments.get(con, order.id)))
+    assert payments.balance(con, uid) == 0
+    assert len(bot.sent) == 1 and "вебхук" in bot.sent[0]["text"].lower()
+
+
+def test_topup_outage_and_missing_transaction_have_distinct_causes(app, con, bot, caplog):
+    uid = add_user(con, "topup_outage")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "unavailable")
+    pending = payments.get(con, order.id)
+    for fail, cause in [(True, "provider_unavailable"), (False, "transaction_missing")]:
+        app.state.platega.fail = fail
+        for _ in range(2):
+            assert asyncio.run(pay.check_order(app.state, pending)) == "noop"
+        assert cause in caplog.text
+        assert payments.get(con, order.id).status == "pending" and payments.balance(con, uid) == 0
+    assert len(bot.sent) == 2
+    assert "недоступна" in bot.sent[0]["text"] and "не нашла транзакцию" in bot.sent[1]["text"]
+
+
+def test_topup_late_confirmation_after_cancellation(client, app, con, bot):
+    uid = add_user(con, "topup_canceled")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "cancel")
+    tx = {"id": "cancel", "payload": order.id, "status": "CANCELED", "paymentMethod": 2,
+          "paymentDetails": {"amount": 10, "currency": "RUB"}}
+    app.state.platega.states["cancel"] = tx
+    assert asyncio.run(pay.check_order(app.state, payments.get(con, order.id))) == "canceled"
+    tx["status"] = "CONFIRMED"
+    assert client.post(CALLBACK, headers=HOOK, json={"id": "cancel", "status": "CONFIRMED"}).status_code == 200
+    assert payments.get(con, order.id).status == "canceled"
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
+    assert len(bot.sent) == 1

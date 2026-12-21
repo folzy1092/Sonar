@@ -11,7 +11,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 
-from .. import pay_notify, payments
+from .. import pay_notify, payments, topup_check
 from ..db import kv_get, now_ms, tx
 from ..events import tz
 from ..platega import PlategaError
@@ -174,7 +174,7 @@ def reason_of(row: dict) -> str:
         if row["status"] == "chargeback":
             return "Чарджбек: пополнение отменено"
         if row["status"] == "mismatch":
-            return "Пополнение не зачислено: сумма, валюта или данные не совпали"
+            return "Пополнение не зачислено. Подробности сверки в заказе"
     return {"mismatch": "Сумма не сошлась или аккаунт удалён: подписку не выдавали",
             "disputed": "Спор: деньги заморожены кассой", "chargeback": "Чарджбек: подписка снята"}.get(row["status"], "")
 
@@ -201,6 +201,7 @@ def card(con: sqlite3.Connection, order_id: str) -> dict | None:
     reviewed = o["plan"] == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(con, order_id)
     return {"o": o, "timeline": timeline, "ledger": ledger, "journal": journal,
             "test_reviewed": reviewed,
+            "topup_note": topup_check.reason(con, order_id) if o["plan"] == payments.TEST_TOPUP_PLAN and not reviewed else None,
             "can_credit": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CREDITABLE,
             "can_close": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CLOSABLE,
             "can_review_test": payments.can_close_test_topup(con, payments.Order.of(o)),
@@ -240,11 +241,17 @@ async def reconcile(st, admin: str, order_id: str) -> str:
     outcome = await pay.check_order(st, order)
     answered = kv_get(st.con, pay.LAST_CHECK_KEY) != before   # метку пишет check_order, когда касса ответила
     after = payments.get(st.con, order_id)
+    issue = topup_check.reason_code(st.con, order_id) if order.plan == payments.TEST_TOPUP_PLAN else None
+    if order.plan == payments.TEST_TOPUP_PLAN:
+        # Глобальную метку мог обновить другой заказ или два ответа могли попасть в одну миллисекунду.
+        answered = issue != "provider_unavailable"
     users.audit(st.con, admin, "pay_reconcile", order_id, outcome=outcome if answered else "no_answer",
                 before=order.status, after=after.status if after else None)
     if not answered:
         raise PayAdminError("pay_no_answer")
     if order.plan == payments.TEST_TOPUP_PLAN:
+        if issue and issue != "amount_mismatch":
+            return "pay_topup_check"
         if after and after.status == "mismatch":
             return ("pay_test_reviewed" if payments.test_topup_reviewed(st.con, order.id)
                     else "pay_out_topup_mismatch")

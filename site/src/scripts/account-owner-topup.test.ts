@@ -25,23 +25,37 @@ it('keeps the previous reviewed order visible while enabling a distinct attempt'
 
 it('shows Сделать тестовый платеж only after the previous mismatch is reviewed', async () => {
   expect(profilePanel).toMatch(/data-topup-start[^>]*>Сделать тестовый платеж</)
-  expect(profilePanel).toContain('Реальный платеж: 10 ₽ через СБП.')
+  expect(profilePanel).toContain('Счёт на 10 ₽ через СБП.')
+  expect(profilePanel).toContain('Сверить существующий заказ')
+  const handlers = new Map<string, () => void>()
   const controls = Object.fromEntries(['owner-topup', 'topup-balance', 'topup-status', 'topup-error',
     'topup-start', 'topup-recheck'].map(key => [`[data-${key}]`, {
-    hidden: true, disabled: true, textContent: '', addEventListener() {},
+    hidden: true, disabled: true, textContent: '', addEventListener(_event: string, fn: () => void) { handlers.set(key, fn) },
   }]))
   const node = { querySelector: (key: string) => key === '[data-owner-topup]' ? node : controls[key] }
   let data = { enabled: true, balance: 0, order_id: 'p_old', status: 'mismatch', can_start: false }
+  const requests: Array<[string, string]> = []
+  const request = async (path: string, init?: {method?: string}) => {
+    requests.push([path, init?.method ?? 'GET'])
+    return {
+      ok: true, status: 200, data: { ...data, check_note: 'Касса не вернула сумму счёта' },
+    }
+  }
   vi.stubGlobal('window', { addEventListener() {} })
   let widget: ReturnType<typeof initOwnerTopup>
   try {
-    widget = initOwnerTopup(node as unknown as HTMLElement, async () => ({ ok: true, status: 200, data }))
+    widget = initOwnerTopup(node as unknown as HTMLElement, request)
   } finally {
     vi.unstubAllGlobals()
   }
   await widget.load()
+  expect(requests).toEqual([['/profile/test-topup', 'GET']])
   expect(controls['[data-topup-start]'].hidden).toBe(true)
   expect(controls['[data-topup-recheck]'].hidden).toBe(false)
+  expect(controls['[data-topup-status]'].textContent).toContain('не вернула сумму')
+  handlers.get('topup-recheck')!()
+  await vi.waitFor(() => expect(controls['[data-topup-recheck]'].disabled).toBe(false))
+  expect(requests).toEqual([['/profile/test-topup', 'GET'], ['/profile/test-topup?recheck=1', 'GET']])
   data = { ...data, status: 'test_reviewed', can_start: true }
   await widget.load()
   expect(controls['[data-topup-start]'].hidden).toBe(false)

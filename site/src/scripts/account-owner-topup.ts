@@ -16,7 +16,7 @@ const copy: Record<string, string> = {
   partial_review: 'Частичный возврат на сверке, эти 10 ₽ пока недоступны.',
   failed: 'Ссылка не получена. Сначала проверь платеж в кабинете Platega.',
   test_reviewed: 'Предыдущий заказ сверили и закрыли без зачисления. Можно начать новый тест.',
-  mismatch: 'Данные кассы не совпали с заказом. Зачисления нет. Не оплачивай повторно: сначала нужна сверка.',
+  mismatch: 'Зачисления нет. Сверь существующий заказ без повторной оплаты.',
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -28,7 +28,8 @@ export function readOwnerTopup(value: unknown) {
   if (x.enabled !== true || !Number.isSafeInteger(x.balance)
     || !(x.order_id === null || typeof x.order_id === 'string')
     || !(x.status === null || typeof x.status === 'string')) return null
-  return { balance: x.balance as number, order: x.order_id, status: x.status, canStart: x.can_start === true || (x.can_start === undefined && x.order_id === null) }
+  const note = typeof x.check_note === 'string' && ['pending', 'mismatch'].includes(String(x.status)) ? x.check_note : ''
+  return { ...(note ? { note } : {}), balance: x.balance as number, order: x.order_id, status: x.status, canStart: x.can_start === true || (x.can_start === undefined && x.order_id === null) }
 }
 
 export function checkoutUrl(value: unknown): string | null {
@@ -72,10 +73,10 @@ export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
     balance.textContent = status.textContent = ''
     alert('')
   }
-  const load = async () => {
+  const load = async (manual = false) => {
     const call = ++epoch
     try {
-      const result = await request(PATH)
+      const result = await request(manual ? PATH + '?recheck=1' : PATH)
       if (call !== epoch) return
       const value = result.ok ? readOwnerTopup(result.data) : null
       if (!value) {
@@ -83,10 +84,11 @@ export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
         return
       }
       const message = value.status && Object.hasOwn(copy, value.status) ? copy[value.status] : ''
-      status.textContent = message || 'Один платеж. Подписку и бонусы не начисляем.'
+      status.textContent = value.note ? value.note + '. Не оплачивай повторно.'
+        : message || 'Один платеж. Подписку и бонусы не начисляем.'
       balance.textContent = `${value.balance.toLocaleString('ru-RU')} ₽`
       start.hidden = !value.canStart
-      recheck.hidden = value.order === null || value.canStart
+      recheck.hidden = value.order === null || value.canStart || !['pending', 'mismatch'].includes(value.status ?? '')
       enable(true)
       alert('')
     } catch {
@@ -135,7 +137,7 @@ export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
     const action = ++operation
     busy = true
     enable(true)
-    void load().finally(() => {
+    void load(true).finally(() => {
       if (action === operation && allowed) {
         busy = false
         enable(true)

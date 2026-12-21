@@ -10,7 +10,7 @@ import logging
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import bans, pay_notify, payments, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
+from .. import bans, pay_notify, payments, profile_look, public_profile, sessions, subs, topup_check, web_login_codes, web_sessions
 from ..accounts import AccountError
 from ..admin import prefs
 from ..db import now_ms
@@ -211,13 +211,16 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
     st = request.app.state
     user = _test_topup_account(request, s)
     order, can_start = payments.current_test_topup(st.con, user.id)
-    if order is not None and order.status == "pending" and order.provider_id:
+    # Просмотр профиля не запрашивает старое расхождение. Отдельная кнопка только сверяет текущий заказ.
+    manual = request.query_params.get("recheck") == "1"
+    if (order and not can_start and order.provider_id
+            and (order.status == "pending" or (manual and order.status == "mismatch"))):
         # Atomic even across web workers: claim a refresh before the outbound request.
         now = now_ms()
         claimed = st.con.execute(
-            "UPDATE payments SET checked_at = ? WHERE id = ? AND status = 'pending'"
+            "UPDATE payments SET checked_at = ? WHERE id = ? AND status = ?"
             " AND provider_id = ? AND COALESCE(checked_at, 0) < ?",
-            (now, order.id, order.provider_id, now - pay.RECHECK_MS),
+            (now, order.id, order.status, order.provider_id, now - pay.RECHECK_MS),
         ).rowcount
     else:
         claimed = 0
@@ -229,7 +232,10 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
             raise ApiError(401, "unauthorized", "Нет или неверная сессия", headers=_PRIVATE)
         _test_topup_account(request, current)
         order, can_start = payments.current_test_topup(st.con, user.id)
+    note = (topup_check.reason(st.con, order.id)
+            if order and not can_start and order.status in ("pending", "mismatch") else None)
     return JSONResponse({"enabled": True, "balance": payments.balance(st.con, user.id),
+                         **({"check_note": note} if note else {}),
                          "order_id": order.id if order else None,
                          "status": (payments.TEST_TOPUP_REVIEWED if can_start else order.status) if order else None,
                          "can_start": can_start},

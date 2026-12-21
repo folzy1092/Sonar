@@ -9,7 +9,7 @@ import hmac
 import json
 import logging
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import partial
 
 import aiohttp
@@ -120,6 +120,6 @@ class Platega:
                         log.warning("Platega %s %s → HTTP %s", method, path.split("/")[1], r.status)
                         raise PlategaError(f"Platega ответила {r.status}")
                     return data
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        except (aiohttp.ClientError, TimeoutError, ValueError, InvalidOperation) as err:
             log.warning("Platega %s %s: %s", method, path.split("/")[1], type(err).__name__)
             raise PlategaError("нет связи с Platega") from None

@@ -20,7 +20,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from . import payments, subs
+from . import payments, subs, topup_check
 from .db import now_ms, tx
 
 log = logging.getLogger("sonar.pay_notify")
@@ -251,6 +251,7 @@ def _group_order_text(order: payments.Order, what: str, now: int | None = None) 
 _PROVIDER_STATUS = frozenset({"PENDING", "CONFIRMED", "CANCELED", "FAILED", "EXPIRED", "CHARGEBACKED",
                               "REFUNDED", "DISPUTED", "PARTIALLY_REFUNDED"})
 _TECHNICAL = {
+    **topup_check.REASONS,
     "create_failed": "касса не создала платёж",
     "provider_unavailable": "не удалось сверить платёж с кассой",
     "identity_mismatch": "касса не подтвердила привязку транзакции к заказу",
@@ -296,32 +297,44 @@ def provider_error(err: BaseException) -> str:
     return f"HTTP {http[1]}" if http else "ошибка кассы"
 
 
-def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None) -> str:
+def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None, reason=None) -> str:
     details = data.get("paymentDetails") if isinstance(data, dict) else None
     details = details if isinstance(details, dict) else {}
-    actual = f"{_safe_amount(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+    fmt = topup_check.display if order.plan == payments.TEST_TOPUP_PLAN else _safe_amount
+    actual = f"{fmt(details.get('amount'))} {_safe_currency(details.get('currency'))}"
     kind = "test_topup" if order.plan == payments.TEST_TOPUP_PLAN else "subscription"
     status = data.get("status") if isinstance(data, dict) else None
     status = status.upper() if type(status) is str and status.upper() in _PROVIDER_STATUS else "—"
+    diagnostic = ""
+    if kind == "test_topup" and isinstance(data, dict):
+        raw = details.get("amount")
+        field_type = ("absent" if "amount" not in details else "null" if raw is None else
+                      "string" if isinstance(raw, str) else "number" if type(raw) in (Decimal, int, float) else "invalid")
+        diagnostic = f" paymentDetails.amount_type={field_type}"
     log.log(logging.WARNING if outcome in _TECHNICAL else logging.INFO,
-            "payment kind=%s order=%s stage=%s outcome=%s provider_status=%s expected=%s RUB actual=%s",
-            kind, order.id[-8:], stage, outcome, status, order.amount, actual)
+            "payment kind=%s order=%s stage=%s outcome=%s provider_status=%s expected=%s RUB actual=%s reason=%s%s",
+            kind, order.id[-8:], stage, outcome, status, order.amount, actual, reason or outcome, diagnostic)
     return actual
 
 
-def _technical_text(order: payments.Order, outcome: str, actual: str) -> str:
+def _technical_text(order: payments.Order, outcome: str, actual: str, reason: str | None) -> str:
     suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
-    return _group_order_text(order, _TECHNICAL[outcome] + suffix)
+    what = _TECHNICAL[outcome]
+    if order.plan == payments.TEST_TOPUP_PLAN:
+        what = topup_check.REASONS.get(reason or outcome, what)
+        if outcome == "mismatch":
+            what += ". Зачисления нет"
+    return _group_order_text(order, what + suffix)
 
 
-async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, data=None) -> bool:
-    actual = payment_logged(order, stage, outcome, data=data)
+async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, data=None, reason=None) -> bool:
+    actual = payment_logged(order, stage, outcome, data=data, reason=reason)
     test = order.plan == payments.TEST_TOPUP_PLAN
     if outcome in _TECHNICAL:
         # Долговечен только факт уже зафиксированного расхождения. Временный сбой не должен
         # прийти в группу после того, как касса подтвердила платёж.
         historical = outcome == "mismatch"
-        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual),
+        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual, reason),
                            None if historical else ERROR_EVERY_MS, durable=historical)
     if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):
         words = {"paid": "подтверждено, баланс пополнен", "refunded": "касса подтвердила возврат",

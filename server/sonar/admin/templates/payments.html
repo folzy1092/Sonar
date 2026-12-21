@@ -9,7 +9,7 @@
   <h2>Требует внимания{% if att.total %} <span class="tag bad">{{ att.total | num }}</span>{% endif %}</h2>
   <dl class="facts">
     <dt>Ждут оплату дольше часа</dt><dd class="num">{{ att.stuck | num }}</dd>
-    <dt>Расхождение суммы</dt><dd class="num">{{ att.mismatch | num }}</dd>
+    <dt>Расхождение суммы или данных</dt><dd class="num">{{ att.mismatch | num }}</dd>
     {% if att.partial_review %}<dt>Частичный возврат на сверке</dt><dd class="num">{{ att.partial_review | num }}</dd>{% endif %}
     <dt>Споры</dt><dd class="num">{{ att.disputed | num }}</dd>
     <dt>Чарджбеки</dt><dd class="num">{{ att.chargeback | num }}</dd>
@@ -24,7 +24,7 @@
         <td><a href="{{ BASE }}/payments/{{ r.id }}" class="mono">{{ r.id }}</a></td>
         <td>{% if r.user_id %}<a href="{{ BASE }}/users/{{ r.user_id }}">{{ r.user_login }}</a>{% else %}<span class="muted">аккаунт удалён</span>{% endif %}</td>
         <td class="n">{{ r.amount | num }} ₽</td>
-        <td><span class="tag bad">{{ STATUS_NAMES.get(r.status, r.status) }}</span></td>
+        <td><span class="tag bad">{{ 'Нужна сверка' if r.plan == 'test_topup' and r.status == 'mismatch' else STATUS_NAMES.get(r.status, r.status) }}</span></td>
         <td class="sub">{{ reason_of(r) }}</td></tr>
     {% endfor %}</tbody>
   </table></div>
@@ -90,7 +90,7 @@
       <td class="sub">{% if r.plan == 'test_topup' %}Тестовое пополнение{% else %}{{ PLAN_NAMES.get(r.plan, r.plan) }}, {{ r.months }} мес.{% endif %}</td>
       <td class="sub">{{ METHOD_NAMES.get(r.method, 'на форме кассы' if r.method is none else r.method) }}</td>
       <td class="n">{{ r.amount | num }} ₽</td>
-      <td><span class="tag{{ ' bad' if r.status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if r.status == 'paid' }}">{{ STATUS_NAMES.get(r.status, r.status) }}</span></td></tr>
+      <td><span class="tag{{ ' bad' if r.status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if r.status == 'paid' }}">{{ 'Нужна сверка' if r.plan == 'test_topup' and r.status == 'mismatch' else STATUS_NAMES.get(r.status, r.status) }}</span></td></tr>
   {% endfor %}</tbody>
 </table></div>
 {% if pages > 1 %}

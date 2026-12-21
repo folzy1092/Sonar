@@ -682,7 +682,8 @@ def test_terminal_topup_mismatch_admin_reconcile_does_not_report_success(site):
                                          "paymentMethod": "SBPQR"}
     result = act(site.owner, order.id, "check")
     assert result.headers["location"].endswith("?m=pay_out_topup_mismatch")
-    assert "деньги не зачислены" in site.owner.get(result.headers["location"]).text
+    card = site.owner.get(result.headers["location"]).text
+    assert "деньги не зачислены" in card and "По сверке кассы 10.10 RUB" in card
     assert payments.get(site.con, order.id).status == "mismatch" and payments.balance(site.con, owner) == 0
 
 def test_owner_can_close_reviewed_mismatch_and_start_distinct_topup(site):
@@ -767,3 +768,54 @@ def test_test_topup_concurrent_creators_leave_one_order(tmp_path):
         ]
     assert con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ?", (owner,)).fetchone()[0] == 1
     con.close()
+
+
+def test_owner_rechecks_existing_mismatch_without_charging_or_unlocking(site):
+    st = site.app.state
+    st.settings.test_topup_enabled = True
+    st.settings.owner_tg_id = 42
+    uid = add_user(site.con, "owner_status_only", tg_id=42)
+    order = payments.create_test_topup(site.con, uid)
+    payments.attach(site.con, order.id, "tx-recheck")
+    assert payments.apply(site.con, order.id, "CONFIRMED", None, "RUB", verified_provider=True) == "mismatch"
+    provider = {"id": "tx-recheck", "payload": order.id, "status": "CONFIRMED",
+                "paymentMethod": "SBPQR", "paymentDetails": {"currency": "RUB"}}
+    st.platega.states["tx-recheck"] = provider
+    page = "/api/web/profile/test-topup"
+    browser = TestClient(site.app)
+    headers = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, uid, None)}"}
+    site.con.execute("UPDATE payments SET checked_at=0 WHERE id=?", (order.id,))
+    assert browser.get(page, headers=headers).json()["status"] == "mismatch"
+    assert not st.platega.asked
+    for _ in range(2):
+        info = browser.get(page + "?recheck=1", headers=headers).json()
+        assert info["order_id"] == order.id and info["can_start"] is False
+        assert "не вернула сумму" in info["check_note"]
+    assert st.platega.asked == ["tx-recheck"]
+    card = f"/admin/payments/{order.id}"
+    assert "не вернула сумму" in site.owner.get(card).text
+    provider["paymentDetails"]["amount"] = "10.00"
+    site.con.execute("UPDATE payments SET checked_at=0 WHERE id=?", (order.id,))
+    state = browser.get(page + "?recheck=1", headers=headers).json()
+    assert state["status"] == "mismatch" and "на сверке" in state["check_note"]
+    assert "По сверке кассы 10.00 RUB" in state["check_note"]
+    assert st.platega.asked == ["tx-recheck", "tx-recheck"]
+    assert payments.balance(site.con, uid) == 0
+    assert site.con.execute("SELECT COUNT(*) FROM payments WHERE user_id=?", (uid,)).fetchone()[0] == 1
+    assert site.con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
+
+
+def test_owner_card_explains_unverified_currency_then_valid_status(site):
+    uid = add_user(site.con, "currency_review")
+    order = payments.create_test_topup(site.con, uid)
+    payments.attach(site.con, order.id, "tx-currency")
+    tx = {"id": "tx-currency", "payload": order.id, "status": "CONFIRMED",
+          "paymentMethod": "SBPQR", "paymentDetails": {"amount": 10}}
+    site.platega.states["tx-currency"] = tx
+    result = act(site.owner, order.id, "check")
+    assert "не подтвердила валюту" in site.owner.get(result.headers["location"]).text
+    assert payments.get(site.con, order.id).status == "pending"
+    tx["paymentDetails"]["currency"] = "RUB"
+    act(site.owner, order.id, "check")
+    assert payments.balance(site.con, uid) == 10
+    assert "не подтвердила валюту" not in site.owner.get(f"/admin/payments/{order.id}").text

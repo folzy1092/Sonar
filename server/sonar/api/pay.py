@@ -9,11 +9,12 @@ import asyncio
 import json
 import logging
 import re
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import friends, pay_notify, payments, subs
+from .. import friends, pay_notify, payments, subs, topup_check
 from ..admin import prefs
 from ..db import kv_set, now_ms
 from ..friends import FriendError
@@ -174,23 +175,24 @@ async def check_order(st, order: payments.Order) -> str:
     try:
         tx = await st.platega.status(order.provider_id)
     except PlategaError as err:
+        if order.plan == payments.TEST_TOPUP_PLAN:
+            await _topup_problem(st, order, "poll", "provider_unavailable")
+            return "noop"
         pay_notify.payment_logged(order, "poll", "provider_unavailable")
         await pay_notify.recon_error(st, order, err)
         return "noop"
     kv_set(st.con, LAST_CHECK_KEY, str(now_ms()))   # Platega ответила (пусть и «такого нет»): метка для «Оплат» в админке
+    if order.plan == payments.TEST_TOPUP_PLAN:
+        problem = topup_check.identity(order, tx)
+        if problem:
+            await _topup_problem(st, order, "poll", problem)
+            return "noop"
+        return await _check_topup(st, order, tx, tx["status"].upper(), "poll")
     if not tx or tx.get("payload") not in (None, order.id):
         await pay_notify.payment_event(st, order, "poll", "identity_mismatch")
         return "noop"
     details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
-    if order.plan == payments.TEST_TOPUP_PLAN and not _test_identity(order, tx):
-        await pay_notify.payment_event(st, order, "poll", "identity_mismatch")
-        return "noop"
     status = str(tx.get("status", ""))
-    if order.plan == payments.TEST_TOPUP_PLAN:
-        status = _topup_status(status, tx)
-        if status == "UNVERIFIED_METHOD":
-            await pay_notify.payment_event(st, order, "poll", "method_unverified", data=tx)
-            return "noop"
     outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
                              verified_provider=True)
     await pay_notify.payment_event(st, order, "poll", _report_outcome(st.con, outcome, status, order), data=tx)
@@ -240,8 +242,8 @@ async def _hook_json(request: Request) -> dict:
     `{}`: обработчик отвечает 200 и ничего не делает."""
     try:
         raw = await request.body()
-        data = json.loads(raw) if raw.strip() else {}
-    except ValueError:
+        data = json.loads(raw, parse_float=Decimal) if raw.strip() else {}
+    except (ValueError, InvalidOperation):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -287,18 +289,49 @@ async def platega_callback(request: Request):
             kv_set(request.app.state.con, LAST_CALLBACK_KEY, f"{now_ms()}:{code}")
 
 
-def _test_identity(order: payments.Order, tx: dict) -> bool:
-    # Только транзакция, сохраненная из ответа на наш POST, и ее собственный payload.
-    return bool(order.provider_id and tx.get("id") == order.provider_id and tx.get("payload") == order.id)
+async def _topup_problem(st, order, stage, problem, data=None):
+    if payments.test_topup_reviewed(st.con, order.id):
+        return
+    topup_check.remember(st.con, order.id, problem, data)
+    await pay_notify.payment_event(st, order, stage, problem, data=data)
 
 
-def _topup_status(status: str, tx: dict) -> str:
-    # Не принять исходный CONFIRMED за новые деньги, если GET уже видит возврат.
-    if status.upper() == "CONFIRMED" and str(tx.get("refundStatus", "")).lower() == "succeeded":
-        return "PARTIALLY_REFUNDED"
-    if status.upper() == "CONFIRMED" and tx.get("paymentMethod") not in ("SBPQR", 2):
-        return "UNVERIFIED_METHOD"   # не брать метод из callback: дождаться полного ответа GET
-    return status
+async def _check_topup(st, order, tx, status, stage, signed=None):
+    """Один путь из вебхука, ручной и фоновой сверки. Только после проверки id и payload."""
+    order = payments.get(st.con, order.id)
+    if not order or payments.test_topup_reviewed(st.con, order.id):
+        return "noop"
+    if order.provider_id != tx["id"]:
+        await _topup_problem(st, order, stage, "transaction_mismatch")
+        return "noop"
+    if status == "CONFIRMED" and str(tx.get("refundStatus", "")).lower() == "succeeded":
+        status = "PARTIALLY_REFUNDED"
+    problem = topup_check.issue(order, tx, signed) if status == "CONFIRMED" else None
+    if problem in ("method_unverified", "amount_missing", "amount_invalid", "currency_missing"):
+        # Недостаток доказательств допускает повторный GET, а не второй счёт.
+        await _topup_problem(st, order, stage, problem, tx)
+        if stage == "callback":
+            raise ApiError(503, "provider_unavailable", "Пополнение пока не подтверждено кассой")
+        return "noop"
+    details = topup_check.details(tx)
+    outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
+                             verified_provider=True, topup_conflict=problem == "callback_conflict")
+    report = _report_outcome(st.con, outcome, status, order)
+    if report == "mismatch":
+        # Старая блокировка остаётся даже при последующем правильном ответе.
+        if not problem:
+            if topup_check.reason_code(st.con, order.id) != "callback_conflict":
+                topup_check.remember(st.con, order.id, "review_required", tx)
+            pay_notify.payment_logged(order, stage, "review_required", data=tx)
+            return outcome
+        topup_check.remember(st.con, order.id, problem, tx)
+    elif report in ("provider_failed", "provider_status_unknown"):
+        await _topup_problem(st, order, stage, report, tx)
+        return outcome
+    elif order.status != "mismatch" or outcome != "noop":
+        topup_check.remember(st.con, order.id, None)
+    await pay_notify.payment_event(st, order, stage, report, data=tx, reason=problem)
+    return outcome
 
 
 def _report_outcome(con, outcome: str, status: str, order: payments.Order) -> str:
@@ -336,6 +369,9 @@ async def _platega_callback(request: Request):
     if order is None or (order.provider_id and tid != order.provider_id):
         log.warning("payment stage=callback outcome=order_not_found")
         return {"ok": True}
+    test_topup = order.plan == payments.TEST_TOPUP_PLAN
+    if test_topup and payments.test_topup_reviewed(st.con, order.id):
+        return {"ok": True}
     if platega is None:
         pay_notify.payment_logged(order, "callback", "provider_unavailable")
         raise ApiError(503, "payments_off", "Оплата пока не подключена")
@@ -351,26 +387,31 @@ async def _platega_callback(request: Request):
     try:
         tx = await platega.status(order.provider_id or tid)
     except PlategaError:
-        if authentic:
+        if test_topup and authentic:
+            await _topup_problem(st, order, "callback", "provider_unavailable")
+        elif authentic:
             await pay_notify.payment_event(st, order, "callback", "provider_unavailable")
         else:
             pay_notify.payment_logged(order, "callback", "provider_unavailable")
         raise ApiError(503, "provider_unavailable", "Не удалось сверить оплату — повтори позже") from None
     # Один payload из входящего вебхука сам по себе не подтверждает связь с заказом.
     verified_id = bool(tx and tx.get("id") == tid)
-    if not tx or tx.get("payload") not in (None, "", order.id):
+    if test_topup:
+        problem = topup_check.identity(order, tx)
+        if problem:
+            if authentic or (stored_id and verified_id):
+                await _topup_problem(st, order, "callback", problem)
+            else:
+                pay_notify.payment_logged(order, "callback", "identity_mismatch")
+            if not tx or tx.get("payload") not in (None, "", order.id):
+                return {"ok": True}
+            raise ApiError(503, "provider_unavailable", "Пополнение пока не подтверждено кассой")
+    elif not tx or tx.get("payload") not in (None, "", order.id):
         if authentic or (stored_id and verified_id):
             await pay_notify.payment_event(st, order, "callback", "identity_mismatch")
         else:
             pay_notify.payment_logged(order, "callback", "identity_mismatch")
         return {"ok": True}
-    test_topup = order.plan == payments.TEST_TOPUP_PLAN
-    if test_topup and not _test_identity(order, tx):
-        if authentic or (stored_id and verified_id):
-            await pay_notify.payment_event(st, order, "callback", "identity_mismatch")
-        else:
-            pay_notify.payment_logged(order, "callback", "identity_mismatch")
-        raise ApiError(503, "provider_unavailable", "Пополнение пока не подтверждено кассой")
     status = _verified_status(data, tx)
     # GET не обязан содержать refundStatus. Подлинный callback + подтверждение исходного заказа
     # достаточны, чтобы ЗАМОРОЗИТЬ спорный остаток (не чтобы зачислить его или списать 10 ₽).
@@ -379,7 +420,9 @@ async def _platega_callback(request: Request):
         status = "PARTIALLY_REFUNDED"
     if status is None:
         # у Platega статус ещё не обновился — пусть повторит; не повторит — подберёт фоновая сверка
-        if authentic:
+        if test_topup and authentic:
+            await _topup_problem(st, order, "callback", "status_unverified", tx)
+        elif authentic:
             await pay_notify.payment_event(st, order, "callback", "status_unverified", data=tx)
         else:
             pay_notify.payment_logged(order, "callback", "status_unverified", data=tx)
@@ -390,16 +433,14 @@ async def _platega_callback(request: Request):
         else:
             pay_notify.payment_logged(order, "callback", "refund_declined", data=tx)
         return {"ok": True}
-    details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
     if test_topup:
-        status = _topup_status(status, tx)
-        if status == "UNVERIFIED_METHOD":
-            await pay_notify.payment_event(st, order, "callback", "method_unverified", data=tx)
-            raise ApiError(503, "provider_unavailable", "Способ оплаты пока не подтвержден кассой")
+        await _check_topup(st, order, tx, status, "callback", data if authentic else None)
+        return {"ok": True}
+    details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
     verified_event = authentic or (verified_id and (stored_id or tx.get("payload") == order.id))
     outcome = payments.apply(st.con, order.id, status,
-                             details.get("amount") if test_topup else details.get("amount", data.get("amount")),
-                             details.get("currency") if test_topup else details.get("currency", data.get("currency")),
+                             details.get("amount", data.get("amount")),
+                             details.get("currency", data.get("currency")),
                              from_callback=True, verified_provider=True)
     report = _report_outcome(st.con, outcome, status, order)
     if verified_event:

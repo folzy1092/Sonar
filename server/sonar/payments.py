@@ -15,9 +15,9 @@ import math
 import secrets
 import sqlite3
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
-from . import subs
+from . import subs, topup_check
 from .db import now_ms, tx
 
 log = logging.getLogger(__name__)
@@ -190,17 +190,9 @@ def create_test_topup(con: sqlite3.Connection, user_id: str) -> Order:
     return get(con, oid)
 
 
-def _exact_topup(amount, currency) -> bool:
-    try:
-        return (not isinstance(amount, bool) and isinstance(currency, str) and currency.upper() == "RUB"
-                and Decimal(str(amount)) == TEST_TOPUP_RUB)
-    except (InvalidOperation, ValueError):
-        return False
-
-
-def _apply_topup(con, order, status, amount, currency, now):
+def _apply_topup(con, order, status, amount, currency, now, conflict):
     """Только после сверки привязанной транзакции. Денежная проводка и состояние — одна транзакция."""
-    if order.status in ("refunded", "chargeback") or test_topup_reviewed(con, order.id):
+    if order.status in ("refunded", "chargeback", "canceled", "failed") or test_topup_reviewed(con, order.id):
         return "noop"
     if status in ("REFUNDED", "CHARGEBACKED"):
         outcome = "chargeback" if status == "CHARGEBACKED" and not _own_refund(con, order.id) else "refunded"
@@ -225,7 +217,9 @@ def _apply_topup(con, order, status, amount, currency, now):
     # Запоздавший повтор исходного callback не может раскрыть замороженный остаток.
     if status != "CONFIRMED" or order.status in ("paid", "disputed"):
         return "noop"
-    if not order.user_id or not _exact_topup(amount, currency):
+    if (conflict or not order.user_id or order.method != TEST_TOPUP_METHOD or order.amount != TEST_TOPUP_RUB
+            or not isinstance(currency, str) or currency.upper() != "RUB"
+            or topup_check.amount(amount) != TEST_TOPUP_RUB):
         _set(con, order.id, "mismatch", now)
         return "mismatch"
     con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
@@ -264,8 +258,9 @@ def stale_pending(con: sqlite3.Connection, now: int | None = None) -> list[Order
     return [Order.of(r) for r in rows]
 
 
-def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | None, currency: str | None,
-          now: int | None = None, from_callback: bool = False, *, verified_provider: bool = False) -> str:
+def apply(con: sqlite3.Connection, order_id: str, status: str, amount: Decimal | int | float | str | None, currency: str | None,
+          now: int | None = None, from_callback: bool = False, *, verified_provider: bool = False,
+          topup_conflict: bool = False) -> str:
     """Статус Platega → наш заказ. Вернёт, что случилось: paid · canceled · refunded · chargeback · disputed ·
     mismatch (сумма не та или аккаунт удалён — ничего не выдаём, заказ так и помечается: разбирает владелец) ·
     released (спор снят, заказ снова paid) · noop (уже учтено или неизвестный статус).
@@ -282,7 +277,7 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | N
         if order.plan == TEST_TOPUP_PLAN:
             if not verified_provider or not order.provider_id:
                 return "noop"
-            return _apply_topup(con, order, status, amount, currency, now)
+            return _apply_topup(con, order, status, amount, currency, now, topup_conflict)
         if status == "CONFIRMED":
             return _on_confirmed(con, order, amount, currency, now, from_callback)
         if status == "CANCELED":
