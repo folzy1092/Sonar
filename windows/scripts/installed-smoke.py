@@ -5,6 +5,7 @@
 import base64
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+from urllib.parse import urlsplit
 import wave
 
 from playwright.sync_api import sync_playwright, expect, Error
@@ -37,16 +39,50 @@ def check(page, key):
             page.screenshot(path=OUT / f"{key}-failed.png")
 
 
-def connect(pw, port, app):
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and app.poll() is None:
+def runtime_version():
+    import winreg
+    # Тот же Evergreen Runtime, который при отсутствии загружает и ставит installer.nsi.
+    key = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         try:
-            browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=3000)
-            break
-        except Error:
-            time.sleep(.5)
-    else:
-        raise RuntimeError(f"WebView2 did not start, exit={app.poll()}")
+            with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as k:
+                version = winreg.QueryValueEx(k, "pv")[0]
+                if version and version != "0.0.0.0":
+                    return version
+        except FileNotFoundError:
+            pass
+    return None
+
+
+def attach(pw, port, app):
+    deadline = time.monotonic() + 40
+    last = "process stopped before connection"
+    while time.monotonic() < deadline and app.poll() is None:
+        client = HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            client.request("GET", "/json/version")
+            response = client.getresponse()
+            if response.status != 200:
+                raise HTTPException(f"version endpoint returned {response.status}")
+            endpoint = urlsplit(json.load(response)["webSocketDebuggerUrl"])
+            if endpoint.scheme != "ws" or endpoint.hostname not in ("localhost", "127.0.0.1", "::1") or endpoint.port != port:
+                raise RuntimeError("Unexpected WebView2 endpoint")
+            report["endpoint_ready"] = True
+            # Подключаемся к существующему WebView напрямую. Не меняем настройки загрузок и эмуляции.
+            return pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{endpoint.path}",
+                                                is_local=True, no_defaults=True, timeout=8000)
+        except (OSError, HTTPException, ValueError, KeyError, Error) as exc:
+            detail = re.sub(r"ws://\S+", "<loopback>", str(exc)).splitlines()
+            last = f"{type(exc).__name__}: {detail[0][:140] if detail else 'no details'}"
+        finally:
+            client.close()
+        time.sleep(.5)
+    raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
+
+
+def connect(pw, port, app):
+    browser = attach(pw, port, app)
+    deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         for ctx in browser.contexts:
             for page in ctx.pages:
@@ -216,14 +252,19 @@ def run():
     with TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
         root = Path(tmp)
         target = root / "Sonar"
-        subprocess.run([installer, "/S", "/NS", f"/D={target}"], check=True, timeout=70)
+        report["runtime_before"] = runtime_version()
+        print("Evergreen before NSIS:", report["runtime_before"] or "installing via NSIS", flush=True)
+        subprocess.run([installer, "/S", "/NS", f"/D={target}"], check=True, timeout=150)
+        report["runtime_after"] = runtime_version()
+        if not report["runtime_after"]:
+            raise RuntimeError("Evergreen WebView2 Runtime missing after NSIS installation")
         exe = target / "sonar.exe"  # имя пакета в src-tauri/Cargo.toml
         if not exe.is_file():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port}",
+        env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}",
                    WEBVIEW2_USER_DATA_FOLDER=str(root / "WebView2"))
         app = subprocess.Popen([exe], env=env)
         try:
@@ -235,7 +276,17 @@ def run():
                 page.screenshot(path=OUT / "stopped.png")
                 raise
         finally:
+            report["profile_created"] = (root / "WebView2").is_dir()
             if app.poll() is None:
+                if "webview" not in report:
+                    # Диагностика модального системного окна именно установленного Sonar.
+                    try:
+                        title = subprocess.check_output(
+                            ["pwsh", "-NoProfile", "-Command", f"(Get-Process -Id {app.pid}).MainWindowTitle"],
+                            timeout=8, encoding="utf8", errors="replace")
+                        report["startup_window"] = title.strip()[:100]
+                    except (OSError, subprocess.SubprocessError):
+                        report["startup_window"] = "unavailable"
                 app.terminate()
                 app.wait(timeout=10)
 

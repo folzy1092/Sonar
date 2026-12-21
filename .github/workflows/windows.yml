@@ -335,10 +335,16 @@ jobs:
           if-no-files-found: error
 
       # Только одноразовый Windows-раннер preview. Сетевые сбои каталога не блокируют выдачу NSIS.
+      - name: Гостевой поиск BOO! в YouTube Music через Rust
+        continue-on-error: true
+        timeout-minutes: 4
+        working-directory: windows/src-tauri
+        run: cargo test youtube_live_guest_clip_search -- --ignored --nocapture
+
       - name: Проверка установленного Sonar в WebView2
         id: installed
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 7
         run: |
           set -eu
           python -m pip install --disable-pip-version-check playwright==1.62.0
