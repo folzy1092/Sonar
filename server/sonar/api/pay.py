@@ -67,7 +67,7 @@ async def _notify(st, order_id: str, outcome: str, key: str | None = None) -> No
     оплата, возврат, спор, неверная сумма; оплатившему — ссылка в группу подписчиков. Ни то ни другое на заказ не влияет."""
     order = payments.get(st.con, order_id)
     if order is not None and order.plan == payments.TEST_TOPUP_PLAN:
-        return  # владельцу результат виден в админке; не слать подписочные уведомления
+        return  # владельцу результат виден в профиле; не слать подписочные уведомления
     await pay_notify.announce(st, order_id, outcome, key)
     hook = getattr(st, "on_payment", None)
     if hook is None or outcome not in NOTIFY:

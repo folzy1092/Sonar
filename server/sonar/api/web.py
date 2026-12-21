@@ -10,6 +10,10 @@ from fastapi.responses import JSONResponse
 
 from .. import bans, payments, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
 from ..accounts import AccountError
+from ..admin import prefs
+from ..db import now_ms
+from ..platega import Payer, PlategaError
+from . import pay
 from .auth import account_error, body, text_field
 from .deps import _reject, banned_error, client_ip
 from .errors import ApiError
@@ -181,6 +185,77 @@ async def profile(request: Request, s: sessions.Session = Depends(web_session)):
     banner = profile_look.image_url(user.username, "banner", profile_look.image(st.con, user.id, "banner"))
     return {"user": user_json, "banner_url": banner, "api_key": _api_key(request, user),
             "seats": _seats(st.con, user.id)}
+
+
+_PRIVATE = {"Cache-Control": "no-store"}
+
+
+def _test_topup_account(request: Request, s: sessions.Session):
+    st = request.app.state
+    user = _account(request, s)
+    owner = st.settings.owner_tg_id
+    if not (st.settings.test_topup_enabled and owner and user.tg_id == owner
+            and getattr(st, "platega", None) is not None
+            and payments.TEST_TOPUP_METHOD in prefs.pay_methods(st.con, st.settings)
+            and prefs.pay_switch_on(st.con)):
+        raise ApiError(404, "not_found", "Не найдено", headers=_PRIVATE)
+    return user
+
+
+@router.get("/profile/test-topup")
+async def test_topup_status(request: Request, s: sessions.Session = Depends(web_session)):
+    """Только владелец видит баланс и единственный проверочный заказ; запрос провайдера не чаще обычной сверки."""
+    st = request.app.state
+    user = _test_topup_account(request, s)
+    row = st.con.execute(
+        "SELECT id FROM payments WHERE user_id = ? AND plan = ?",
+        (user.id, payments.TEST_TOPUP_PLAN),
+    ).fetchone()
+    order = payments.get(st.con, row["id"]) if row else None
+    if order is not None and order.status == "pending" and order.provider_id:
+        # Atomic even across web workers: claim a refresh before the outbound request.
+        now = now_ms()
+        claimed = st.con.execute(
+            "UPDATE payments SET checked_at = ? WHERE id = ? AND status = 'pending'"
+            " AND provider_id = ? AND COALESCE(checked_at, 0) < ?",
+            (now, order.id, order.provider_id, now - pay.RECHECK_MS),
+        ).rowcount
+    else:
+        claimed = 0
+    if claimed:
+        await pay.check_order(st, order)
+        # За время ожидания кассы доступ мог измениться (отключение теста, выход из сессии, отвязка Telegram).
+        current = _current(request)
+        if current is None or current.id != s.id:
+            raise ApiError(401, "unauthorized", "Нет или неверная сессия", headers=_PRIVATE)
+        _test_topup_account(request, current)
+        order = payments.get(st.con, order.id)
+    return JSONResponse({"enabled": True, "balance": payments.balance(st.con, user.id),
+                         "order_id": order.id if order else None, "status": order.status if order else None},
+                        headers=_PRIVATE)
+
+
+@router.post("/profile/test-topup")
+async def start_test_topup(request: Request, s: sessions.Session = Depends(web_session)):
+    """Способ, сумма и получатель берутся только с сервера, а разрешение на POST — из той же веб-сессии."""
+    st = request.app.state
+    user = _test_topup_account(request, s)
+    try:
+        order = payments.create_test_topup(st.con, user.id)
+    except payments.PayError as exc:
+        raise ApiError(exc.status, exc.code, exc.message, headers=_PRIVATE) from None
+    back = st.settings.site_url.rstrip("/") + "/account/"
+    try:
+        created = await st.platega.create(
+            order_id=order.id, amount=order.amount, method=order.method,
+            description="Sonar · проверочное пополнение баланса 10 ₽",
+            return_url=back, failed_url=back,
+            payer=Payer(user.id, user.number, user.username, client_ip(request), user.tg_id))
+    except PlategaError:
+        payments.fail(st.con, order.id)
+        raise ApiError(502, "provider_error", "Платёжный сервис не ответил", headers=_PRIVATE) from None
+    payments.attach(st.con, order.id, created.transaction_id)
+    return JSONResponse({"url": created.url}, headers=_PRIVATE)
 
 
 @router.post("/api-key")
