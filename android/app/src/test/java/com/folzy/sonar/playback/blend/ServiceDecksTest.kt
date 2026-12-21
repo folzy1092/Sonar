@@ -11,6 +11,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.model.Track
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Test
@@ -131,6 +132,7 @@ private class FakeHost : DecksHost {
     override var isLoading = false
     override var blendOn = false
     override var crossfadeSec = 0.0
+    val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
     var prepareOk = true
     var analyses = mapOf<String, BlendAnalysis>()
     var nowValue = 0.0
@@ -169,6 +171,7 @@ private class FakeHost : DecksHost {
 
     override suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean {
         prepares.add(Prepare(deck, track, startMs))
+        pending[track.ref]?.await()
         if (stale() || !prepareOk) return false
         (deck as FakeDeck).load(track, startMs)
         return true
@@ -483,6 +486,47 @@ class ServiceDecksCrossfadeTest {
         r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 100_000))
         r.decks.onQueueChanged()
         assertNull(r.second.ref)
+    }
+
+    @Test
+    fun replacingNextWhilePreparingNeverPromotesOldAudioUnderNewTitle() {
+        for (oldFirst in listOf(true, false)) {
+            val r = rig()
+            val old = CompletableDeferred<Unit>()
+            val fresh = CompletableDeferred<Unit>()
+            r.host.pending.putAll(mapOf("b" to old, "c" to fresh))
+            r.seekMain(182.0)
+            r.decks.tick(1.0, false)
+            assertEquals(listOf("b"), r.host.prepares.map { it.track.ref })
+            r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 180_000), r.host.tracks[1])
+            r.decks.onQueueChanged()
+            r.decks.tick(1.0, false)
+            if (oldFirst) old.complete(Unit)
+            fresh.complete(Unit)
+            r.seekMain(195.0)
+            r.decks.tick(1.0, false)
+            if (!oldFirst) old.complete(Unit)
+            assertEquals("c", r.host.currentTrack?.ref)
+            assertEquals("c", r.main.ref)
+            assertEquals(1, r.host.promotions.size)
+        }
+    }
+
+    @Test
+    fun appendBehindNextPreservesAlreadyPendingPreload() {
+        val r = rig()
+        val pending = CompletableDeferred<Unit>()
+        r.host.pending["b"] = pending
+        r.seekMain(182.0)
+        r.decks.tick(1.0, false)
+        r.host.tracks += FakeHost.track("c", 180_000)
+        r.decks.onQueueChanged()
+        r.decks.tick(1.0, false)
+        pending.complete(Unit)
+        r.seekMain(195.0)
+        r.decks.tick(1.0, false)
+        assertEquals(listOf("b"), r.host.prepares.map { it.track.ref })
+        assertEquals("b", r.main.ref)
     }
 
     @Test

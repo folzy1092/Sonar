@@ -36,7 +36,12 @@ final class PlaybackEngine {
 
     private(set) var tracks: [Track] = []
     /// Индексы в `tracks` в порядке воспроизведения.
-    private(set) var order: [Int] = []
+    private(set) var order: [Int] = [] {
+        didSet {
+            // При повторе всей очереди даже добавление в конец меняет следующий трек после последнего.
+            if let next = preloaded, !preloadTargetMatches(next.pos, ref: next.ref) { dropPreload() }
+        }
+    }
     private(set) var pos = 0
     /// Откуда играем: «Любимые», «Поиск», название плейлиста.
     private(set) var contextTitle = ""
@@ -199,6 +204,7 @@ final class PlaybackEngine {
     /// Подгруженный следующий: где он (в очереди текущей деки или во второй деке) и что играет.
     private struct Preloaded {
         var pos: Int
+        var ref: String
         var item: AVPlayerItem
         var onStandby: Bool
         var quality: String
@@ -212,7 +218,7 @@ final class PlaybackEngine {
         var withoutOverlap = false
     }
     @ObservationIgnored private var preloaded: Preloaded?
-    @ObservationIgnored private var preloading = false
+    @ObservationIgnored private var preloadLease = PlaybackPreloadLease()
     /// Подгрузка следующего не удалась: какой трек и почему — для строки «следующий не подгружен заранее».
     @ObservationIgnored private var preloadFailure: (ref: String, reason: String)?
     /// Фоновая задача на время загрузки трека (Б1): iOS не заморозит процесс, пока ссылка и буфер не готовы.
@@ -1439,7 +1445,15 @@ final class PlaybackEngine {
         }
     }
 
+    private func preloadTargetMatches(_ target: Int, ref: String) -> Bool {
+        guard order.indices.contains(pos), order.indices.contains(target), target != pos,
+              QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) == target,
+              tracks.indices.contains(order[target]) else { return false }
+        return tracks[order[target]].ref == ref
+    }
+
     private func dropPreload() {
+        preloadLease.invalidate()
         if let preloaded {
             if preloaded.forBlend, blend.phase != .idle {
                 // это B сведения: затихнет и отпустится сам (`release`)
@@ -1451,7 +1465,6 @@ final class PlaybackEngine {
             }
         }
         preloaded = nil
-        preloading = false
         preloadStatus = nil
     }
 
@@ -1517,35 +1530,40 @@ final class PlaybackEngine {
     /// Таймер сна «конец трека» — следующий не подгружается.
     private func preloadNext() {
         let crossfade = overlapSec
-        guard gapless || crossfade > 0, preloaded == nil, !preloading, outgoing == nil, loopMode != .one,
+        guard gapless || crossfade > 0, preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
               Date() >= preloadRetryAt,
               sleep?.isEndOfTrack != true, let currentItem,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false), target != pos else { return }
         let track = tracks[order[target]]
         let token = loadToken
-        let overlap = crossfade > 0
-        preloading = true
+        let lease = preloadLease.begin()
         Task {
-            defer { if token == self.loadToken { self.preloading = false } }
+            defer { self.preloadLease.finish(lease) }
+            @MainActor func currentRequest() -> Bool {
+                self.preloadLease.owns(lease) && token == self.loadToken && self.currentItem === currentItem &&
+                    self.preloaded == nil && self.outgoing == nil && self.sleep?.isEndOfTrack != true &&
+                    self.preloadTargetMatches(target, ref: track.ref)
+            }
             let playable: MusicCore.Playable
             do {
                 playable = try await Self.source(for: track, fresh: false, blend: self.blendOn)
             } catch {
                 // ссылка не получена — строка в журнал (раз на трек, без ссылок) и вторая попытка со свежей
+                guard currentRequest() else { return }
                 let reason = PreloadMiss.describe(error)
                 if self.preloadFailure?.ref != track.ref {
                     CrashLog.warn("подгрузка следующего не удалась: \(reason), пробую со свежей ссылкой")
                 }
                 self.preloadFailure = (track.ref, reason)
-                guard token == self.loadToken else { return }
                 guard let again = try? await Self.source(for: track, fresh: true, blend: self.blendOn) else {
-                    if token == self.loadToken { self.preloadRetryAt = Date().addingTimeInterval(5) }
+                    if currentRequest() { self.preloadRetryAt = Date().addingTimeInterval(5) }
                     return
                 }
                 playable = again
             }
-            guard token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil,
-                  self.sleep?.isEndOfTrack != true else { return }
+            guard currentRequest() else { return }
+            let overlap = self.overlapSec > 0
+            guard self.gapless || overlap else { return }
             self.preloadFailure = nil
             let source = playable.source
             let item = self.makeItem(source)
@@ -1559,7 +1577,7 @@ final class PlaybackEngine {
                 self.player.insert(item, after: currentItem)
             }
             let hls = Self.streamsHLS(source)
-            self.preloaded = Preloaded(pos: target, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via)
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via)
             if !hls {
                 let leveler = track.loudness == nil
                 self.preloadStatus = item.publisher(for: \.status)
@@ -1686,7 +1704,7 @@ final class PlaybackEngine {
         let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false)
         let nextRef = target.map { tracks[order[$0]].ref }
         if let reason = PreloadMiss.reason(PreloadMiss.Facts(
-            hasNext: target != nil, gapless: gapless || overlapSec > 0, preloading: preloading,
+            hasNext: target != nil, gapless: gapless || overlapSec > 0, preloading: preloadLease.isActive,
             failure: preloadFailure.flatMap { $0.ref == nextRef ? $0.reason : nil },
             blend: blendOn, durationKnown: duration > 0, topUpPending: autoplayLoading || waveMoreLoading)) {
             CrashLog.warn("следующий не подгружен заранее: \(reason)")
@@ -2787,10 +2805,11 @@ extension PlaybackEngine: BlendHost {
         stopOutgoing()
         let token = loadToken
         let blendToken = blend.generation
+        let lease = preloadLease.generation
         Task {
             guard let playable = try? await Self.source(for: track, fresh: false, blend: self.blendOn),
-                  token == self.loadToken, blendToken == self.blend.generation,
-                  self.preloaded == nil else {
+                  token == self.loadToken, blendToken == self.blend.generation, lease == self.preloadLease.generation,
+                  self.preloadTargetMatches(target, ref: ref), self.preloaded == nil else {
                 done(nil)
                 return
             }
@@ -2802,7 +2821,7 @@ extension PlaybackEngine: BlendHost {
             standby.removeAllItems()
             standby.volume = 0
             standby.insert(item, after: nil)
-            self.preloaded = Preloaded(pos: target, item: item, onStandby: true, quality: Self.label(source), hls: hls,
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: true, quality: Self.label(source), hls: hls,
                                        via: playable.via, forBlend: !hls, withoutOverlap: hls)
             // Native HLS has no AudioTap evidence. Do not start a parallel
             // beatmix with a guessed position; keep this item for natural end.

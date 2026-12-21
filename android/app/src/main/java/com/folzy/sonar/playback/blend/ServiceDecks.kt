@@ -180,7 +180,7 @@ internal class ServiceDecks(
     val blend = BlendController(blendHost).also { it.onFallback = host::blendFallback }
 
     private var prepared: Prepared? = null
-    private var preparing = false
+    private var preparingRef: String? = null
     private var prepToken = 0
     private var retryAtSec = Double.NEGATIVE_INFINITY
     private var outgoing: Outgoing? = null
@@ -291,6 +291,10 @@ internal class ServiceDecks(
 
     private fun startCrossfadeIfDue(durationMs: Long, positionMs: Long, rate: Double, overlap: Double) {
         val next = prepared ?: return
+        if (!next.forBlend && host.upcoming?.ref != next.ref) {
+            dropPrepared()
+            return
+        }
         if (next.forBlend || standby.ref != next.ref || !standby.isReady) return
         val span = CrossfadeMath.overlapSpan(overlap, durationMs / MS_IN_SEC, next.durationSec)
         if (CrossfadeMath.shouldStart(durationMs, positionMs, rate, span)) startCrossfade(span)
@@ -299,15 +303,19 @@ internal class ServiceDecks(
     // MARK: - подгрузка во второй дек
 
     private fun prepareNext() {
-        if (prepared != null || preparing || host.nowSec() < retryAtSec) return
+        if (prepared != null || preparingRef != null || host.nowSec() < retryAtSec) return
         val next = host.upcoming ?: return
         val token = ++prepToken
         val deck = standby
-        preparing = true
+        preparingRef = next.ref
         scope.launch {
             val ok = host.prepareDeck(deck, next, 0) { token != prepToken }
             if (token != prepToken) return@launch
-            preparing = false
+            preparingRef = null
+            if (host.upcoming?.ref != next.ref) {
+                deck.reset()
+                return@launch
+            }
             if (ok) {
                 prepared = Prepared(next.ref, forBlend = false, durationSec = next.durationMs / MS_IN_SEC)
             } else {
@@ -319,9 +327,9 @@ internal class ServiceDecks(
 
     /** Выкинуть подгруженное во второй дек. Это B сведения — контроллер сам затихает и отпускает его. */
     fun dropPrepared() {
-        val wasPreparing = preparing
+        val wasPreparing = preparingRef != null
         prepToken += 1
-        preparing = false
+        preparingRef = null
         val p = prepared
         prepared = null
         when {
@@ -451,14 +459,14 @@ internal class ServiceDecks(
 
     /** Очередь или повтор поменялись: подгруженное во второй дек не то, что играет следом, — выкинуть. */
     fun onQueueChanged() {
-        val p = prepared ?: return
-        if (host.upcoming?.ref != p.ref || host.repeatOne) dropPrepared()
+        val expected = prepared?.ref ?: preparingRef ?: return
+        if (host.upcoming?.ref != expected || host.repeatOne) dropPrepared()
     }
 
     /** Ошибка плеера [deck]. true — сведение или перекрытие обработали её сами. */
     fun onDeckError(deck: DeckPlayer): Boolean {
         if (blend.onDeckError(deck)) return true
-        if (deck !== standby || (prepared == null && !preparing)) return false
+        if (deck !== standby || (prepared == null && preparingRef == null)) return false
         dropPrepared()
         retryAtSec = host.nowSec() + PRELOAD_RETRY_MS / MS_IN_SEC
         return true
@@ -525,13 +533,15 @@ internal class ServiceDecks(
             stopOutgoing()
             val token = ++prepToken
             val deck = standby
+            preparingRef = next.ref
             scope.launch {
                 val ok = host.prepareDeck(deck, next, (max(0.0, startSec) * MS_IN_SEC).toLong()) { token != prepToken }
                 if (token != prepToken) {
                     done(null)
                     return@launch
                 }
-                if (!ok) {
+                preparingRef = null
+                if (!ok || host.upcoming?.ref != next.ref) {
                     deck.reset()
                     done(null)
                     return@launch
