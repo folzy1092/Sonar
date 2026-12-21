@@ -7,7 +7,7 @@ import { refKind } from '../lib/services'
 // import — перенос плейлиста по ссылке с подбором пар (параметр — ссылка или ref, lib/import.svelte).
 // dupes — «Найти дубли» в 'favorites' | 'pl_…' (pages/DupesPage.svelte).
 // mix — подборка «Для тебя» с Главной: 'daypart' | 'recent' | 'new' | 'fresh' | 'like' (pages/MixPage.svelte).
-// social — «Сообщество»: комнаты и сообщения, пока комнат нет — демо (pages/SocialPage.svelte), параметр 'chat' — сразу чат.
+// social — «Сообщество»: комнаты и сообщения, (pages/SocialPage.svelte), параметр 'chat' — сразу чат.
 // friends — «Друзья» (pages/FriendsPage.svelte); user — профиль другого слушателя, параметр — @ник (pages/UserPage.svelte).
 // friend-likes — открытый список «Любимые» в чужом профиле, параметр — @ник.
 // shared — плейлист или альбом по ссылке `/p/<код>` / `sonar://playlist/<код>`, параметр — код (pages/SharedListPage.svelte).
@@ -33,6 +33,7 @@ export type Page =
 interface Route {
   page: Page
   param: string | null
+  fromChat?: string
 }
 
 class Router {
@@ -69,6 +70,35 @@ class Router {
     if (this.stack.length > 50) this.stack.shift()
     this.ahead = []
     this.route = { page, param }
+  }
+
+  toCommunity() {
+    if (this.stack.at(-1)?.page === 'community') this.back()
+    else this.go('community')
+  }
+
+  openRoom(thread: string) {
+    const fromChat = this.page === 'social' && this.param === 'chat' ? thread : undefined
+    this.go('social', 'room')
+    this.route.fromChat = fromChat
+  }
+
+  /** Закрытие не должно уводить с экрана, на который человек уже перешёл. */
+  forgetRoom(activeChat?: string) {
+    const keep = (r: Route) => r.page !== 'social' || r.param === 'chat'
+    this.stack = this.stack.filter(keep)
+    this.ahead = this.ahead.filter(keep)
+    if (keep(this.route)) return
+    const prev = this.stack.at(-1)
+    if (prev?.page === 'social' && prev.param === 'chat') {
+      this.stack.pop()
+      if (activeChat && this.route.fromChat === activeChat) {
+        this.route = prev
+        return
+      }
+    }
+    if (this.stack.at(-1)?.page === 'community') this.stack.pop()
+    this.route = { page: 'community', param: null }
   }
 
   /** Ссылка импорта — черновик аккаунта, включая кнопки назад / вперёд. */

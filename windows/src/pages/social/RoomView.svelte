@@ -39,9 +39,9 @@
     onresync: () => void
     oninvite: (username: string, name: string) => Promise<boolean>
     onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
-    onnew: () => void
+    closing: boolean
   }
-  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, localPaused, ontoggle, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, localPaused, ontoggle, onop, onleave, onresync, oninvite, onsuggestion, closing }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
   onMount(() => {
@@ -77,13 +77,7 @@
   }
 </script>
 
-{#if room.closed}
-  <div class="closed">
-    <Icon name="x" size={22} />
-    <b>{t('Комната закрыта')}</b>
-    <button class="primary press" onclick={onnew}>{t('Создать комнату')}</button>
-  </div>
-{:else}
+{#if !room.closed}
   <div class="room">
     <section class="now card">
       <Cover url={current?.cover_url} size={112} radius="var(--radius-m)" source={current?.ref} />
@@ -153,9 +147,9 @@
       </ul>
       <p class="note">{t('Эквалайзер и эффекты меняют звук только у тебя.')}</p>
       {#if viewer === room.host}
-        <button class="danger press" onclick={() => onop({ type: 'close' })}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
+        <button class="danger press" disabled={closing} onclick={onleave}><Icon name="x" size={14} />{windowsRoomText('Завершить для всех')}</button>
       {:else}
-        <button class="danger press" onclick={onleave}><Icon name="x" size={14} />{t('Выйти из комнаты')}</button>
+        <button class="danger press" disabled={closing} onclick={onleave}><Icon name="x" size={14} />{t('Выйти из комнаты')}</button>
       {/if}
     </section>
 
@@ -508,7 +502,11 @@
     font-weight: 600;
     font-size: calc(13px * var(--fs, 1));
   }
-  .danger:hover {
+  .danger:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .danger:hover:not(:disabled) {
     background: color-mix(in srgb, var(--danger) 12%, transparent);
   }
   .qhead {
@@ -592,21 +590,5 @@
   .icon:hover {
     background: var(--hover);
     color: var(--text);
-  }
-  .closed {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-    padding: 48px 0;
-    color: var(--text-2);
-  }
-  .primary {
-    height: 36px;
-    padding: 0 16px;
-    border-radius: 10px;
-    background: var(--accent);
-    color: var(--accent-ink);
-    font-weight: 600;
   }
 </style>

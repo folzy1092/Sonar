@@ -1,8 +1,7 @@
 <script lang="ts">
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
-  // открытые плейлисты (`/p/<код>`). Без входа или сети — одна честная заглушка, без пустых полок. Комнат пока нет —
-  // раздела нет (сервер комнат ждёт замера, docs/ROOMS_MEASURE.md).
+  // открытые плейлисты (`/p/<код>`). Без входа или сети — одна честная заглушка, без пустых полок.
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
@@ -13,6 +12,9 @@
   import { hoursLabel, ownFooter, PERIODS, SCOPES, share, TOP, TOP_MORE, type Period, type Scope } from '../lib/community'
   import { friends, NOW_EVERY_MS } from '../lib/friends.svelte'
   import { joinFriend } from '../lib/friend-join'
+  import { roomLive, roomCapacity } from '../lib/rooms/room-live.svelte'
+  import { windowsRoomText } from '../lib/rooms/windows-copy'
+  import { mySubscription } from '../lib/my-subscription.svelte'
   import { dmLive } from '../lib/dm/dm-live.svelte'
   import { groups } from '../lib/groups/groups-live.svelte'
   import { GROUP_TITLES, threadOf } from '../lib/groups/groups-core'
@@ -65,6 +67,15 @@
 
   const join = joinFriend
 
+  const room = $derived(roomLive.room)
+  const capacity = $derived(room && roomCapacity(roomLive.limit, room.members.length, room.host === roomLive.me && mySubscription().deep))
+
+  async function openRoom() {
+    if (!room && !roomLive.loaded) return roomLive.load()
+    if (!room && !(await roomLive.create())) return
+    if (router.page === 'community' && roomLive.room) router.go('social', 'room')
+  }
+
   function openChat(id: string) {
     dmLive.active = id
     router.go('social', 'chat')
@@ -78,8 +89,20 @@
 
 <div class="community">
   <header class="head">
-    <h1>{t('Сообщество')}</h1>
-    <p>{t('Друзья, чаты и то, что слушают в Sonar')}</p>
+    <div>
+      <h1>{t('Сообщество')}</h1>
+      <p>{t('Друзья, чаты и то, что слушают в Sonar')}</p>
+    </div>
+    {#if roomLive.usable && (!account.checked || account.reachable)}
+      {#if !room && !roomLive.loaded && roomLive.loadFailed}
+        <button class="link press" onclick={openRoom}>{t('Нет связи с сервером Sonar')} · {t('Повторить')}</button>
+      {:else}
+        <button class="link press" disabled={roomLive.busy || (!room && !roomLive.loaded)} onclick={openRoom}>
+          <Icon name={room ? 'group' : 'plus'} size={16} />
+          {#if room}{windowsRoomText('Открыть комнату')} · {room.members.length}/{capacity}{:else}{t('Создать комнату')}{/if}
+        </button>
+      {/if}
+    {/if}
   </header>
 
   {#if !account.signedIn}
@@ -243,6 +266,24 @@
     display: flex;
     flex-direction: column;
     gap: var(--section-gap, var(--sp-7));
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+  .head .link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 36px;
+    color: var(--accent);
+  }
+  .head .link:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .head h1 {
     margin: 0;

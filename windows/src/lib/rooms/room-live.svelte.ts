@@ -27,12 +27,14 @@ import { offline } from '../offline.svelte'
 import { toast } from '../toast.svelte'
 import { t } from '../i18n.svelte'
 import { api, type Track } from '../api'
+import { dmLive } from '../dm/dm-live.svelte'
 import type { DMMessage } from '../dm/dm-core'
 import { isLocalRef, isTrackRef } from '../services'
 import { router } from '../../app/router.svelte'
 import { anchorPosition, applyOp, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
 import type { RoomCommand } from '../../player/player.svelte'
+import { windowsRoomText } from './windows-copy'
 import { RoomPlayback } from './room-playback.svelte'
 
 /** Предсказание держится не дольше: сервер молчит (`noop` без ответа) — возвращаем снимок сервера. */
@@ -147,6 +149,9 @@ class RoomLive {
   /** Запрос списка упал (сервер не ответил) — экран пишет «нет связи», а не вечное «Загружаю…». */
   loadFailed = $state(false)
   busy = $state(false)
+  closing = $state(false)
+  private closeTimer: ReturnType<typeof setTimeout> | null = null
+  private roomVersion = 0
   clock = $state<ClockEstimate | null>(null)
 
   private roomId: string | null = null
@@ -198,6 +203,8 @@ class RoomLive {
 
   /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
   private clear() {
+    this.roomVersion++
+    this.cancelClose()
     this.localPaused = false
     this.roomId = null
     this.inviting = []
@@ -211,6 +218,18 @@ class RoomLive {
     this.cancelJoinTimer()
     this.cancelAdvance()
     this.playback.stop()
+  }
+
+  private cancelClose() {
+    if (this.closeTimer) clearTimeout(this.closeTimer)
+    this.closeTimer = null
+    this.closing = false
+  }
+
+  private finishRoom(code: 'closed' | 'not_member' | 'left') {
+    this.clear()
+    router.forgetRoom(dmLive.active)
+    toast.show(code === 'left' ? windowsRoomText('Ты вышел из комнаты') : roomErrorText(code))
   }
 
   private cancelJoinTimer() {
@@ -291,7 +310,7 @@ class RoomLive {
   }
 
   private async sendJoin() {
-    if (!this.roomId) return
+    if (!this.roomId || this.roomId === this.leaving) return
     await liveSend({ type: 'room.join', room: this.roomId }).catch(() => {}) // связи нет — уйдёт по `live-state`
   }
 
@@ -338,12 +357,14 @@ class RoomLive {
     const base = this.confirmed
     // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
     if (base && base.id === snapshot.id && snapshot.rev <= base.rev) return
+    if (snapshot.closed) return this.finishRoom('closed')
+    if (!snapshot.members.some((m) => m.username === this.me)) return this.finishRoom('not_member')
     // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
     const taken = base ? snapshot.rev - base.rev : 0
     this.confirmed = snapshot
     // Чужое добавление в очередь тоже меняет rev. Оно не подтверждает нашу паузу.
     const pause = this.pending.findIndex((op) => op.type === 'pause')
-    const waiting = pause >= 0 && snapshot.playing && !snapshot.closed
+    const waiting = pause >= 0 && snapshot.playing
     this.pending = this.pending.slice(waiting ? Math.min(taken, pause) : taken)
     if (!this.pending.length) this.cancelRollback()
     this.adopt(this.predicted())
@@ -368,28 +389,19 @@ class RoomLive {
     this.room = room
     this.invited = this.invited.filter((name) => !room.members.some((m) => m.username === name))
     void this.fillTracks(room.queue.map((q) => q.ref))
-    if (room.closed) {
-      this.localPaused = false
-      this.inviting = []
-      this.invited = []
-      this.firstTrack = null
-      this.roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
-      this.pending = []
-      this.cancelAdvance()
-      this.playback.stop()
-    } else {
-      this.playback.follow(room, this.localPaused)
-      this.scheduleAdvance()
-    }
+    this.playback.follow(room, this.localPaused)
+    this.scheduleAdvance()
   }
 
   private onError(roomId: unknown, code: unknown) {
-    if (typeof code !== 'string') return
+    if (typeof code !== 'string' || typeof roomId !== 'string') return
     if (roomId === this.leaving) {
-      this.leaving = null // `not_member` / `closed`: нас там уже нет — выход состоялся
-      return
+      if (code === 'closed' || code === 'not_member') return this.confirmLeave()
+      this.leaving = null
     }
     if (roomId !== this.roomId) return
+    if (code === 'closed' || code === 'not_member') return this.finishRoom(code)
+    this.cancelClose()
     toast.show(roomErrorText(code))
     this.cancelRollback()
     this.cancelJoinTimer()
@@ -401,18 +413,19 @@ class RoomLive {
       this.room = null
       return
     }
-    if (code === 'not_member') return this.clear() // убрали, пока нас не было на связи: комнаты больше нет
-    if (code === 'closed') {
-      if (!known.members.some((m) => m.username === this.me)) return this.clear()
-      this.confirmed = { ...known, closed: true, playing: false }
-      return this.adopt(this.confirmed)
-    }
     this.adopt(known) // откат предсказания
   }
 
   /** Снимок комнаты, из которой выходим: без меня (или закрытая) — выход подтверждён, иначе опоздавший. */
   private onLeaveState(snapshot: Room) {
-    if (snapshot.closed || !snapshot.members.some((m) => m.username === this.me)) this.leaving = null
+    if (snapshot.closed || !snapshot.members.some((m) => m.username === this.me)) this.confirmLeave()
+  }
+
+  private confirmLeave() {
+    const id = this.leaving
+    this.leaving = null
+    if (id && id === this.roomId) this.finishRoom('left')
+    else this.roomVersion++
   }
 
   private onSuggested(ev: Record<string, unknown>) {
@@ -447,6 +460,7 @@ class RoomLive {
     this.resetIfOtherAccount()
     const current = this.currentSession()
     const version = ++this.inviteVersion
+    const roomVersion = this.roomVersion
     const [mine] = await Promise.all([
       roomApi<{ rooms: Room[]; invites: RoomInvite[] }>('GET', 'rooms').catch(() => null),
       this.loadLimit(),
@@ -463,8 +477,12 @@ class RoomLive {
       this.deferred = this.deferred.filter(d => invites.some(i => i.room_id === d.room_id && i.from === d.from))
       this.invites = invites.filter(i => !this.deferred.some(d => d.room_id === i.room_id))
     }
+    // Между GET и ответом могла завершиться комната или начаться новый вход.
+    this.loaded = true
+    this.loadFailed = false
+    if (this.roomVersion !== roomVersion) return
     // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
-    if (this.leaving && !rooms.some((r) => r.id === this.leaving)) this.leaving = null
+    if (this.leaving && Array.isArray(mine.rooms) && mine.rooms.every(isRoom) && !rooms.some((r) => r.id === this.leaving && !r.closed)) this.confirmLeave()
     const open = rooms.find((r) => !r.closed && r.id !== this.leaving)
     if (!this.roomId && open && !this.room && !this.busy) {
       this.open(open)
@@ -473,8 +491,6 @@ class RoomLive {
       // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
       if (fresh) this.onState(fresh)
     }
-    this.loaded = true
-    this.loadFailed = false
   }
 
   private limitLoaded = false
@@ -593,15 +609,21 @@ class RoomLive {
   async accept(roomId: string) {
     if (!this.usable || this.busy) return
     const cur = this.room
+    if (cur && cur.id === roomId && this.leaving !== roomId) return
     if (cur && !cur.closed && cur.id !== roomId) {
       if (cur.host === this.me) return void toast.show(t('Сначала закрой свою комнату'))
       this.leave()
+      this.clear() // подтверждение старого выхода не затрагивает новый вход
     }
     this.forgetInvite(roomId)
-    if (this.leaving === roomId) this.leaving = null // передумали выходить
+    if (this.leaving === roomId) {
+      this.leaving = null // передумали выходить
+      this.cancelClose()
+    }
     this.cancelRollback()
     this.cancelJoinTimer()
     this.pending = []
+    this.roomVersion++
     this.roomId = roomId
     this.confirmed = null
     this.room = null
@@ -609,6 +631,7 @@ class RoomLive {
     try {
       await liveSend({ type: 'room.join', room: roomId })
     } catch (e) {
+      if (this.roomId !== roomId || this.confirmed) return
       this.cancelJoinTimer()
       this.roomId = null
       toast.show(failText(e))
@@ -638,12 +661,13 @@ class RoomLive {
     this.playback.resyncNow()
   }
 
-  /** Выйти из комнаты (хост — закрывает её: так решает сервер). */
+  /** Выход гостя. Хост завершает комнату отдельной командой после подтверждения. */
   leave() {
     const id = this.roomId
-    this.clear()
-    if (!id) return
+    if (!id || !this.room || this.room.host === this.me || this.closing) return
+    this.roomVersion++
     this.leaving = id
+    this.waitForExit()
     void this.sendLeave()
   }
 
@@ -651,12 +675,34 @@ class RoomLive {
   private async sendLeave() {
     const id = this.leaving
     if (!id) return
-    await liveSend({ type: 'room.leave', room: id }).catch((e) => toast.show(failText(e)))
+    await liveSend({ type: 'room.leave', room: id }).catch((e) => {
+      if (id !== this.leaving) return
+      if (id === this.roomId) this.cancelClose()
+      toast.show(failText(e))
+    })
   }
 
-  /** Убрать закрытую комнату с экрана. */
-  dismissClosed() {
-    if (this.room?.closed) this.clear()
+  /** Сервер может отказать. До подтверждения не останавливаем воспроизведение. */
+  private waitForExit() {
+    this.closing = true
+    const timer = setTimeout(() => {
+      this.cancelClose()
+      toast.show(roomErrorText('timeout'))
+      if (this.roomId === this.leaving) void this.load()
+      else void this.sendJoin()
+    }, JOIN_TTL_MS)
+    this.closeTimer = timer
+    return timer
+  }
+
+  private requestClose(id: string, client_rev: number) {
+    if (this.closing) return
+    const timer = this.waitForExit()
+    void liveSend({ type: 'room.op', room: id, op: { type: 'close' }, client_rev }).catch((e) => {
+      if (this.closeTimer !== timer) return
+      this.cancelClose()
+      toast.show(failText(e))
+    })
   }
 
   /** Одна точка для кнопки в комнате, плеера, клавиатуры и медиакоманд. */
@@ -694,6 +740,7 @@ class RoomLive {
       if (res.error !== 'noop') toast.show(roomErrorText(res.error))
       return
     }
+    if (op.type === 'close') return this.requestClose(id, this.confirmed?.rev ?? cur.rev)
     this.pending = [...this.pending, op]
     this.room = res.room
     this.playback.follow(res.room, this.localPaused)

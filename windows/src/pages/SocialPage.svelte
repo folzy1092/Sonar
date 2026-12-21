@@ -10,6 +10,8 @@
   import { api, type ListTrack } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
   import { indicator } from '../lib/indicator'
+  import { confirm } from '../lib/confirm.svelte'
+  import { windowsRoomText } from '../lib/rooms/windows-copy'
   import { friends } from '../lib/friends.svelte'
   import { mySubscription } from '../lib/my-subscription.svelte'
   import { roomLive, roomCapacity, roomLabel } from '../lib/rooms/room-live.svelte'
@@ -48,9 +50,23 @@
     return () => roomLive.stop()
   })
 
-  async function createRoom() {
-    roomLive.dismissClosed()
-    await roomLive.create()
+  function changeTab(id: Tab) {
+    if (tab === id) return
+    if (id === 'room') router.openRoom(dmLive.active)
+    else router.go('social', 'chat')
+  }
+
+  async function exitRoom() {
+    if (!room || roomLive.closing) return
+    if (room.host !== roomLive.me) return roomLive.leave()
+    const id = room.id
+    const ok = await confirm.ask({
+      title: windowsRoomText('Завершить комнату для всех?'),
+      yes: windowsRoomText('Завершить для всех'),
+      no: t('Отмена'),
+      danger: true,
+    })
+    if (ok && roomLive.usable && roomLive.room?.id === id) roomLive.op({ type: 'close' })
   }
 
   $effect(() => {
@@ -115,9 +131,10 @@
 
 <div class="social">
   <div class="head">
+    <button class="ghost press" onclick={() => router.toCommunity()}><Icon name="chevronLeft" size={16} />{t('Сообщество')}</button>
     <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
       {#each [['room', 'Комната'], ['chat', 'Сообщения']] as const as [id, label] (id)}
-        <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => { if (tab !== id) router.go('social', id) }}>{t(label)}</button>
+        <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => changeTab(id)}>{t(label)}</button>
       {/each}
     </div>
   </div>
@@ -159,18 +176,18 @@
           localPaused={roomLive.localPaused}
           ontoggle={() => roomLive.command('toggle')}
           onop={(op) => roomLive.op(op)}
-          onleave={() => roomLive.leave()}
+          onleave={exitRoom}
+          closing={roomLive.closing}
           onresync={() => roomLive.resyncNow()}
           oninvite={(u, name) => roomLive.invite(u, name)}
           onsuggestion={(s, toQueue) => roomLive.resolveSuggestion(s, toQueue)}
-          onnew={createRoom}
         />
       {/key}
     {:else if !roomLive.loaded}
       <p class="loading">{roomLive.loadFailed ? t('Нет связи с сервером Sonar') : t('Загружаю…')}</p>
     {:else}
       <EmptyState icon="group" title={t('Своей комнаты пока нет')} text={t('Создай комнату и позови друзей: очередь общая, играет у всех в одно время.')} />
-      <button class="primary press create" disabled={roomLive.busy} onclick={createRoom}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
+      <button class="primary press create" disabled={roomLive.busy} onclick={() => roomLive.create()}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
     {/if}
   {:else if !dmLive.loaded}
     <p class="loading">{dmLive.loadFailed ? t('Нет связи с сервером Sonar') : t('Загружаю…')}</p>
@@ -191,7 +208,7 @@
       onread={(id) => { if (isGroupThread(id)) void groups.read(chatOf(id) as GroupId) }}
       hasOlder={(id) => !isGroupThread(id) && dmLive.hasOlder(id)}
       onolder={(id) => dmLive.loadThread(id, true)}
-      onopenroom={() => router.go('social', 'room')}
+      onopenroom={() => router.openRoom(dmLive.active)}
     />
     <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>
   {/if}
@@ -255,6 +272,10 @@
     font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
     color: var(--text-2);
+  }
+  .ghost:hover {
+    background: var(--hover);
+    color: var(--text);
   }
   .primary {
     display: inline-flex;
