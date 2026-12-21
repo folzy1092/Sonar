@@ -285,7 +285,7 @@ export default {
   'Проверка сервисов': 'Service check',
   'Каждый подключённый сервис ищет одну строку: видно, жив ли ключ и отвечает ли сервис': 'Each connected service runs one search: you see whether the key is alive and the service answers',
   'Ни один сервис не подключён': 'No service is connected',
-  'Работает · {sec} с': 'Works · {sec} s',
+  'Поиск работает, поток не проверен · {sec} с': 'Search works, stream not checked · {sec} s',
   'Работает, поток открывается · {sec} с': 'Works, stream opens · {sec} s',
   'Поиск работает, поток не открылся: {error}': "Search works, stream didn't open: {error}",
 } satisfies Record<string, string>

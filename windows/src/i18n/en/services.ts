@@ -1,5 +1,8 @@
 // Английский словарь (services): новые строки реестра сервисов (lib/services.ts) — ключ — русская строка.
 export default {
+  'При входе был Плюс': 'Plus at sign-in',
+  'При входе без Плюса': 'No Plus at sign-in',
+  'Не удалось проверить Плюс': 'Could not verify Plus',
   'VK Музыка': 'VK Music',
   'Локальные файлы': 'Local files',
   'VK Музыке': 'VK Music',

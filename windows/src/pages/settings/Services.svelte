@@ -25,16 +25,29 @@
   let checks = $state<ServiceCheck[] | null>(null)
   let checkError = $state<string | null>(null)
 
+  // Не показывать результат проверки предыдущего аккаунта после смены входа.
+  let statusRevision = 0
+  let revision = 0
+  function invalidateChecks() {
+    revision++
+    checks = null
+    checkError = null
+    checking = false
+  }
+
   /** «Проверить сервисы»: каждый подключённый ищет одну строку — сразу видно, кто жив. */
   async function runCheck() {
+    const request = ++revision
+    checks = null
     checking = true
     checkError = null
     try {
-      checks = await api.checkServices()
+      const result = await api.checkServices()
+      if (request === revision) checks = result
     } catch (e) {
-      checkError = errorText(e)
+      if (request === revision) checkError = errorText(e)
     } finally {
-      checking = false
+      if (request === revision) checking = false
     }
   }
 
@@ -45,6 +58,9 @@
   const secText = (ms: number) => (ms / 1000).toFixed(1)
 
   function update(info: ServiceInfo, next: ServiceStatus) {
+    statusRevision++
+    loadError = null
+    invalidateChecks()
     status = { ...status!, [info.key]: next }
   }
 
@@ -57,17 +73,23 @@
   })
 
   async function loadStatus() {
+    const request = ++statusRevision
     try {
-      status = await api.servicesStatus()
+      const result = await api.servicesStatus()
+      if (request !== statusRevision) return
+      status = result
       loadError = null
     } catch (e) {
-      loadError = errorText(e)
+      if (request === statusRevision) loadError = errorText(e)
     }
   }
 
   onMount(() => {
     void loadStatus()
-    return onServicesChanged(() => void loadStatus())
+    return onServicesChanged(() => {
+      invalidateChecks()
+      void loadStatus()
+    })
   })
 </script>
 
@@ -112,7 +134,7 @@
           <i class="dot"></i>
           <b>{nameOf(c.service)}</b>
           {#if c.ok}
-            <span>{c.stream ? t('Работает, поток открывается · {sec} с', { sec: secText(c.ms) }) : t('Работает · {sec} с', { sec: secText(c.ms) })}</span>
+            <span>{c.stream ? t('Работает, поток открывается · {sec} с', { sec: secText(c.ms) }) : t('Поиск работает, поток не проверен · {sec} с', { sec: secText(c.ms) })}</span>
           {:else if c.stream === false}
             <span class="err">{t('Поиск работает, поток не открылся: {error}', { error: c.error ?? '' })}</span>
           {:else}

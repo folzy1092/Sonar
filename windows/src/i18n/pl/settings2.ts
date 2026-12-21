@@ -284,7 +284,7 @@ export default {
   'Проверка сервисов': 'Sprawdzanie serwisów',
   'Каждый подключённый сервис ищет одну строку: видно, жив ли ключ и отвечает ли сервис': 'Każdy podłączony serwis szuka jednej frazy: widać, czy klucz działa i czy serwis odpowiada',
   'Ни один сервис не подключён': 'Żaden serwis nie jest podłączony',
-  'Работает · {sec} с': 'Działa · {sec} s',
+  'Поиск работает, поток не проверен · {sec} с': 'Wyszukiwanie działa, strumień niesprawdzony · {sec} s',
   'Работает, поток открывается · {sec} с': 'Działa, strumień się otwiera · {sec} s',
   'Поиск работает, поток не открылся: {error}': 'Wyszukiwanie działa, strumień się nie otworzył: {error}',
 } satisfies Record<string, string>

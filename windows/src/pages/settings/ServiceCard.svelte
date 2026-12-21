@@ -24,9 +24,9 @@
   import { firstArtists } from '../../lib/first-artists.svelte'
   import { api, errorText, type ServiceState, type ServiceStatus } from '../../lib/api'
   import { ICONS } from '../../lib/service-icons'
-  import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
+  import { reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
-  import { LOGIN_NOTES, siteLoginWipeFailed, statusOf, type ServiceInfo } from '../../lib/services'
+  import { LOGIN_NOTES, siteLoginWipeFailed, statusOf, subscriptionLabel, type ServiceInfo } from '../../lib/services'
 
   let {
     info,
@@ -52,7 +52,7 @@
 
   const isConnected = $derived(!!current?.connected)
   const accountName = $derived(current ? ('account_name' in current ? current.account_name : current.name) : null)
-  const premium = $derived(current?.premium === true)
+  const planLabel = $derived(subscriptionLabel(info.id, current))
   const statusText = $derived(
     isConnected ? (accountName ? t(info.status.connectedAs, { name: accountName }) : t(info.status.connected)) : t(info.status.disconnected),
   )
@@ -181,11 +181,8 @@
   <header>
     <span class="logo {info.id}"><SourceIcon service={info.id} size={iconSize} plain /></span>
     <div>
-      <h2>
-        {t(info.name)}
-        {#if premium}<span class="pill" transition:pop>{t('Премиум')}</span>{/if}
-      </h2>
-      <p>{statusText}</p>
+      <h2>{t(info.name)}</h2>
+      <p>{statusText}{#if planLabel} · {t(planLabel)}{/if}</p>
     </div>
     {#if isConnected}
       {#if canLogin}
@@ -297,18 +294,8 @@
     font-size: calc(17px * var(--fs, 1));
     font-weight: 700;
   }
-  .pill {
-    display: inline-block;
-    margin-left: 8px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--surface-3);
-    color: var(--text-2);
-    font-size: calc(11px * var(--fs, 1));
-    font-weight: 700;
-    vertical-align: middle;
-  }
   header p {
+    overflow-wrap: anywhere;
     margin: 2px 0 0;
     font-size: calc(13px * var(--fs, 1));
     color: var(--text-3);

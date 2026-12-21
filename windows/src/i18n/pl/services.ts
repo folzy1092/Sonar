@@ -1,5 +1,8 @@
 // Польский словарь (services): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'При входе был Плюс': 'Plus przy logowaniu',
+  'При входе без Плюса': 'Bez Plusa przy logowaniu',
+  'Не удалось проверить Плюс': 'Nie udało się sprawdzić Plusa',
   'VK Музыка': 'VK Music',
   'Локальные файлы': 'Pliki lokalne',
   'VK Музыке': 'VK Music',

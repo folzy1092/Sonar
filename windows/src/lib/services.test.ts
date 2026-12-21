@@ -17,6 +17,7 @@ import {
   serviceOf,
   siteLoginWipeFailed,
   statusOf,
+  subscriptionLabel,
   type RefKind,
   type ServiceId,
   type ServiceInfo,
@@ -279,5 +280,17 @@ describe('siteLoginWipeFailed', () => {
   it('сервис ещё подключён или статус не получен — упало само отключение', () => {
     expect(siteLoginWipeFailed({ connected: true, name: 'dj', avatar_url: null })).toBe(false)
     expect(siteLoginWipeFailed(null)).toBe(false)
+  })
+})
+
+describe('subscriptionLabel', () => {
+  it('distinguishes the last Yandex account response from a stream check', () => {
+    const account = { connected: true, name: null, avatar_url: null }
+    expect(subscriptionLabel('ym', { ...account, premium: true })).toBe('При входе был Плюс')
+    expect(subscriptionLabel('ym', { ...account, premium: false })).toBe('При входе без Плюса')
+    expect(subscriptionLabel('ym', account)).toBe('Не удалось проверить Плюс')
+    expect(subscriptionLabel('ym', { ...account, connected: false, premium: true })).toBeNull()
+    expect(subscriptionLabel('sp', { ...account, premium: true })).toBe('Премиум')
+    expect(subscriptionLabel('sc', account)).toBeNull()
   })
 })

@@ -1,5 +1,8 @@
 // Испанский словарь (services): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'При входе был Плюс': 'Con Plus al iniciar sesión',
+  'При входе без Плюса': 'Sin Plus al iniciar sesión',
+  'Не удалось проверить Плюс': 'No se pudo verificar Plus',
   'VK Музыка': 'VK Music',
   'Локальные файлы': 'Archivos locales',
   'VK Музыке': 'VK Music',

@@ -1,5 +1,8 @@
 // Немецкий словарь (services): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'При входе был Плюс': 'Mit Plus bei der Anmeldung',
+  'При входе без Плюса': 'Ohne Plus bei der Anmeldung',
+  'Не удалось проверить Плюс': 'Plus konnte nicht geprüft werden',
   'VK Музыка': 'VK Music',
   'Локальные файлы': 'Lokale Dateien',
   'VK Музыке': 'VK Music',

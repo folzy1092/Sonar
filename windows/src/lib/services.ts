@@ -318,6 +318,15 @@ export function connected(list: readonly ServiceState[]): ServiceInfo[] {
   return ACCOUNT_SERVICES.filter((s) => list.some((row) => row.connected && (row.id === s.id || row.key === s.key)))
 }
 
+/** services_status читает сохранённый ответ при входе, а не текущее право на поток. */
+export function subscriptionLabel(id: ServiceId, state: ServiceState | ServiceStatus | null): string | null {
+  if (!state?.connected) return null
+  if (id !== 'ym') return state.premium === true ? 'Премиум' : null
+  if (state.premium === true) return 'При входе был Плюс'
+  if (state.premium === false) return 'При входе без Плюса'
+  return 'Не удалось проверить Плюс'
+}
+
 /** Статус сервиса из `services_status` по ключу (soundcloud / yandex / youtube / spotify). */
 export function statusOf(status: ServicesStatus | null | undefined, service: ServiceInfo): ServiceStatus | null {
   const byKey: Partial<Record<ServiceKey, ServiceStatus>> | null | undefined = status
