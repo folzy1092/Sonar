@@ -31,6 +31,8 @@
     suggestions: RoomSuggestion[]
     /** Часы сервера сейчас: позиция и пауза считаются по ним, а не по часам этого компьютера. */
     serverNow: () => number
+    localPaused: boolean
+    ontoggle: () => void
     onop: (op: RoomOp) => void
     onleave: () => void
     /** «Синхронизировать»: плеер встаёт на якорь комнаты сейчас. */
@@ -39,7 +41,7 @@
     onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
     onnew: () => void
   }
-  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, localPaused, ontoggle, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
   onMount(() => {
@@ -63,8 +65,9 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   }
 
-  // Паузу ставим на позиции по часам сервера в момент нажатия, а не на последней отрисованной.
-  const pauseAt = () => Math.min(duration || Number.MAX_SAFE_INTEGER, anchorPosition(room, serverNow()))
+  const host = $derived(room.host === viewer)
+  const audible = $derived(room.playing && !localPaused)
+  const playLabel = $derived(localPaused ? t('Вернуться в эфир') : audible ? t('Пауза') : t('Играть'))
   // Конец трека у лидера и переход на следующий — в `room-live` (по часам сервера), не здесь.
 
   function addCurrent() {
@@ -95,19 +98,24 @@
             <button class="round press" disabled={!control} aria-label={t('Предыдущий трек')} onclick={() => onop({ type: 'prev' })}><Icon name="prev" size={18} /></button>
             <button
               class="round big press"
-              disabled={room.host !== viewer}
-              aria-label={room.playing ? t('Пауза') : t('Играть')}
-              onclick={() => onop(room.playing ? { type: 'pause', position_ms: pauseAt() } : { type: 'play' })}
+              disabled={!room.queue[room.pos] || (!host && !room.playing && !localPaused)}
+              aria-label={playLabel} title={playLabel}
+              onclick={ontoggle}
             >
-              <Icon name={room.playing ? 'pause' : 'play'} size={20} filled />
+              <Icon name={audible ? 'pause' : 'play'} size={20} filled />
             </button>
             <button class="round press" disabled={!control} aria-label={t('Следующий трек')} onclick={() => onop({ type: 'next' })}><Icon name="next" size={18} /></button>
           </span>
         </div>
-        <small class="hint">
-          {room.host === viewer ? t('Пульт у тебя: пауза и перемотка — у всех сразу') : t('Пультом управляет {name}', { name: nameOf(room.host) })}
+        <small class="hint" role="status">
+          {#if host}{t('Пульт у тебя: пауза и перемотка — у всех сразу')}
+          {:else if localPaused}{t('Пауза у тебя')}
+          {:else if !room.playing}{t('Хост поставил на паузу')}
+          {:else}{t('Пауза только у тебя. Общей паузой управляет {name}', { name: nameOf(room.host) })}{/if}
         </small>
-        {#if resync}
+        {#if localPaused}
+          <button class="pill press sync" onclick={ontoggle}>{t('Вернуться в эфир')}</button>
+        {:else if resync}
           <!-- слушатель уехал от лидера (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки -->
           <button class="pill press sync" onclick={onresync}>{t('Синхронизировать')}</button>
         {/if}

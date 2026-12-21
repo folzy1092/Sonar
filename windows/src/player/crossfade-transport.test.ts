@@ -162,3 +162,48 @@ it('остановленная загрузка освобождает ожид�
   ready(); await pending
   expect(b.play).toHaveBeenCalledTimes(1); expect(b.src).toBe(stream('sc:fresh').url)
 })
+
+it('комната только готовит дек, звук запускает следующее решение синхронизации', async () => {
+  const a = deck()
+  player['decks'] = [el(a)]
+  player['audio'] = el(a)
+  vi.spyOn(api, 'streamUrl').mockImplementation(async (ref) => stream(ref))
+  vi.spyOn(api, 'cacheTracks').mockResolvedValue(undefined)
+  try {
+    await player.playList([track('sc:a')], 0, 'room:fixture')
+    expect(a.src).toBe(stream('sc:a').url)
+    expect(a.play).not.toHaveBeenCalled()
+    await player.play(false)
+    expect(a.play).toHaveBeenCalledTimes(1)
+  } finally {
+    player.context = null
+  }
+})
+
+it('приоритет клипа, команда комнаты, внутренняя коррекция и выход', async () => {
+  const a = deck('playing')
+  player['audio'] = el(a)
+  player.durationMs = 60_000
+  player.context = 'room:fixture'
+  const room = vi.fn(() => true)
+  player.roomCommandHook = room
+  try {
+    player.commandHook = () => true
+    await player.command('pause')
+    expect(room).not.toHaveBeenCalled()
+    player.commandHook = null
+    await player.command('toggle')
+    player.seek(300.4)
+    expect(room.mock.calls).toEqual([['toggle'], [{ type: 'seek', position_ms: 300 }]])
+    player.seek(4000, false)
+    expect(a.currentTime).toBe(4)
+    player.context = 'favorites'
+    await player.command('pause')
+    expect(a.paused).toBe(true)
+    expect(room).toHaveBeenCalledTimes(2)
+  } finally {
+    player.context = null
+    player.commandHook = null
+    player.roomCommandHook = null
+  }
+})

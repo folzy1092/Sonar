@@ -4,8 +4,8 @@
 // Сервер — источник истины. Своё действие показываем сразу как предсказание (`applyOp` ядра) и держим в очереди
 // неподтверждённых (`pending`); настоящее состояние принимаем только по `room.state` с бо́льшим `rev` — не новее
 // последнего снимка, он ничего не трогает. `rev` растёт на 1 за принятую операцию, поэтому новый снимок «съедает» столько
-// наших операций, на сколько вырос `rev`, остальные накатываются поверх него заново. `room.error` или тишина дольше
-// `PREDICT_TTL_MS` откатывают на последний снимок сервера. Оборвалась связь — по `live-state` шлём `room.join` заново
+// наших операций, на сколько вырос `rev`, кроме паузы при играющем снимке. `room.error` или тишина дольше
+// `PREDICT_TTL_MS` откатывают на последний снимок сервера (пауза при таймауте ждёт сверки). Оборвалась связь — по `live-state` шлём `room.join` заново
 // (участник из комнаты не выходил, сервер отдаёт свежий снимок) и `room.leave`, если выход ещё не подтверждён.
 // Часы сервера — по `pong` на пинги (`room-sync.ts`).
 //
@@ -32,6 +32,7 @@ import { isLocalRef, isTrackRef } from '../services'
 import { router } from '../../app/router.svelte'
 import { anchorPosition, applyOp, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
+import type { RoomCommand } from '../../player/player.svelte'
 import { RoomPlayback } from './room-playback.svelte'
 
 /** Предсказание держится не дольше: сервер молчит (`noop` без ответа) — возвращаем снимок сервера. */
@@ -131,6 +132,7 @@ export function roomLabel(room: Room): string {
 class RoomLive {
   /** Что показываем: снимок сервера или наше предсказание поверх него. */
   room = $state<Room | null>(null)
+  localPaused = $state(false)
   invites = $state<RoomInvite[]>([])
   /** Кого зовём из ЛС или списка друзей. При входе друга отметка больше не нужна. */
   inviting = $state<string[]>([])
@@ -167,7 +169,7 @@ class RoomLive {
   private timer: ReturnType<typeof setInterval> | null = null
   private offs: UnlistenFn[] = []
   private asking = new Set<string>()
-  private playback = new RoomPlayback({ resolve: (ref) => this.track(ref), serverNow: () => this.now() })
+  private playback = new RoomPlayback({ resolve: (ref) => this.track(ref), serverNow: () => this.now(), command: (cmd) => this.command(cmd) })
 
   get usable(): boolean {
     return isTauri && account.signedIn && !offline.on
@@ -196,6 +198,7 @@ class RoomLive {
 
   /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
   private clear() {
+    this.localPaused = false
     this.roomId = null
     this.inviting = []
     this.invited = []
@@ -338,7 +341,10 @@ class RoomLive {
     // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
     const taken = base ? snapshot.rev - base.rev : 0
     this.confirmed = snapshot
-    this.pending = this.pending.slice(taken)
+    // Чужое добавление в очередь тоже меняет rev. Оно не подтверждает нашу паузу.
+    const pause = this.pending.findIndex((op) => op.type === 'pause')
+    const waiting = pause >= 0 && snapshot.playing && !snapshot.closed
+    this.pending = this.pending.slice(waiting ? Math.min(taken, pause) : taken)
     if (!this.pending.length) this.cancelRollback()
     this.adopt(this.predicted())
   }
@@ -363,6 +369,7 @@ class RoomLive {
     this.invited = this.invited.filter((name) => !room.members.some((m) => m.username === name))
     void this.fillTracks(room.queue.map((q) => q.ref))
     if (room.closed) {
+      this.localPaused = false
       this.inviting = []
       this.invited = []
       this.firstTrack = null
@@ -371,7 +378,7 @@ class RoomLive {
       this.cancelAdvance()
       this.playback.stop()
     } else {
-      this.playback.follow(room)
+      this.playback.follow(room, this.localPaused)
       this.scheduleAdvance()
     }
   }
@@ -652,6 +659,29 @@ class RoomLive {
     if (this.room?.closed) this.clear()
   }
 
+  /** Одна точка для кнопки в комнате, плеера, клавиатуры и медиакоманд. */
+  command(cmd: RoomCommand) {
+    const room = this.room
+    if (!room || room.closed || !this.roomId || !this.usable || !room.queue[room.pos]) return
+    if (typeof cmd === 'object') {
+      if (Number.isFinite(cmd.position_ms)) this.op(cmd)
+      return
+    }
+    if (cmd === 'next' || cmd === 'prev') return this.op({ type: cmd })
+    const pause = cmd === 'pause' || (cmd === 'toggle' && room.playing && !this.localPaused)
+    if (room.host === this.me) {
+      if (pause === room.playing) {
+        const duration = this.tracks.get(room.queue[room.pos].ref)?.duration_ms
+        const position = Math.min(duration || 86_400_000, anchorPosition(room, this.now()))
+        this.op(pause ? { type: 'pause', position_ms: position } : { type: 'play' })
+      }
+      return
+    }
+    if (this.localPaused === pause) return
+    this.localPaused = pause
+    this.playback.follow(room, this.localPaused)
+  }
+
   /** Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`. */
   op(op: RoomOp) {
     const cur = this.room
@@ -666,11 +696,18 @@ class RoomLive {
     }
     this.pending = [...this.pending, op]
     this.room = res.room
-    this.playback.follow(res.room)
+    this.playback.follow(res.room, this.localPaused)
     this.scheduleAdvance()
     this.cancelRollback()
-    this.rollback = setTimeout(() => this.revert(), PREDICT_TTL_MS)
+    this.rollback = setTimeout(() => {
+      if (this.pending.some((entry) => entry.type === 'pause') && !this.room?.playing) {
+        // Без подтверждения нельзя возобновлять звук из старого снимка.
+        toast.show(t('Нет подтверждения паузы. Проверяем состояние комнаты.'))
+        void this.load()
+      } else this.revert()
+    }, PREDICT_TTL_MS)
     liveSend({ type: 'room.op', room: id, op, client_rev: this.confirmed?.rev ?? cur.rev }).catch((e) => {
+      if (this.roomId !== id || !this.pending.includes(op)) return
       toast.show(failText(e))
       this.revert()
     })

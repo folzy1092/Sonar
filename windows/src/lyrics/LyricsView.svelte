@@ -5,6 +5,7 @@
   import { onMount, tick } from 'svelte'
   import { fade } from 'svelte/transition'
   import { player } from '../player/player.svelte'
+  import { isRoomContext } from '../lib/rooms/room-context'
   import { Clock } from './core/clock'
   import { findLine } from './core/find'
   import { progress } from './core/progress'
@@ -192,7 +193,7 @@
     if (!synced) return
     userScrollAt = 0
     player.seek(Math.max(0, (time - lyrics.offset) * 1000))
-    if (!player.playing) void player.play()
+    if (!player.playing && !isRoomContext(player.context)) void player.play()
   }
 
   function clearWords(i: number) {

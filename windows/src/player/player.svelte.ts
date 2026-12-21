@@ -50,6 +50,7 @@ import { isCutShort, isShortStream } from './truncated'
 type RestoreMode = 'none' | 'track' | 'queue'
 /** Команды пользователя «извне» (медиаклавиши, пульт, мини-плеер): их может забрать режим клипа. */
 export type PlayerCommand = 'play' | 'pause' | 'toggle' | 'next' | 'prev'
+export type RoomCommand = PlayerCommand | { type: 'seek'; position_ms: number }
 
 /** Флаг: одноразовая миграция со старого `player_state` уже была (см. `useLegacyRestore`). */
 const LEGACY_DONE_KEY = 'sonar.snapshot.legacyDone'
@@ -591,7 +592,9 @@ class Player {
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
-    await this.load(true, startMs, false, 0, prepared)
+    // В комнате старт разрешает только свежий план после загрузки. Не запускать
+    // дек на мгновение при входе на паузе, смене трека или будущем якоре.
+    await this.load(!isRoomContext(context), startMs, false, 0, prepared)
   }
 
   private provisionalRef: string | null = null
@@ -917,6 +920,8 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
+  /** Пользовательские команды комнаты. Коррекция по часам вызывает play/pause напрямую. */
+  roomCommandHook: ((cmd: RoomCommand) => boolean) | null = null
   /** Пока источник — видео, «играет» для медиапанели Windows — состояние видео (музыка там на паузе); null — своё. */
   mediaPlayingHook: (() => boolean | null) | null = null
 
@@ -927,6 +932,7 @@ class Player {
   command(cmd: PlayerCommand): void | Promise<void> {
     if (this.installedBuildBlocked && cmd !== 'pause') return
     if (this.commandHook?.(cmd)) return
+    if (isRoomContext(this.context) && this.roomCommandHook?.(cmd)) return
     switch (cmd) {
       case 'play': return this.play()
       case 'pause': return this.pause()
@@ -938,9 +944,10 @@ class Player {
 
   seek(ms: number, user = true) {
     if (!this.audio) return
-    this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
+    if (user && isRoomContext(this.context) && this.roomCommandHook?.({ type: 'seek', position_ms: Math.round(t) })) return
+    this.touch(user)
     if (this.pendingLoad) this.pendingLoad.startMs = t
     this.blend.cancel()
     this.endFade()

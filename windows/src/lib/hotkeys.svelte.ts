@@ -116,11 +116,11 @@ class Hotkeys {
     if (clips.handles(action)) return
     switch (action) {
       case 'toggle':
-        return player.toggle()
+        return void player.command('toggle')
       case 'next':
-        return void player.next()
+        return void player.command('next')
       case 'prev':
-        return void player.prev()
+        return void player.command('prev')
       case 'seek_back':
         return player.seek(Math.max(0, player.positionMs - SEEK_STEP_MS))
       case 'seek_fwd':

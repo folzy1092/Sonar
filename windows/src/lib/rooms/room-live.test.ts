@@ -103,7 +103,7 @@ describe('вход в комнату', () => {
     live({ type: 'room.state', room: room() })
 
     expect(roomLive.room?.id).toBe('r1')
-    expect(h.follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }))
+    expect(h.follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }), false)
   })
 
   it('чужие комнаты и мусор вместо снимка игнорируются', async () => {
@@ -717,5 +717,53 @@ describe('список комнат не загрузился при живом 
       roomLive.stop()
       h.session.user.username = 'me'
     }
+  })
+})
+
+describe('команды воспроизведения в комнате', () => {
+  const guestRoom = (rev: number, playing = true, pos = 0) => room({
+    rev, playing, pos, host: 'mira', leader: 'me', djs: ['me'],
+    members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }],
+  })
+  beforeEach(async () => {
+    await roomLive.accept('r1')
+    h.invoke.mockClear()
+  })
+
+  it('пауза хоста переживает добавление в очередь, таймаут и старое подтверждение', async () => {
+    vi.useFakeTimers()
+    live({ type: 'room.state', room: room({ playing: true, leader: 'other' }) })
+    roomLive.command('toggle')
+    roomLive.command('pause')
+    expect(sent()).toEqual([expect.objectContaining({ op: expect.objectContaining({ type: 'pause' }) })])
+    live({ type: 'room.state', room: room({ playing: true, rev: 2, queue: [...room().queue, { ref: 'sc:3', added_by: 'other' }] }) })
+    expect(roomLive.room?.playing).toBe(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(roomLive.room?.playing).toBe(false)
+    live({ type: 'room.state', room: room({ playing: false, rev: 3 }) })
+    live({ type: 'room.state', room: room({ playing: true, rev: 2 }) })
+    expect(roomLive.room?.playing).toBe(false)
+    roomLive.command('play')
+    expect(sent()).toHaveLength(2)
+    expect(roomLive.room?.playing).toBe(true)
+  })
+
+  it('пауза диджея с пультом остаётся на этом компьютере после reconnect и двух смен', () => {
+    live({ type: 'room.state', room: guestRoom(1) })
+    roomLive.command('pause')
+    expect(roomLive.localPaused).toBe(true)
+    expect(roomLive.room?.playing).toBe(true)
+    h.handlers['live-state']({ payload: true })
+    for (const snapshot of [guestRoom(2, true, 1), guestRoom(3, false, 1), guestRoom(4), guestRoom(5, false)]) {
+      live({ type: 'room.state', room: snapshot })
+      expect(h.follow).toHaveBeenLastCalledWith(expect.objectContaining({ rev: snapshot.rev }), true)
+    }
+    roomLive.command('toggle')
+    expect(roomLive.localPaused).toBe(false)
+    expect(roomLive.room?.playing).toBe(false)
+    expect(sent().filter((m) => m.type === 'room.op')).toEqual([])
+    roomLive.command('pause')
+    roomLive.leave()
+    expect(roomLive.localPaused).toBe(false)
   })
 })

@@ -214,7 +214,7 @@ describe('плеер под комнату: не трогаем чужое', () 
     follower.resyncNow()
     await flush()
     expect(h.player.seek).toHaveBeenCalledTimes(1)
-    expect(h.player.seek).toHaveBeenCalledWith(2000)
+    expect(h.player.seek).toHaveBeenCalledWith(2000, false)
     expect(h.player.setRoomRate).toHaveBeenLastCalledWith(1)
     follower.follow(room({ rev: 2 })) // следующий шаг — обычный: перемотки по кругу нет
     await flush()
@@ -229,7 +229,7 @@ describe('плеер под комнату: не трогаем чужое', () 
     follower.resyncNow() // попали во время загрузки: просьба не теряется
     await flush()
     expect(h.player.playList).toHaveBeenCalled()
-    expect(h.player.seek).toHaveBeenCalledWith(2000)
+    expect(h.player.seek).toHaveBeenCalledWith(2000, false)
   })
 
   it('resyncNow: трек комнаты не нашли — просьба не копится и не срабатывает позже', async () => {
@@ -261,4 +261,34 @@ describe('плеер под комнату: не трогаем чужое', () 
     expect(h.player.pause).not.toHaveBeenCalled()
     expect(h.player.context).toBe('favorites')
   })
+})
+
+it('пауза на устройстве блокирует отложенную загрузку, таймер и смену трека до возврата', async () => {
+  vi.useFakeTimers()
+  Object.assign(h.player, { context: 'room:r1', current: { ref: 'sc:1' }, positionMs: 0, playing: false })
+  h.player.play.mockClear()
+  h.player.playList.mockClear()
+  let ready!: (value: never) => void
+  const delayed = new Promise<never>((resolve) => { ready = resolve })
+  const follower = new RoomPlayback({ resolve: () => delayed, serverNow: () => 12_000 })
+  try {
+    follower.follow(room({ anchor: { server_ts_ms: 13_000, position_ms: 0 } }))
+    await vi.advanceTimersByTimeAsync(1)
+    const next = room({ rev: 2, pos: 1 })
+    follower.follow(next)
+    follower.follow(next, true)
+    ready({ ref: 'sc:2' } as never)
+    await vi.advanceTimersByTimeAsync(15_000)
+    follower.follow(room({ rev: 3 }), true)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(h.player.playList).not.toHaveBeenCalled()
+    expect(h.player.play).not.toHaveBeenCalled()
+    follower.follow(room({ rev: 4 }))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.player.seek).toHaveBeenLastCalledWith(2000, false)
+    expect(h.player.play).toHaveBeenCalledTimes(1)
+  } finally {
+    follower.stop()
+    vi.useRealTimers()
+  }
 })

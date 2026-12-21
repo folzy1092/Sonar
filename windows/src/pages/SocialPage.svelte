@@ -156,6 +156,8 @@
           invited={roomLive.invited}
           suggestions={roomLive.suggestions}
           serverNow={() => roomLive.now()}
+          localPaused={roomLive.localPaused}
+          ontoggle={() => roomLive.command('toggle')}
           onop={(op) => roomLive.op(op)}
           onleave={() => roomLive.leave()}
           onresync={() => roomLive.resyncNow()}
