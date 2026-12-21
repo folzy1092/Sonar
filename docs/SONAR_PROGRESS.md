@@ -101,3 +101,43 @@
 
 - G0. Проверены 100 упоминаний в 53 файлах, включая скрытые каталоги и комментарии. Сохранены 7 пунктов дополнения, исправлены исторические отсылки и карта. Повторный поиск пуст. Из исходников поменялись только комментарии.
 - G0. Локально Windows npm run check и 2 859 тестов прошли, сайт astro check и 648 тестов прошли, один пропущен. Android scripts 19 прошли. Проверены добавленные локальные ссылки и уникальность основных ID. Статус нативных проверок ниже по ходу работы.
+
+### A0 · факты перед изменениями
+
+База обновлена до [c080b7cb](https://github.com/folzy1092/Sonar/commit/c080b7cb) через 318caf32. Вошли изменения тестового платежа, без переноса правок этой ветки в main. G0 — 89cb40fe. [Охват 151 документа](SONAR_COVERAGE.md) структурный. Ниже ручная сверка отдельных цепочек. Остальные условия, включая неподтверждённые строки [реестра](SONAR_EXECUTION_LEDGER.md), остаются открыты. Для исходной версии используй ссылки на срез, для проверки изменений — diff к нему.
+
+План [TZ](TZ.md) и [SPEC](SPEC.md) объединял источники музыки в личную библиотеку, очередь и рекомендации, затем синхронизацию и совместные сценарии. Устарели пометки README про 0.4 и будущий Android. В репозитории windows/package.json и android/app/build.gradle.kts уже 1.2.0. Публичный /api/version в момент проверки 21 декабря показывал сервер c9f8c604, Windows 1.1.1+424 и телефоны 1.1.1 b1492. Это не свидетельство выдачи 1.2.0. Проверки ниже относятся к исходникам. W — windows/src, I — ios/Sonar, K — android/app/src/main/java/com/folzy/sonar, S — server/sonar.
+
+| Источник, приоритет | Что нашли по цепочке | Остаток и проверка |
+|---|---|---|
+| OLD-02, P2 | Отложено. Spotify в K/core/providers/MusicCoreSpotify.kt подключает аккаунт, spotifyConnected в I/Features/Search/SearchView.swift выбирает источник. Приёмника Spotify Connect в трёх клиентах не найдено | Отдельное решение, не считать вход приёмником |
+| OLD-03, P2 | Не найдено ActivityKit/ActivityConfiguration в ios/Sonar. SonarWidget — другая цель | Live Activity требует отдельного решения и проверки подписи |
+| AND-01, P2 | S/api/eq.py и autoeq.py, W/pages/settings/Headphones.svelte и I/Playback/HeadphoneEQ.swift есть. В K/core/sync/SyncModels.kt исключение audio.headphones, выбора профиля и AutoEq в тракте не найдено | Сравнить путь модель → фильтр → слышимый результат, не путать с ручным EQ |
+| SYNC-01, P1 | Частично. Локальные SmartPlaylistScreen и SmartPlaylistPage есть. В windows/src-tauri/src/store/sync.rs SYNCED_TABLES и S/sync.py TYPES нет типа правил, в Rust явное исключение | Создание, правка, удаление правила в офлайне и чтение на втором устройстве не подтверждены |
+| SYNC-02, P1 | Реализованы команды I/Core/Remote/RemoteProtocol.swift → W/lib/remote.svelte.ts → remote-core.ts applyQueueControl. Проверен remote-core.test.ts | Проверить старую пару, смену раскладки и подключение на двух устройствах |
+| UX-01, P1 | Входы W/App.svelte Onboarding, I/App/RootView.swift onboardingFlow, K/features/onboarding и S/api/onboarding.py → onboarding_artists. В Android есть OnboardingStoreTest и StarterArtistsTest | Повторный вход, недоступный сервис и Э6 на чистых устройствах |
+| ROOM-01/02, R1–R6, P0 | S/rooms.py OPS, can и _op_pause работают с leader. Нет speed.set и queue.clear. W/lib/rooms/room-sync.ts SYNC_RATE=0.03 — коррекция, не пользовательский темп. Прежние сценарии test_rooms.py проходят | [Замеры](ROOMS_MEASURE.md) HLS и MP3 пусты. Перед правкой воспроизвести возврат, самозапуск после паузы, дрейф и роли на паре |
+| R7–R12, P1 | W/App.svelte, pages/Home.svelte, components/SonarField.svelte и lib/unified-search.ts — исходные компоненты. В HTML отдельные setup, drum и frame. W/lib/clips/release-enabled.json равен false | Не принимать макет за вкладку и демобит за анализ плеера. Проверить длинную выдачу, очередь, комнаты и WebView2 отдельно |
+| UPD-01/03/04, REL-01, A1, P0 | S/bot/publishing.py _choose проверяет main и пакет, переход в release требует beta, подтверждение с ограниченным сроком. builds.py inbox_on_main сравнивает тег с main. Лишние Actions в _inbox и s_builds.py. Тесты test_owner_build_inbox проходят на исходной логике | Переходы только вручную. До реальной проверки на устройстве не утверждать, что бот видит пакет. Не смешивать доступ к пакету с правом Deep |
+| BOT-02, P1 | S/bot/deep.py sub_notice использует subs.effective для выдачи, оплаты с баланса и места. При отзыве и снятии места уведомления намеренно нет | Проверить повтор на заглушке. Ничего не отправлять |
+| A2.1–2, P0 | W/lib/settings-catalog.ts строки 164 и 242 называют два сервиса. providers/yandex.rs account_from_status и тест различают true/false/None. ServiceCard.svelte сводит к premium === true | Источник рекламы не установлен. Проверить смену аккаунта, истечение и резерв с одним треком. Плюс не равен Deep |
+| A2.3–4, P0 | providers/apple.rs fetch разбирает публичную страницу, S/status.py проверяет iTunes Search. Deezer в проверенном registry.rs не найден | Не считать пробу тестом импорта. До подключения проверить доступные официальные способы |
+| WEB-03, A3, P0 | Одновременные GET /status/, /api/status и /api/status/history. В HTML storage есть, в INFRA нет. Apple ok 92 мс, 27/27 дней. Genius degraded, ms=null, 0/27. S/api/status.py history исключает never_ok, summary сохраняет внешние пробы. Кеш 30/300 с | Из этого нельзя вывести HTTP-код или сбой у всех. Убрать пустые строки, проверить первый замер, реальный инцидент и восстановление |
+| A5–A8, P1 | В W/pages/settings/CommunityEqCatalog.svelte есть select текущей кривой. docs/SETTINGS_PROFILE_V2.md описывает файл. site/src/components/home/Features.astro и Together.astro — текущие экраны | Полная отзываемая ссылка заменяет ограничение «только файл» как цель. Макеты, источники для сравнения и оценка владельца открыты |
+
+### A4 · договор до внедрения
+
+| Счётчик | Что работает сейчас | Цель Free / Deep | Где сверять |
+|---|---|---|---|
+| Свои обычные списки | 5 в тестовом режиме Free | 5 / без новой цифры | W/lib/access.ts и subscription.ts, I/Core/Account/SonarDeepAccess.swift, K/core/account/DeepAccess.kt |
+| Вхождения | Проверки ранга 501 в запуске трёх клиентов нет | 500 / 2 000 | PlaylistPage.svelte play, PlaylistScreen.swift play и PlaylistScreen.kt onPlay |
+| Лайки | Новый потолок в S/sync.py не найден | 500 / не утверждён | Активные like, отдельно от playlist_item. Старые лайки не блокировать без решения |
+| Импорт | 2 000 в тесте Free, отдельно от размера списка | Сохранить отдельную проверку | site/data/plans.json, FreeTier.astro, клиенты |
+
+Все три FREE_QUOTAS_LIVE/freeQuotasLive выключены. Тест Free отделён от обычного режима. В site/src/scripts/pay.ts:231–239 текст с цифрами открывается по enabled оплаты. Это расходится с клиентами. S/api/pay.py subscription_json различает effective, own и payments_enabled. Подпись /me в S/subsign.py не является переключателем квоты. Отдельно пройти Dev, гостя, смену места и срок кеша на всех платформах. Предложение до решения владельца — оставить Deep без нового потолка лайков. Для Free оценить долю коллекций сверх 500 до включения, поскольку ограничение привычного лайка может оттолкнуть пользователя. Данных об оттоке нет.
+
+- Q3/Q10. Windows store/mod.rs:802 читает id и сортирует только по position. I/Core/Sync/PlaylistSync.swift:206 и K/core/sync/PlaylistSync.kt:232 сортируют по position, added_at, key. На равных позициях возможна разная пятисотка. На телефонах Store хранит треки, журнал связывает записи по ref, одинаковые ref могут схлопнуться. Не включать ограничения до проверки идентичности вхождений.
+- Q4. W/pages/PlaylistPage.svelte:191,376–377 передаёт visible в playList, playShuffled и addToQueue. I/Features/Library/PlaylistScreen.swift:843 передаёт массив и название, K/features/library/PlaylistScreen.kt:95 — список, индекс и название. Нужен отдельный контекст каждой записи до фильтрации и при восстановлении.
+- Q9. S/api/sync.py BODY_MAX 4 МиБ, S/sync.py PUSH_MAX 500, PULL_BUDGET 1 МиБ, sync_ops хранит повторы. 2 000 вставок требуют минимум четырёх push без заголовка. Не менять лимит пакета и не обрезать pull. Нужен тест прерывания, повтора, конкурентного добавления, отмены и отката.
+- Q6. Предложения о доигрывании уже звучащего трека, лишних списках, совместном владении, старых 2 001+ и старых лайках не утверждены. Не менять существующие права.
+- Проверки 318caf32. Сервер Python 3.13, исходная выборка status, owner_build_inbox, bot_builds, publishing, actions_inbox, sync*, rooms*, admin_payments — 221 прошёл. Android testDebugUnitTest на исходниках G0 прошёл. Личные аккаунты, CI клиентов, устройства и каналы не проверялись.
