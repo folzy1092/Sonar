@@ -68,7 +68,8 @@
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
-  const clipStaged = $derived(clips.staged)
+  const clipsOff = $derived(clips.remotelyDisabled)
+  const clipStaged = $derived(!clipsOff && clips.staged)
   const currentLyrics = $derived(!!track && lyrics.ref === track.ref)
   const hasLyrics = $derived(currentLyrics && lyrics.status === 'ready' && !!lyrics.data?.lines.some(line => line.text.trim()))
   // В клипе по умолчанию показываем текст под кадром, если пользователь не отключил его в настройках вида.
@@ -92,7 +93,7 @@
   const clipSide = $derived(clipStaged && withText && effectiveView === 'lyrics')
   const clipWords = $derived(clipStaged && withText && !clipSide)
   /** Видео — источник: нижние «играть/пауза», время и перемотка управляют им. */
-  const driving = $derived(clips.driving)
+  const driving = $derived(!clipsOff && clips.driving)
   const clipVideo = $derived(clips.view.kind === 'video' && clips.view.ref === track?.ref ? clips.view : null)
   // IFrame API не выдаёт кадры. Во время поиска и показа клипа оставляем неподвижную обложку.
   // У трека без картинки по-прежнему доступен постер выбранного видео.
@@ -102,8 +103,9 @@
   /** Кнопка видео: при показанном клипе — меню видео, иначе — включить или выключить режим. */
   // Нижняя кнопка относится к тому же источнику, что и таймлайн. Выбор клипа — отдельное действие.
   function pressPlay() { void player.command('toggle') }
-  const clipMenuOn = $derived(clips.view.kind === 'video' || clips.view.kind === 'failed')
+  const clipMenuOn = $derived(!clipsOff && (clips.view.kind === 'video' || clips.view.kind === 'failed'))
   function videoButton(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (clipsOff) return
     if (clipMenu) { clipMenu = null; return }
     if (clipMenuOn) clipMenu = e.currentTarget
     else clips.ctl.toggle()
@@ -392,7 +394,7 @@
         onload={e => e.currentTarget.classList.add('loaded')} onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
     {/key}
   {/if}
-  {#if track}
+  {#if track && !clipsOff}
     <LocalVideoBackdrop trackRef={track.ref} positionMs={player.positionMs}
       playing={player.playing && !player.loading} rate={mediaRate} visible={!clipStaged}/>
   {/if}
@@ -635,12 +637,13 @@
     {:else if b === 'lyrics'}
       <button
         class="g-btn"
-        class:on={clips.enabled}
-        aria-label={t('Клипы')}
+        class:on={!clipsOff && clips.enabled}
+        disabled={clipsOff}
+        aria-label={clipsOff ? t('Клипы') + ': ' + t('Выключено') : t('Клипы')}
         aria-pressed={clipMenuOn ? undefined : clips.enabled}
         aria-haspopup={clipMenuOn ? 'menu' : undefined}
         aria-expanded={clipMenuOn ? !!clipMenu : undefined}
-        title={clipMenuOn ? t('Клип: другой, ссылка, начало песни') : clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
+        title={clipsOff ? t('Клипы') + ': ' + t('Выключено') : clipMenuOn ? t('Клип: другой, ссылка, начало песни') : clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
         onclick={videoButton}
       >
         <Icon name="video" size={18} />
@@ -665,7 +668,7 @@
     {/if}
   {/snippet}
 
-  {#if clipMenu}
+  {#if clipMenu && !clipsOff}
     <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
   {/if}
   {#if menuAt}

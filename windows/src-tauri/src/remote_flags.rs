@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -28,7 +28,8 @@ const MARK_FILE: &str = "remote-flags.mark";
 const PLATFORM: &str = "windows";
 const PLATFORMS: [&str; 3] = ["android", "ios", "windows"];
 /// Флаги, которые этот клиент умеет применять. Остальные имена валидны, но пропускаются.
-const KNOWN: [&str; 1] = ["blend"];
+const SHARED_FLAGS: [&str; 1] = ["blend"];
+const KNOWN: [&str; 2] = [SHARED_FLAGS[0], "clips"];
 const MAX_FLAGS: usize = 32;
 const MAX_NAME_LEN: usize = 32;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -280,6 +281,17 @@ fn saved_state(dir: &Path) -> RemoteState {
   state_of(current(dir, &keys, &mut seen).as_ref())
 }
 
+/// Native clip search must honor the same signed cache before calling Sonar or a guest catalog.
+pub(crate) fn guard_clips(app: &AppHandle) -> Res<()> {
+  let state = saved_state(&data_dir(app)?);
+  let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+  if disabled_in_state(&state, "clips", now) { Err("clip_search_disabled".to_owned()) } else { Ok(()) }
+}
+
+fn disabled_in_state(state: &RemoteState, name: &str, now: u64) -> bool {
+  now < state.expires_at && state.off.get(name).is_some_and(|until| now < *until)
+}
+
 /// Что сохранено (без сети): подпись и формат перепроверяются при каждом чтении.
 #[tauri::command]
 pub(crate) fn remote_flags_state(app: AppHandle) -> Res<RemoteState> {
@@ -417,6 +429,21 @@ mod tests {
     assert!(document.disabled_at(NOW + HOUR - 1, "windows", "blend"));
     assert!(!document.disabled_at(NOW + HOUR, "windows", "blend"));
     assert_eq!(document.stamp(), (9, NOW));
+  }
+
+  #[test]
+  fn clips_reaches_the_window_and_native_gate_only_for_signed_windows_scope() {
+    let fixture = Fixture::new();
+    let payload = |platform| doc(5, NOW, json!({"clips": {"platforms": [platform], "until": NOW + HOUR}}));
+    let state = state_of(Some(&fixture.parse(&payload("windows")).unwrap()));
+    assert_eq!(state.off["clips"], NOW + HOUR);
+    assert!(disabled_in_state(&state, "clips", NOW));
+    assert!(!disabled_in_state(&state, "clips", NOW + HOUR));
+    assert!(!disabled_in_state(&state, "blend", NOW));
+    let other = state_of(Some(&fixture.parse(&payload("ios")).unwrap()));
+    assert!(!disabled_in_state(&other, "clips", NOW));
+    let short = RemoteState { expires_at: NOW + 1, ..state };
+    assert!(!disabled_in_state(&short, "clips", NOW + 1));
   }
 
   #[test]
@@ -695,7 +722,7 @@ mod tests {
   #[test]
   fn shared_vectors_match_validity_revision_and_disabled_state() {
     let (vectors, keys) = vectors();
-    assert_eq!(vectors.known_flags, KNOWN);
+    assert_eq!(vectors.known_flags, SHARED_FLAGS);
     for case in &vectors.cases {
       let document = parse(&case.token, &keys);
       assert_eq!(document.is_ok(), case.valid, "{}", case.name);

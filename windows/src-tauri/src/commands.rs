@@ -1062,6 +1062,7 @@ pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, D
 /// Кандидаты клипа с сервера Sonar или из гостевого каталога YouTube Music.
 #[tauri::command]
 pub async fn clip_search(
+  app: tauri::AppHandle,
   core: State<'_, Arc<Core>>,
   db: State<'_, Db>,
   title: String,
@@ -1069,6 +1070,7 @@ pub async fn clip_search(
   duration_ms: Option<u64>,
 ) -> Res<serde_json::Value> {
   crate::offline::guard()?;
+  crate::remote_flags::guard_clips(&app)?;
   let query = clip_query(&title, &artists);
   if query.is_empty() {
     return Ok(serde_json::json!({ "items": [] }));
@@ -1076,16 +1078,21 @@ pub async fn clip_search(
   let body = clip_search_body(&title, &artists, duration_ms);
   let wait = std::time::Duration::from_secs(20);
   match crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait).await {
-    Ok(items) => return Ok(items),
+    Ok(items) => {
+      crate::remote_flags::guard_clips(&app)?;
+      return Ok(items);
+    }
     Err(e) if use_guest_clips(&e) => {}
     Err(e) => return Err(clip_search_error(e)),
   }
   crate::offline::guard()?;
+  crate::remote_flags::guard_clips(&app)?;
   let found = tokio::time::timeout(
     std::time::Duration::from_secs(8),
     crate::providers::youtube::YouTube::search_clips(core.http(), &query),
   ).await;
   crate::offline::guard()?;
+  crate::remote_flags::guard_clips(&app)?;
   match found {
     Ok(Ok(items)) => Ok(serde_json::json!({ "items": items })),
     _ => Err("clip_search_unavailable".into()),
@@ -1119,7 +1126,7 @@ fn use_guest_clips(error: &crate::account::CallError) -> bool {
   match error {
     CallError::SignedOut | CallError::Transport => true,
     CallError::Api(e) => {
-      if matches!(e.code.as_str(), "account_banned" | "clip_search_limit" | "too_many") {
+      if matches!(e.code.as_str(), "account_banned" | "clip_search_disabled" | "clip_search_limit" | "too_many") {
         return false;
       }
       is_unauthorized(e.status, &e.code) || (500..600).contains(&e.status)
@@ -2392,6 +2399,7 @@ mod tests {
     for (status, code) in [
       (403, "account_banned"), (403, "forbidden"), (401, "error"), (401, "bad_credentials"),
       (429, "clip_search_limit"), (429, "too_many"), (429, "clip_search_quota"), (400, "bad_request"),
+      (403, "clip_search_disabled"), (503, "clip_search_disabled"),
       (503, "clip_search_limit"), (503, "account_banned"),
     ] {
       assert!(!use_guest_clips(&api(status, code)), "{status} {code}");

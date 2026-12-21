@@ -4,6 +4,7 @@
 import { SEEK_STEP_SEC } from '../hotkeys-core'
 import { onMount, untrack } from 'svelte'
 import { api, type Track } from '../api'
+import { remoteFlags } from '../remote-flags.svelte'
 import { offline } from '../offline.svelte'
 import { player } from '../../player/player.svelte'
 import { deviceVideo } from '../local-video/device.svelte'
@@ -26,6 +27,7 @@ class ClipSession {
   memoryRevision = $state(0)
   readonly ctl = new ClipController({
     offline: () => offline.on,
+    remotelyDisabled: () => this.remotelyDisabled,
     search: ({ title, artists, durationMs }) => api.clipSearch(title, artists, durationMs),
     // свой видеофон — только если он включён на этом устройстве: иначе показывать нечего, ищем клип
     hasLocal: async (ref) => {
@@ -125,6 +127,7 @@ class ClipSession {
 
   /** Команда (hotkeys.svelte.ts `run`, `player.command`): пока источник — видео, играть/пауза и перемотка идут ему. */
   handles(action: string): boolean {
+    if (this.remotelyDisabled) { this.ctl.enforceRemoteOff(); return false }
     if (this.view.kind === 'video' && this.view.phase === 'starting') {
       if (action === 'pause' || (action === 'toggle' && player.playing)) return this.ctl.cancelStarting(true)
       if (action === 'toggle' || (action === 'play' && !player.playing)) this.ctl.cancelStarting()
@@ -147,7 +150,7 @@ class ClipSession {
   nudgeIntro(steps: number) { this.setIntroSec(steps === 0 ? 0 : this.introSec + steps * INTRO_STEP) }
   setIntroSec(sec: number) {
     const key = this.video.key
-    if (!key) return
+    if (!key || this.remotelyDisabled) return
     this.intro = setIntro(this.intro, key, sec)
     this.introSec = this.intro[key] ?? 0
     try { localStorage.setItem(INTRO_KEY, JSON.stringify(this.intro)) } catch { /* до конца сессии */ }
@@ -158,6 +161,7 @@ class ClipSession {
     this.memoryRevision++
   }
 
+  get remotelyDisabled() { return remoteFlags.off('clips') }
   get enabled() { return this.view.kind !== 'off' }
   /** На месте обложки — экран клипа (видео, поиск, выбор, причина). Локальный файл и пропуск — обычный плеер. */
   get staged() { return !['off', 'idle', 'local', 'skipped'].includes(this.view.kind) }
@@ -182,9 +186,21 @@ export function clipTrack(track: Track | null, shown: { title: string; artist: s
     artists: shown ? [shown.artist] : track.artists.map(a => a.name), durationMs: track.duration_ms || undefined }
 }
 
+let clipFlagWired = false
+
 /** Подключить режим к открытому полноэкранному плееру (зовётся при создании компонента). */
 export function useClipScreen(record: () => ClipTrack | null) {
   const ctl = clips.ctl
+  // Режим окна переживает закрытие плеера. Следим до конца сессии, чтобы
+  // полученный в закрытом плеере флаг не дал самовольно включить клип после истечения срока.
+  if (!clipFlagWired) {
+    clipFlagWired = true
+    $effect.root(() => {
+      $effect(() => {
+        if (clips.remotelyDisabled) untrack(() => { ctl.enforceRemoteOff(); deviceVideo.stopRemotely() })
+      })
+    })
+  }
   $effect(() => {
     const r = record()
     untrack(() => ctl.setTrack(r))

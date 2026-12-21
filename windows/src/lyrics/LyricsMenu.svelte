@@ -140,7 +140,7 @@
         {/each}
       </div>
 
-      {#if trackRef}
+      {#if trackRef && !clips.remotelyDisabled}
         <button class="line video-row" aria-expanded={video} aria-controls="lyrics-video" onclick={() => (video = !video)}>
           <span class="ic"><Icon name="video" size={16} /></span>
           <span class="name">{t('Видео')}</span>

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { deviceVideo } from '../lib/local-video/device.svelte'
+  import { remoteFlags } from '../lib/remote-flags.svelte'
   import { t } from '../lib/i18n.svelte'
 
+  const clipsOff = () => remoteFlags.off('clips')
   let { trackRef }: { trackRef: string } = $props()
   let picker: HTMLInputElement
   let pickerRef = '', error = $state('')
@@ -10,6 +12,7 @@
   const entry = $derived(deviceVideo.entry(trackRef))
   $effect(() => { const ref = trackRef; error = ''; untrack(() => { void deviceVideo.load(ref) }) })
   function choose() {
+    if (clipsOff()) return
     pickerRef = trackRef; error = ''
     const source = picker, ref = trackRef
     mayEnable = deviceVideo.chooseIntent(() => source.isConnected && trackRef === ref && (source.closest('details')?.open ?? true))
@@ -23,7 +26,7 @@
   <div class="actions">
     <button type="button" onclick={choose}>{t('Выбрать видеофайл')}</button>
     <input bind:this={picker} type="file" accept="video/mp4,video/webm,video/quicktime,video/ogg,.m4v,.mkv" hidden
-      onchange={(e) => { const input = e.currentTarget; void deviceVideo.sessionFile(pickerRef, input.files?.[0], mayEnable); input.value = '' }} />
+      onchange={(e) => { const input = e.currentTarget; if (!input.isConnected || clipsOff()) return; void deviceVideo.sessionFile(pickerRef, input.files?.[0], mayEnable); input.value = '' }} />
     {#if entry.state === 'permission'}
       <button type="button" onclick={() => deviceVideo.grant(trackRef)}>{t('Разрешить доступ к видео')}</button>
     {/if}

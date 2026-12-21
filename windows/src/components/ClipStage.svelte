@@ -87,12 +87,12 @@
   const duration = (sec?: number) => sec ? `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}` : ''
   async function openSearch(ref: string) {
     const term = query.trim()
-    if (offline.on || !term || ref !== player.current?.ref) return
+    if (clips.remotelyDisabled || offline.on || !term || ref !== player.current?.ref) return
     searchOpenError = false
     try { await api.openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(term)) }
     catch { if (queriedRef === ref && query.trim() === term) searchOpenError = true }
   }
-  function external(id: string) { const url = watchUrl(id); if (url && !offline.on) void api.openUrl(url).catch(() => undefined) }
+  function external(id: string) { const url = watchUrl(id); if (url && !clips.remotelyDisabled && !offline.on) void api.openUrl(url).catch(() => undefined) }
 
   // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie;
   // события прошлого ролика не доходят — у каждого ролика свой обработчик и свой ключ в `clips.video`
@@ -108,7 +108,7 @@
     const post = (message: string) => target.postMessage(message, YT_ORIGIN)
     clips.connect((func, args) => post(commandMessage(BRIDGE, func, args)))
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== target || e.origin !== YT_ORIGIN) return
+      if (e.source !== target || e.origin !== YT_ORIGIN || clips.remotelyDisabled) return
       for (const ev of parseYtMessage(e.data)) {
         if (ctl.view.kind !== 'video' || ctl.view.instance !== instance) break
         if (ev.type === 'ready') {
