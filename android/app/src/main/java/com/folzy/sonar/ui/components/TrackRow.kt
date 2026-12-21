@@ -41,7 +41,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 // Строка трека компактного вида — порт `TrackRow` iPhone (`DesignSystem/Components/TrackRow.swift`): высота от 56,
 // обложка 44, название `body` medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Меню трека
 // открывают «⋯» и долгое нажатие (как на iPhone) — через `LocalTrackMenu`. Значок «скачан» и кольцо прогресса —
-// `TrackRowBadge`; недоступный в офлайне трек приглушён. Свайпы — на экранах списков. ✕ у удалённых на SoundCloud — `RemovedTracks` (правило CLAUDE.md). ♥ в строке на iPhone нет (лайк — в меню
+// `TrackRowBadge`; недоступный в офлайне трек приглушён. Свайпы — на экранах списков. ✕ у удалённых на SoundCloud — `RemovedTracks` (правило AGENTS.md). ♥ в строке на iPhone нет (лайк — в меню
 // и жесте), поэтому и здесь нет.
 
 val TrackCoverSide = 44.dp

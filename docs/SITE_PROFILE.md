@@ -7,7 +7,7 @@
 
 ## 0. Как работать
 
-`CLAUDE.md` → этот файл → `docs/SITE.md` → навыки: `unslop` (сначала направление, потом правки), `antislop` +
+`AGENTS.md` → этот файл → `docs/SITE.md` → навыки: `unslop` (сначала направление, потом правки), `antislop` +
 `antislop-ui` + `antislop-copywriting`, `page-patterns`, `spacing`, `typography`, `empty-states`, `viewports`,
 перед сдачей — `ux-audit`. Проверка: `cd site && npm run check && npm test && npm run build`; страницы смотреть во
 встроенном браузере на 375 / 768 / 1280 px, локально — на выдуманных данных (`server/tools/admin_demo.py` или

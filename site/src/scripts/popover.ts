@@ -1,4 +1,4 @@
-// Всплывашки сайта открываются и закрываются только кликом (CLAUDE.md): по кнопке, кликом мимо или Esc.
+// Всплывашки сайта открываются и закрываются только кликом (AGENTS.md): по кнопке, кликом мимо или Esc.
 // Наведение их не трогает.
 export function bindPopover(root: HTMLElement, btn: HTMLButtonElement, onToggle?: (open: boolean) => void): void {
   const toggle = (open: boolean) => {

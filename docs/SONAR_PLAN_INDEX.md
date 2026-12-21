@@ -77,7 +77,7 @@
 - [COMMUNITY_EQ](COMMUNITY_EQ.md) — Sonar: пресеты эквалайзера сообщества
 - [COMMUNITY_EQ_ANDROID](COMMUNITY_EQ_ANDROID.md) — Sonar Android: каталог эквалайзера
 - [COMMUNITY_EQ_IOS](COMMUNITY_EQ_IOS.md) — Пресеты эквалайзера сообщества: iPhone
-- [CONTEXT](CONTEXT.md) — Sonar — справочник проекта (перенесён из CLAUDE.md 2026-12-05)
+- [CONTEXT](CONTEXT.md) — Sonar — справочник проекта (перенесён из прежних корневых инструкций 2026-12-05)
 - [COVER_SAVE](COVER_SAVE.md) — Скачать обложку и аватар исполнителя (решение владельца 2026-11-29)
 - [CRASH_ACTIONS](CRASH_ACTIONS.md) — Что происходило перед сбоем Sonar
 - [DB](DB.md) — Sonar — схема базы (SQLite)

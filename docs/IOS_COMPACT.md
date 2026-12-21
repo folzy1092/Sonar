@@ -6,7 +6,7 @@
 
 ## 0. Как работать
 
-1. Прочитай `CLAUDE.md`, потом этот файл целиком, потом открой макет.
+1. Прочитай `AGENTS.md`, потом этот файл целиком, потом открой макет.
 2. Навыки — `.claude/skills/` (список — `README.md` там же). Под эту работу: `incremental-implementation`,
    `test-driven-development`, `frontend-ui-engineering`, `antislop-ui` + `antislop-layoutmobile`, `spacing`,
    `typography`, `motion`; перед сдачей этапа — `ux-audit`; баги — `debugging-and-error-recovery`; перед пушем —
@@ -15,7 +15,7 @@
    (по-русски, от Folzy, без следов агента), после пуша — лог `ios.yml` зелёный.
 4. Каждая новая строка интерфейса — через `t('русский текст')` с переводами на en / uk / es / de / pl
    (`Core/I18n/`, `ios/scripts/gen-i18n.mjs`). Новая логика — с XCTest.
-5. После этапа — отметка в `docs/ROADMAP.md` (блок I); поменялись решения — `CLAUDE.md`.
+5. После этапа — отметка в `docs/ROADMAP.md` (блок I); поменялись решения — `AGENTS.md`.
 
 ## Решения владельца 2026-11-28
 

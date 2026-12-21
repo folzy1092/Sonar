@@ -18,7 +18,7 @@ Claude Code сам подхватывает навыки из `.claude/skills/` 
 
 `graphify` — единственный, которому нужна программа: `uv tool install graphifyy` (или `pipx install graphifyy`).
 `graphify install` и `graphify claude install` **не запускать**: навык уже лежит здесь, а они дописывают свои
-строки в CLAUDE.md и ставят хук. Результат — в `graphify-out/` (в `.gitignore`).
+строки в прежний файл инструкций вместо AGENTS.md и ставят хук. Результат — в `graphify-out/` (в `.gitignore`).
 
 Хуки этих наборов (`ponytail`, `AgentSkills`) сюда не перенесены: они встраиваются в каждую сессию.
 
@@ -60,7 +60,7 @@ UX — [VectorLabAU/skills](https://github.com/VectorLabAU/skills), MIT. При�
 | `empty-states` · `loaders` | пустые экраны, загрузка |
 | `labels` · `errors` · `verbs` | подписи полей, тексты ошибок, глаголы на кнопках |
 
-Навыки VectorLab иногда просят `.ux-profile.md` в корне — у Sonar его нет, вместо него — `CLAUDE.md`,
+Навыки VectorLab иногда просят `.ux-profile.md` в корне — у Sonar его нет, вместо него — `AGENTS.md`,
 `docs/PLATFORMS.md` и токены `windows/src/theme/tokens.css`.
 
 ## Свой: оркестр (2026-11-28)
@@ -68,7 +68,7 @@ UX — [VectorLabAU/skills](https://github.com/VectorLabAU/skills), MIT. При�
 `orchestra` — крупная задача из `docs/*.md` по ролям: главная сессия (Opus, high) планирует и коммитит,
 `sonar-coder` (Sonnet 5.5, high) пишет код по брифу, `sonar-reviewer` (Opus, high) — раз на дифф этапа, `sonar-scout`
 (Haiku) — по нужде, `sonar-advisor` (Fable) — только по просьбе владельца. Агенты — `.claude/agents/sonar-*.md`.
-**Обязателен для всех заданий** с 2026-12-05 — правила в `CLAUDE.md` «Как работаем».
+Историческая схема от 2026-12-05 описана в `AGENTS.md`. Для обычного чата действуют актуальные правила проекта.
 
 ## Другие агенты
 
