@@ -1,0 +1,31 @@
+.room-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: calc(13px * var(--fs, 1));
+  font-weight: 600;
+  color: var(--text-2);
+}
+.room-ghost:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.room-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: calc(13px * var(--fs, 1));
+  font-weight: 600;
+}
+.room-primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

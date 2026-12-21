@@ -7,6 +7,7 @@
   import EmptyState from '../components/EmptyState.svelte'
   import UserFace from '../components/UserFace.svelte'
   import Nick from '../components/profile/Nick.svelte'
+  import RoomInvites from './social/RoomInvites.svelte'
   import SonarCharts from '../components/SonarCharts.svelte'
   import { community } from '../lib/community.svelte'
   import { hoursLabel, ownFooter, PERIODS, SCOPES, share, TOP, TOP_MORE, type Period, type Scope } from '../lib/community'
@@ -97,7 +98,7 @@
       {#if !room && !roomLive.loaded && roomLive.loadFailed}
         <button class="link press" onclick={openRoom}>{t('Нет связи с сервером Sonar')} · {t('Повторить')}</button>
       {:else}
-        <button class="link press" disabled={roomLive.busy || (!room && !roomLive.loaded)} onclick={openRoom}>
+        <button class="link press" disabled={roomLive.busy || roomLive.joining || (!room && !roomLive.loaded)} onclick={openRoom}>
           <Icon name={room ? 'group' : 'plus'} size={16} />
           {#if room}{windowsRoomText('Открыть комнату')} · {room.members.length}/{capacity}{:else}{t('Создать комнату')}{/if}
         </button>
@@ -113,6 +114,7 @@
   {:else if offline.on}
     <EmptyState icon="wifiOff" title={t('Офлайн-режим')} text={t('Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.')} />
   {:else}
+    <RoomInvites />
     <div class="grid">
       <div class="side">
         <section class="panel">

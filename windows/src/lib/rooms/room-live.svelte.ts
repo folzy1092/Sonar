@@ -149,6 +149,7 @@ class RoomLive {
   /** Запрос списка упал (сервер не ответил) — экран пишет «нет связи», а не вечное «Загружаю…». */
   loadFailed = $state(false)
   busy = $state(false)
+  joining = $state(false)
   closing = $state(false)
   private closeTimer: ReturnType<typeof setTimeout> | null = null
   private roomVersion = 0
@@ -233,6 +234,7 @@ class RoomLive {
   }
 
   private cancelJoinTimer() {
+    this.joining = false
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
   }
@@ -592,7 +594,7 @@ class RoomLive {
 
   /** Карточка в ЛС сама по себе не даёт права на вход. Другую открытую комнату не покидаем. */
   openFromChat(id: string, peer: string): boolean {
-    if (!this.usable || this.busy) return false
+    if (!this.usable || this.busy || this.joining) return false
     if (this.room?.id === id && !this.room.closed) return true
     if (!this.hasChatInvite(id, peer)) return false
     if (this.roomId) {
@@ -607,7 +609,7 @@ class RoomLive {
 
   /** Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно. */
   async accept(roomId: string) {
-    if (!this.usable || this.busy) return
+    if (!this.usable || this.busy || this.joining) return
     const cur = this.room
     if (cur && cur.id === roomId && this.leaving !== roomId) return
     if (cur && !cur.closed && cur.id !== roomId) {
@@ -627,6 +629,7 @@ class RoomLive {
     this.roomId = roomId
     this.confirmed = null
     this.room = null
+    this.joining = true
     this.joinTimer = setTimeout(() => this.joinExpired(roomId), JOIN_TTL_MS)
     try {
       await liveSend({ type: 'room.join', room: roomId })
@@ -640,7 +643,7 @@ class RoomLive {
 
   /** Ответа на `room.join` нет: комнату не показываем и не ждём (переподключение пришлёт `room.join` снова, если надо). */
   private joinExpired(roomId: string) {
-    this.joinTimer = null
+    this.cancelJoinTimer()
     if (this.roomId !== roomId || this.confirmed) return
     this.roomId = null
     this.room = null

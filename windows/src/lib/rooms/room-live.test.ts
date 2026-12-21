@@ -99,6 +99,25 @@ afterEach(() => {
 })
 
 describe('вход в комнату', () => {
+  it('повторный вход до подтверждения не дублирует join и не переключает комнату', async () => {
+    await roomLive.accept('r1')
+    await roomLive.accept('r1')
+    await roomLive.accept('r2')
+    expect(sent()).toEqual([{ type: 'room.join', room: 'r1' }])
+    expect(roomLive.joining).toBe(true)
+    live({ type: 'room.state', room: room() })
+    expect(roomLive.joining).toBe(false)
+    expect(roomLive.room?.id).toBe('r1')
+  })
+
+  it('после отказа можно принять следующее приглашение', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.error', room: 'r1', code: 'closed' })
+    expect(roomLive.joining).toBe(false)
+    await roomLive.accept('r2')
+    expect(sent().at(-1)).toEqual({ type: 'room.join', room: 'r2' })
+  })
+
   it('room.join уходит по сокету, room.state с сервера становится комнатой и ведёт плеер', async () => {
     await roomLive.accept('r1')
     expect(sent()).toEqual([{ type: 'room.join', room: 'r1' }])

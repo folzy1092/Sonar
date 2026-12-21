@@ -42,6 +42,13 @@ router.go('community')
 Object.assign(window, {
   fixture: {
     router, sent, get created() { return created },
+    invite: () => emit('live-event', { type: 'room.invite', room_id: 'guest', from: 'mira' }),
+    denied: () => emit('live-event', { type: 'room.error', room: 'guest', code: 'closed' }),
+    joined: () => emit('live-event', { type: 'room.state', room: {
+      ...room, id: 'guest', host: 'mira', leader: 'mira',
+      members: [...room.members, { username: 'mira', display_name: 'Мира', avatar_url: null }],
+    } }),
+    left: () => emit('live-event', { type: 'room.error', room: 'guest', code: 'not_member' }),
     reject: () => emit('live-event', { type: 'room.error', room: room.id, code: 'forbidden' }),
     close: () => {
       open = false

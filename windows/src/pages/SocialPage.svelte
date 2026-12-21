@@ -1,10 +1,12 @@
 <script lang="ts">
+  import './social/room-actions.css'
   import { untrack } from 'svelte'
   // «Сообщество» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
   // Комната живая: состояние и права — на сервере (`lib/rooms/room-live`), плеер идёт под якорь комнаты
   // (`room-sync` / `room-playback`); сообщения — `dm-live` и `groups-live`. Без входа и в офлайне — только подсказка.
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
+  import RoomInvites from './social/RoomInvites.svelte'
   import RoomView from './social/RoomView.svelte'
   import ChatView from './social/ChatView.svelte'
   import { api, type ListTrack } from '../lib/api'
@@ -131,7 +133,7 @@
 
 <div class="social">
   <div class="head">
-    <button class="ghost press" onclick={() => router.toCommunity()}><Icon name="chevronLeft" size={16} />{t('Сообщество')}</button>
+    <button class="room-ghost press" onclick={() => router.toCommunity()}><Icon name="chevronLeft" size={16} />{t('Сообщество')}</button>
     <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
       {#each [['room', 'Комната'], ['chat', 'Сообщения']] as const as [id, label] (id)}
         <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => changeTab(id)}>{t(label)}</button>
@@ -146,19 +148,7 @@
       text={offline.on ? t('Выключи офлайн-режим, чтобы слушать вместе и переписываться.') : t('Войди в аккаунт Sonar: комнаты и сообщения живут на сервере.')}
     />
   {:else if tab === 'room'}
-    {#each roomLive.invites as invite (invite.room_id)}
-      <div class="bar">
-        <span class="badge"><Icon name="group" size={18} /></span>
-        <span class="text">
-          <b>{t('{name} зовёт тебя в комнату', { name: invite.from })}</b>
-          <small>{t('Войдёшь — у вас будет общая очередь, играет у всех одновременно.')}</small>
-        </span>
-        <span class="actions">
-          <button class="ghost" onclick={() => roomLive.decline(invite.room_id)}>{t('Не сейчас')}</button>
-          <button class="primary press" onclick={() => roomLive.accept(invite.room_id)}>{t('Войти')}</button>
-        </span>
-      </div>
-    {/each}
+    <RoomInvites />
     {#if room}
       {#key room.id}
         <RoomView
@@ -183,11 +173,13 @@
           onsuggestion={(s, toQueue) => roomLive.resolveSuggestion(s, toQueue)}
         />
       {/key}
+    {:else if roomLive.joining}
+      <p class="loading" role="status">{t('Загружаю…')}</p>
     {:else if !roomLive.loaded}
       <p class="loading">{roomLive.loadFailed ? t('Нет связи с сервером Sonar') : t('Загружаю…')}</p>
     {:else}
       <EmptyState icon="group" title={t('Своей комнаты пока нет')} text={t('Создай комнату и позови друзей: очередь общая, играет у всех в одно время.')} />
-      <button class="primary press create" disabled={roomLive.busy} onclick={() => roomLive.create()}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
+      <button class="room-primary press create" disabled={roomLive.busy} onclick={() => roomLive.create()}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
     {/if}
   {:else if !dmLive.loaded}
     <p class="loading">{dmLive.loadFailed ? t('Нет связи с сервером Sonar') : t('Загружаю…')}</p>
@@ -221,77 +213,6 @@
     gap: 20px;
     padding-top: 34px;
     min-height: 100%;
-  }
-  .bar {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 12px 14px;
-    border-radius: var(--radius-l);
-    border: 1px solid var(--card-line);
-    background: var(--plate);
-  }
-  .badge {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-    color: var(--accent);
-  }
-  .text {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-    flex: 1;
-  }
-  .text b {
-    font-size: calc(14px * var(--fs, 1));
-    font-weight: 600;
-  }
-  .text small {
-    font-size: calc(12px * var(--fs, 1));
-    color: var(--text-3);
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .ghost {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    height: 36px;
-    padding: 0 14px;
-    border-radius: 10px;
-    font-size: calc(13px * var(--fs, 1));
-    font-weight: 600;
-    color: var(--text-2);
-  }
-  .ghost:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .primary {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    height: 36px;
-    padding: 0 16px;
-    border-radius: 10px;
-    background: var(--accent);
-    color: var(--accent-ink);
-    font-size: calc(13px * var(--fs, 1));
-    font-weight: 600;
-  }
-  .primary:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
   .create {
     align-self: center;

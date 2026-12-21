@@ -47,6 +47,25 @@ with sync_playwright() as pw:
     expect(page.locator('main')).to_have_text('search:test')
     page.evaluate('fixture.router.back()')
     expect(create).to_be_enabled()
+    page.set_viewport_size({'width': 740, 'height': 780})
+    page.evaluate("document.documentElement.style.setProperty('--fs', '1.5')")
+    page.evaluate('fixture.invite()')
+    button('Не сейчас').click()
+    expect(button('Войти')).to_have_count(0)
+    for event in ['denied', 'joined']:
+        page.evaluate('fixture.invite()')
+        expect(button('Войти')).to_be_enabled()
+        assert page.locator('.bar').evaluate('el => el.scrollWidth <= el.clientWidth')
+        button('Войти').click()
+        expect(create).to_be_disabled()
+        page.evaluate('fixture.' + event + '()')
+        if event == 'denied':
+            expect(create).to_be_enabled()
+    button('Выйти из комнаты').click()
+    expect(button('Выйти из комнаты')).to_be_disabled()
+    page.evaluate('fixture.left()')
+    expect(create).to_be_enabled()
+    assert page.evaluate('fixture.created') == 2
     assert not errors, errors
     print('Room navigation passed')
     browser.close()
