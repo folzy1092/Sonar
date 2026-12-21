@@ -117,14 +117,14 @@ def test_mismatch_callback_preserves_queue_and_business_result_without_provider_
     payments.attach(con, order.id, "mismatch-notify")
     app.state.platega.states["mismatch-notify"] = {
         "id": "mismatch-notify", "payload": order.id, "status": "CONFIRMED", "paymentMethod": 2,
-        "paymentDetails": {"amount": "10.10", "currency": "RUB"},
+        "paymentDetails": {"amount": "10.11", "currency": "RUB"},
     }
     bot.fail = True
     posted = client.post(CALLBACK, json={"id": "mismatch-notify", "status": "CONFIRMED"})
     assert posted.status_code == 200 and posted.json() == {"ok": True}
     assert payments.get(con, order.id).status == "mismatch" and payments.balance(con, uid) == 0
     assert con.execute("SELECT COUNT(*) FROM pay_notify_outbox").fetchone()[0] == 1
-    assert con.execute("SELECT message FROM pay_notify_outbox").fetchone()[0].find("10.10 RUB") >= 0
+    assert con.execute("SELECT message FROM pay_notify_outbox").fetchone()[0].find("10.11 RUB") >= 0
     app.state.platega = None
     bot.fail = False
     at += 5 * 60_000
@@ -134,7 +134,7 @@ def test_mismatch_callback_preserves_queue_and_business_result_without_provider_
 
 
 @pytest.mark.parametrize(("amount", "expected_status", "expected_balance"), [
-    ("10.10", "mismatch", 0), ("10.00", "paid", 10),
+    ("10.11", "mismatch", 0), ("10.10", "paid", 10),
 ])
 def test_queue_storage_rollback_does_not_change_callback_or_payment_state(
         client, app, con, bot, caplog, amount, expected_status, expected_balance):

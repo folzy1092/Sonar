@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest'
 import * as app from '../../../windows/src/lib/subscription'
 import {
   FREE_LIMITS, PERIODS, PERKS, PLANS, findPeriod, findPlan, lowestMonthly, normalizeUsername, parsePayQuery, payQuery,
-  perMonth, price, rub, savedPercent,
+  perMonth, price, rub, savedPercent, checkoutTotal,
 } from './plans'
 
 describe('plans.json совпадает с приложением (windows/src/lib/subscription.ts)', () => {
@@ -98,4 +98,18 @@ describe('цена в месяц', () => {
   test('самая низкая — 113 ₽ (Ping за год)', () => {
     expect(lowestMonthly()).toBe(113)
   })
+})
+
+test('СБП добавляет ровно 1% к итогу после скидки, остальные способы сохраняют цену', () => {
+  expect(checkoutTotal(150, 'sbp')).toBe('151,50 ₽')
+  expect(checkoutTotal(10, 'sbp')).toBe('10,10 ₽')
+  for (const plan of PLANS) {
+    for (const period of PERIODS) {
+      const base = price(plan, period)
+      const shown = checkoutTotal(base, 'sbp').replace(/[ , ₽]/g, '')
+      expect(Number(shown)).toBe(base * 101)
+      expect(checkoutTotal(base, 'crypto')).toBe(rub(base))
+      expect(checkoutTotal(base)).toBe(rub(base))
+    }
+  }
 })

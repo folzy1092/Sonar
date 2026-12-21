@@ -584,7 +584,7 @@ def test_topup_money_can_pay_for_deep_without_bonus_reset_or_double_reversal(sit
     order = payments.create_test_topup(con, owner)
     payments.attach(con, order.id, "tx-balance")
     assert payments.apply(con, order.id, "CONFIRMED", 10, "RUB") == "noop"
-    assert payments.apply(con, order.id, "CONFIRMED", "10.00", "RUB", verified_provider=True) == "paid"
+    assert payments.apply(con, order.id, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "paid"
     assert client.get("/api/me/subscription", headers=auth).json()["balance"] == 10
     def purchase():
         return client.post("/api/me/subscription/balance", headers=auth, json={"plan": "ping", "period": "1m"})
@@ -623,10 +623,10 @@ def test_topup_signed_duplicate_cannot_release_dispute_and_partial_is_not_full_d
     owner = add_user(con, "wallet_dispute")
     order = payments.create_test_topup(con, owner)
     payments.attach(con, order.id, "tx")
-    tx = {"id": "tx", "paymentMethod": "SBPQR", "payload": order.id, "status": "CONFIRMED", "paymentDetails": {"amount": 10, "currency": "RUB"}}
+    tx = {"id": "tx", "paymentMethod": "SBPQR", "payload": order.id, "status": "CONFIRMED", "paymentDetails": {"amount": "10.10", "currency": "RUB"}}
     site.app.state.platega.states["tx"] = tx
     def callback(status, signed=True, **extra):
-        data = {"id": "tx", "payload": order.id, "amount": 10, "currency": "RUB", "paymentMethod": 2,
+        data = {"id": "tx", "payload": order.id, "amount": "10.10", "currency": "RUB", "paymentMethod": 2,
                 "status": status, **extra}
         r = client.post("/api/pay/platega/callback", json=data, headers=HOOK if signed else {})
         assert r.status_code == 200, r.text
@@ -641,7 +641,7 @@ def test_topup_signed_duplicate_cannot_release_dispute_and_partial_is_not_full_d
     tx["paymentDetails"]["amount"] = 10.01
     callback("CONFIRMED")
     assert payments.get(con, order.id).status == "disputed" and payments.balance(con, owner) == 0
-    tx["paymentDetails"]["amount"] = 10
+    tx["paymentDetails"]["amount"] = "10.10"
     callback("CONFIRMED")  # дословная поздняя копия первоначального подписанного callback
     assert payments.get(con, order.id).status == "disputed" and payments.balance(con, owner) == 0
     assert act(client, order.id, "check").status_code == 303
@@ -649,7 +649,7 @@ def test_topup_signed_duplicate_cannot_release_dispute_and_partial_is_not_full_d
     # Документированный GET не содержит refundStatus, итог операции приходит подписанным callback.
     for _ in range(2):
         callback("PARTIALLY_REFUNDED", refundStatus="Succeeded", refundId="r1")
-    callback("CONFIRMED")  # paymentDetails.amount = 10 — это исходная сумма, не остаток
+    callback("CONFIRMED")  # paymentDetails.amount = 10.10 — это исходная сумма, не остаток
     assert payments.get(con, order.id).status == "partial_review" and payments.balance(con, owner) == 0
     assert attention(con)["partial_review"] == 1
     assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == int(not dispute_first)
@@ -675,6 +675,7 @@ def test_terminal_topup_mismatch_admin_reconcile_does_not_report_success(site):
     st = site.app.state
     owner = add_user(site.con, "owner_reconcile_terminal")
     order = payments.create_test_topup(site.con, owner)
+    site.con.execute("UPDATE payments SET buyer_fee_kopecks=0 WHERE id=?", (order.id,))  # до миграции
     payments.attach(site.con, order.id, "topup-real-id")
     assert payments.apply(site.con, order.id, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "mismatch"
     st.platega.states["topup-real-id"] = {"id": "topup-real-id", "payload": order.id, "status": "CONFIRMED",
@@ -700,6 +701,7 @@ def test_owner_can_close_reviewed_mismatch_and_start_distinct_topup(site):
     path = "/api/web/profile/test-topup"
     assert browser.post(path, headers=headers).status_code == 200
     old = st.platega.created[0]["order_id"]
+    site.con.execute("UPDATE payments SET buyer_fee_kopecks=0 WHERE id=?", (old,))  # старый заказ
     assert payments.apply(site.con, old, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "mismatch"
     assert browser.get(path, headers=headers).json()["can_start"] is False
     assert browser.post(path, headers=headers).status_code == 409
@@ -737,8 +739,8 @@ def test_owner_can_close_reviewed_mismatch_and_start_distinct_topup(site):
         assert payments.apply(site.con, old, status, "10.00", "RUB", verified_provider=True) == "noop"
     assert payments.get(site.con, old).status == "mismatch"
     assert payments.balance(site.con, owner) == 0
-    assert payments.apply(site.con, new, "CONFIRMED", "10.00", "RUB", verified_provider=True) == "paid"
-    assert payments.apply(site.con, new, "REFUNDED", "10.00", "RUB", verified_provider=True) == "refunded"
+    assert payments.apply(site.con, new, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "paid"
+    assert payments.apply(site.con, new, "REFUNDED", "10.10", "RUB", verified_provider=True) == "refunded"
     assert browser.post(path, headers=headers).status_code == 409
 
 def test_test_topup_concurrent_creators_leave_one_order(tmp_path):
@@ -794,11 +796,11 @@ def test_owner_rechecks_existing_mismatch_without_charging_or_unlocking(site):
     assert st.platega.asked == ["tx-recheck"]
     card = f"/admin/payments/{order.id}"
     assert "не вернула сумму" in site.owner.get(card).text
-    provider["paymentDetails"]["amount"] = "10.00"
+    provider["paymentDetails"]["amount"] = "10.10"
     site.con.execute("UPDATE payments SET checked_at=0 WHERE id=?", (order.id,))
     state = browser.get(page + "?recheck=1", headers=headers).json()
     assert state["status"] == "mismatch" and "на сверке" in state["check_note"]
-    assert "По сверке кассы 10.00 RUB" in state["check_note"]
+    assert "По сверке кассы 10.10 RUB" in state["check_note"]
     assert st.platega.asked == ["tx-recheck", "tx-recheck"]
     assert payments.balance(site.con, uid) == 0
     assert site.con.execute("SELECT COUNT(*) FROM payments WHERE user_id=?", (uid,)).fetchone()[0] == 1
@@ -810,7 +812,7 @@ def test_owner_card_explains_unverified_currency_then_valid_status(site):
     order = payments.create_test_topup(site.con, uid)
     payments.attach(site.con, order.id, "tx-currency")
     tx = {"id": "tx-currency", "payload": order.id, "status": "CONFIRMED",
-          "paymentMethod": "SBPQR", "paymentDetails": {"amount": 10}}
+          "paymentMethod": "SBPQR", "paymentDetails": {"amount": "10.10"}}
     site.platega.states["tx-currency"] = tx
     result = act(site.owner, order.id, "check")
     assert "не подтвердила валюту" in site.owner.get(result.headers["location"]).text

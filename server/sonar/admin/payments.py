@@ -273,7 +273,7 @@ async def credit(st, admin: str, order_id: str, reason_text: str) -> str:
             raise PayAdminError("pay_not_creditable")
         if order.user_id is None:
             raise PayAdminError("pay_no_user")
-        outcome = payments.apply(con, order_id, "CONFIRMED", order.amount, "RUB")
+        outcome = payments.apply(con, order_id, "CONFIRMED", order.expected, "RUB")
         if outcome != "paid":
             raise PayAdminError("pay_already" if outcome == "noop" else "pay_not_creditable")
         users.audit(con, admin, "pay_credit", order_id, reason=reason, before=order.status, amount=order.amount,

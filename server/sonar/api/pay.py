@@ -191,12 +191,42 @@ async def check_order(st, order: payments.Order) -> str:
     if not tx or tx.get("payload") not in (None, order.id):
         await pay_notify.payment_event(st, order, "poll", "identity_mismatch")
         return "noop"
-    details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
-    status = str(tx.get("status", ""))
+    return await _check_subscription(st, order, tx, str(tx.get("status", "")).upper(), "poll")
+
+
+async def _check_subscription(st, order, tx, status, stage, *, signed=None, verified_event=True):
+    """Сумму для выдачи Deep берём только из GET. Обе точки входа сверяют один и тот же счёт."""
+    callback = stage == "callback"
+    problem = None
+    if order.buyer_fee_kopecks:
+        problem = topup_check.identity(order, tx)
+        if problem:
+            if verified_event:
+                await pay_notify.payment_event(st, order, stage, "identity_mismatch", reason=problem)
+            else:
+                pay_notify.payment_logged(order, stage, "identity_mismatch", reason=problem)
+            return "noop"
+        if status == "CONFIRMED":
+            if str(tx.get("refundStatus", "")).lower() == "succeeded":
+                status = "PARTIALLY_REFUNDED"
+            else:
+                problem = topup_check.issue(order, tx, signed)
+                if problem in topup_check.INCOMPLETE:
+                    await pay_notify.payment_event(st, order, stage, problem, data=tx)
+                    if callback:
+                        raise ApiError(503, "provider_unavailable", "Заказ пока не подтверждён кассой")
+                    return "noop"
+    details = topup_check.details(tx)
     outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
-                             verified_provider=True)
-    await pay_notify.payment_event(st, order, "poll", _report_outcome(st.con, outcome, status, order), data=tx)
-    await _notify(st, order.id, outcome, str(tx.get("refundId") or f"{order.provider_id}:{str(tx.get('status', '')).upper()}"))
+                             from_callback=callback, verified_provider=True,
+                             confirmation_conflict=problem == "callback_conflict")
+    report = _report_outcome(st.con, outcome, status, order)
+    if verified_event:
+        await pay_notify.payment_event(st, order, stage, report, data=tx, reason=problem)
+    else:
+        pay_notify.payment_logged(order, stage, report, data=tx, reason=problem)
+    refund_id = (signed or {}).get("refundId") or tx.get("refundId")
+    await _notify(st, order.id, outcome, str(refund_id or f"{order.provider_id}:{status}"))
     return outcome
 
 
@@ -307,7 +337,7 @@ async def _check_topup(st, order, tx, status, stage, signed=None):
     if status == "CONFIRMED" and str(tx.get("refundStatus", "")).lower() == "succeeded":
         status = "PARTIALLY_REFUNDED"
     problem = topup_check.issue(order, tx, signed) if status == "CONFIRMED" else None
-    if problem in ("method_unverified", "amount_missing", "amount_invalid", "currency_missing"):
+    if problem in topup_check.INCOMPLETE:
         # Недостаток доказательств допускает повторный GET, а не второй счёт.
         await _topup_problem(st, order, stage, problem, tx)
         if stage == "callback":
@@ -315,7 +345,7 @@ async def _check_topup(st, order, tx, status, stage, signed=None):
         return "noop"
     details = topup_check.details(tx)
     outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
-                             verified_provider=True, topup_conflict=problem == "callback_conflict")
+                             verified_provider=True, confirmation_conflict=problem == "callback_conflict")
     report = _report_outcome(st.con, outcome, status, order)
     if report == "mismatch":
         # Старая блокировка остаётся даже при последующем правильном ответе.
@@ -436,18 +466,9 @@ async def _platega_callback(request: Request):
     if test_topup:
         await _check_topup(st, order, tx, status, "callback", data if authentic else None)
         return {"ok": True}
-    details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
     verified_event = authentic or (verified_id and (stored_id or tx.get("payload") == order.id))
-    outcome = payments.apply(st.con, order.id, status,
-                             details.get("amount", data.get("amount")),
-                             details.get("currency", data.get("currency")),
-                             from_callback=True, verified_provider=True)
-    report = _report_outcome(st.con, outcome, status, order)
-    if verified_event:
-        await pay_notify.payment_event(st, order, "callback", report, data=tx)
-    else:
-        pay_notify.payment_logged(order, "callback", report, data=tx)
-    await _notify(st, order.id, outcome, str(data.get("refundId") or f"{tid}:{status}"))
+    await _check_subscription(st, order, tx, status, "callback", signed=data if authentic else None,
+                              verified_event=verified_event)
     return {"ok": True}
 
 

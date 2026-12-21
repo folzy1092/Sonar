@@ -17,6 +17,7 @@ export interface Period {
   readonly discount: number
 }
 
+export const SBP_BUYER_PERCENT = data.sbp_buyer_percent
 export const PLANS = data.plans as readonly Plan[]
 export const PERIODS = data.periods as readonly Period[]
 export const PERKS: readonly string[] = data.perks
@@ -60,8 +61,19 @@ export function savedPercent(plan: Plan, period: Period): number {
 }
 
 /** «1 799 ₽» — тонкий пробел между тысячами, одинаково на всех языках сайта. */
+function digits(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
+}
+
 export function rub(n: number): string {
-  return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ₽`
+  return digits(n) + ' ₽'
+}
+
+/** Цена тарифа в целых рублях. Доля покупателя прибавляется только к итогу СБП. */
+export function checkoutTotal(base: number, method?: string): string {
+  if (method !== 'sbp') return rub(base)
+  const kopecks = base * (100 + SBP_BUYER_PERCENT)
+  return `${digits(Math.floor(kopecks / 100))},${String(kopecks % 100).padStart(2, '0')} ₽`
 }
 
 /** Убирает «@» и пробелы, приводит к нижнему регистру; неверное имя → пустая строка. */

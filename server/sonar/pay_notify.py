@@ -311,12 +311,12 @@ def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None
         logged = amount.replace(".", ",") + " ₽"
     log.log(logging.WARNING if outcome in _TECHNICAL else logging.INFO,
             "payment kind=%s order=%s stage=%s outcome=%s provider_status=%s expected=%s RUB actual=%s reason=%s%s",
-            kind, order.id[-8:], stage, outcome, status, order.amount, logged, reason or outcome, diagnostic)
+            kind, order.id[-8:], stage, outcome, status, order.expected, logged, reason or outcome, diagnostic)
     return actual
 
 
 def _technical_text(order: payments.Order, outcome: str, actual: str, reason: str | None) -> str:
-    suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
+    suffix = f"; ожидалось {order.expected} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
     what = _TECHNICAL[outcome]
     if order.plan == payments.TEST_TOPUP_PLAN:
         what = topup_check.REASONS.get(reason or outcome, what)

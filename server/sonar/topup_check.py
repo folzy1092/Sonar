@@ -1,4 +1,4 @@
-"""Проверка только тестового СБП. Сумма счёта берётся из GET, не из уведомления или комиссии."""
+"""Проверка СБП для подписок и тестового пополнения. Сумма счёта берётся из GET, не из уведомления или комиссии."""
 from __future__ import annotations
 
 import re
@@ -10,6 +10,8 @@ from .db import kv_get, kv_set
 if TYPE_CHECKING:
     from .payments import Order
 
+
+INCOMPLETE = {"method_unverified", "amount_missing", "amount_invalid", "currency_missing"}
 
 REASONS = {
     "provider_failed": "Касса сообщила о сбое платежа",
@@ -86,7 +88,7 @@ def issue(order: Order, data: dict, signed: dict | None = None) -> str | None:
         return "currency_missing"
     if currency.upper() != "RUB":
         return "currency_mismatch"
-    if actual != order.amount:
+    if actual != order.expected:
         return "amount_mismatch"
     if not order.user_id:
         return "account_missing"

@@ -1,4 +1,5 @@
 """Оплата Sonar Deep (payments.py, api/pay.py): цены как у клиентов, заказ, вебхук Platega, рефералка, места, баланс."""
+from decimal import Decimal
 import hashlib
 import itertools
 import json
@@ -42,8 +43,9 @@ class FakePlatega:
             raise PlategaError("нет связи")
         self.created.append(kw)
         tid = f"tx-{len(self.created)}"
-        self.states[tid] = {"id": tid, "status": "PENDING", "payload": kw["order_id"],
-                            "paymentDetails": {"amount": kw["amount"], "currency": "RUB"}}
+        total = Decimal(kw["amount"]) * (Decimal("1.01") if kw["method"] == 2 else 1)
+        self.states[tid] = {"paymentMethod": kw["method"], "id": tid, "status": "PENDING", "payload": kw["order_id"],
+                            "paymentDetails": {"amount": total, "currency": "RUB"}}
         return Created(tid, f"https://pay.example/{tid}")
 
     async def status(self, tid):
@@ -82,6 +84,7 @@ def order(client, **kw):
 
 def test_prices_match_site_plans_json():
     data = json.loads((REPO / "site/data/plans.json").read_text())
+    assert data["sbp_buyer_percent"] == payments.SBP_BUYER_PERCENT
     assert {p["id"]: (p["seats"], p["monthly"]) for p in data["plans"]} == {k: (v[1], v[2]) for k, v in subs.PLANS.items()}
     assert {p["id"]: (p["months"], p["discount"]) for p in data["periods"]} == payments.PERIODS
 
@@ -176,7 +179,7 @@ def test_callback_confirms_once_and_pays_referrer(client, app, con):
     bob = add_user(con, "bob", referred_by=ref)
     oid = order(client).json()["order_id"]
     app.state.platega.states["tx-1"]["status"] = "CONFIRMED"
-    hook = {"id": "tx-1", "status": "CONFIRMED", "amount": 765, "currency": "RUB", "payload": oid}
+    hook = {"id": "tx-1", "status": "CONFIRMED", "amount": 772.65, "currency": "RUB", "payload": oid}
     for _ in range(2):  # повтор вебхука ничего не удваивает
         assert client.post("/api/pay/platega/callback", json=hook, headers=HOOK).json() == {"ok": True}
     deep = subs.effective(con, bob)
@@ -218,7 +221,7 @@ def test_callback_headers_are_not_required_nor_trusted(client, app, con):
     """Без заголовков и с неверными — тот же путь: статус из тела не берём, спрашиваем Platega."""
     bob = add_user(con, "bob")
     oid = order(client).json()["order_id"]
-    hook = {"id": "tx-1", "status": "CONFIRMED", "amount": 765, "currency": "RUB", "payload": oid}
+    hook = {"id": "tx-1", "status": "CONFIRMED", "amount": 772.65, "currency": "RUB", "payload": oid}
     # Platega говорит «ещё не оплачено» — тело не помогает, ни с заголовками, ни без
     for headers in (None, {"X-MerchantId": MERCHANT, "X-Secret": "nope"}):
         assert client.post("/api/pay/platega/callback", json=hook, headers=headers).status_code == 503
@@ -301,7 +304,7 @@ def hook(client, app, status, platega_status=None, signed=True, **extra):
     tx["status"] = platega_status or status
     if "refundStatus" in extra:
         tx["refundStatus"] = extra["refundStatus"]
-    return client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": status, "amount": 765, "currency": "RUB",
+    return client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": status, "amount": 772.65, "currency": "RUB",
                                                            **extra}, headers=HOOK if signed else None)
 
 
@@ -470,7 +473,7 @@ def test_no_referral_from_banned_referrer(con):
     con.execute("UPDATE users SET banned = 1 WHERE id = ?", (ref,))
     o = payments.create(con, bob, "ping", "1m", 2, (2,))
     payments.attach(con, o.id, "tx")
-    assert payments.apply(con, o.id, "CONFIRMED", 150, "RUB") == "paid"
+    assert payments.apply(con, o.id, "CONFIRMED", "151.50", "RUB") == "paid"
     assert payments.balance(con, ref) == 0
 
 

@@ -5,7 +5,7 @@
 import { jsonForScript } from '../../lib/json-for-script'
 import { href, useT, type Lang } from '../../i18n'
 import { METHOD_KEYS, type MethodKey } from '../../lib/pay-live'
-import { PERIODS, PLANS } from '../../lib/plans'
+import { PERIODS, PLANS, SBP_BUYER_PERCENT } from '../../lib/plans'
 import type { TabId } from '../../lib/account'
 import Icon from '../Icon.astro'
 
@@ -23,7 +23,7 @@ const seatsLabel = (seats: number) => tn(seats, '{n} место|{n} места|{
 
 /** Способы оплаты — только СБП и криптовалюта. */
 const METHODS: Record<MethodKey, { icon: string; name: string }> = {
-  sbp: { icon: 'mc:qrcode-line', name: t('СБП') },
+  sbp: { icon: 'mc:qrcode-line', name: `${t('СБП')} (+${SBP_BUYER_PERCENT}%)` },
   crypto: { icon: 'mc:coin-line', name: t('Криптовалюта') },
 }
 const METHOD_ORDER = METHOD_KEYS

@@ -1,6 +1,7 @@
 {
   "$comment": "Зеркало windows/src/lib/subscription.ts (сверяет тест src/lib/plans.test.ts). Помесячные цены утвердил владелец 2026-11-18, ×1,5 — 2026-11-22, скидки за срок — черновик.",
   "currency": "RUB",
+  "sbp_buyer_percent": 1,
   "plans": [
     { "id": "ping", "name": "Ping", "seats": 1, "monthly": 150 },
     { "id": "echo", "name": "Echo", "seats": 2, "monthly": 285 },

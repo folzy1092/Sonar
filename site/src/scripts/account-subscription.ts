@@ -103,10 +103,8 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
   }
 
   /** Номер выбранного способа; выбора нет (сервер не открыл ни одного) — `undefined`, заказ не отправляем. */
-  const methodId = (): number | undefined => {
-    const key = methodInputs.find((i) => i.checked)?.value
-    return live.methods.find((m) => m.key === key)?.id
-  }
+  const methodKey = () => methodInputs.find((i) => i.checked)?.value
+  const methodId = () => live.methods.find((m) => m.key === methodKey())?.id
 
   // ---- отрисовка ----
 
@@ -154,8 +152,8 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     show(termsBox, live.enabled)
     show(bar, live.enabled)
     show(offBox, !live.enabled)
-    if (summaryEl) summaryEl.textContent = summaryLine(current, currentPeriod, s.periods[currentPeriod.id])
-    if (payText) payText.textContent = busy ? s.going : payLabel(s.go, current, currentPeriod)
+    if (summaryEl) summaryEl.textContent = summaryLine(current, currentPeriod, s.periods[currentPeriod.id], methodKey())
+    if (payText) payText.textContent = busy ? s.going : payLabel(s.go, current, currentPeriod, methodKey())
     if (payBtn) {
       payBtn.disabled = busy || !agree?.checked || methodId() === undefined
       payBtn.title = agree?.checked ? '' : s.needAgree
@@ -186,6 +184,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
       render()
     }),
   )
+  methodInputs.forEach((i) => i.addEventListener('change', render))
   agree?.addEventListener('change', render)
 
   // ---- заказ ----

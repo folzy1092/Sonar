@@ -7,6 +7,7 @@ import { blockReason, ownStatus, type BlockReason } from '../lib/pay-block'
 import type { Lang } from '../i18n'
 import {
   PERIODS,
+  checkoutTotal,
   findPeriod,
   findPlan,
   normalizeUsername,
@@ -127,7 +128,8 @@ export function initPay(root: HTMLElement): void {
     setText(root, '[data-sum-name]', strings.plans[plan.id].name)
     setText(root, '[data-sum-title]', strings.periods[period.id].title)
     setText(root, '[data-sum-short]', strings.periods[period.id].short)
-    root.querySelectorAll<HTMLElement>('[data-sum-total]').forEach((el) => tweenNumber(el, price(plan, period), rub))
+    const method = root.querySelector<HTMLInputElement>('input[name="method"]:checked')?.value
+    setText(root, '[data-sum-total]', checkoutTotal(price(plan, period), method))
     const userEl = root.querySelector<HTMLElement>('[data-sum-user]')
     if (userEl) {
       userEl.innerHTML = sel.username
@@ -268,6 +270,8 @@ function enableForm(
     return strings.lower.replace('{plan}', findPlan(r.plan).name).replace('{date}', dayLabel(r.until, strings.locale as Lang))
   }
   const sync = () => {
+    const { plan, period } = selection()
+    setText(root, '[data-sum-total]', checkoutTotal(price(findPlan(plan), findPeriod(period)), current()))
     if (methodRow) methodRow.textContent = strings.methods[current()] ?? ''
     const method = ids.get(current())
     const reason = reasonOf()

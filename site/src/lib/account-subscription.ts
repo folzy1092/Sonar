@@ -3,7 +3,7 @@
 // Ответам сервера не доверяем: кривое поле — «подписки нет», страница не падает.
 import type { Lang } from '../i18n'
 import { dayLabel, readUser } from './account'
-import { DEFAULT_PLAN, PLANS, findPlan, price, rub, type Period, type Plan, type PlanId } from './plans'
+import { DEFAULT_PLAN, PLANS, findPlan, price, checkoutTotal, type Period, type Plan, type PlanId } from './plans'
 
 export type DeepVia = 'own' | 'seat'
 
@@ -92,13 +92,13 @@ export function contextLine(status: DeepStatus, now: number, lang: Lang, tpl: Co
 }
 
 /** Плашка снизу: «Echo · 1 месяц · 285 ₽». `periodLabel` — уже переведённое «1 месяц». */
-export function summaryLine(plan: Plan, period: Period, periodLabel: string): string {
-  return [plan.name, periodLabel, rub(price(plan, period))].join(' · ')
+export function summaryLine(plan: Plan, period: Period, periodLabel: string, method?: string): string {
+  return [plan.name, periodLabel, checkoutTotal(price(plan, period), method)].join(' · ')
 }
 
 /** Подпись кнопки: «Оплатить 285 ₽». */
-export function payLabel(template: string, plan: Plan, period: Period): string {
-  return template.replace('{price}', rub(price(plan, period)))
+export function payLabel(template: string, plan: Plan, period: Period, method?: string): string {
+  return template.replace('{price}', checkoutTotal(price(plan, period), method))
 }
 
 const ORDER_ERRORS = [

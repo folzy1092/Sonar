@@ -53,7 +53,7 @@ def hook(client, app, status, platega_status=None, **extra):
     tx["status"] = platega_status or status
     if "refundStatus" in extra:
         tx["refundStatus"] = extra["refundStatus"]
-    return client.post(CALLBACK, json={"id": "tx-1", "status": status, "amount": 765, "currency": "RUB", **extra},
+    return client.post(CALLBACK, json={"id": "tx-1", "status": status, "amount": 772.65, "currency": "RUB", **extra},
                        headers=HOOK)
 
 
@@ -101,7 +101,7 @@ def test_mismatch_disputed_chargeback_refund_each_one_message(client, app, con, 
 
     def hook2(status, platega_status=None, **extra):
         tx["status"] = platega_status or status
-        return client.post(CALLBACK, json={"id": "tx-2", "status": status, "amount": 765, "currency": "RUB", **extra},
+        return client.post(CALLBACK, json={"id": "tx-2", "status": status, "amount": 772.65, "currency": "RUB", **extra},
                            headers=HOOK)
 
     hook2("CONFIRMED")
@@ -157,7 +157,7 @@ def test_dedup_key_blocks_repeat_even_if_apply_says_paid_again(con, app, bot):
     bob = add_user(con, "bob")
     o = payments.create(con, bob, "echo", "3m", 2, (2,))
     payments.attach(con, o.id, "tx-1")
-    payments.apply(con, o.id, "CONFIRMED", 765, "RUB")
+    payments.apply(con, o.id, "CONFIRMED", "772.65", "RUB")
     assert asyncio.run(pay_notify.announce(app.state, o.id, "paid", "tx-1:CONFIRMED")) is True
     assert asyncio.run(pay_notify.announce(app.state, o.id, "paid", "tx-1:CONFIRMED")) is False
     assert len(bot.sent) == 1
@@ -339,7 +339,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     order = payments.create_test_topup(con, owner)
     payments.attach(con, order.id, "topup-tx")
     provider = {"id": "topup-tx", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
-                "paymentDetails": {"amount": Decimal("10.1000000000"), "currency": "RUB"},
+                "paymentDetails": {"amount": Decimal("10.1100000000"), "currency": "RUB"},
                 "secret": "credential_PRIVATE", "checkout": "https://private.test/?token=PRIVATE"}
     app.state.platega.states["topup-tx"] = provider
     called = []
@@ -358,7 +358,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     assert called == [] and len(bot.sent) == 1
     message = bot.sent[0]["text"]
     assert bot.sent[0]["chat_id"] == GROUP
-    assert "Тестовое пополнение" in message and "10 RUB" in message and "10.10 RUB" in message
+    assert "Тестовое пополнение" in message and "ожидалось 10.10 RUB" in message and "10.11 RUB" in message
     assert "paymentDetails.amount_type=number" in caplog.text
     assert "stage=callback outcome=mismatch" in caplog.text and "stage=poll outcome=mismatch" in caplog.text
     for forbidden in ("owner_topup_private", "credential_PRIVATE", "https://private.test", "topup-tx"):
@@ -368,6 +368,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
 def test_replay_preexisting_topup_mismatch_reports_without_unlocking_it(client, app, con, bot):
     owner = add_user(con, "owner_historical")
     order = payments.create_test_topup(con, owner)
+    con.execute("UPDATE payments SET buyer_fee_kopecks=0 WHERE id=?", (order.id,))  # до миграции
     payments.attach(con, order.id, "existing-tx")
     assert payments.apply(con, order.id, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "mismatch"
     assert bot.sent == []  # Observability does not itself replay historical transactions.
@@ -433,7 +434,7 @@ def test_unattached_order_with_only_untrusted_callback_payload_does_not_notify(c
     ({"paymentDetails": {"amount": "PRIVATE", "currency": "RUB"}}, "amount_invalid", "pending"),
     ({"paymentDetails": {"amount": "1_0", "currency": "RUB"}}, "amount_invalid", "pending"),
     ({"paymentDetails": {"amount": True, "currency": "RUB"}}, "amount_invalid", "pending"),
-    ({"paymentDetails": {"amount": "10.10", "currency": "RUB"}}, "amount_mismatch", "mismatch"),
+    ({"paymentDetails": {"amount": "10.09", "currency": "RUB"}}, "amount_mismatch", "mismatch"),
     ({"paymentDetails": {"amount": "10.00000000000001", "currency": "RUB"}}, "amount_mismatch", "mismatch"),
     ({"paymentDetails": {"amount": 10}}, "currency_missing", "pending"),
     ({"paymentDetails": {"amount": 10, "currency": "USD"}}, "currency_mismatch", "mismatch"),
@@ -447,10 +448,10 @@ def test_topup_unverified_details_are_not_credited(client, app, con, bot, caplog
     order = payments.create_test_topup(con, uid)
     payments.attach(con, order.id, "provider_PRIVATE")
     provider = {"id": "provider_PRIVATE", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
-                "paymentDetails": {"amount": 10, "currency": "RUB"}, **patch}
+                "paymentDetails": {"amount": "10.10", "currency": "RUB"}, **patch}
     app.state.platega.states["provider_PRIVATE"] = provider
-    # Вебхук содержит 10 RUB, но суммы самого GET может не быть.
-    event = {"id": "provider_PRIVATE", "payload": order.id, "status": "CONFIRMED", "amount": 10, "currency": "RUB"}
+    # Вебхук содержит 10.10 RUB, но суммы самого GET может не быть.
+    event = {"id": "provider_PRIVATE", "payload": order.id, "status": "CONFIRMED", "amount": "10.10", "currency": "RUB"}
     for _ in range(2):
         client.post(CALLBACK, headers=HOOK, json=event)
     asyncio.run(pay.check_order(app.state, payments.get(con, order.id)))
@@ -465,7 +466,7 @@ def test_topup_unverified_details_are_not_credited(client, app, con, bot, caplog
     if cause in ("amount_missing", "amount_invalid"):
         assert "расхождение" not in alert.lower()
         assert "сумм" in alert.lower()
-        provider["paymentDetails"] = {"amount": "10.000000000", "currency": "RUB"}
+        provider["paymentDetails"] = {"amount": "10.100000000", "currency": "RUB"}
         assert asyncio.run(pay.check_order(app.state, payments.get(con, order.id))) == "paid"
         assert client.post(CALLBACK, headers=HOOK, json=event).status_code == 200
         assert payments.balance(con, uid) == 10
@@ -473,7 +474,7 @@ def test_topup_unverified_details_are_not_credited(client, app, con, bot, caplog
 
 
 @pytest.mark.parametrize("conflict", [
-    {"amount": "10.10"}, {"currency": "USD"}, {"status": "CANCELED"}, {"payload": "another"},
+    {"amount": "10.00"}, {"currency": "USD"}, {"status": "CANCELED"}, {"payload": "another"},
     {"paymentMethod": "CARD"},
 ])
 def test_topup_conflicting_signed_event_cannot_be_cleared_by_poll(client, app, con, bot, conflict):
@@ -482,8 +483,8 @@ def test_topup_conflicting_signed_event_cannot_be_cleared_by_poll(client, app, c
     payments.attach(con, order.id, "provider")
     app.state.platega.states["provider"] = {
         "id": "provider", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
-        "paymentDetails": {"amount": 10, "currency": "RUB"}}
-    event = {"id": "provider", "status": "CONFIRMED", "amount": 10, "currency": "RUB", "payload": order.id, **conflict}
+        "paymentDetails": {"amount": "10.10", "currency": "RUB"}}
+    event = {"id": "provider", "status": "CONFIRMED", "amount": "10.10", "currency": "RUB", "payload": order.id, **conflict}
     assert client.post(CALLBACK, headers=HOOK, json=event).status_code == 200
     asyncio.run(pay.check_order(app.state, payments.get(con, order.id)))
     assert payments.balance(con, uid) == 0
@@ -525,12 +526,13 @@ def test_topup_late_confirmation_after_cancellation(client, app, con, bot):
     ("10.0000000000000001", "10,0000000000000001", 0),
     ("10.0000000000000000", "10,00", 10),
 ])
-def test_topup_get_exact_amount_in_log_and_ledger(app, con, caplog, raw, shown, balance):
+def test_legacy_topup_get_exact_amount_in_log_and_ledger(app, con, caplog, raw, shown, balance):
     from sonar.platega import _STATUS_JSON
 
     caplog.set_level("INFO", logger="sonar.pay_notify")
     owner = add_user(con, "topup_decimal")
     order = payments.create_test_topup(con, owner)
+    con.execute("UPDATE payments SET buyer_fee_kopecks=0 WHERE id=?", (order.id,))  # до миграции
     payments.attach(con, order.id, "decimal-tx")
     tx = _STATUS_JSON('{"status":"CONFIRMED","paymentMethod":"SBPQR","comission":0.8000000000000000,'
                       '"comissionType":0,"paymentDetails":{"currency":"RUB","amount":' + raw + '}}')

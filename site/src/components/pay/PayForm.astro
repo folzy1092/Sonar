@@ -4,6 +4,7 @@
 // сервер не включил её (`GET /api/config` → `payments.enabled`), видна плашка «Скоро» и кнопка неактивна.
 import { href, useT, type Lang } from '../../i18n'
 import {
+  SBP_BUYER_PERCENT,
   DEFAULT_PERIOD,
   DEFAULT_PLAN,
   PERIODS,
@@ -38,7 +39,7 @@ const monthsLabel = (months: number) => tn(months, '{n} месяц|{n} меся�
 
 /** Способы оплаты — только СБП и криптовалюта; что из них открыто магазину, сервер скажет в `/api/config`. */
 const METHODS: Record<MethodKey, { icon: string; name: string }> = {
-  sbp: { icon: 'mc:qrcode-line', name: t('СБП') },
+  sbp: { icon: 'mc:qrcode-line', name: `${t('СБП')} (+${SBP_BUYER_PERCENT}%)` },
   crypto: { icon: 'mc:coin-line', name: t('Криптовалюта') },
 }
 const METHOD_ORDER = METHOD_KEYS
@@ -223,7 +224,7 @@ const strings = {
         <b data-sum-name>{strings.plans[plan.id].name}</b>
         <span class="muted" data-sum-short>{strings.periods[period.id].short}</span>
       </span>
-      <span class="sum__toggle-price" data-sum-total data-value={price(plan, period)}>{rub(price(plan, period))}</span>
+      <span class="sum__toggle-price" data-sum-total>{rub(price(plan, period))}</span>
       <Icon name="mc:up-line" size={18} class="sum__chev" />
     </button>
     <div class="sum__body" id="sum-body">
@@ -256,7 +257,7 @@ const strings = {
         <p class="sum__user" data-sum-user>{strings.noUser}</p>
         <div class="sum__total">
           <span>{t('Итого')}</span>
-          <b data-sum-total data-value={price(plan, period)}>{rub(price(plan, period))}</b>
+          <b data-sum-total>{rub(price(plan, period))}</b>
         </div>
       </div>
     </div>
