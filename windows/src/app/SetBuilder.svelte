@@ -10,6 +10,8 @@
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
   import { remoteFlags } from '../lib/remote-flags.svelte'
+  import { deepReason, mySubscription } from '../lib/my-subscription.svelte'
+  import { deepLocked } from '../lib/subscription'
   import { camelotName } from '../player/blend/camelot'
   import { SET_CURVES } from '../player/blend/set-builder'
   import { CURVE_TEXT, SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
@@ -18,6 +20,8 @@
   const result = $derived(setBuilder.result)
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): «Играть со сведением» неактивна. */
   const blendOff = $derived(remoteFlags.off('blend'))
+  const blendLocked = $derived(deepLocked(mySubscription()))
+  const blendNote = $props.id()
   const pct = $derived(setBuilder.total ? (setBuilder.done / setBuilder.total) * 100 : 0)
 
   const summary = $derived.by(() => {
@@ -89,14 +93,17 @@
       {/if}
 
       {#if blendOff}
-        <p class="cut">{t('Сведение временно отключено. Ваша настройка сохранится.')}</p>
+        <p id={blendNote} class="cut">{t('Сведение временно отключено. Ваша настройка сохранится.')}</p>
+      {:else if blendLocked}
+        <p id={blendNote} class="cut lock"><Icon name="lock" size={14} />{deepReason()}</p>
       {/if}
       <footer>
         <button class="btn ghost" onclick={() => setBuilder.close()}>{t('Отмена')}</button>
         <button class="btn ghost" disabled={!result} onclick={() => void setBuilder.save()}>
           <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
-        <button class="btn main" disabled={!result || blendOff} onclick={() => void setBuilder.play()}>
+        <button class="btn main" disabled={!result || blendOff || blendLocked}
+          aria-describedby={blendOff || blendLocked ? blendNote : undefined} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>
@@ -297,6 +304,7 @@
     border-radius: 50%;
     background: var(--danger);
   }
+  .lock { display: flex; align-items: center; gap: var(--sp-2); }
   footer {
     display: flex;
     justify-content: flex-end;
