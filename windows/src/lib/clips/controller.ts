@@ -45,7 +45,7 @@ export type ClipView =
 
 export interface ClipHost {
   offline(): boolean
-  /** `POST /clips/search`: только название, исполнители и длительность. Ошибка — код `clip_search_*` или текст. */
+  /** Поиск по названию, исполнителям и длительности. Ошибка — код `clip_search_*` или текст. */
   search(q: { title: string; artists: string[]; durationMs?: number }): Promise<unknown>
   /** К записи на этом устройстве привязан локальный видеофайл (он играет под звук Sonar, без YouTube). */
   hasLocal(ref: string): Promise<boolean>
@@ -228,7 +228,9 @@ export class ClipController {
     if (!rec || rec.ref !== ref) return
     const { excluded } = clipChoices(this.memory(), ref)
     const decision = rankClips(rec, items.map(i => toCandidate(i, rec)), excluded)
-    const options = this.options(ref, items, excluded)
+    const suggestions = decision.kind === 'manual' ? new Set(decision.suggestions.map(s => s.candidate.id)) : null
+    const visible = items.filter(item => item.source !== 'youtube-music' || !suggestions || suggestions.has(item.id))
+    const options = this.options(ref, visible, excluded)
     if (decision.kind === 'auto') {
       const c = decision.match.candidate
       this.start(ref, { id: c.id, source: 'auto', title: c.title, channel: c.channel, startSec: 0 })
@@ -470,7 +472,7 @@ export class ClipController {
     this.host.search({ title, artists: [] }).then(result => {
       if (!this.fresh(id, ref) || this.host.currentRef() !== ref || this.host.offline()) return
       const { excluded } = clipChoices(this.memory(), ref)
-      const list = serverClips(result).filter(c => c.embeddable && c.syndicated && !excluded.has(c.id))
+      const list = serverClips(result).filter(c => (c.source === 'youtube-music' || (c.embeddable && c.syndicated)) && !excluded.has(c.id))
       const options = list.map(c => ({ id: c.id, title: c.title, channel: c.channel, durationSec: c.duration_s }))
       this.set({ kind: 'choose', ref, close: false, options })
     }, e => {

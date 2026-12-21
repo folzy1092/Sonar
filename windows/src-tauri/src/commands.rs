@@ -1059,9 +1059,7 @@ pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, D
   Ok(v)
 }
 
-/// Кандидаты клипа YouTube с сервера Sonar (SONAR_1_2_0 §3, `POST /clips/search`, вход обязателен). На сервер уходят
-/// только название, исполнители и длительность записи — без путей, истории, токенов и текста песни. Ошибки поиска
-/// клипов (`clip_search_*`) уходят во фронт кодом: по нему экран пишет честную причину; остальное — как у `call`.
+/// Кандидаты клипа с сервера Sonar или из гостевого каталога YouTube Music.
 #[tauri::command]
 pub async fn clip_search(
   core: State<'_, Arc<Core>>,
@@ -1070,13 +1068,44 @@ pub async fn clip_search(
   artists: Vec<String>,
   duration_ms: Option<u64>,
 ) -> Res<serde_json::Value> {
+  crate::offline::guard()?;
+  let query = clip_query(&title, &artists);
+  if query.is_empty() {
+    return Ok(serde_json::json!({ "items": [] }));
+  }
   let body = clip_search_body(&title, &artists, duration_ms);
   let wait = std::time::Duration::from_secs(20);
-  crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait)
+  let result = crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait)
     .await
-    .map_err(clip_search_error)
+    .map_err(clip_search_error);
+  match result {
+    Err(ref e) if matches!(e.as_str(), "clip_search_unconfigured" | "clip_search_quota" | "clip_search_unavailable" | "signed_out") => {},
+    _ => return result,
+  }
+  crate::offline::guard()?;
+  let found = tokio::time::timeout(
+    std::time::Duration::from_secs(8),
+    crate::providers::youtube::YouTube::search_clips(core.http(), &query),
+  ).await;
+  crate::offline::guard()?;
+  match found {
+    Ok(Ok(items)) => Ok(serde_json::json!({ "items": items })),
+    _ => Err("clip_search_unavailable".into()),
+  }
 }
 
+fn clip_query(title: &str, artists: &[String]) -> String {
+  let mut parts = Vec::new();
+  for artist in artists.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+    if !parts.contains(&artist) {
+      parts.push(artist);
+    }
+    if parts.len() == 3 { break; }
+  }
+  let credits = parts.join(" ").chars().take(99).collect::<String>();
+  let title = title.trim().chars().take(200).collect::<String>();
+  format!("{credits} {title}").trim().to_owned()
+}
 /// Тело `POST /clips/search` в пределах сервера: название ≤ 200 знаков, до 8 исполнителей по 100, длительность ≤ 6 ч.
 fn clip_search_body(title: &str, artists: &[String], duration_ms: Option<u64>) -> serde_json::Value {
   let cut = |s: &str, n: usize| s.trim().chars().take(n).collect::<String>();

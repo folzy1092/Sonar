@@ -17,6 +17,8 @@ export interface ClipCandidate {
   artists?: readonly string[]
   /** Evidence provided by the caller. A music search result / category alone is not a music video. */
   kind: 'music-video' | 'unknown' | 'short' | 'static-audio'
+  /** Guest catalog identifies official videos. Only the player can check whether they embed. */
+  source?: 'youtube-music'
   embeddable?: boolean
   syndicated?: boolean
   channelRole?: 'verified-artist' | 'verified-label' | 'other'
@@ -153,7 +155,12 @@ export function scoreClip(source: ClipRecording, candidate: ClipCandidate): Clip
   if (!validId('yt', candidate.id) || candidate.embeddable === false || candidate.syndicated === false) reason = 'unavailable'
   else if (differentVersion || candidate.kind === 'short' || candidate.kind === 'static-audio') reason = 'variant'
   else if (!best.primary || best.title < .8 || best.score < 80) reason = 'different-recording'
-  else if (candidate.kind !== 'music-video' || candidate.embeddable !== true || candidate.syndicated !== true) reason = 'unconfirmed'
+  else if (candidate.kind !== 'music-video') reason = 'unconfirmed'
+  else if (candidate.source === 'youtube-music') {
+    if (best.title !== 1 || best.participants !== 1 || !length || !sec) reason = 'unconfirmed'
+    else if (Math.abs(sec - length) > Math.max(15, length * .15)) reason = 'duration'
+  }
+  else if (candidate.embeddable !== true || candidate.syndicated !== true) reason = 'unconfirmed'
   else if (length && sec && (sec < length * .65 || sec > length * 2 + 60)) reason = 'duration'
   return { candidate, ...best, eligible: reason === 'ready', reason }
 }

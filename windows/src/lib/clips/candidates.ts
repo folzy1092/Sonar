@@ -1,4 +1,4 @@
-// Ответ `POST /clips/search` (docs/API.md «Клипы») → кандидаты для `match.ts`. Без сети, IPC и хранения: только разбор.
+// Ответ сервера или гостевого каталога YouTube Music → кандидаты для match.ts.
 // Метка «клип» ставится по уликам самого ролика (подпись «Official Video», «клип»; канал исполнителя в категории
 // «Музыка»), а не по одному факту, что ролик нашёлся: сомнительное уходит в ручной выбор (SONAR_1_2_0 §3).
 import { validId } from '../share-link'
@@ -11,8 +11,10 @@ export interface ServerClip {
   channel: string
   duration_s: number
   category: string | null
-  embeddable: boolean
-  syndicated: boolean
+  embeddable?: boolean
+  syndicated?: boolean
+  source?: 'youtube-music'
+  artists?: string[]
 }
 
 const MAX_ITEMS = 20
@@ -28,6 +30,12 @@ export function serverClips(raw: unknown): ServerClip[] {
     const id = r.id, title = str(r.title, 300), channel = str(r.channel, 200)
     const duration = typeof r.duration_s === 'number' && Number.isFinite(r.duration_s) && r.duration_s > 0 ? Math.round(r.duration_s) : 0
     if (!validId('yt', id) || !title || channel === undefined || !duration) continue
+    if (r.source === 'youtube-music') {
+      const artists = Array.isArray(r.artists)
+        ? r.artists.slice(0, 8).map(a => str(a, 200)).filter((a): a is string => !!a) : []
+      out.push({ id, title, channel, duration_s: duration, category: null, source: r.source, artists })
+      continue
+    }
     out.push({ id, title, channel, duration_s: duration, category: typeof r.category === 'string' ? r.category : null,
       embeddable: r.embeddable === true, syndicated: r.syndicated === true })
   }
@@ -50,7 +58,7 @@ export function toCandidate(item: ServerClip, rec: ClipRecording): ClipCandidate
   const kind: ClipCandidate['kind'] =
     item.duration_s <= 60 || shorts.test(item.title) ? 'short' :
     / - topic$/iu.test(item.channel.trim()) ? 'static-audio' :
-    videoLabel.test(item.title) || (own && item.category === '10') ? 'music-video' : 'unknown'
-  return { id: item.id, title: item.title, channel: item.channel, kind, embeddable: item.embeddable,
+    item.source === 'youtube-music' || videoLabel.test(item.title) || (own && item.category === '10') ? 'music-video' : 'unknown'
+  return { id: item.id, title: item.title, channel: item.channel, artists: item.artists, source: item.source, kind, embeddable: item.embeddable,
     syndicated: item.syndicated, channelRole: own ? 'verified-artist' : 'other', durationSec: item.duration_s }
 }

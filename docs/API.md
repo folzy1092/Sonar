@@ -1997,11 +1997,11 @@ finish — прослушано ≥ 90 % длины; трек сменился �
   `503 clip_search_quota`). После ответа YouTube «квота кончилась» сервер до её сброса (полночь по Тихоокеанскому
   времени) в YouTube не ходит и сразу отвечает `503 clip_search_quota`.
 - Ключ — `SONAR_YOUTUBE_API_KEY` в `.env` сервера. Нет ключа или YouTube его не принял — `503 clip_search_unconfigured`
-  (клиент пишет «Поиск клипов не настроен» и оставляет ручную ссылку); квота кончилась (`quotaExceeded`,
+  (Windows пробует гостевой каталог YouTube Music); квота кончилась (`quotaExceeded`,
   `dailyLimitExceeded`) — `503 clip_search_quota`; сеть, 5xx или кривой ответ YouTube — `502 clip_search_unavailable`.
   Ошибки не кэшируются.
 - Клиент ПК: `clip_search` в `src-tauri/src/commands.rs` (код ошибки `clip_search_*` уходит во фронт как есть),
-  `windows/src/lib/clips/session.svelte.ts`.
+  `windows/src/lib/clips/session.svelte.ts`. [Гостевой поиск на Windows](WINDOWS_CLIP_SEARCH_WITHOUT_KEY.md).
 
 ## 11. Админка (сделано 2026-11-22, адрес скрыт 2026-12-07)
 

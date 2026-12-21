@@ -53,6 +53,27 @@ const kind = (s: ReturnType<typeof setup>) => s.ctl.view.kind
 const videoId = (s: ReturnType<typeof setup>) => s.ctl.view.kind === 'video' ? s.ctl.view.video.id : undefined
 
 describe('режим «Клипы»: поиск по смене записи', () => {
+  it('гостевой каталог открывает совпавший клип и предлагает вариант со вступлением вручную', async () => {
+    const s = setup()
+    const guest = { title: A.title, channel: A.artist, source: 'youtube-music', artists: [A.artist] }
+    await open(s, A)
+    s.calls[0].resolve({ items: [
+      { ...guest, id: 'guestWrong1', title: 'Other song', duration_s: 200 },
+      { ...guest, id: 'guestClip01', duration_s: 205 },
+    ] })
+    await flush()
+    expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'guestClip01', source: 'auto' }, phase: 'loading' })
+    expect(s.state.pauses).toBe(0)
+
+    await s.play(B)
+    s.calls[1].resolve({ items: [
+      { ...guest, id: 'guestWrong1', duration_s: 210 },
+      { ...guest, id: 'guestIntro1', title: B.title, duration_s: 290 },
+    ] })
+    await flush()
+    expect(s.ctl.view).toMatchObject({ kind: 'none', reason: 'weak', options: [{ id: 'guestIntro1' }] })
+  })
+
   it('A → B → C: поздний ответ B не включает чужой клип, сбой C не трогает музыку и режим', async () => {
     const s = setup()
     await open(s, A)

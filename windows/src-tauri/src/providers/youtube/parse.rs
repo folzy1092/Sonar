@@ -328,6 +328,35 @@ pub fn search_tracks(v: &Value) -> Vec<Track> {
   tracks_in(v, &Fallback::default())
 }
 
+pub fn search_clips(v: &Value) -> Vec<Value> {
+  let mut seen = std::collections::HashSet::new();
+  list_items(v).into_iter().filter_map(|item| {
+    let endpoint = &flex_runs(item, 0).first()?["navigationEndpoint"]["watchEndpoint"];
+    if endpoint["watchEndpointMusicSupportedConfigs"]["watchEndpointMusicConfig"]["musicVideoType"].as_str()
+      != Some("MUSIC_VIDEO_TYPE_OMV")
+    {
+      return None;
+    }
+    let id = endpoint["videoId"].as_str()?;
+    if id.len() != 11 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+      return None;
+    }
+    let track = track_from_item(item, &Fallback::default())?;
+    if !track.available || track.duration_ms <= 60_000 || track.title.is_empty()
+      || track.title.encode_utf16().count() > 300 || !seen.insert(id) {
+      return None;
+    }
+    Some(serde_json::json!({
+      "id": id,
+      "title": track.title,
+      "channel": track.artist.chars().take(100).collect::<String>(),
+      "artists": track.artists.iter().take(8).map(|a| a.name.as_str()).filter(|a| a.encode_utf16().count() <= 200).collect::<Vec<_>>(),
+      "duration_s": track.duration_ms / 1000,
+      "source": "youtube-music",
+    }))
+  }).take(20).collect()
+}
+
 pub fn search_artists(v: &Value) -> Vec<Artist> {
   list_items(v)
     .into_iter()

@@ -30,6 +30,7 @@ const VISION_UA: &str = "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleW
 
 /// Фильтры поиска YouTube Music (параметр `params`).
 const SEARCH_SONGS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
+const SEARCH_VIDEOS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA==";
 const SEARCH_ARTISTS: &str = "EgWKAQIgAWoKEAkQChAFEAMQBA==";
 const SEARCH_ALBUMS: &str = "EgWKAQIYAWoKEAkQChAFEAMQBA==";
 const SEARCH_PLAYLISTS: &str = "EgeKAQQoAEABagoQAxAEEAoQCRAF";
@@ -125,6 +126,16 @@ impl YouTube<'_> {
     let mut t = parse::search_tracks(&self.search_raw(q, SEARCH_SONGS).await?);
     t.truncate(limit as usize);
     Ok(t)
+  }
+
+  /// Гостевой каталог клипов. Разрешение на встраивание сообщает только плеер YouTube.
+  pub async fn search_clips(http: &reqwest::Client, query: &str) -> Result<Vec<Value>> {
+    let guest = YouTube { http, creds: None };
+    let result = guest.search_raw(query, SEARCH_VIDEOS).await?;
+    if !result["contents"]["tabbedSearchResultsRenderer"]["tabs"].is_array() {
+      return Err(anyhow!("YouTube Music: неизвестный ответ поиска видео"));
+    }
+    Ok(parse::search_clips(&result))
   }
 
   /// Исполнители, альбомы и плейлисты для вкладок поиска (три запроса разом).
@@ -276,6 +287,16 @@ mod live {
 
   fn client() -> reqwest::Client {
     reqwest::Client::builder().gzip(true).build().unwrap()
+  }
+
+  #[tokio::test]
+  #[ignore = "живой гостевой поиск YouTube Music"]
+  async fn youtube_live_guest_clip_search() {
+    let items = YouTube::search_clips(&client(), "OBLADAET BOO!").await.unwrap();
+    let clip = items.iter().find(|c| c["id"] == "sFG_1BkjmTw").expect("официальный клип BOO!");
+    assert_eq!(clip["title"], "BOO!");
+    assert_eq!(clip["artists"], json!(["OBLADAET"]));
+    assert_eq!(clip["duration_s"], 170);
   }
 
   #[tokio::test]
