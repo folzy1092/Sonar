@@ -375,7 +375,7 @@ describe('BlendController', () => {
     await s.until(s.bPlaying)
     s.deckB()!.el.currentTime += 0.5
     await s.advance(STEP)
-    await s.advance(STEP)
+    await s.advance(2 * STEP) // подтверждение хода после внутренней перемотки
     expect(Math.abs(s.ctl.phaseErrMs)).toBeLessThan(30)
   })
 
@@ -490,7 +490,7 @@ describe('BlendController', () => {
     await s.toPreroll()
     await s.until(s.bPlaying)
     expect(s.ctl.onDeckError(s.deckB()!.el)).toBe(true)
-    expect(s.ctl.phase).toBe('idle')
+    expect(s.ctl.phase).toBe('fallback')
     expect(s.deckA.el.paused).toBe(false)
     expect(s.consider()).toBe(false)
   })
@@ -1034,5 +1034,63 @@ describe('Windows handoff waits for the incoming media clock after the final see
     reject()
     await s.until(() => s.log.promoted.length === 1)
     expect(fallback).not.toHaveBeenCalled()
+  })
+
+  it('losing the media clock after a successful start cannot promote B at the planned end', async () => {
+    const s = smooth()
+    const fallback = vi.fn()
+    s.ctl.onFallback = fallback
+    await s.toPreroll()
+    await s.until(() => s.ctl.phase === 'running')
+    const b = s.deckB()!
+    const plan = s.ctl.current!.plan
+    s.freeze(b, true)
+    s.deckA.el.currentTime = (plan.endAMs - 600) / 1000
+    await s.advance(1.3)
+    expect(s.log.promoted).toHaveLength(0)
+    expect(s.log.released).toEqual([b])
+    expect(s.deckA.gain.at(s.clock())).toBe(1)
+    expect(fallback).toHaveBeenCalledTimes(1)
+    expect(s.ctl.finishNow()).toBe(false)
+  })
+
+  it('a late phase correction invalidates the previous evidence until clock moves after its seek', async () => {
+    const s = setup({ bpmB: 126 })
+    await s.toPreroll()
+    await s.until(() => s.ctl.phase === 'running')
+    const b = s.deckB()!
+    const plan = s.ctl.current!.plan
+    s.deckA.el.currentTime = plan.endAMs / 1000
+    await s.advance(STEP)
+    expect(s.ctl.phaseErrMs).not.toBe(0)
+    expect(s.log.promoted).toHaveLength(0)
+    b.el.seeking = true
+    s.freeze(b, true)
+    await s.advance(0.25)
+    expect(s.log.promoted).toHaveLength(0)
+    b.el.seeking = false
+    s.freeze(b, false)
+    await s.until(() => s.log.promoted.length === 1)
+    expect(s.log.promoted[0].deck).toBe(b)
+  })
+
+  it('manual or ended next during rebuffering or unresolved resume cannot adopt previous B', async () => {
+    for (const state of ['rebuffering', 'resume'] as const) {
+      const s = smooth()
+      await s.toPreroll()
+      await s.until(() => s.ctl.phase === 'running')
+      const b = s.deckB()!
+      if (state === 'rebuffering') b.el.readyState = 1
+      else {
+        s.ctl.pause()
+        b.el.play = () => { b.el.paused = false; return new Promise<void>(() => {}) }
+        s.ctl.resume()
+      }
+      expect(s.ctl.finishNow()).toBe(false)
+      expect(s.log.promoted).toHaveLength(0)
+      s.setEnabled(false)
+      await s.advance(0.4)
+      expect(s.log.released).toEqual([b])
+    }
   })
 })
