@@ -72,6 +72,14 @@ const inviteStrings = {
 
     <div class="cols">
       <div class="col">
+        <article class="owner-topup card" data-owner-topup hidden>
+          <h3>Тестовое пополнение</h3>
+          <p>Баланс: <strong data-topup-balance></strong></p>
+          <p class="muted" data-topup-status aria-live="polite"></p>
+          <button type="button" class="btn btn--primary" data-topup-start hidden>Пополнить на 10 ₽ через СБП</button>
+          <button type="button" class="btn" data-topup-recheck hidden>Проверить оплату</button>
+          <p role="alert" data-topup-error hidden></p>
+        </article>
         <article class="plan card">
           <span class="plan__icon" aria-hidden="true">
             <Icon name="mc:heartbeat-line" size={24} />
@@ -161,6 +169,9 @@ const inviteStrings = {
 </section>
 
 <style>
+  .owner-topup { display: grid; gap: 8px; justify-items: start; padding: 16px; }
+  .owner-topup[hidden] { display: none; }
+  .owner-topup p, .owner-topup h3 { margin: 0; }
   .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; }
   .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
   .body { display: grid; gap: 16px; min-width: 0; }
