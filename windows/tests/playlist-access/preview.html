@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Плейлист после окончания Deep</title>
+<style>
+/* THEME */
+* { box-sizing:border-box }
+body { margin:0; background:#111114; color:#fafafa; font:600 14px 'Manrope Variable',sans-serif; --stroke:#ffffff20; --sub:#b7b7c1; --sheet:#16161a; --tint:#c7bcff; --soft:#b8a9ff1a; --hover:#ffffff0d }
+button { font:inherit; border:0; border-radius:var(--radius-m); background:none; color:inherit; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:36px; padding:6px 10px; transition:background var(--fast) var(--ease) }
+button:hover { background:var(--hover) }
+button:focus-visible, summary:focus-visible { outline:2px solid var(--tint); outline-offset:1px }
+svg { flex:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; fill:none }
+img { width:100%; height:100%; object-fit:cover; display:block }
+#tools, #controls, .group, .actions, .cluster, footer, .count { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+#tools { max-width:1176px; padding:22px 20px 16px; margin:auto; justify-content:space-between; color:#c1c1cb; font-size:13px }
+#tools strong { font-size:17px; font-weight:800; margin-right:8px; color:#fff }
+.group { padding:3px; gap:0; border-radius:14px; background:#ffffff0a }
+#controls button[aria-pressed=true] { color:#fff; background:#ffffff1c }
+#controls { gap:12px }
+#stage { max-width:1176px; margin:4px auto; padding:0 20px 22px }
+#frame { margin:auto; border-radius:var(--radius-xl); overflow:hidden; color:var(--text); border:1px solid var(--stroke); background:var(--sheet); box-shadow:0 20px 80px #0002; container-type:inline-size; font-size:calc(14px * var(--scale,1)) }
+#frame.light { --text:#181821; --stroke:#21143822; --sub:#514e61; --sheet:#faf9fc; --tint:#584298; --soft:#5733940e; --hover:#10082b0a }
+#frame.ios { max-width:390px; border-radius:32px }
+#frame.android { max-width:412px; border-radius:22px }
+#view { display:flex }
+main, aside { min-width:0; flex:1; container-type:inline-size }
+aside { flex:0 0 305px; border-left:1px solid var(--stroke); padding:28px 16px }
+section { padding-inline:clamp(12px,3cqi,36px) }
+header { display:flex; align-items:center; gap:26px; padding:28px clamp(18px,3cqi,36px); background:linear-gradient(105deg,#8678d128,transparent 85%) }
+.art { display:grid; grid-template-columns:repeat(2,1fr); flex:none; width:126px; aspect-ratio:1; overflow:hidden; border-radius:var(--radius-l); box-shadow:0 10px 26px #0003 }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:2.45em; line-height:1.14; letter-spacing:-.044em; margin:.19em 0 .33em; font-weight:800; text-wrap:balance }
+h2 { font-size:1.32em; letter-spacing:-.025em }
+.labels { min-width:0 }
+p, .secondary, .num, .duration, .source { color:var(--sub); font-size:.92em; line-height:1.5 }
+.eyebrow { color:var(--tint); font-size:.88em; font-weight:750 }
+.actions { padding-block:14px; justify-content:space-between; border-bottom:1px solid var(--stroke) }
+.actions button { font-size:.93em }
+.actions [aria-pressed=true] { background:var(--soft); color:var(--tint) }
+.actions .cluster { gap:2px }
+.row { display:grid; align-items:center; gap:12px; grid-template-columns:36px minmax(0,1fr) minmax(212px,34%) 40px 52px 40px; min-height:max(66px,4.9em); padding:5px 2px; border-radius:var(--radius-m); font-variant-numeric:tabular-nums }
+.row:hover, .row:focus-within { background:var(--hover) }
+.row + .row { background-image:linear-gradient(color-mix(in srgb,var(--stroke) 42%,transparent) 1px, transparent 1px) }
+.num,.duration { text-align:center; font-size:.86em }
+.song, .q { display:flex; align-items:center; text-align:left; justify-content:flex-start; gap:13px; min-width:0; padding:3px 0 }
+.song:hover { background:none }
+.song img, .q img { width:44px; height:44px; border-radius:8px; flex:none }
+.meta { display:flex; flex-direction:column; min-width:0; gap:2px }
+.meta > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.meta b { font-weight:750 }
+.source { font-size:.88em; padding-left:10px }
+.reason { color:var(--tint); font-size:.89em; font-weight:700; justify-self:start; text-align:left }
+.inline { display:none; color:var(--tint); font-size:.8em; font-weight:700 }
+.round { border-radius:50%; width:40px; height:40px; padding:0; color:var(--sub) }
+.liked, .chosen .meta b { color:var(--tint) }
+.locked img { opacity:var(--keep,.3) }
+.locked .duration,.locked .num { color:color-mix(in srgb,var(--sub) 82%,var(--sheet)) }
+.locked b { color:color-mix(in srgb,var(--text) 40%,var(--sub)) }
+.locked .secondary { color:var(--sub) }
+#frame.soft { --keep:.62 }
+.cut { display:flex; align-items:center; gap:12px; padding:12px 14px; border-radius:var(--radius-m); margin:4px 0; font-size:.9em; background:var(--soft); line-height:1.5 }
+.cut svg { color:var(--tint) }
+.cut strong { font-weight:800 }
+.cut span { color:var(--sub) }
+aside p { margin:8px 0 20px }
+.q { margin-top:14px }
+.q img { width:36px; height:36px }
+.q .round { margin-left:auto }
+footer { border-top:1px solid var(--stroke); padding:10px 0; min-height:56px; justify-content:space-between; font-size:.92em }
+footer button, #undo { color:var(--tint) }
+#result { color:var(--tint); flex:1 }
+#hint { color:#b0b0bc; max-width:850px; margin:16px auto 0; text-align:center; font-size:13px; line-height:1.6 }
+#hint b { color:white }
+.explain { padding:14px 16px; margin:2px 0 10px; border-radius:var(--radius-m); border:1px solid var(--stroke) }
+.explain p { font-size:.96em; margin:6px 0 }
+.explain button { padding-inline:0 14px; color:var(--tint) }
+@container (max-width:930px) {
+  .row { gap:7px; grid-template-columns:33px minmax(0,1fr) minmax(174px,32%) 36px 43px 36px }
+  .round { width:36px }
+}
+@container (max-width:720px) {
+  .row { grid-template-columns:max(30px,1.76em) minmax(0,1fr) 36px 36px; gap:3px }
+  .duration, .source, .row .reason { display:none }
+  .locked .inline { display:flex; align-items:center; gap:4px; white-space:normal; line-height:1.2 }
+  .song img { width:40px; height:40px }
+  .song { gap:10px }
+  .row { min-height:max(84px,6.8em) }
+  .meta .secondary { font-size:.86em }
+  header { gap:16px; padding:22px 18px }
+  .art { width:83px; border-radius:14px }
+  h1 { font-size:1.65em }
+  .actions { gap:6px; padding-block:10px }
+  .actions button { padding:5px 8px; min-height:40px }
+  .cut { padding:10px 12px; gap:9px }
+  .num { font-size:.79em }
+  .cluster .wide { display:none }
+  .ios .art { border-radius:18px }
+  .android .art { border-radius:12px }
+  .android .song img { border-radius:6px }
+  .ios .round,.android .round { min-height:44px }
+}
+@container (max-width:460px) {
+  .zoom #liked span { display:none }
+  .zoom .actions button { min-width:42px }
+  .zoom .num { font-size:.72em }
+  .zoom .row { min-height:7em }
+}
+@media (max-width:860px) {
+  #view { flex-direction:column }
+  aside { border:0; border-top:1px solid var(--stroke); flex:auto }
+  #tools { padding:12px; gap:10px }
+  #controls { gap:6px }
+  #tools button { font-size:12px; padding:6px 8px }
+  #stage { padding:0 6px 10px }
+}
+@media (prefers-reduced-motion:reduce) { * { transition:none !important } }
+@media (forced-colors:active) { .locked img, .locked .duration, .locked .num { opacity:1 } button[aria-pressed=true] { outline:1px solid } }
+</style>
+<div id="tools">
+  <div><strong>Sonar</strong> Макет плейлиста</div>
+  <div id="controls"></div>
+</div>
+<div id="stage">
+  <div id="frame"><div id="view"></div></div>
+  <div id="hint">Выбери корзину у № 499. <b>Pink + White</b> переместится с 501-го места на 500-е. Проверь эту же песню в Любимых.<br>Локальный пример без звука и покупок. Изменения сбрасываются при перезагрузке.</div>
+</div>
+<script>
+/* SONAR */
+const $ = id => document.getElementById(id)
+const icon = (name, size=18, fill=false) => {
+  const entry = classicIcons[name]
+  const paths = entry ? (fill && entry.fill || entry.line) : icons[name].map(d => `<path d="${d}"/>`).join('')
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24">${paths}</svg>`
+}
+const sample = [
+  [18,'The Less I Know the Better','Tame Impala','3:36','SoundCloud'],
+  [19,'Weird Fishes / Arpeggi','Radiohead','5:18','Яндекс Музыка'],
+  [13,'Out of Time','The Weeknd','3:34','YouTube Music'],
+  [21,'Pink + White','Frank Ocean','3:04','SoundCloud'],
+  [20,'Instant Crush','Daft Punk','5:37','Яндекс Музыка'],
+  [24,'Video Games','Lana Del Rey','4:41','YouTube Music'],
+  [23,'Do I Wanna Know?','Arctic Monkeys','4:32','SoundCloud'],
+  [31,'Feel Good Inc.','Gorillaz','3:42','Яндекс Музыка'],
+  [39,'Time','Pink Floyd','6:53','YouTube Music'],
+  [15,'Happier Than Ever','Billie Eilish','4:58','SoundCloud']
+].map(([cv,title,artist,time,src],i)=>({cv,title,artist,time,src,item_id:String(498+i),ref:'demo:'+cv}))
+const initial = Array.from({length:2000}, (_,i)=>String(i+1))
+let ids = [...initial], tab='list', system='Windows', light=false, soft=false, zoom=false, side=false, sorted=false, detail='', result='', found='', historyIds=[]
+const liked = new Set(['demo:19','demo:21','demo:24','demo:13'])
+const fromId = id => sample.find(t=>t.item_id===id)
+const num = n => n.toLocaleString('ru')
+const btn = (id, text, name='', pressed, style='') =>
+  `<button id="${id}" class="${style}" ${name?`aria-label="${name}" title="${name}"`:''} ${pressed===undefined?'':`aria-pressed="${pressed}"`}>${text}</button>`
+const group = (name, html) => `<div class="group" role="group" aria-label="${name}">${html}</div>`
+function draw(focus='') {
+  const access = playlistAccess(ids,'free')
+  const index = id => ids.indexOf(id)+1
+  const slice = ids.slice(497,503).map(fromId).filter(Boolean)
+  const free = t => tab==='liked' || tab==='search' || access.allows(t.item_id)
+  const queue = playlistQueue(access,slice)?.tracks ?? []
+  const rows = tab==='liked' ? sample.filter(t=>liked.has(t.ref)) : tab==='search' ? [fromId(found)] : tab==='queue' ? queue : [...slice]
+  if (sorted && tab==='list') rows.sort((a,b)=>a.title.localeCompare(b.title))
+  const desktop = system==='Windows'
+  $('controls').innerHTML =
+    group('Размер макета', ['Windows','iPhone','Android'].map(x=>btn(x,x,'',system===x)).join(''))+
+    group('Приглушение обложек',btn('strong','70%','Приглушить на 70%',!soft)+btn('soft','38%','Приглушить на 38%',soft))+
+    group('Вид',btn('theme',icon(light?'moon':'sun'),light?'Тёмная тема':'Светлая тема',light)+btn('scale',zoom?'150%':'100%','Размер текста',zoom))+
+    (desktop ? btn('side',icon('queue')+' Сбоку','Очередь сбоку',side) : '')
+  $('frame').className = [system==='iPhone'?'ios':system.toLowerCase(),light?'light':'',soft?'soft':'',zoom?'zoom':''].join(' ')
+  $('frame').style.setProperty('--scale',zoom?'1.5':'1')
+  const picture = t=>`<img src="${art[t.cv]}" alt="">`
+  const meta = (t, locked=false)=>`<span class="meta"><b>${t.title}</b><span class="secondary">${t.artist}</span>${locked?`<span class="inline">${icon('lock',14)}За лимитом этого плейлиста</span>`:''}</span>`
+  const lockedCount = ids.length-access.playable
+  $('hint').hidden = historyIds.length > 0 || tab!=='list'
+  const description = {
+    list:`${num(ids.length)} треков · В этом плейлисте можно слушать первые ${access.playable}`,
+    liked:'Здесь действует собственный порядок. Лимит плейлиста сюда не переносится.',
+    search:'Результат поиска по треку и исполнителю. Воспроизведение не запущено.',
+    queue:'Доступные треки из показанного фрагмента плейлиста'
+  }
+  const title = {list:'Ночные маршруты',liked:'Любимые',search:'Поиск',queue:'Очередь'}
+  const boundary = `<div class="cut">${icon('lock',20)}<div><strong>Сохранено ещё ${num(lockedCount)} треков.</strong> <span>С Sonar Deep здесь можно слушать до 2 000.</span></div></div>`
+  function row(t,i) {
+    const id=t.item_id, locked=!free(t), heart=liked.has(t.ref)
+    const rank = tab==='list' ? index(id) : i+1
+    const label = t.title+', '+t.artist+(locked?', за лимитом этого плейлиста':'')
+    const detailOpen=detail===id
+    const explain = `<div class="explain" id="info-${id}" role="region" aria-label="${t.title}">
+      <b>${t.title} · ${t.artist}</b><p>В этом плейлисте можно слушать первые ${access.playable} треков. Песня доступна в поиске, в Любимых или в другом плейлисте, если она там есть.</p>
+      <p>Убери один из первых ${access.playable} треков, и следующий по порядку станет доступен.</p>
+      ${btn('find-'+id,icon('search',16)+'Найти трек')}${btn('dismiss-'+id,'Закрыть')}</div>`
+    return (tab==='list' && !sorted && rank===501?boundary:'')+
+      `<div class="row ${locked?'locked':''}" data-item="${id}">
+        <span class="num">${rank}</span>
+        ${btn('song-'+id,picture(t)+meta(t,locked),label,undefined,'song')}
+        ${locked ? btn('why-'+id,icon('lock',17)+'За лимитом этого плейлиста','Почему с замком — '+t.title,undefined,'reason') : `<span class="source">${t.src}</span>`}
+        ${btn('like-'+id,icon('heart',21,heart),'Любимые — '+t.title,heart,'round '+(heart?'liked':''))}
+        <span class="duration">${t.time}</span>
+        ${tab==='list'?btn('remove-'+id,icon('trash',18),'Убрать из плейлиста — '+t.title,undefined,'round'):''}
+      </div>` + (locked && detailOpen ? explain : '')
+  }
+  $('view').innerHTML = `<main>
+    <header><div class="art">${[sample[0],sample[2],sample[4],sample[3]].map(picture).join('')}</div>
+      <div class="labels"><div class="eyebrow">${tab==='list'?'Мой плейлист':'Моя музыка'}</div><h1>${title[tab]}</h1><p>${description[tab]}</p></div></header>
+    <section>
+      <div class="actions"><div class="cluster">
+        ${btn('list',icon('playlist')+'Плейлист','',tab==='list')}
+        ${btn('liked',icon('heart')+'<span>Любимые</span>','Любимые',tab==='liked')}
+        ${btn('queue',icon('queue')+'<span class="wide">Очередь</span>','Очередь',tab==='queue')}
+      </div>${tab==='list'?btn('sort',icon('sort')+`<span class="wide">${sorted?'По названию':'По порядку'}</span>`,'Сортировка фрагмента по названию',sorted,'cluster'):''}</div>
+      <div id="rows">${rows.map(row).join('') || '<p>В этом фрагменте нет любимых треков.</p>'}</div>
+      <footer><span role="status" aria-live="polite" id="result">${result || (tab==='list'?'Позиции 498–503 · '+(sorted?'сортировка фрагмента':'порядок плейлиста'):'')}</span>
+        ${historyIds.length?btn('undo','Отменить удаление'):''}</footer>
+    </section>
+    </main>${side&&desktop&&tab!=='queue'?`<aside><h2>Очередь</h2><p>Из этого фрагмента</p>${queue.map(t=>`<div class="q">${picture(t)}${meta(t)}</div>`).join('')}</aside>`:''}`
+  for (const el of document.querySelectorAll('.locked .song,.locked .reason')) {
+    const id=el.closest('.row').dataset.item
+    el.setAttribute('aria-expanded',String(detail===id))
+    if (detail===id) el.setAttribute('aria-controls','info-'+id)
+  }
+  if (focus) ($(focus) || $('list')).focus({preventScroll:true})
+}
+document.addEventListener('click',event=>{
+  const b=event.target.closest('button')
+  if (!b) return
+  const [action,id]=b.id.split('-')
+  let focus=b.id
+  if (!['Windows','iPhone','Android','theme','scale','side','strong','soft'].includes(action)) result=''
+  if (['Windows','iPhone','Android'].includes(action)) system=action
+  if (action==='theme') light=!light
+  if (action==='scale') zoom=!zoom
+  if (action==='side') side=!side
+  if (action==='strong'||action==='soft') soft=action==='soft'
+  if (action==='sort') { sorted=!sorted; detail='' }
+  if (['list','liked','queue'].includes(action)) { tab=action; detail='' }
+  if (action==='why'||action==='song') {
+    if (tab==='list' && !playlistAccess(ids,'free').allows(id)) {
+      detail=detail===id?'':id
+      if (detail) focus='find-'+id
+    } else result=`«${fromId(id).title}» здесь можно слушать.`
+  }
+  if (action==='dismiss') { detail=''; focus='song-'+id }
+  if (action==='find') { found=id; detail=''; tab='search'; focus='song-'+id }
+  if (action==='like') {
+    const t=fromId(id)
+    if (liked.has(t.ref)) liked.delete(t.ref)
+    else liked.add(t.ref)
+    if (tab==='liked') focus='liked'
+    result=liked.has(t.ref)?'Добавлено в Любимые':'Убрано из Любимых'
+  }
+  if (action==='remove') {
+    const at=ids.indexOf(id), before=ids[500]
+    if (historyIds.length===4) { $('result').textContent='Для продолжения примера отмени одно удаление.'; return }
+    historyIds.push([...ids])
+    ids.splice(at,1)
+    detail=''
+    focus='song-'+ids[Math.min(at,502)]
+    result=at<500?`«${fromId(before).title}» теперь на 500-м месте. Можно слушать здесь.`:'Трек убран из плейлиста.'
+  }
+  if (action==='undo') {
+    const old=historyIds.pop(), restored=old.find(x=>!ids.includes(x))
+    ids=old; tab='list'; detail=''; focus='song-'+restored
+    result='Трек возвращён на прежнее место.'
+  }
+  const before=scrollY
+  draw(focus)
+  scrollTo(0,before)
+  if (action==='remove' || action==='undo') $(focus)?.scrollIntoView({block:'nearest'})
+  if (action==='why' || action==='song') $(focus)?.scrollIntoView({block:'nearest'})
+})
+document.addEventListener('keydown',e=>{
+  if (e.key==='Escape' && detail) { const id=detail; detail=''; draw('song-'+id) }
+})
+draw()
+</script>
+</html>
