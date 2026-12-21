@@ -32,6 +32,18 @@ class TrackListLogicTest {
 
     private fun playlists() = PlaylistStore(File(dir, "collections.json"), writer = Executor { it.run() })
 
+    @Test
+    fun `playlist management follows current signed in owner without granting tools to collaborators`() {
+        val store = playlists()
+        val local = store.playlist(store.create("Local")!!)!!
+        val shared = local.copy(owner = "test_owner", collaborators = listOf("test_guest"))
+        assertEquals(true, TrackListLogic.showOwnerMenu(local, null, false))
+        assertEquals(true, TrackListLogic.showOwnerMenu(shared, "test_owner", false))
+        assertEquals(false, TrackListLogic.showOwnerMenu(shared, "test_guest", false))
+        assertEquals(false, TrackListLogic.showOwnerMenu(shared, null, false))
+        assertEquals(false, TrackListLogic.showOwnerMenu(shared, "test_owner", true))
+    }
+
     // region шапка
 
     @Test
