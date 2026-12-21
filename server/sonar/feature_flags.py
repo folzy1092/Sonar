@@ -38,6 +38,11 @@ REGISTRY: dict[str, Flag] = {
         description="Плавный переход между треками. При отключении текущий переход завершается, следующий не запускается; "
                     "настройка пользователя не меняется.",
         platforms=("android", "ios", "windows"), safe="enabled", max_days=14, owner="Folzy"),
+    "clips": Flag(
+        name="clips", title="Клипы в плеере",
+        description="На Windows временно недоступны поиск, выбор и воспроизведение клипов. Музыка остаётся доступной; "
+                    "ссылки на клипы и настройки сохраняются.",
+        platforms=("windows",), safe="enabled", max_days=14, owner="Folzy"),
 }
 
 
@@ -88,6 +93,15 @@ def _write(con: sqlite3.Connection, flags: dict, *, by: str, reason: str, now: i
 def _current_flags(con: sqlite3.Connection) -> dict:
     cur = current(con)
     return {} if cur is None else cur["flags"]
+
+
+def is_disabled(con: sqlite3.Connection, name: str, platform: str, *, now: int) -> bool:
+    """Серверная проверка текущей ревизии для действия конкретной платформы."""
+    flag = REGISTRY.get(name)
+    if flag is None or platform not in flag.platforms:
+        return False
+    value = _current_flags(con).get(name)
+    return value is not None and value["until"] > now and platform in value["platforms"]
 
 
 def validate_set(name: str, platforms: list[str], until: int, reason: str, now: int) -> tuple[Flag, str]:

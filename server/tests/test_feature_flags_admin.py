@@ -220,3 +220,49 @@ def test_config_carries_signed_flag_after_set(site, monkeypatch):
     payload = signing.verify_flags(body["feature_flags"], {signing.key_id(key.public_key()): key.public_key()})
     assert payload["flags"]["blend"]["platforms"] == ["ios", "windows"]
     assert payload["revision"] == ff.current(site.con)["revision"]
+
+
+def test_clips_disabled_and_cleared_on_windows_only(site, monkeypatch):
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(update_keys, "decision_key", lambda: key)
+    with TestClient(site.app, base_url="http://testserver") as client:
+        keys = {signing.key_id(key.public_key()): key.public_key()}
+
+        def flag_payload():
+            result = client.get("/api/config")
+            assert result.status_code == 200
+            return signing.verify_flags(result.json()["feature_flags"], keys)
+
+        page = site.owner.get(PAGE).text
+        assert "Клипы в плеере" in page
+        assert "ссылки на клипы и настройки сохраняются" in page
+
+        # Сведение остаётся активным флагом и не изменяется при записи клипов.
+        disable(site, platform=["ios"])
+        original = flag_payload()
+        for other_platforms in (["ios"], ["android"], ["windows", "ios"]):
+            result = disable(site, flag="clips", platform=other_platforms, reason="проверка")
+            assert "e=flag_bad_platform" in result.headers["location"]
+        assert flag_payload()["revision"] == original["revision"]
+
+        result = disable(site, flag="clips", platform=["windows"], amount="1", reason="исправляем видео")
+        assert "m=flag_set" in result.headers["location"]
+        disabled = flag_payload()
+        assert disabled["revision"] > original["revision"]
+        assert disabled["flags"]["blend"] == original["flags"]["blend"]
+        clips = disabled["flags"]["clips"]
+        assert clips["platforms"] == ["windows"]
+        assert clips["until"] > disabled["issued_at"]
+        after_expiry = signing.verify_flags(ff.token(site.con, key, clips["until"]), keys)
+        assert after_expiry["flags"] == original["flags"]
+
+        [write] = [row for row in audit(site.con, "feature_flag_set") if row["target"] == "clips"]
+        assert json.loads(write["detail"])["reason"] == "исправляем видео"
+        result = post(site.owner, "clear", form(site.owner, site.con, flag="clips", reason="видео исправлено"))
+        assert "m=flag_cleared" in result.headers["location"]
+        restored = flag_payload()
+        assert restored["revision"] > disabled["revision"]
+        assert restored["flags"] == original["flags"]
+        [clear] = audit(site.con, "feature_flag_clear")
+        assert clear["target"] == "clips"
+        assert json.loads(clear["detail"])["platforms"] == ["windows"]

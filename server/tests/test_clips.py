@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from sonar import clips
+from sonar import clips, feature_flags
 from sonar.api import auth as api_auth
 from sonar.api import clips as api_clips
 from sonar.config import Settings
@@ -63,6 +63,34 @@ def test_auth_required(api):
     assert c.post("/api/clips/search", json=BODY).status_code == 401
     assert yt.calls == []
 
+
+
+def test_clips_flag_blocks_only_windows_before_search_or_cache(api, con, monkeypatch):
+    c, app, windows = api
+    yt = app.state.clip_get = FakeYouTube([video("abcdefghijk")])
+    clock = 1_800_000_000_000
+    monkeypatch.setattr(api_clips, "now_ms", lambda: clock)
+    feature_flags.set_flag(con, "clips", ["windows"], clock + 1_000, by="owner", reason="видео", now=clock)
+
+    blocked = c.post("/api/clips/search", headers=windows, json=BODY)
+    assert blocked.status_code == 403 and blocked.json()["error"]["code"] == "clip_search_disabled"
+    assert yt.calls == [] and getattr(app.state, "clip_searcher", None) is None
+
+    for platform in ("ios", "android"):
+        login = c.post("/api/auth/register", json={"login": f"mobile_{platform}", "password": "secret-pass",
+                      "device": {"id": f"tel-{platform}", "name": "Телефон", "platform": platform}})
+        assert login.is_success, login.text
+        mobile = {"Authorization": f"Bearer {login.json()['session']}"}
+        reply = c.post("/api/clips/search", headers=mobile, json=BODY)
+        assert reply.status_code == 200 and reply.json()["items"][0]["id"] == "abcdefghijk"
+    assert len(yt.calls) == 2
+
+    # Даже готовый кэш не выдаётся Windows до окончания срока. При until == now поиск возвращается.
+    assert c.post("/api/clips/search", headers=windows, json=BODY).status_code == 403
+    clock += 1_000
+    restored = c.post("/api/clips/search", headers=windows, json=BODY)
+    assert restored.status_code == 200 and restored.json()["cached"] is True
+    assert len(yt.calls) == 2
 
 def test_search_then_one_batch_and_cache(api):
     c, app, h = api
