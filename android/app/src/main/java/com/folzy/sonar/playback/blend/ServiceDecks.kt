@@ -19,6 +19,7 @@ import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.blend.BlendTrace
 import com.folzy.sonar.core.blend.BlendVocalSnapshot
+import com.folzy.sonar.core.blend.finishPendingReleases
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.PRELOAD_LEAD_MS
@@ -114,8 +115,11 @@ internal interface DecksHost {
     /**
      * Разрешить поток [track], поставить его в [deck] на паузе с [startMs] и дождаться готовности. false — не вышло.
      * [stale] — нужно бросить (дек уже отпустили или трек сменился): тогда в дек ничего не ставить.
+     * [beforeMount] вызывается на главном потоке непосредственно перед установкой актуального трека, не во время поиска ссылки.
      */
-    suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean
+    suspend fun prepareDeck(
+        deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit = {}, stale: () -> Boolean,
+    ): Boolean
 
     /** Играющий трек дослушан (для истории и волны), вызывается до смены позиции. */
     fun finishPlay()
@@ -309,7 +313,9 @@ internal class ServiceDecks(
         val deck = standby
         preparingRef = next.ref
         scope.launch {
-            val ok = host.prepareDeck(deck, next, 0) { token != prepToken }
+            // Пока ищется источник, старый B может дозвучать. До замены файла завершаем его отложенный сброс:
+            // таймер отмененного DJ больше не сможет очистить находящийся в том же физическом деке новый трек.
+            val ok = host.prepareDeck(deck, next, 0, beforeMount = blend::finishPendingReleases) { token != prepToken }
             if (token != prepToken) return@launch
             preparingRef = null
             if (host.upcoming?.ref != next.ref) {
