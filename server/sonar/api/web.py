@@ -140,8 +140,8 @@ async def referral(request: Request, s: sessions.Session = Depends(web_session))
     marks = ",".join("?" * len(payments.PAID))
     paid = st.con.execute(
         f"SELECT COUNT(*) FROM users u WHERE u.referred_by = ? AND EXISTS "
-        f"(SELECT 1 FROM payments p WHERE p.user_id = u.id AND p.status IN ({marks}))",
-        (user.id, *payments.PAID)).fetchone()[0]
+        f"(SELECT 1 FROM payments p WHERE p.user_id = u.id AND p.plan != ? AND p.status IN ({marks}))",
+        (user.id, payments.TEST_TOPUP_PLAN, *payments.PAID)).fetchone()[0]
     return {"code": code, "link": f"{st.settings.site_url.rstrip('/')}/?ref={code}",
             "invited": st.accounts.referral_count(user), "paid": paid, "balance": payments.balance(st.con, user.id)}
 

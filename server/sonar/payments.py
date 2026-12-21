@@ -15,6 +15,7 @@ import math
 import secrets
 import sqlite3
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 from . import subs
 from .db import now_ms, tx
@@ -23,6 +24,8 @@ log = logging.getLogger(__name__)
 
 # id срока → (месяцев, скидка); цены — subs.PLANS
 PERIODS = {"1m": (1, 0.0), "3m": (3, 0.1), "6m": (6, 0.15), "12m": (12, 0.25)}
+TEST_TOPUP_PLAN = "test_topup"
+TEST_TOPUP_RUB = 10
 ROUND_TO = 5
 REFERRAL_PERCENT = 20
 OPEN_ORDERS_PER_HOUR = 5
@@ -134,6 +137,66 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
     return get(con, oid)
 
 
+def create_test_topup(con: sqlite3.Connection, user_id: str) -> Order:
+    now = now_ms()
+    with tx(con):
+        if con.execute("SELECT 1 FROM payments WHERE user_id = ? AND plan = ?",
+                       (user_id, TEST_TOPUP_PLAN)).fetchone():
+            raise PayError(409, "pay_test_exists", "Проверочный заказ уже создан")
+        oid = "p_" + secrets.token_urlsafe(16)
+        con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
+                    " VALUES (?,?,?,1,?,2,'created',?,?)", (oid, user_id, TEST_TOPUP_PLAN, TEST_TOPUP_RUB, now, now))
+    return get(con, oid)
+
+
+def _exact_topup(amount, currency) -> bool:
+    try:
+        return (not isinstance(amount, bool) and isinstance(currency, str) and currency.upper() == "RUB"
+                and Decimal(str(amount)) == TEST_TOPUP_RUB)
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def _apply_topup(con, order, status, amount, currency, now, signed_confirmation):
+    """Только после сверки привязанной транзакции. Денежная проводка и состояние — одна транзакция."""
+    if order.status in ("refunded", "chargeback"):
+        return "noop"
+    if status in ("REFUNDED", "CHARGEBACKED"):
+        outcome = "chargeback" if status == "CHARGEBACKED" and not _own_refund(con, order.id) else "refunded"
+        con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
+                    " SELECT user_id, -delta, 'topup_test_back', payment_id, ? FROM balance_ledger"
+                    " WHERE payment_id = ? AND reason = 'topup_test'", (now, order.id))
+        _set(con, order.id, outcome, now)
+        return outcome
+    if order.status in ("partial_review", "mismatch"):
+        return "noop"
+    if status == "PARTIALLY_REFUNDED":
+        # GET не даёт проверенной накопленной суммы возврата. Не выдаём остаток и не списываем все 10.
+        _set(con, order.id, "partial_review", now)
+        return "partial_review"
+    if status == "DISPUTED" and order.status != "disputed":
+        _set(con, order.id, "disputed", now)
+        return "disputed"
+    if status == "CANCELED" and order.status in OPEN:
+        _set(con, order.id, "canceled", now)
+        return "canceled"
+    if status != "CONFIRMED" or order.status == "paid":
+        return "noop"
+    if order.status == "disputed" and not signed_confirmation:
+        return "noop"   # GET остаётся CONFIRMED и во время спора
+    if not order.user_id or not _exact_topup(amount, currency):
+        if order.status == "disputed":
+            return "noop"   # не разблокировать уже начисленные деньги неподтверждённым сообщением
+        _set(con, order.id, "mismatch", now)
+        return "mismatch"
+    # Спор мог прийти и до первого CONFIRMED, и после зачисления; уникальный ключ запрещает второй кредит.
+    con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
+                " VALUES (?,?,'topup_test',?,?)", (order.user_id, TEST_TOPUP_RUB, order.id, now))
+    con.execute("UPDATE payments SET status = 'paid', paid_at = COALESCE(paid_at, ?), updated_at = ? WHERE id = ?",
+                (now, now, order.id))
+    return "released" if order.status == "disputed" else "paid"
+
+
 def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None) -> None:
     """Platega приняла заказ: запомнить её номер, ждём оплату."""
     now = now or now_ms()
@@ -164,7 +227,7 @@ def stale_pending(con: sqlite3.Connection, now: int | None = None) -> list[Order
 
 
 def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | None, currency: str | None,
-          now: int | None = None, from_callback: bool = False) -> str:
+          now: int | None = None, from_callback: bool = False, *, verified_provider: bool = False) -> str:
     """Статус Platega → наш заказ. Вернёт, что случилось: paid · canceled · refunded · chargeback · disputed ·
     mismatch (сумма не та или аккаунт удалён — ничего не выдаём, заказ так и помечается: разбирает владелец) ·
     released (спор снят, заказ снова paid) · noop (уже учтено или неизвестный статус).
@@ -178,6 +241,10 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | N
         order = get(con, order_id)
         if order is None:
             return "noop"
+        if order.plan == TEST_TOPUP_PLAN:
+            if not verified_provider or not order.provider_id:
+                return "noop"
+            return _apply_topup(con, order, status, amount, currency, now, from_callback)
         if status == "CONFIRMED":
             return _on_confirmed(con, order, amount, currency, now, from_callback)
         if status == "CANCELED":
@@ -285,8 +352,21 @@ def _cut(con: sqlite3.Connection, sub_id: int, now: int) -> None:
 
 # ---- внутренний баланс ----
 
+def wallet_parts(con: sqlite3.Connection, user_id: str) -> tuple[int, int]:
+    """Доступные бонусы и внесённые рубли (со знаком). Источник денег нужен для возврата и модерации.
+    В споре / частичном возврате исходные 10 недоступны; уже сделанная трата не исчезает."""
+    row = con.execute(
+        "SELECT COALESCE(SUM(CASE WHEN l.reason NOT IN ('topup_test','topup_test_back','spend_topup')"
+        " THEN l.delta ELSE 0 END), 0),"
+        " COALESCE(SUM(CASE WHEN l.reason = 'topup_test' AND p.status IN ('disputed','partial_review') THEN 0"
+        " WHEN l.reason IN ('topup_test','topup_test_back','spend_topup') THEN l.delta ELSE 0 END), 0)"
+        " FROM balance_ledger l LEFT JOIN payments p ON p.id = l.payment_id WHERE l.user_id = ?",
+        (user_id,)).fetchone()
+    return row[0], row[1]
+
+
 def balance(con: sqlite3.Connection, user_id: str) -> int:
-    return con.execute("SELECT COALESCE(SUM(delta), 0) FROM balance_ledger WHERE user_id = ?", (user_id,)).fetchone()[0]
+    return sum(wallet_parts(con, user_id))
 
 
 def pay_from_balance(con: sqlite3.Connection, user_id: str, plan: str, period: str, now: int | None = None) -> int:
@@ -295,19 +375,24 @@ def pay_from_balance(con: sqlite3.Connection, user_id: str, plan: str, period: s
     cost = price(plan, period)
     with tx(con):
         _check_not_lower(con, user_id, plan, now)
-        if balance(con, user_id) < cost:
+        bonus, paid = wallet_parts(con, user_id)
+        if bonus + paid < cost:
             raise PayError(402, "low_balance", "На балансе не хватает")
         sub_id = subs.grant(con, user_id, plan, PERIODS[period][0] * subs.MONTH_DAYS, source="balance",
                             note=f"с баланса {cost} ₽", now=now)
-        con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,'spend',?)",
-                    (user_id, -cost, now))
+        from_bonus = min(cost, max(0, bonus))
+        for used, reason in ((from_bonus, "spend"), (cost - from_bonus, "spend_topup")):
+            if used:
+                con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,?,?)",
+                            (user_id, -used, reason, now))
     return sub_id
 
 
 def reset_balance(con: sqlite3.Connection, user_id: str, now: int | None = None) -> int:
-    """Накрутка (юр-текст): баланс в ноль. Вернёт, сколько списано."""
+    """Накрутка: списать только доступную бонусную часть, не затрагивая внесённые деньги или долг."""
     with tx(con):
-        left = balance(con, user_id)
+        bonus, paid = wallet_parts(con, user_id)
+        left = min(bonus, bonus + paid)
         if left > 0:
             con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,'reset',?)",
                         (user_id, -left, now or now_ms()))

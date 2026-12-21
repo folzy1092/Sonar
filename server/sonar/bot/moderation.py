@@ -248,7 +248,7 @@ async def cmd_zerobal(msg: Message, command: CommandObject, ctx):
     if row is None:
         return await ctx.shower.send(msg.chat.id, Screen(html=HELP) if not command.args else _nope("Аккаунт не найден."))
     taken = payments.reset_balance(ctx.accounts.con, row["id"])
-    await ctx.shower.send(msg.chat.id, _done(ctx, f"Баланс обнулён: списано {taken} ₽", row, tg_id))
+    await ctx.shower.send(msg.chat.id, _done(ctx, f"Списано бонусов: {taken} ₽", row, tg_id))
 
 
 @router.message(Command("banned"), F.chat.type == "private")

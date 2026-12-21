@@ -97,9 +97,9 @@ async def purchases(request: Request, before: str | None = None, limit: str | No
 
     marks = ",".join("?" * len(SHOWN_ORDER_STATUSES))
     cond, args = _after(cursor, "id")
-    orders = con.execute(f"SELECT * FROM payments WHERE user_id = ? AND status IN ({marks}){cond}"
+    orders = con.execute(f"SELECT * FROM payments WHERE user_id = ? AND plan != ? AND status IN ({marks}){cond}"
                          " ORDER BY created_at DESC, id DESC LIMIT ?",
-                         [s.user_id, *SHOWN_ORDER_STATUSES, *args, n + 1]).fetchall()
+                         [s.user_id, payments.TEST_TOPUP_PLAN, *SHOWN_ORDER_STATUSES, *args, n + 1]).fetchall()
     cond, args = _after(cursor, f"('{BALANCE_PREFIX}' || id)")
     # порядок — по строке `b_<id>`, как в курсоре и в сортировке ниже (числом `b_10` шёл бы после `b_9`)
     spent = con.execute(f"SELECT * FROM subscriptions WHERE user_id = ? AND source = 'balance'{cond}"

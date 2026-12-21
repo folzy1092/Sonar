@@ -124,6 +124,13 @@ def test_referral_counts_paid_friend_once_and_balance(client, con, cookie):
     assert (data["invited"], data["paid"], data["balance"]) == (2, 1, 20)
 
 
+def test_referral_does_not_count_owner_check_as_friend_subscription(client, con, cookie):
+    friend = add_friend(con, "topup_friend", my_id(con))
+    pay(con, friend, oid="p_topup_friend")
+    con.execute("UPDATE payments SET plan='test_topup' WHERE id='p_topup_friend'")
+    assert client.get("/api/web/referral", headers=cookie).json()["paid"] == 0
+
+
 def test_referral_issues_missing_code(client, con, cookie):
     con.execute("UPDATE users SET referral_code = NULL WHERE login = 'mira'")
     data = client.get("/api/web/referral", headers=cookie).json()
