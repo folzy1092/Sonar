@@ -69,7 +69,10 @@ def test_failed_or_ambiguous_run_does_not_hide_other_good_archive():
     assert not more and partial
 
 
-def test_owner_only_shows_actions_archive_without_stage_or_db_side_effect(ctx, con):
+@pytest.mark.parametrize("has_candidate", [False, True])
+def test_owner_picker_only_reads_releases(ctx, con, has_candidate):
+    if not has_candidate:
+        ctx.github.by_tag.clear()
     calls = []
 
     async def fake(platform, page):
@@ -85,22 +88,24 @@ def test_owner_only_shows_actions_archive_without_stage_or_db_side_effect(ctx, c
         assert not calls and not ctx.shower.shown
     press(ctx, "bld:in:ios:1")
     screen = ctx.shower.shown[-1]
-    assert calls == [("ios", 1)]
-    assert "Sonar-ios-1718" in screen.html and "aaaaaaaa" in screen.html
-    assert [b.url for row in screen.kb for b in row if b.url] == [
-        f"https://github.com/{builds.REPO}/actions/runs/100/artifacts/200"]
-    assert "bld:self:ios-build-1718" not in buttons(screen)
-    assert "bld:self:ios-build-776" in buttons(screen)
-    assert "bld:in:ios:2" in buttons(screen)
+    assert not calls
+    assert "Actions" not in screen.html and "архив" not in screen.html.lower()
+    assert not any(b.url for row in screen.kb for b in row)
+    assert ("bld:self:ios-build-776" in buttons(screen)) == has_candidate
+    assert ("сборок этой платформы нет" in screen.html) != has_candidate
+    assert "bld:in:ios:2" not in buttons(screen)
     assert builds.listing(con) == [] and builds.selected_id(con, "ios", "dev") is None
 
 
-def test_release_picker_still_works_when_actions_permission_is_unavailable(ctx, con):
-    async def denied(platform, page):
-        raise builds.BuildError("github")
-    ctx.github.inbox_actions_page = denied
-    press(ctx, "bld:in:ios:1")
+def test_legacy_picker_preserves_releases_pagination_without_actions(ctx):
+    async def page(number):
+        return [], number == 1
+
+    ctx.github.inbox_page = page
+    press(ctx, "bld:gh:ios")
+    assert "bld:in:ios:2" in buttons(ctx.shower.shown[-1])
+    press(ctx, "bld:in:ios:2")
     screen = ctx.shower.shown[-1]
-    assert "Не удалось прочитать GitHub Actions" in screen.html
-    assert "bld:self:ios-build-776" in buttons(screen)
-    assert not builds.listing(con)
+    assert "bld:in:ios:1" in buttons(screen)
+    assert "bld:in:ios:3" not in buttons(screen)
+    assert "Actions" not in screen.html
