@@ -204,15 +204,18 @@ async def reconcile_loop(st, every_s: float = RECONCILE_EVERY_S) -> None:
     до возврата на сайт): спросить статус самим. Без оплаты (нет ключей) — спит."""
     while True:
         await asyncio.sleep(every_s)
-        if getattr(st, "platega", None) is None:
-            continue
-        for order in payments.stale_pending(st.con):
-            try:
-                await check_order(st, order)
-            except Exception as err:  # noqa: BLE001
-                log.error("сверка заказа %s: %s", order.id[-8:], type(err).__name__)
-                await pay_notify.recon_error(st, order, err)
-        await pay_notify.stuck_orders(st)    # pending дольше часа — по одному сообщению на заказ
+        if getattr(st, "platega", None) is not None:
+            for order in payments.stale_pending(st.con):
+                try:
+                    await check_order(st, order)
+                except Exception as err:  # noqa: BLE001
+                    log.error("сверка заказа %s: %s", order.id[-8:], type(err).__name__)
+                    await pay_notify.recon_error(st, order, err)
+            await pay_notify.stuck_orders(st)    # pending дольше часа — по одному сообщению на заказ
+        try:
+            await pay_notify.retry_pending(st)
+        except Exception as err:  # noqa: BLE001 — очередь не должна останавливать платёжную сверку
+            log.warning("очередь уведомлений об оплате: %s", type(err).__name__)
 
 
 @router.get("/pay/orders/{order_id}")
@@ -389,12 +392,13 @@ async def _platega_callback(request: Request):
         if status == "UNVERIFIED_METHOD":
             await pay_notify.payment_event(st, order, "callback", "method_unverified", data=tx)
             raise ApiError(503, "provider_unavailable", "Способ оплаты пока не подтвержден кассой")
+    verified_event = authentic or (verified_id and (stored_id or tx.get("payload") == order.id))
     outcome = payments.apply(st.con, order.id, status,
                              details.get("amount") if test_topup else details.get("amount", data.get("amount")),
                              details.get("currency") if test_topup else details.get("currency", data.get("currency")),
                              from_callback=True, verified_provider=True)
     report = _report_outcome(outcome, status, order)
-    if authentic or (verified_id and (stored_id or tx.get("payload") == order.id)):
+    if verified_event:
         await pay_notify.payment_event(st, order, "callback", report, data=tx)
     else:
         pay_notify.payment_logged(order, "callback", report, data=tx)
