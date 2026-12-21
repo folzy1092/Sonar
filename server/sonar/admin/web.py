@@ -28,6 +28,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from .. import bans, build_access, build_pauses, builds, builds_view, lyrics, staff, subs, telemetry
+from .. import payments as pay_store
+from ..platega import Payer, PlategaError
 from ..db import now_ms
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
@@ -106,6 +108,12 @@ MESSAGES = {
     "self": "Себя не блокируем", "admin_login_taken": "Такой логин уже занят другим входом в админку",
     "pay_no_order": "Такого заказа нет", "pay_off": "Оплата не подключена: ключей Platega на сервере нет, спросить кассу нечем",
     "pay_no_provider": "У заказа нет номера платежа в кассе, сверять нечего",
+    "pay_out_topup_paid": "Касса подтвердила оплату: на баланс зачислено 10 ₽",
+    "pay_out_topup_refunded": "Возврат подтвержден: пополнение отменено",
+    "pay_out_topup_chargeback": "Касса подтвердила чарджбек: пополнение отменено",
+    "pay_out_partial_review": "Частичный возврат: нужно сверить сумму в кабинете кассы",
+    "pay_test_exists": "Проверочный заказ уже создан. Открой его в списке",
+    "pay_test_off": "Проверочное пополнение выключено или аккаунт владельца не подключен",
     "pay_no_answer": "Касса не ответила, заказ не тронут. Попробуй позже",
     "pay_out_paid": "Касса подтвердила оплату: подписка выдана", "pay_out_canceled": "Касса отменила платёж, заказ закрыт",
     "pay_out_refunded": "У кассы возврат: подписка снята", "pay_out_chargeback": "У кассы чарджбек: подписка снята",
@@ -122,7 +130,7 @@ MESSAGES = {
     "pay_refund_unknown": "Касса не ответила на возврат: он мог пройти. Повторно не жми, через пару минут нажми «Сверить сейчас»",
     "pay_no_confirm": "Поставь галочку, что действительно возвращаешь деньги покупателю",
     "bal_bad_amount": "Сумма — целое число рублей со знаком, например +500 или -200, не больше 100 000",
-    "bal_need_reason": "Причина обязательна: впиши, почему меняешь баланс", "bal_negative": "Баланс не может уйти в минус",
+    "bal_need_reason": "Причина обязательна: впиши, почему меняешь баланс", "bal_negative": "Недостаточно бонусов для корректировки. Внесенные деньги не списываются",
     "bal_no_user": "Такого пользователя нет", "bal_done": "Баланс изменён, запись в журнале",
     "kassa_checked": "Касса проверена, итог в блоке «Касса»",
     "staff_saved": "Права сохранены", "staff_revoked": "Права забраны, вход в админку и его сессии удалены",
@@ -762,11 +770,56 @@ async def payments_page(request: Request):
     pages = max(1, (total + payments.PAGE - 1) // payments.PAGE)
     link = lambda n: _base(request) + "/payments?" + urlencode({**{k: v for k, v in f.items() if v}, "page": n})  # noqa: E731
     dash = payments.dashboard(con, payments.dash_days(f))
+    st = _state(request)
+    test_user = _test_topup_user(st) if staff.OWNER in _perms(request, s) else None
+    test_order = con.execute("SELECT id FROM payments WHERE user_id = ? AND plan = ?",
+                             (test_user["id"], pay_store.TEST_TOPUP_PLAN)).fetchone() if test_user else None
     return _page(request, "payments.html", s, rows=rows, total=total, f=f, page=page, pages=pages, link=link,
                  dash=dash, dash_chart=charts.bars(dash["series"], "revenue", "выручка, ₽"), DASH_PERIODS=payments.DASH_PERIODS,
                  csv_query=_pay_query({k: v for k, v in f.items() if k != "d"}), dash_link=lambda d: _base(request) + "/payments?" + _pay_query({**f, "d": d}),
+                 test_user=test_user, test_order=test_order,
+                 account_balance=pay_store.balance(con, test_user["id"]) if test_user else None,
                  att=payments.attention(con), STATUS_NAMES=payments.STATUS_NAMES, METHOD_NAMES=payments.METHOD_NAMES,
                  METHOD_ANY=payments.METHOD_ANY, reason_of=payments.reason_of, nav="pay")
+
+
+def _test_topup_user(st):
+    owner = st.settings.owner_tg_id
+    if not (st.settings.test_topup_enabled and owner and getattr(st, "platega", None)
+            and 2 in prefs.pay_methods(st.con, st.settings) and prefs.pay_switch_on(st.con)):
+        return None
+    return st.con.execute("SELECT id, number, username, tg_id FROM users WHERE tg_id = ? AND banned = 0",
+                          (owner,)).fetchone()
+
+
+@router.post("/payments/test-topup")
+async def start_test_topup(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    if not _csrf_ok(s, await _form(request)):
+        return _go(request, "/payments", e="csrf")
+    st = _state(request)
+    target = _test_topup_user(st)
+    if target is None:
+        return _go(request, "/payments", e="pay_test_off")
+    try:
+        order = pay_store.create_test_topup(st.con, target["id"])
+    except pay_store.PayError as exc:
+        return _go(request, "/payments", e=exc.code)
+    # Не передаем провайдеру адрес скрытой админки. Вкладка с заказами остается открытой.
+    back = st.settings.site_url.rstrip("/") + "/pay/"
+    try:
+        created = await st.platega.create(
+            order_id=order.id, amount=order.amount, method=order.method,
+            description="Sonar · проверочное пополнение баланса 10 ₽",
+            return_url=back, failed_url=back,
+            payer=Payer(target["id"], target["number"], target["username"], _ip(request), target["tg_id"]))
+    except PlategaError:
+        pay_store.fail(st.con, order.id)
+        return _go(request, f"/payments/{order.id}", e="pay_no_answer")
+    pay_store.attach(st.con, order.id, created.transaction_id)
+    return _secure(RedirectResponse(created.url, status_code=303))
 
 
 @router.get("/payments.csv")

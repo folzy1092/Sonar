@@ -69,6 +69,7 @@ def test_other_users_orders_are_hidden(client, con, cookie):
 
 
 def test_abandoned_orders_are_hidden(client, con, cookie):
+    add_order(con, uid(con), "p_topup", T0, plan=payments.TEST_TOPUP_PLAN, amount=10)
     for n, status in enumerate(("created", "failed", "canceled", "mismatch")):
         add_order(con, uid(con), f"p_hidden_{status}", T0 + n, status=status)
     for n, status in enumerate(("pending", "paid", "disputed", "refunded", "chargeback")):

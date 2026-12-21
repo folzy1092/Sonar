@@ -6,13 +6,18 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
+from functools import partial
 
 import aiohttp
 
 log = logging.getLogger(__name__)
 TIMEOUT_S = 20
+# Не округлять сумму ответа кассы к 10.00 ещё на этапе декодирования JSON.
+_STATUS_JSON = partial(json.loads, parse_float=Decimal)
 
 
 class PlategaError(Exception):
@@ -78,7 +83,7 @@ class Platega:
 
     async def status(self, transaction_id: str) -> dict | None:
         """`{id, status, paymentDetails: {amount, currency}, payload, …}`; None — Platega такого платежа не знает."""
-        return await self._call("GET", f"/transaction/{transaction_id}", None, missing_ok=True)
+        return await self._call("GET", f"/transaction/{transaction_id}", None, missing_ok=True, status_json=True)
 
     async def cancel_supported(self, transaction_id: str) -> dict | None:
         """`GET /transaction/{id}/cancel-supported` (полный возврат): `{supported, totalDeductUsdt, blockReason, …}`.
@@ -103,13 +108,14 @@ class Platega:
             log.warning("Platega balance: %s", type(err).__name__)
             raise PlategaError("нет связи с Platega") from None
 
-    async def _call(self, method: str, path: str, body: dict | None, missing_ok: bool = False) -> dict | None:
+    async def _call(self, method: str, path: str, body: dict | None, missing_ok: bool = False, *,
+                    status_json: bool = False) -> dict | None:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as http:
                 async with http.request(method, self.base_url + path, json=body, headers=self._headers()) as r:
                     if r.status == 404 and missing_ok:
                         return None
-                    data = await r.json(content_type=None)
+                    data = await r.json(content_type=None, loads=_STATUS_JSON if status_json else json.loads)
                     if r.status >= 400 or not isinstance(data, dict):
                         code = data.get("code") if isinstance(data, dict) else None
                         trace = data.get("traceId") if isinstance(data, dict) else None   # по нему поддержка найдёт запрос

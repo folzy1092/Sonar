@@ -70,6 +70,7 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: SERVER_DIR / "data")
     # Оплата Sonar Deep (payments.py): включается только PAYMENTS_ENABLED=1 и обоими ключами Platega из кабинета.
     payments_enabled: bool = False
+    test_topup_enabled: bool = False
     platega_merchant_id: str = ""
     platega_secret: str = ""
     platega_base_url: str = "https://api.payplatform.cc"
@@ -188,6 +189,7 @@ def _support_files_cap(default: int) -> int:
 
 def _payments(s: Settings) -> None:
     """Без ключей оплата не включается, даже если PAYMENTS_ENABLED=1: кнопка на сайте иначе вела бы в ошибку."""
+    s.test_topup_enabled = os.getenv("SONAR_TEST_TOPUP_ENABLED", "").strip() == "1"
     s.platega_merchant_id = os.getenv("PLATEGA_MERCHANT_ID", "").strip()
     s.platega_secret = os.getenv("PLATEGA_SECRET", "").strip()
     if os.getenv("PLATEGA_BASE_URL", "").strip():

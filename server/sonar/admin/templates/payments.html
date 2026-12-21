@@ -2,14 +2,29 @@
 {% block title %}Оплаты{% endblock %}
 {% block main %}
 <div class="head">
-  <div><h1>Оплаты</h1><p>Заказы на Sonar Deep через Platega. Найдено: {{ total | num }}</p></div>
+  <div><h1>Оплаты</h1><p>Заказы через Platega. Найдено: {{ total | num }}</p></div>
 </div>
 
+{% if test_user %}
+<div class="panel">
+  <h2>Проверочное пополнение</h2>
+  <p>Баланс @{{ test_user.username }}: <strong>{{ account_balance }} ₽</strong>. После подтверждения СБП сюда поступит 10 ₽ для оплаты Deep. Само пополнение не оформляет подписку.</p>
+  {% if test_order %}
+    <a class="btn" href="{{ BASE }}/payments/{{ test_order.id }}">Открыть проверочный заказ</a>
+  {% else %}
+    <form method="post" target="_blank" rel="noopener noreferrer" action="{{ BASE }}/payments/test-topup">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn">Пополнить на 10 ₽ через СБП</button>
+    </form>
+  {% endif %}
+</div>
+{% endif %}
 <div class="panel">
   <h2>Требует внимания{% if att.total %} <span class="tag bad">{{ att.total | num }}</span>{% endif %}</h2>
   <dl class="facts">
     <dt>Ждут оплату дольше часа</dt><dd class="num">{{ att.stuck | num }}</dd>
     <dt>Расхождение суммы</dt><dd class="num">{{ att.mismatch | num }}</dd>
+    {% if att.partial_review %}<dt>Частичный возврат на сверке</dt><dd class="num">{{ att.partial_review | num }}</dd>{% endif %}
     <dt>Споры</dt><dd class="num">{{ att.disputed | num }}</dd>
     <dt>Чарджбеки</dt><dd class="num">{{ att.chargeback | num }}</dd>
     <dt>Последняя успешная сверка</dt><dd class="num">{{ att.last_check | dt if att.last_check else 'ещё не было' }}</dd>
@@ -86,7 +101,7 @@
   <tr><td class="num">{{ r.created_at | dt }}</td>
       <td><a href="{{ BASE }}/payments/{{ r.id }}" class="mono">{{ r.id }}</a></td>
       <td>{% if r.user_id %}<a href="{{ BASE }}/users/{{ r.user_id }}">{{ r.user_login }}</a> <span class="mono muted">#{{ r.user_number }}</span>{% else %}<span class="muted">аккаунт удалён</span>{% endif %}</td>
-      <td class="sub">{{ PLAN_NAMES.get(r.plan, r.plan) }}, {{ r.months }} мес.</td>
+      <td class="sub">{% if r.plan == 'test_topup' %}Тестовое пополнение{% else %}{{ PLAN_NAMES.get(r.plan, r.plan) }}, {{ r.months }} мес.{% endif %}</td>
       <td class="sub">{{ METHOD_NAMES.get(r.method, 'на форме кассы' if r.method is none else r.method) }}</td>
       <td class="n">{{ r.amount | num }} ₽</td>
       <td><span class="tag{{ ' bad' if r.status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if r.status == 'paid' }}">{{ STATUS_NAMES.get(r.status, r.status) }}</span></td></tr>

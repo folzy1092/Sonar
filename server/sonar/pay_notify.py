@@ -159,8 +159,8 @@ async def stuck_orders(st, now: int | None = None) -> int:
     sent = 0
     try:
         rows = st.con.execute("SELECT * FROM payments WHERE status = 'pending' AND created_at <= ? AND created_at > ?"
-                              " ORDER BY created_at LIMIT 50",
-                              (now - STUCK_AFTER_MS, now - payments.STALE_HORIZON_MS)).fetchall()
+                              " AND plan != ? ORDER BY created_at LIMIT 50",
+                              (now - STUCK_AFTER_MS, now - payments.STALE_HORIZON_MS, payments.TEST_TOPUP_PLAN)).fetchall()
         for row in rows:
             order = payments.Order.of(row)
             what = f"не оплачен уже больше часа (создан {_when(order.created_at)})"
@@ -173,7 +173,7 @@ async def stuck_orders(st, now: int | None = None) -> int:
 
 async def recon_error(st, order: payments.Order, err: BaseException) -> bool:
     """Сверка заказа с Platega не удалась. Не чаще одного сообщения на заказ в час."""
-    if getattr(st, "pay_log", None) is None:
+    if order.plan == payments.TEST_TOPUP_PLAN or getattr(st, "pay_log", None) is None:
         return False
     try:
         # текст ошибки — только у PlategaError (наши фиксированные строки); у остальных исключений — одно имя класса

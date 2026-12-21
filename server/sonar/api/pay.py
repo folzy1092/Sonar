@@ -65,6 +65,9 @@ def _user_by_name(con, username) -> dict:
 async def _notify(st, order_id: str, outcome: str, key: str | None = None) -> None:
     """В группу поддержки (`pay_notify`, один раз на `key` = `id + status`, у возвратов `refundId`); владельцу в бота —
     оплата, возврат, спор, неверная сумма; оплатившему — ссылка в группу подписчиков. Ни то ни другое на заказ не влияет."""
+    order = payments.get(st.con, order_id)
+    if order is not None and order.plan == payments.TEST_TOPUP_PLAN:
+        return  # владельцу результат виден в админке; не слать подписочные уведомления
     await pay_notify.announce(st, order_id, outcome, key)
     hook = getattr(st, "on_payment", None)
     if hook is None or outcome not in NOTIFY:
@@ -186,7 +189,13 @@ async def check_order(st, order: payments.Order) -> str:
     if not tx or tx.get("payload") not in (None, order.id):
         return "noop"
     details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
-    outcome = payments.apply(st.con, order.id, str(tx.get("status", "")), details.get("amount"), details.get("currency"))
+    if order.plan == payments.TEST_TOPUP_PLAN and not _test_identity(order, tx):
+        return "noop"
+    status = str(tx.get("status", ""))
+    if order.plan == payments.TEST_TOPUP_PLAN:
+        status = _topup_status(status, tx)
+    outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
+                             verified_provider=True)
     await _notify(st, order.id, outcome, str(tx.get("refundId") or f"{order.provider_id}:{str(tx.get('status', '')).upper()}"))
     return outcome
 
@@ -214,7 +223,7 @@ async def reconcile_loop(st, every_s: float = RECONCILE_EVERY_S) -> None:
 async def get_order(request: Request, order_id: str):
     st = request.app.state
     order = payments.get(st.con, order_id)
-    if order is None:
+    if order is None or order.plan == payments.TEST_TOPUP_PLAN:
         raise ApiError(404, "not_found", "Заказ не найден")
     stale = now_ms() - (order.checked_at or 0) > RECHECK_MS
     if order.status == "pending" and order.provider_id and stale and getattr(st, "platega", None) is not None:
@@ -277,6 +286,20 @@ async def platega_callback(request: Request):
             kv_set(request.app.state.con, LAST_CALLBACK_KEY, f"{now_ms()}:{code}")
 
 
+def _test_identity(order: payments.Order, tx: dict) -> bool:
+    # Только транзакция, сохраненная из ответа на наш POST, и ее собственный payload.
+    return bool(order.provider_id and tx.get("id") == order.provider_id and tx.get("payload") == order.id)
+
+
+def _topup_status(status: str, tx: dict) -> str:
+    # Не принять исходный CONFIRMED за новые деньги, если GET уже видит возврат.
+    if status.upper() == "CONFIRMED" and str(tx.get("refundStatus", "")).lower() == "succeeded":
+        return "PARTIALLY_REFUNDED"
+    if status.upper() == "CONFIRMED" and tx.get("paymentMethod") not in ("SBPQR", 2):
+        return "UNVERIFIED_METHOD"   # не брать метод из callback: дождаться полного ответа GET
+    return status
+
+
 async def _platega_callback(request: Request):
     """Platega шлёт статус (CONFIRMED · CANCELED · CHARGEBACKED · PARTIALLY_REFUNDED · DISPUTED); `200` — принято,
     иначе повторит до 3 раз. Пустой POST (проверка адреса в кабинете) и любой запрос без заказа — `200` без действий.
@@ -312,7 +335,15 @@ async def _platega_callback(request: Request):
     if not tx or tx.get("payload") not in (None, "", order.id):
         log.warning("вебхук Platega %s: Platega такого платежа не знает или он чужой", order.id)
         return {"ok": True}
+    test_topup = order.plan == payments.TEST_TOPUP_PLAN
+    if test_topup and not _test_identity(order, tx):
+        raise ApiError(503, "provider_unavailable", "Пополнение пока не подтверждено кассой")
     status = _verified_status(data, tx)
+    # GET не обязан содержать refundStatus. Подлинный callback + подтверждение исходного заказа
+    # достаточны, чтобы ЗАМОРОЗИТЬ спорный остаток (не чтобы зачислить его или списать 10 ₽).
+    if (test_topup and hooked == "PARTIALLY_REFUNDED" and platega.authentic(request.headers)
+            and str(tx.get("status", "")).upper() == "CONFIRMED" and str(data.get("refundStatus", "")).lower() == "succeeded"):
+        status = "PARTIALLY_REFUNDED"
     if status is None:
         # у Platega статус ещё не обновился — пусть повторит; не повторит — подберёт фоновая сверка
         log.warning("вебхук Platega %s: %.32r, а статус платежа %.32r", order.id, data.get("status"), tx.get("status"))
@@ -321,8 +352,15 @@ async def _platega_callback(request: Request):
         log.info("вебхук Platega %s: возврат отклонён (refundId %.64r), без действий", order.id, data.get("refundId"))
         return {"ok": True}
     details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
-    outcome = payments.apply(st.con, order.id, status, details.get("amount", data.get("amount")),
-                             details.get("currency", data.get("currency")), from_callback=True)
+    if test_topup:
+        status = _topup_status(status, tx)
+        if status == "UNVERIFIED_METHOD":
+            raise ApiError(503, "provider_unavailable", "Способ оплаты пока не подтвержден кассой")
+    real_confirmation = not test_topup or (hooked == "CONFIRMED" and platega.authentic(request.headers))
+    outcome = payments.apply(st.con, order.id, status,
+                             details.get("amount") if test_topup else details.get("amount", data.get("amount")),
+                             details.get("currency") if test_topup else details.get("currency", data.get("currency")),
+                             from_callback=real_confirmation, verified_provider=True)
     await _notify(st, order.id, outcome, str(data.get("refundId") or f"{tid}:{status}"))
     return {"ok": True}
 
@@ -420,7 +458,7 @@ async def remove_seat(request: Request, username: str, s: Session = Depends(sess
 
 @router.post("/me/subscription/balance")
 async def pay_with_balance(request: Request, tasks: BackgroundTasks, s: Session = Depends(session)):
-    """Оплатить Deep с внутреннего баланса целиком (баланс копится с рефералки)."""
+    """Оплатить Deep с внутреннего баланса целиком (доступные бонусы и внесенные рубли)."""
     data = await body(request)
     plan, period = data.get("plan"), data.get("period")
     if not isinstance(plan, str) or not isinstance(period, str):

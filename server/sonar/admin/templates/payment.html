@@ -5,7 +5,7 @@
 <div class="head">
   <div>
     <h1>Заказ <span class="mono">{{ o.id }}</span> <span class="tag{{ ' bad' if o.status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if o.status == 'paid' }}">{{ STATUS_NAMES.get(o.status, o.status) }}</span></h1>
-    <p>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес. · {{ o.amount | num }} ₽</p>
+    <p>{% if o.plan == 'test_topup' %}Тестовое пополнение{% else %}{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес.{% endif %} · {{ o.amount | num }} ₽</p>
   </div>
   <a class="btn ghost" href="{{ BASE }}/payments">К списку</a>
 </div>
@@ -16,7 +16,7 @@
       <h2>Заказ</h2>
       <dl class="facts">
         <dt>Покупатель</dt><dd>{% if o.user_id %}<a href="{{ BASE }}/users/{{ o.user_id }}">{{ o.user_name }}</a> <span class="mono muted">{{ o.user_login }} · #{{ o.user_number }}</span>{% else %}аккаунт удалён{% endif %}</dd>
-        <dt>Тариф</dt><dd>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес.</dd>
+        {% if o.plan != 'test_topup' %}<dt>Тариф</dt><dd>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес.</dd>{% endif %}
         <dt>Сумма</dt><dd class="num">{{ o.amount | num }} ₽</dd>
         <dt>Способ</dt><dd>{{ METHOD_NAMES.get(o.method, 'выбор на форме кассы' if o.method is none else o.method) }}</dd>
         <dt>transactionId</dt><dd class="mono">{{ o.provider_id or 'не выдан: касса заказ не приняла' }}</dd>

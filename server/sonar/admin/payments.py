@@ -23,17 +23,18 @@ REASON_MAX = 300
 
 STATUS_NAMES = {
     "created": "Создан", "pending": "Ждёт оплаты", "paid": "Оплачен", "canceled": "Отменён", "refunded": "Возврат",
-    "chargeback": "Чарджбек", "disputed": "Спор", "failed": "Не ушёл в кассу", "mismatch": "Расхождение суммы",
+    "partial_review": "Частичный возврат: сверить сумму", "chargeback": "Чарджбек", "disputed": "Спор", "failed": "Не ушёл в кассу", "mismatch": "Расхождение суммы",
 }
 METHOD_NAMES = {2: "СБП", 3: "ЕРИП", 11: "Карта", 12: "Международная карта", 13: "Крипта", 14: "SberPay"}
 METHOD_ANY = "none"   # способ не выбран при создании — человек выбирал на форме кассы
 # из каких статусов «Зачесть вручную» вообще может что-то выдать (остальные `apply` оставит как есть)
 CREDITABLE = ("created", "pending", "canceled", "failed")
 CLOSABLE = payments.OPEN
-ATTENTION_STATUSES = ("mismatch", "disputed", "chargeback")
+ATTENTION_STATUSES = ("mismatch", "disputed", "partial_review", "chargeback")
 LIKE_ESCAPE = re.compile(r"([\\%_])")
 LEDGER_NAMES = {"referral": "Начисление пригласившему", "referral_back": "Списание начисления", "spend": "Оплата Deep с баланса",
-                "reset": "Обнуление баланса", "admin_adjust": "Корректировка админом"}
+                "topup_test": "Пополнение через СБП", "topup_test_back": "Отмена пополнения",
+                "spend_topup": "Оплата Deep внесенными рублями", "reset": "Списание бонусов", "admin_adjust": "Корректировка админом"}
 DASH_PERIODS = ("7", "30", "90")   # период дашборда, дней
 DASH_DEFAULT = 30
 CSV_MAX = 50_000
@@ -145,7 +146,7 @@ def attention(con: sqlite3.Connection, now: int | None = None) -> dict:
     rows = con.execute(f"SELECT p.*, u.login AS user_login, u.username AS user_username {base}"
                        " ORDER BY p.created_at DESC LIMIT ?", args + [ATTENTION_SHOWN]).fetchall()
     counts = {r[0]: r[1] for r in con.execute(
-        "SELECT status, COUNT(*) FROM payments WHERE status IN ('pending', 'mismatch', 'disputed', 'chargeback')"
+        "SELECT status, COUNT(*) FROM payments WHERE status IN ('mismatch', 'disputed', 'partial_review', 'chargeback')"
         " GROUP BY status")}
     stuck = con.execute("SELECT COUNT(*) FROM payments WHERE status = 'pending' AND created_at < ?",
                         (now - payments.HOUR_MS,)).fetchone()[0]
@@ -153,13 +154,17 @@ def attention(con: sqlite3.Connection, now: int | None = None) -> dict:
     cb_at, cb_code = _stamp(kv_get(con, pay.LAST_CALLBACK_KEY))
     return {"rows": [dict(r) for r in rows], "total": total, "stuck": stuck,
             "mismatch": counts.get("mismatch", 0), "disputed": counts.get("disputed", 0),
-            "chargeback": counts.get("chargeback", 0),
+            "partial_review": counts.get("partial_review", 0), "chargeback": counts.get("chargeback", 0),
             "last_check": _stamp(kv_get(con, pay.LAST_CHECK_KEY))[0], "last_callback": cb_at, "last_callback_code": cb_code}
 
 
 def reason_of(row: dict) -> str:
     if row["status"] == "pending":
         return "Ждёт оплаты дольше часа"
+    if row["status"] == "partial_review":
+        return "Сверить возврат пополнения с кассой: остаток не доступен к трате"
+    if row.get("plan") == payments.TEST_TOPUP_PLAN and row["status"] == "chargeback":
+        return "Чарджбек: пополнение отменено"
     return {"mismatch": "Сумма не сошлась или аккаунт удалён: подписку не выдавали",
             "disputed": "Спор: деньги заморожены кассой", "chargeback": "Чарджбек: подписка снята"}.get(row["status"], "")
 
@@ -184,7 +189,8 @@ def card(con: sqlite3.Connection, order_id: str) -> dict | None:
         "SELECT at, admin, action, detail FROM admin_audit WHERE target = ? AND action LIKE 'pay\\_%' ESCAPE '\\'"
         " ORDER BY at DESC, id DESC LIMIT 50", (order_id,))]
     return {"o": o, "timeline": timeline, "ledger": ledger, "journal": journal,
-            "can_credit": o["status"] in CREDITABLE, "can_close": o["status"] in CLOSABLE,
+            "can_credit": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CREDITABLE,
+            "can_close": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CLOSABLE,
             "can_check": bool(o["provider_id"]), "can_refund": o["status"] == "paid" and bool(o["provider_id"])}
 
 
@@ -223,6 +229,8 @@ async def reconcile(st, admin: str, order_id: str) -> str:
                 before=order.status, after=after.status if after else None)
     if not answered:
         raise PayAdminError("pay_no_answer")
+    if order.plan == payments.TEST_TOPUP_PLAN and outcome in ("paid", "refunded", "chargeback"):
+        return "pay_out_topup_" + outcome
     return f"pay_out_{outcome}"
 
 
@@ -235,7 +243,7 @@ async def credit(st, admin: str, order_id: str, reason_text: str) -> str:
         order = _order(con, order_id)
         if order.status in payments.PAID:
             raise PayAdminError("pay_already")
-        if order.status not in CREDITABLE:
+        if order.plan == payments.TEST_TOPUP_PLAN or order.status not in CREDITABLE:
             raise PayAdminError("pay_not_creditable")
         if order.user_id is None:
             raise PayAdminError("pay_no_user")
@@ -291,15 +299,16 @@ def _parse_delta(text: str) -> int:
 
 def adjust_balance(con: sqlite3.Connection, admin: str, user_id: str, amount_text: str, reason_text: str) -> str:
     """Ручная корректировка внутреннего баланса (только владелец, причина обязательна): строка в `balance_ledger` с причиной
-    `admin_adjust` без заказа и запись в `admin_audit`. Баланс не уходит в минус: так же, как `pay_from_balance` не тратит
-    больше, чем есть. Второго способа зачислить деньги тут нет: баланс — внутренние рубли, вывести их нельзя."""
+    `admin_adjust` без заказа и запись в `admin_audit`. Списывать можно только доступные бонусы, не внесённые деньги.
+    При долге после возврата разрешено пополнить бонусы даже на часть долга."""
     delta = _parse_delta(amount_text)
     reason = _clean_reason(reason_text, required=True)
     with tx(con):
         if con.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
             raise PayAdminError("bal_no_user")
-        before = payments.balance(con, user_id)
-        if before + delta < 0:
+        bonus, paid = payments.wallet_parts(con, user_id)
+        before = bonus + paid
+        if delta < 0 and -delta > max(0, min(bonus, before)):
             raise PayAdminError("bal_negative")
         con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,'admin_adjust',?)",
                     (user_id, delta, now_ms()))
@@ -348,7 +357,7 @@ def dashboard(con: sqlite3.Connection, days: int, now: int | None = None) -> dic
     start = int(datetime(first.year, first.month, first.day, tzinfo=zone).timestamp() * 1000)
     paid = con.execute(
         "SELECT amount, method, COALESCE(paid_at, created_at) AS at FROM payments"
-        " WHERE status IN ('paid', 'disputed') AND COALESCE(paid_at, created_at) >= ?", (start,)).fetchall()
+        " WHERE status IN ('paid', 'disputed') AND COALESCE(paid_at, created_at) >= ? AND plan != ?", (start, payments.TEST_TOPUP_PLAN)).fetchall()
     series = {(first + timedelta(days=i)).isoformat(): 0 for i in range(days)}
     by_method: dict[int | None, list[int]] = {}
     for r in paid:
@@ -359,7 +368,8 @@ def dashboard(con: sqlite3.Connection, days: int, now: int | None = None) -> dic
         row[0] += 1
         row[1] += r["amount"]
     created, ever_paid = con.execute(
-        "SELECT COUNT(*), COALESCE(SUM(paid_at IS NOT NULL), 0) FROM payments WHERE created_at >= ?", (start,)).fetchone()
+        "SELECT COUNT(*), COALESCE(SUM(paid_at IS NOT NULL), 0) FROM payments WHERE created_at >= ? AND plan != ?",
+        (start, payments.TEST_TOPUP_PLAN)).fetchone()
     rates = prefs.pay_fee_rates(con)
     rows = []
     for method, (count, revenue) in sorted(by_method.items(), key=lambda kv: -kv[1][1]):
