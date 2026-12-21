@@ -68,28 +68,28 @@ def test_agree_required(client, con, caplog, bot):
     add_user(con, "bob")
     assert order(client, agree=False).status_code == 400
     line = one_refusal(caplog, 400, "agree_required")
-    assert line.endswith("plan=echo period=3m method=2 user=@bob")
+    assert line.endswith("plan=echo period=3m method=2")
     assert bot.sent == []
 
 
 def test_bad_plan(client, con, caplog, bot):
     add_user(con, "bob")
     assert order(client, plan="gold").status_code == 400
-    assert one_refusal(caplog, 400, "bad_plan").endswith("plan=gold period=3m method=2 user=@bob")
+    assert one_refusal(caplog, 400, "bad_plan").endswith("plan=- period=3m method=2")
     assert bot.sent == []
 
 
 def test_bad_method(client, con, caplog, bot):
     add_user(con, "bob")
     assert order(client, method=14).status_code == 400
-    assert one_refusal(caplog, 400, "bad_method").endswith("plan=echo period=3m method=14 user=@bob")
+    assert one_refusal(caplog, 400, "bad_method").endswith("plan=echo period=3m method=14")
     assert bot.sent == []
 
 
 def test_user_not_found(client, con, caplog, bot):
     add_user(con, "bob")
     assert order(client, username="nobody").status_code == 404
-    assert one_refusal(caplog, 404, "user_not_found").endswith("plan=echo period=3m method=2 user=@nobody")
+    assert one_refusal(caplog, 404, "user_not_found").endswith("plan=echo period=3m method=2")
     assert bot.sent == []
 
 
@@ -97,7 +97,7 @@ def test_plan_lower(client, con, caplog, bot):
     bob = add_user(con, "bob")
     subs.grant(con, bob, "echo", 30)
     assert order(client, plan="ping", period="1m").status_code == 409
-    assert one_refusal(caplog, 409, "plan_lower").endswith("plan=ping period=1m method=2 user=@bob")
+    assert one_refusal(caplog, 409, "plan_lower").endswith("plan=ping period=1m method=2")
     assert bot.sent == []
 
 
@@ -107,7 +107,7 @@ def test_too_many_orders(client, con, caplog, bot):
         assert order(client).status_code == 201
     caplog.clear()
     assert order(client).status_code == 429
-    assert one_refusal(caplog, 429, "too_many_orders").endswith("plan=echo period=3m method=2 user=@bob")
+    assert one_refusal(caplog, 429, "too_many_orders").endswith("plan=echo period=3m method=2")
     assert bot.sent == []
 
 
@@ -116,13 +116,13 @@ def test_payments_off(con, tmp_path, caplog):
     add_user(con, "bob")
     assert order(client).status_code == 503
     # до разбора тела не дошли: поля неизвестны
-    assert one_refusal(caplog, 503, "payments_off").endswith("plan=- period=- method=- user=-")
+    assert one_refusal(caplog, 503, "payments_off").endswith("plan=- period=- method=-")
 
 
 def test_bad_json(client, caplog):
     r = client.post("/api/pay/orders", content=b"{oops", headers={"content-type": "application/json"})
     assert r.status_code == 400
-    assert one_refusal(caplog, 400, "bad_json").endswith("plan=- period=- method=- user=-")
+    assert one_refusal(caplog, 400, "bad_json").endswith("plan=- period=- method=-")
 
 
 def test_provider_error_is_logged_and_sent_to_support(client, app, con, caplog, bot):
@@ -131,13 +131,13 @@ def test_provider_error_is_logged_and_sent_to_support(client, app, con, caplog, 
     assert order(client).status_code == 502
     assert con.execute("SELECT status FROM payments").fetchone()[0] == "failed"
     line = one_refusal(caplog, 502, "provider_error")
-    assert line.endswith("plan=echo period=3m method=2 user=@bob")
+    assert line.endswith("plan=echo period=3m method=2")
     crashes = [r for r in caplog.records if r.name == LOGGER and r.levelno == logging.ERROR]
     assert len(crashes) == 1 and "нет связи" in crashes[0].getMessage()
     assert crashes[0].exc_info is None
     assert len(bot.sent) == 1
     text = bot.sent[0]["text"]
-    assert "касса не создала платёж: нет связи" in text and "@bob" in text and KEY not in text
+    assert "касса не создала платёж: нет связи" in text and "@bob" not in text and KEY not in text
 
 
 def test_provider_log_redacts_exception_chain(client, app, con, caplog, bot):
@@ -159,6 +159,7 @@ def test_provider_error_without_group_is_silent(client, app, con, caplog):
     app.state.platega.fail = True
     assert order(client).status_code == 502
     one_refusal(caplog, 502, "provider_error")
+    assert "группа оплат не настроена" in caplog.text
 
 
 def test_weird_fields_cannot_forge_log_lines(client, con, caplog):
@@ -167,7 +168,7 @@ def test_weird_fields_cannot_forge_log_lines(client, con, caplog):
     assert r.status_code == 400
     line = one_refusal(caplog, 400, "bad_plan")
     assert "\n" not in line and "a" * 41 not in line
-    assert "period=<list>" in line and "user='x\\nHACK'" in line
+    assert "period=-" in line and "HACK" not in line
 
 
 def test_trailing_newline_does_not_split_log_line(client, con, caplog):
@@ -175,7 +176,7 @@ def test_trailing_newline_does_not_split_log_line(client, con, caplog):
     r = order(client, plan="echo\n", username="@bob")
     assert r.status_code == 400
     line = one_refusal(caplog, 400, "bad_plan")
-    assert "\n" not in line and "plan='echo\\n'" in line and "user=@bob" in line
+    assert "\n" not in line and "plan=-" in line and "@bob" not in line
 
 
 def test_unexpected_exception_is_logged_with_fields_and_reraised(app, con, caplog):
@@ -187,7 +188,7 @@ def test_unexpected_exception_is_logged_with_fields_and_reraised(app, con, caplo
     client = TestClient(app, base_url="http://testserver", raise_server_exceptions=False)
     assert order(client).status_code == 500
     rows = [r for r in caplog.records if r.name == LOGGER and "500 unexpected" in r.getMessage()]
-    assert len(rows) == 1 and rows[0].getMessage().endswith("plan=echo period=3m method=2 user=@bob: RuntimeError")
+    assert len(rows) == 1 and rows[0].getMessage().endswith("plan=echo period=3m method=2: RuntimeError")
 
 
 def test_order_error_dedup_by_text(app, con, bot):

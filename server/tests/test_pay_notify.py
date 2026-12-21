@@ -76,8 +76,8 @@ def test_paid_one_message_to_support_group(client, app, con, bot):
     assert len(bot.sent) == 1
     m = bot.sent[0]
     assert m["chat_id"] == GROUP and m["message_thread_id"] is None
-    assert m["text"].startswith(f"Оплата: заказ {oid[-8:]}, 765 ₽, СБП, @bob — оплачено")
-    assert "Echo" in m["text"] and "tx-1" in m["text"] and "МСК" in m["text"]
+    assert m["text"].startswith(f"Оплата: заказ {oid[-8:]}, 765 ₽, СБП — оплачено")
+    assert "Echo" in m["text"] and "tx-1" not in m["text"] and "@bob" not in m["text"] and "МСК" in m["text"]
 
 
 def test_thread_is_passed_when_set(client, app, con, bot):
@@ -181,7 +181,7 @@ def test_send_failure_does_not_break_callback_or_credit(client, app, con, bot, c
         r = hook(client, app, "CONFIRMED")
     assert r.status_code == 200 and r.json() == {"ok": True}
     assert payments.get(con, oid).status == "paid" and subs.effective(con, bob) is not None
-    assert any("не ушло в группу поддержки" in rec.message for rec in caplog.records)
+    assert any("не ушло в группу оплат" in rec.message for rec in caplog.records)
 
 
 def test_send_timeout_does_not_hang(client, app, con, monkeypatch):
@@ -243,7 +243,7 @@ def test_pending_over_hour_one_message_and_no_repeat(client, app, con, bot):
     run_loop(app.state)
     assert len(bot.sent) == 1
     t = bot.sent[0]["text"]
-    assert t.startswith(f"Оплата: заказ {oid[-8:]}, 765 ₽, СБП, @bob — не оплачен уже больше часа")
+    assert t.startswith(f"Оплата: заказ {oid[-8:]}, 765 ₽, СБП — не оплачен уже больше часа")
     con.execute("UPDATE payments SET checked_at = 0 WHERE id = ?", (oid,))
     run_loop(app.state)                       # повторный проход сверки — без повтора
     assert len(bot.sent) == 1
@@ -271,7 +271,7 @@ def test_reconcile_error_once_per_order_per_hour(client, app, con, bot):
         assert asyncio.run(pay.check_order(app.state, o)) == "noop"
     assert len(bot.sent) == 1 and "ошибка сверки с Platega: нет связи" in bot.sent[0]["text"]
     # через час снова можно
-    con.execute("UPDATE kv SET value = ? WHERE key = ?", (str(now_ms() - 61 * 60_000), f"paynotify:{oid}:recon-error"))
+    con.execute("UPDATE kv SET value = ? WHERE key = ?", (str(now_ms() - 61 * 60_000), f"paynotify:technical:{oid}:provider_unavailable"))
     asyncio.run(pay.check_order(app.state, o))
     assert len(bot.sent) == 2
 
@@ -317,7 +317,7 @@ def test_text_has_no_email_or_secrets(client, app, con, bot):
     con.execute("UPDATE users SET login = 'bob@mail.ru' WHERE id = ?", (bob,))
     paid_order(client, app, con)
     t = bot.sent[0]["text"]
-    assert "@mail.ru" not in t and "@telegram.org" not in t and "@bob" in t
+    assert "@mail.ru" not in t and "@telegram.org" not in t and "@bob" not in t
     assert SECRET not in t and MERCHANT not in t and "X-Secret" not in t
     assert "<" not in t           # обычный текст, без разметки
 
@@ -327,4 +327,99 @@ def test_deleted_account_text(con, app, bot):
     o = payments.create(con, bob, "echo", "3m", 2, (2,))
     con.execute("UPDATE payments SET user_id = NULL, method = NULL WHERE id = ?", (o.id,))   # старый заказ без способа
     assert asyncio.run(pay_notify.announce(app.state, o.id, "mismatch")) is True
-    assert "аккаунт удалён" in bot.sent[0]["text"] and "способ не выбран" in bot.sent[0]["text"]
+    assert "расхождение" in bot.sent[0]["text"] and "способ не выбран" in bot.sent[0]["text"]
+
+
+def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client, app, con, bot, caplog):
+    from decimal import Decimal
+    from sonar.api.pay import check_order
+
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    owner = add_user(con, "owner_topup_private")
+    order = payments.create_test_topup(con, owner)
+    payments.attach(con, order.id, "topup-tx")
+    provider = {"id": "topup-tx", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
+                "paymentDetails": {"amount": Decimal("10.10"), "currency": "RUB"},
+                "secret": "credential_PRIVATE", "checkout": "https://private.test/?token=PRIVATE"}
+    app.state.platega.states["topup-tx"] = provider
+    called = []
+
+    async def subscription_notice(*args):
+        called.append(args)
+
+    app.state.on_payment = subscription_notice
+    for _ in range(2):
+        result = client.post(CALLBACK, json={"id": "topup-tx", "status": "CONFIRMED"})
+        assert result.status_code == 200 and result.json() == {"ok": True}
+    stored = payments.get(con, order.id)
+    assert stored.status == "mismatch" and payments.balance(con, owner) == 0
+    assert asyncio.run(check_order(app.state, stored)) == "noop"
+    assert payments.get(con, order.id).status == "mismatch" and payments.balance(con, owner) == 0
+    assert called == [] and len(bot.sent) == 1
+    message = bot.sent[0]["text"]
+    assert bot.sent[0]["chat_id"] == GROUP
+    assert "Тестовое пополнение" in message and "10 RUB" in message and "10.10 RUB" in message
+    assert "stage=callback outcome=mismatch" in caplog.text and "stage=poll outcome=mismatch" in caplog.text
+    for forbidden in ("owner_topup_private", "credential_PRIVATE", "https://private.test", "topup-tx"):
+        assert forbidden not in message and forbidden not in caplog.text
+
+
+def test_replay_preexisting_topup_mismatch_reports_without_unlocking_it(client, app, con, bot):
+    owner = add_user(con, "owner_historical")
+    order = payments.create_test_topup(con, owner)
+    payments.attach(con, order.id, "existing-tx")
+    assert payments.apply(con, order.id, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "mismatch"
+    assert bot.sent == []  # Observability does not itself replay historical transactions.
+    app.state.platega.states["existing-tx"] = {
+        "id": "existing-tx", "payload": order.id, "status": "CONFIRMED",
+        "paymentDetails": {"amount": "10.10", "currency": "RUB"}, "paymentMethod": 2,
+    }
+    assert client.post(CALLBACK, json={"id": "existing-tx", "status": "CONFIRMED"}).status_code == 200
+    assert payments.get(con, order.id).status == "mismatch" and payments.balance(con, owner) == 0
+    assert len(bot.sent) == 1 and "10.10 RUB" in bot.sent[0]["text"]
+
+
+def test_untrusted_webhook_only_console_until_provider_or_authenticated_error(client, app, con, bot, caplog):
+    owner = add_user(con, "owner_auth_probe")
+    order = payments.create_test_topup(con, owner)
+    payments.attach(con, order.id, "auth-tx")
+    app.state.platega.states["auth-tx"] = {"id": "auth-tx", "payload": order.id, "status": "PENDING",
+                                          "paymentDetails": {"amount": 10, "currency": "RUB"}, "paymentMethod": 2}
+    for _ in range(2):
+        bad = client.post(CALLBACK, json={"id": "auth-tx", "status": "CONFIRMED"},
+                          headers={"x-merchantid": "wrong", "x-secret": "unsupported"})
+        assert bad.status_code == 503
+    assert bot.sent == [] and payments.get(con, order.id).status == "pending"
+    assert "outcome=callback_auth" in caplog.text and "outcome=status_unverified" in caplog.text
+    for _ in range(2):
+        assert client.post(CALLBACK, json={"id": "auth-tx", "status": "CONFIRMED"}, headers=HOOK).status_code == 503
+    assert len(bot.sent) == 1 and "заявленный статус" in bot.sent[0]["text"]
+
+
+def test_normal_order_logged_before_provider_and_after_it(client, app, con, caplog):
+    add_user(con, "owner_obs_order")
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    original = app.state.platega.create
+
+    async def create(**kwargs):
+        assert "stage=checkout outcome=created" in caplog.text
+        assert "stage=checkout outcome=pending" not in caplog.text
+        return await original(**kwargs)
+
+    app.state.platega.create = create
+    assert order(client, username="owner_obs_order").status_code == 201
+    assert "stage=checkout outcome=pending" in caplog.text
+    assert "owner_obs_order" not in caplog.text and "https://pay.example" not in caplog.text
+
+
+def test_unattached_order_with_only_untrusted_callback_payload_does_not_notify(client, app, con, bot, caplog):
+    owner = add_user(con, "owner_unattached")
+    order = payments.create_test_topup(con, owner)
+    payload = {"id": "untrusted-tx", "payload": order.id, "status": "CONFIRMED"}
+    assert client.post(CALLBACK, json=payload).status_code == 200
+    app.state.platega.states["untrusted-tx"] = {"id": "untrusted-tx", "payload": "another-order", "status": "CONFIRMED"}
+    assert client.post(CALLBACK, json=payload).status_code == 200
+    app.state.platega.states["untrusted-tx"]["payload"] = order.id
+    assert client.post(CALLBACK, json=payload).status_code == 503
+    assert bot.sent == [] and payments.get(con, order.id).status == "created"
+    assert "outcome=identity_mismatch" in caplog.text

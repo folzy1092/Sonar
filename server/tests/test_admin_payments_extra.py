@@ -415,3 +415,33 @@ def test_refund_still_running_then_chargeback_is_own_refund(refund_site, con):
                                          "message": "уже выполняется", "refundOperationId": "r-1"}
     refund(refund_site.owner, oid)
     assert payments.apply(con, oid, "CHARGEBACKED", 765, "RUB") == "refunded"
+
+
+def test_refund_blocked_logging_has_no_raw_provider_reason(refund_site, con, caplog):
+    import logging
+
+    from sonar.pay_notify import PayLog
+    from test_pay_notify import FakeBot
+
+    st = refund_site.app.state
+    bot = FakeBot()
+    st.pay_log = PayLog(bot, -1234)
+    caplog.set_level(logging.INFO, logger="sonar.pay_notify")
+    user = add_user(con, "owner_refund_privacy")
+    oid = add_order(con, user, "paid")
+    order = payments.get(con, oid)
+    assert order is not None
+    private = "private@example.test https://private.test/?token=PRIVATE"
+
+    async def blocked(_):
+        return {"supported": False, "blockReason": private}
+
+    st.platega.cancel_supported = blocked
+    r = refund(refund_site.owner, oid)
+    assert "pay_refund_blocked" in r.headers["location"]
+    assert payments.get(con, oid).status == "paid"
+    assert "stage=admin_refund outcome=requested" in caplog.text
+    assert "stage=admin_refund outcome=refund_blocked" in caplog.text
+    assert len(bot.sent) == 1 and "не подтвердила возможность возврата" in bot.sent[0]["text"]
+    assert private not in caplog.text and private not in bot.sent[0]["text"]
+    assert "owner_refund_privacy" not in bot.sent[0]["text"] and order.provider_id not in bot.sent[0]["text"]
