@@ -36,6 +36,8 @@ import com.folzy.sonar.core.account.NowPushGate
 import com.folzy.sonar.core.account.NowPushTrigger
 import com.folzy.sonar.core.account.NowPusher
 import com.folzy.sonar.core.account.ServerAddress
+import com.folzy.sonar.core.community.CommunityEqApi
+import com.folzy.sonar.core.community.CommunityEqShelf
 import com.folzy.sonar.core.account.ApiHttp
 import com.folzy.sonar.core.account.SessionHooks
 import com.folzy.sonar.core.account.PrefsPrivacyPersistence
@@ -233,6 +235,16 @@ class SonarApp : Application() {
      */
     val apiClient: ApiClient by lazy {
         ApiClient(sessionVault, baseUrl = ::serverBaseUrl, onSessionEnded = { accountStore.sessionEnded(it) })
+    }
+
+    private val communityEqApi by lazy { CommunityEqApi(apiClient) }
+
+    private val communityEqShelf by lazy {
+        val prefs = getSharedPreferences("community_eq_presets_v1", Context.MODE_PRIVATE)
+        CommunityEqShelf(
+            read = { prefs.getString(it, null) },
+            write = { key, value -> prefs.edit().putString(key, value).apply() },
+        )
     }
 
     /**
@@ -1166,6 +1178,10 @@ class SonarApp : Application() {
 
         /** Аккаунт Sonar: вход, ворота, события входа / выхода. */
         val account: AccountStore get() = instance.accountStore
+
+        internal val communityEq: CommunityEqApi get() = instance.communityEqApi
+        internal val communityEqCopies: CommunityEqShelf get() = instance.communityEqShelf
+        internal val communityEqServer: String get() = instance.serverBaseUrl() ?: ServerAddress.DEFAULT
 
         /** Тексты песен: состояние, загрузка, предзагрузка, сдвиг синхронизации. */
         val lyrics: LyricsStore get() = instance.lyricsStore
