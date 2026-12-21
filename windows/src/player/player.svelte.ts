@@ -1342,6 +1342,8 @@ class Player {
         rateA: rate ?? tempo.rate, linkedA: rate === undefined && tempo.linked,
         tempoTarget: rate === undefined ? undefined : this.scopedTempoTarget }
       if (this.blend.consider(c)) return
+      // A still owns playback. A failed late start must use its single normal ended → next path, not load B again here.
+      if (next && this.blend.needsStraightHandoff(cur.ref, next.ref)) return
     }
     const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
     const span = cf > 0 ? cf * 1000 : blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0

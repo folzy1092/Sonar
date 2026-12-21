@@ -59,6 +59,8 @@ class TimelineParam {
 
 class FakeMedia implements MediaLike {
   currentTime = 0
+  seeking = false
+  readyState = 4
   /** Каждая запись скорости — в журнал теста (прыжки слышимого дека). */
   rateWrites: { from: number; to: number }[] = []
   private rate = 1
@@ -261,13 +263,15 @@ function setup(over: Setup = {}) {
   }
 
   const deckB = () => decks[1] as Deck | undefined
-  const bPlaying = () => !!deckB() && !deckB()!.el.paused
+  const bUnpaused = () => !!deckB() && !deckB()!.el.paused
+  const bPlaying = () => bUnpaused() && log.events.some((e) => e.name === 'TRANSITION_SECOND_DECK_STARTED')
 
   return {
     ctl,
     deckA,
     deckB,
     bPlaying,
+    bUnpaused,
     log,
     advance,
     until,
@@ -891,5 +895,144 @@ describe('one fixed tempo across both decks', () => {
     expect(s.ctl.next).toBeNull()
     expect(s.ctl.failedFor('a', 'b')).toBe(true)
     expect(s.log.loads).toBe(0)
+  })
+})
+
+
+describe('Windows handoff waits for the incoming media clock after the final seek', () => {
+  const smooth = () => setup({ bpmA: 128, bpmB: 87, settings: { type: 'smooth', tempoTolPct: 0 } })
+
+  it('pending play times out even though B has already claimed !paused and its clock advances', async () => {
+    const s = smooth()
+    const fallback = vi.fn()
+    s.ctl.onFallback = fallback
+    await s.toPreroll()
+    const b = s.deckB()!
+    let resolve!: () => void
+    const pending = new Promise<void>((done) => { resolve = done })
+    const play = vi.fn(() => { b.el.paused = false; return pending })
+    b.el.play = play
+    await s.until(s.bUnpaused)
+    const start = b.el.currentTime
+    await s.advance(0.35)
+    expect(b.el.currentTime).toBeGreaterThan(start)
+    expect(s.deckA.gain.at(s.clock())).toBe(1)
+    expect(b.gain.at(s.clock())).toBe(0)
+    expect(s.ctl.phase).toBe('prerolling')
+    await s.advance(0.6)
+    expect(s.ctl.phase).toBe('fallback')
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(true)
+    expect(s.ctl.needsStraightHandoff('a', 'c')).toBe(false)
+    expect(fallback).toHaveBeenCalledTimes(1)
+    expect(s.log.released).toEqual([b])
+    resolve()
+    await s.advance(2)
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(s.log.promoted).toHaveLength(0)
+    expect(s.deckA.el.paused).toBe(false)
+    expect(s.ctl.finishNow()).toBe(false)
+    s.ctl.abort()
+    expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(false)
+  })
+
+  it('resolved play and a single seek jump cannot fake transport; missing data fails once', async () => {
+    const s = smooth()
+    await s.toPreroll()
+    const b = s.deckB()!
+    b.el.seeking = true
+    b.el.readyState = 1
+    s.freeze(b, true)
+    await s.until(s.bUnpaused)
+    b.el.currentTime += 1
+    await s.advance(0.25)
+    expect(s.deckA.gain.at(s.clock())).toBe(1)
+    b.el.seeking = false
+    b.el.readyState = 4
+    await s.advance(0.7)
+    expect(s.ctl.phase).toBe('fallback')
+    expect(s.log.promoted).toHaveLength(0)
+    expect(s.log.released).toEqual([b])
+  })
+
+  it('a delayed but valid start fades from the existing gains and promotes even without a level reading', async () => {
+    const s = smooth()
+    await s.toPreroll()
+    const b = s.deckB()!
+    b.el.seeking = true
+    s.freeze(b, true)
+    await s.until(s.bUnpaused)
+    await s.advance(0.3)
+    expect(s.deckA.gain.at(s.clock())).toBe(1)
+    expect(b.gain.at(s.clock())).toBe(0)
+    b.el.seeking = false
+    s.freeze(b, false)
+    await s.until(() => s.ctl.phase === 'running')
+    expect(s.deckA.gain.at(s.clock())).toBe(1)
+    expect(b.gain.at(s.clock())).toBe(0)
+    expect(b.gain.at(s.clock() + STEP / 2)).toBeGreaterThan(0)
+    await s.until(() => s.log.promoted.length === 1)
+    await s.advance(1)
+    expect(s.log.promoted).toHaveLength(1)
+    expect(s.log.released).toEqual([s.deckA])
+  })
+
+  it('a rejected play leaves A playing and reports only one fallback to normal next', async () => {
+    const s = smooth()
+    const fallback = vi.fn()
+    s.ctl.onFallback = fallback
+    await s.toPreroll()
+    s.deckB()!.el.play = () => Promise.reject(new Error('decoder failed'))
+    await s.advance(8)
+    expect(s.ctl.phase).toBe('fallback')
+    expect(s.deckA.gain.at(s.clock())).toBe(1)
+    expect(s.deckA.el.paused).toBe(false)
+    expect(s.ctl.finishNow()).toBe(false)
+    expect(fallback).toHaveBeenCalledTimes(1)
+    expect(s.log.promoted).toHaveLength(0)
+  })
+
+  it('manual next cancels a pending start; late success cannot promote or also trigger fallback', async () => {
+    const s = smooth()
+    const fallback = vi.fn()
+    s.ctl.onFallback = fallback
+    await s.toPreroll()
+    const b = s.deckB()!
+    let resolve!: () => void
+    b.el.play = () => { b.el.paused = false; return new Promise<void>((done) => { resolve = done }) }
+    await s.until(s.bUnpaused)
+    expect(s.ctl.finishNow()).toBe(false)
+    // The owner now takes the ordinary next path and no longer considers A → B.
+    s.setEnabled(false)
+    resolve()
+    await s.advance(0.4)
+    expect(s.log.released).toContain(b)
+    expect(s.log.promoted).toHaveLength(0)
+    expect(fallback).not.toHaveBeenCalled()
+  })
+
+  it('pause abandons only the old start request; its late rejection cannot break the resumed deck', async () => {
+    const s = smooth()
+    const fallback = vi.fn()
+    s.ctl.onFallback = fallback
+    await s.toPreroll()
+    const b = s.deckB()!
+    let reject!: () => void
+    b.el.play = vi.fn().mockImplementationOnce(() => {
+      b.el.paused = false
+      return new Promise<void>((_, fail) => { reject = () => fail(new Error('aborted by pause')) })
+    }).mockImplementation(() => { b.el.paused = false; return Promise.resolve() })
+    await s.until(s.bUnpaused)
+    s.ctl.pause()
+    s.deckA.el.pause()
+    expect(b.el.paused).toBe(true)
+    await s.advance(1)
+    expect(fallback).not.toHaveBeenCalled()
+    s.deckA.el.paused = false
+    s.ctl.resume()
+    await s.until(s.bPlaying)
+    reject()
+    await s.until(() => s.log.promoted.length === 1)
+    expect(fallback).not.toHaveBeenCalled()
   })
 })
