@@ -23,7 +23,7 @@ def run(platform="windows", **override):
             "run_number": 10, "run_attempt": 1, "status": "completed", "conclusion": "success", **override}
 
 
-def result(platform, known=(), posts=None, state=None, current=SHA, *, reads=None, verifies=None):
+def result(platform, known=(), posts=None, state=None, current=SHA, *, reads=None, verifies=None, enforced=False):
     calls = []
     state = list(state) if state is not None else [run(platform)]
     def api(path, data=None):
@@ -46,7 +46,7 @@ def result(platform, known=(), posts=None, state=None, current=SHA, *, reads=Non
     with patch.object(r, "api", side_effect=api), patch.object(r.time, "sleep"), \
             patch.object(r.time, "monotonic", return_value=0), patch.object(r, "verify_candidate", side_effect=verify):
         try:
-            return r.prepare(platform, SHA, [], {}, 32, "1.2.0")
+            return r.prepare(platform, SHA, [], {}, 32, "1.2.0", enforced)
         finally:
             if posts is not None:
                 posts.extend((p,d) for p,d in calls if d is not None)
@@ -61,6 +61,37 @@ class Routing(unittest.TestCase):
             self.assertEqual(result(p, posts=calls), "windows-v1.2.0+10" if p=="windows" else f"{p}-build-32")
             self.assertEqual(calls, [(f"actions/workflows/{p}.yml/dispatches", {"ref":"main",
                 "return_run_details": True, "inputs": {"expected_sha":SHA,"publish":"true","announce":"false","refresh_latest":"false"}})])
+    def test_automatic_dispatch_uses_access_title_and_exact_safe_inputs(self):
+        for p in r.PLATFORMS:
+            with self.subTest(platform=p):
+                calls = []
+                state = [run(p, display_title=r.candidate_title(SHA, True))]
+                result(p, posts=calls, state=state, enforced=True)
+                self.assertEqual(calls, [(f"actions/workflows/{p}.yml/dispatches", {"ref": "main",
+                    "return_run_details": True, "inputs": {"expected_sha": SHA, "publish": "true",
+                    "announce": "false", "refresh_latest": "false", "require_build_access": "true"}})])
+                with self.assertRaises(ValueError):
+                    result(p, state=[run(p)], enforced=True)
+
+    def test_automatic_retry_only_restarts_an_enforced_candidate(self):
+        calls = []
+        bad = run(conclusion="failure")
+        with self.assertRaisesRegex(ValueError, "не перезапущен"):
+            result("windows", [bad], calls, enforced=True)
+        self.assertEqual(calls, [])
+        enforced = {**bad, "display_title": r.candidate_title(SHA, True)}
+        end = {**enforced, "run_attempt": 2, "conclusion": "success"}
+        self.assertEqual(result("windows", [enforced], calls, [end], enforced=True), "windows-v1.2.0+10")
+        self.assertEqual(calls, [("actions/runs/123/rerun", {})])
+
+    def test_access_mode_cannot_change_after_new_run_metadata_is_confirmed(self):
+        calls = []
+        started = run("android", status="in_progress", conclusion=None,
+                      display_title=r.candidate_title(SHA, True))
+        with self.assertRaisesRegex(ValueError, "не соответствуют"):
+            result("android", posts=calls, state=[started, run("android")], enforced=True)
+        self.assertEqual(len(calls), 1)
+
     def test_reuses_in_progress_or_finished(self):
         for status in ("queued","in_progress","completed"):
             calls = []
@@ -81,6 +112,11 @@ class Routing(unittest.TestCase):
     def test_failed_child_is_not_success(self):
         with self.assertRaises(ValueError):
             result("ios",state=[run("ios",conclusion="cancelled")])
+    def test_confirmed_run_number_cannot_change(self):
+        started = run("windows", status="in_progress", conclusion=None)
+        with self.assertRaisesRegex(ValueError, "номер подтвержденного"):
+            result("windows", state=[started, run("windows", run_number=11)])
+
     def test_unrelated_or_ambiguous_runs(self):
         for field in ("path","head_branch","head_sha","event","display_title"):
             self.assertFalse(r.identity("ios",SHA,run("ios",**{field:"other"})))
@@ -167,6 +203,24 @@ class Routing(unittest.TestCase):
             verify.assert_called_once_with("ios","ios-build-32",SHA,{})
 
 
+    def test_automatic_existing_tag_requires_exact_access_run_provenance(self):
+        for p in r.PLATFORMS:
+            tag = "windows-v1.2.0+10" if p == "windows" else f"{p}-build-32"
+            exact = run(p, display_title=r.candidate_title(SHA, True))
+            for known in ([], [run(p)], [{**exact, "conclusion": "failure"}],
+                          [{**exact, "run_number": 11}] if p == "windows" else []):
+                with self.subTest(p=p, known=known), patch.object(r, "api", return_value={
+                        "total_count": len(known), "workflow_runs": known}) as api, patch.object(r, "verify_candidate") as verify:
+                    with self.assertRaises(r.IncompleteCandidateError):
+                        r.prepare(p, SHA, [tag], {}, 32, "1.2.0", True)
+                    api.assert_called_once()
+                    verify.assert_not_called()
+            with patch.object(r, "api", side_effect=[{"total_count": 1, "workflow_runs": [exact]}, exact]) as api, \
+                    patch.object(r, "verify_candidate", return_value=tag) as verify:
+                self.assertEqual(r.prepare(p, SHA, [tag], {}, 32, "1.2.0", True), tag)
+                self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
+                verify.assert_called_once_with(p, tag, SHA, {})
+
     def test_existing_incomplete_tag_is_not_overwritten_or_replaced(self):
         tag = "windows-v1.2.0+10"
         with patch.object(r, "api", side_effect=AssertionError), \
@@ -182,22 +236,23 @@ class Entrypoint(unittest.TestCase):
             barrier = Barrier(3)
             lock = Lock()
             seen = []
-            def prepare(platform, sha, tags, keys, build, version):
+            def prepare(platform, sha, tags, keys, build, version, require_build_access):
                 with lock:
-                    seen.append((platform, sha, build))
+                    seen.append((platform, sha, build, require_build_access))
                 barrier.wait(timeout=3)
                 if platform == broken:
                     raise RuntimeError("сборка не завершена")
                 return platform + "-ready"
             with TemporaryDirectory() as tmp:
                 summary = Path(tmp)/"summary"
-                env = {"GITHUB_SHA":SHA, "GITHUB_REPOSITORY":r.REPO, "GITHUB_REF":"refs/heads/main",
-                       "GITHUB_STEP_SUMMARY":str(summary)}
+                env = {"GITHUB_SHA": SHA, "GITHUB_REPOSITORY": r.REPO, "GITHUB_REF": "refs/heads/main",
+                       "GITHUB_EVENT_NAME": "push", "SONAR_CANDIDATE_PUSH_MODE": "automatic",
+                       "GITHUB_STEP_SUMMARY": str(summary)}
                 with patch.dict(r.os.environ,env), patch.object(r,"command",side_effect=[SHA,"","32"]), \
                         patch.object(r.update_keys,"artifact_keys",return_value={"test":1}), \
                         patch.object(r,"prepare",side_effect=prepare):
                     self.assertEqual(r.main(), int(broken is not None))
-                self.assertEqual(set(seen),{(p,SHA,32) for p in r.PLATFORMS})
+                self.assertEqual(set(seen),{(p, SHA, 32, True) for p in r.PLATFORMS})
                 self.assertEqual("не подтвержден" in summary.read_text(), broken is not None)
     def test_summary_distinguishes_unconfirmed_metadata_from_failed_child(self):
         def prepare(platform, *_):
@@ -209,6 +264,7 @@ class Entrypoint(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             summary = Path(tmp)/"summary"
             env = {"GITHUB_SHA": SHA, "GITHUB_REPOSITORY": r.REPO, "GITHUB_REF": "refs/heads/main",
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "SONAR_CANDIDATE_PUSH_MODE": "",
                    "GITHUB_STEP_SUMMARY": str(summary)}
             with patch.dict(r.os.environ, env), patch.object(r, "command", side_effect=[SHA, "", "32"]), \
                     patch.object(r.update_keys, "artifact_keys", return_value={"test": 1}), \
@@ -220,8 +276,20 @@ class Entrypoint(unittest.TestCase):
             self.assertIn("android: не подтвержден (ValueError)", report)
             self.assertIn("windows: [windows-ready]", report)
 
+    def test_entrypoint_requires_event_and_valid_gate_mode_before_preparing(self):
+        for event, mode in (("push", ""), ("push", "other"), ("pull_request", "automatic"),
+                            ("workflow_dispatch", "automatic")):
+            env = {"GITHUB_SHA": SHA, "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": r.REPO,
+                   "GITHUB_EVENT_NAME": event, "SONAR_CANDIDATE_PUSH_MODE": mode}
+            with patch.dict(r.os.environ, env), patch.object(r, "command", return_value=SHA), \
+                    patch.object(r, "prepare") as prep:
+                with self.assertRaisesRegex(ValueError, "подтвержденный push"):
+                    r.main()
+                prep.assert_not_called()
+
     def test_empty_trust_stops_before_any_dispatch(self):
-        with patch.dict(r.os.environ,{"GITHUB_SHA":SHA,"GITHUB_REF":"refs/heads/main","GITHUB_REPOSITORY":r.REPO}), \
+        with patch.dict(r.os.environ, {"GITHUB_SHA": SHA, "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": r.REPO,
+                                       "GITHUB_EVENT_NAME": "workflow_dispatch", "SONAR_CANDIDATE_PUSH_MODE": ""}), \
                 patch.object(r,"command",return_value=SHA), patch.object(r.update_keys,"artifact_keys",return_value={}), \
                 patch.object(r,"prepare") as prep:
             with self.assertRaisesRegex(ValueError, "уровне репозитория или организации"):
@@ -278,24 +346,47 @@ class Workflow(unittest.TestCase):
         def load(name):
             return yaml.load((r.ROOT/f".github/workflows/{name}.yml").read_text(),Loader=yaml.BaseLoader)
         w=load("release-candidates")
-        self.assertEqual(set(w["on"]),{"workflow_dispatch"})
-        self.assertEqual(w["permissions"],{})
-        j=w["jobs"]["candidates"]
-        self.assertEqual(j["if"],"github.repository == 'folzy1092/Sonar' && github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner")
+        self.assertEqual(w["on"], {"workflow_dispatch": "",
+            "push": {"branches": ["main"], "paths": ["windows/**", "ios/**", "android/**",
+                "shared/settings-profile*.ts", "updates/lyrics-rules.json", ".github/release-requests/all.txt"]}})
+        self.assertEqual(w["permissions"], {})
+        request = w["jobs"]["push-request"]
+        self.assertEqual(request["permissions"], {"contents": "read"})
+        owner = ("github.repository == 'folzy1092/Sonar' && github.ref == 'refs/heads/main'"
+                 " && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner")
+        self.assertEqual(request["if"], "${{ github.event_name == 'push' && " + owner
+            + " && github.event.sender.id == fromJSON(github.repository_owner_id) }}")
+        self.assertNotIn("environment", request)
+        self.assertEqual(request["steps"], [
+            {"uses": "actions/checkout@v4", "with": {"ref": "${{ github.sha }}", "fetch-depth": "0", "persist-credentials": "false"}},
+            {"id": "gate", "env": {"SONAR_ENFORCE_BUILD_ACCESS": "${{ vars.SONAR_ENFORCE_BUILD_ACCESS }}"},
+             "run": "python3 .github/scripts/candidate_push.py"},
+        ])
+        j = w["jobs"]["candidates"]
+        self.assertEqual(j["needs"], "push-request")
+        self.assertEqual(j["if"], "${{ !cancelled() && " + owner +
+            " && ((github.event_name == 'workflow_dispatch' && needs.push-request.result == 'skipped') || "
+            "(github.event_name == 'push' && needs.push-request.result == 'success' "
+            "&& needs.push-request.outputs.source == github.sha "
+            "&& (needs.push-request.outputs.mode == 'automatic' || needs.push-request.outputs.mode == 'request'))) }}")
         self.assertNotIn("environment",j)
         self.assertEqual(j["permissions"],{"contents":"read","actions":"write"})
         self.assertEqual(j["concurrency"],{"group":"sonar-release-candidates-${{ github.sha }}","cancel-in-progress":"false"})
         self.assertFalse(any("secrets." in str(step) for step in j["steps"]))
+        self.assertEqual(j["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(j["steps"][-1]["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertEqual(j["steps"][-1]["env"]["SONAR_CANDIDATE_PUSH_MODE"], "${{ needs.push-request.outputs.mode }}")
         self.assertEqual(j["steps"][-1]["env"]["SONAR_UPDATE_CI_PUBLIC_KEYS"], "${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}")
         for p in r.PLATFORMS:
             w=load(p)
             self.assertIn("!inputs.refresh_latest && !inputs.announce && inputs.expected_sha == github.sha",w["run-name"])
+            self.assertIn("inputs.require_build_access && ' (access)'", w["run-name"])
             if p!="windows":
                 self.assertIn("inputs.publish && 'release' || 'preview'",w["concurrency"]["group"])
                 self.assertIn("!(github.event_name == 'workflow_dispatch' && inputs.publish)",w["concurrency"]["cancel-in-progress"])
             inputs=w["on"]["workflow_dispatch"]["inputs"]
             self.assertEqual({k:v.get("default") for k,v in inputs.items()},
-                             {"publish":"false","announce":"false","refresh_latest":"false","expected_sha":""})
+                             {"publish":"false","announce":"false","refresh_latest":"false","expected_sha":"","require_build_access":"false"})
 
 
 if __name__ == "__main__":

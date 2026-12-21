@@ -37,7 +37,7 @@ git merge-base --is-ancestor "$EVENT_BEFORE" HEAD || exit 0
 git diff --quiet "$EVENT_BEFORE" HEAD -- .github/workflows/windows.yml .github/scripts/windows-candidate-request.py || exit 0
 python3 .github/scripts/windows-candidate-request.py
 """
-WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '' && (needs.request.outputs.route == 'request' || needs.request.outputs.route == 'automatic'))) }}"
+WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '' && needs.request.outputs.route == 'request')) }}"
 WINDOWS_PREVIEW = "${{ !cancelled() && (needs.request.result == 'success' || needs.request.result == 'skipped') && needs.request.outputs.approved != 'true' && !(" + MANUAL_PUBLISH + ") }}"
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' && "
 ALLOW_ANNOUNCE = "inputs.announce == true"
@@ -120,10 +120,9 @@ def _windows(workflow: dict) -> None:
             and gate.get("steps") == [
                 {"uses": "actions/checkout@v5", "with": {"fetch-depth": "0", "persist-credentials": "false"}},
                 {"id": "request", "shell": "bash",
-                 "env": {"EVENT_BEFORE": "${{ github.event.before }}",
-                         "AUTO_CANDIDATE": "${{ vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}"},
+                 "env": {"EVENT_BEFORE": "${{ github.event.before }}"},
                  "run": WINDOWS_REQUEST_SCRIPT},
-            ], "Windows candidate gate must validate trusted pushes with read-only permissions and explicit rollout")
+            ], "Windows candidate gate must validate trusted pushes with read-only permissions and explicit request")
     _checks_only("windows/request", workflow, gate)
     require("concurrency" not in workflow
             and jobs["build"].get("concurrency") == {"group": "windows-release-main", "cancel-in-progress": "false"}
@@ -163,11 +162,6 @@ def _windows(workflow: dict) -> None:
             and "secrets.TAURI_SIGNING_PRIVATE_KEY" in signed[0].get("env", {}).get("TAURI_SIGNING_PRIVATE_KEY", "")
             and 'test -n "$SONAR_UPDATE_CI_PUBLIC_KEYS" && test -n "$SONAR_UPDATE_DECISION_PUBLIC_KEYS"' in signed[0]["run"],
             "Windows main build needs signing and both trust-key sets")
-    require(signed[0].get("env", {}).get("CANDIDATE_ROUTE") == "${{ needs.request.outputs.route }}" and
-            'if [[ "$CANDIDATE_ROUTE" == "automatic" ]]; then' in signed[0]["run"] and
-            '[[ "$SONAR_ENFORCE_BUILD_ACCESS" == "1" ]]' in signed[0]["run"].split("fi", 1)[0] and
-            "exit 1" in signed[0]["run"].split("fi", 1)[0],
-            "Windows automatic candidate must compile with build access enabled")
     publish = [s for s in main_steps if PUBLISH.search(s.get("run", ""))]
     require(len(publish) == 3 and all("steps.ver.outputs.release == 'true'" in s.get("if", "") for s in publish),
             "Windows GitHub release, optional latest and server announcement must retain the release output gate")
@@ -200,6 +194,11 @@ def _build_access_opt_in(label: str, workflow: dict) -> None:
     body = step.get("run", "")
     require(job_name == candidate_job and command in body and step["env"][ACCESS_ENV] == expression,
             f"{label}: build access requires an explicit 1 on candidate builds only")
+    guard = 'if [[ "$REQUIRE_BUILD_ACCESS" == "true" && "$SONAR_ENFORCE_BUILD_ACCESS" != "1" ]]; then'
+    require(step["env"].get("REQUIRE_BUILD_ACCESS") == "${{ inputs.require_build_access }}" and
+            guard in body and "exit 1" in body.split(guard, 1)[1].split("fi", 1)[0] and
+            body.index(guard) < body.index(command),
+            f"{label}: automatic candidate must compile with build access enabled")
     if label == "ios":
         require('SONAR_ENFORCE_BUILD_ACCESS="$SONAR_ENFORCE_BUILD_ACCESS"' in body and
                 "Print :SonarEnforceBuildAccess" in body,
@@ -251,7 +250,7 @@ def _client_announcement(label: str, job: dict) -> dict:
 def _inputs(workflow: dict, label: str) -> None:
     dispatch = workflow["on"]["workflow_dispatch"]
     inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    boolean = {"publish", "announce", "refresh_latest"}
+    boolean = {"publish", "announce", "refresh_latest", "require_build_access"}
     require(isinstance(inputs, dict) and set(inputs) == boolean | {"expected_sha"},
             f"{label}: unexpected manual inputs")
     for key in boolean:
@@ -291,7 +290,7 @@ def _eligible(job: dict, event: str, ref: str, publish: bool = False, route: str
         return event == "workflow_dispatch" and ref == MAIN and publish and matches_sha
     if condition in (WINDOWS_SIGN, WINDOWS_PREVIEW):
         manual_release = event == "workflow_dispatch" and ref == MAIN and publish
-        verified_push = event == "push" and ref == MAIN and route in ("request", "automatic")
+        verified_push = event == "push" and ref == MAIN and route == "request"
         if condition == WINDOWS_PREVIEW:
             return not (manual_release or verified_push)
         return manual_release or (condition == WINDOWS_SIGN and verified_push)

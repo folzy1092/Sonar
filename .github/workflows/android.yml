@@ -1,5 +1,5 @@
 name: Android
-run-name: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && !inputs.refresh_latest && !inputs.announce && inputs.expected_sha == github.sha && format('Sonar candidate {0}', github.sha) || '' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && !inputs.refresh_latest && !inputs.announce && inputs.expected_sha == github.sha && format('Sonar candidate {0}{1}', github.sha, inputs.require_build_access && ' (access)' || '') || '' }}
 
 # Сборка Android-клиента (docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK (артефакт прогона).
 # Push и обычный ручной запуск: тесты и debug-APK только в Actions.
@@ -17,6 +17,10 @@ on:
         default: false
       refresh_latest:
         description: 'Явно заменить постоянную ссылку android-latest (только вместе с publish)'
+        type: boolean
+        default: false
+      require_build_access:
+        description: 'Проверить допуск в пакете, когда запрошен автоматический кандидат'
         type: boolean
         default: false
       expected_sha:
@@ -183,6 +187,7 @@ jobs:
       - name: Подписанный release-APK
         if: env.HAS_KEY == 'true'
         env:
+          REQUIRE_BUILD_ACCESS: ${{ inputs.require_build_access }}
           SONAR_ENFORCE_BUILD_ACCESS: ${{ inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -191,6 +196,9 @@ jobs:
           SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
           SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
+          if [[ "$REQUIRE_BUILD_ACCESS" == "true" && "$SONAR_ENFORCE_BUILD_ACCESS" != "1" ]]; then
+            echo "::error::Автоматический кандидат требует SONAR_ENFORCE_BUILD_ACCESS=1"; exit 1
+          fi
           test -n "$VERSION" || { echo "::error::нет versionName в app/build.gradle.kts"; exit 1; }
           chmod +x ./gradlew
           ./gradlew assembleRelease --no-daemon
@@ -205,6 +213,7 @@ jobs:
         id: candidate
         if: env.HAS_KEY == 'true'
         env:
+          REQUIRE_BUILD_ACCESS: ${{ inputs.require_build_access }}
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
           CANDIDATE_ONLY: ${{ !inputs.refresh_latest && !inputs.announce }}
         run: |
@@ -224,6 +233,9 @@ jobs:
           python3 ../server/sonar/release_notes.py android "$VERSION" "$TAG" > ../release.md
           # заголовок разбирает сервер: `^Sonar (\S+) \((\d+)\)` (server/sonar/builds.py)
           if gh release view "$TAG" > /dev/null 2>&1; then
+            if [[ "$REQUIRE_BUILD_ACCESS" == "true" ]]; then
+              echo "::error::Тег уже занят; этот автоматический прогон не выпускал существующий пакет"; exit 1
+            fi
             if gh release view "$TAG" --json assets,isDraft,isPrerelease --jq '. as $r | ($r.isDraft | not) and $r.isPrerelease and ([$r.assets[].name] | index("Sonar.apk") != null and index("sonar-artifact.jws") != null)' | grep -Fxq true; then
               echo "Готовый кандидат $TAG уже есть; его файлы неизменяемы."
               exit 0

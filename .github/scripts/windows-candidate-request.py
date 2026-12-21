@@ -7,7 +7,6 @@ from pathlib import Path
 
 REQUEST = b".github/release-requests/windows.txt"
 SHA = re.compile(r"[0-9a-f]{40}")
-SHARED_INPUT = re.compile(rb"shared/settings-profile[^/]*\.ts")
 
 
 def git(*args):
@@ -40,7 +39,7 @@ def exact_request(before, head):
     return git("show", f"{head}:{path}") == before.encode() + b"\n"
 
 
-def candidate(event, head, auto_enabled=False):
+def candidate(event, head):
     before = push_base(event, head)
     if before is None:
         return None
@@ -48,20 +47,16 @@ def candidate(event, head, auto_enabled=False):
     changed = git("diff", "--name-only", "--no-renames", "-z", before, head).split(b"\0")[:-1]
     if changed == [REQUEST] and exact_request(before, head):
         return "request", before
-    if (auto_enabled and not any(p.startswith(b".github/") for p in changed)
-            and any(p.startswith(b"windows/") or SHARED_INPUT.fullmatch(p) for p in changed)):
-        return "automatic", head
     return None
 
 
 def approved(event, head):
-    # The explicit marker contract is also exercised without enabling automatic mode.
     return candidate(event, head) is not None
 
 
 if __name__ == "__main__":
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    decision = candidate(event, os.environ["GITHUB_SHA"], os.environ.get("AUTO_CANDIDATE") == "1")
+    decision = candidate(event, os.environ["GITHUB_SHA"])
     if decision is not None:
         route, source = decision
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

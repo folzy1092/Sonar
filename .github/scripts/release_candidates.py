@@ -88,10 +88,14 @@ def repository_name(run, field):
     return repo.get("full_name") if isinstance(repo, dict) else None
 
 
-def identity(platform, sha, run):
+def candidate_title(sha, require_build_access):
+    return f"Sonar candidate {sha}" + (" (access)" if require_build_access else "")
+
+
+def identity(platform, sha, run, require_build_access=False):
     return (run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"
             and run.get("head_sha") == sha and run.get("path") == f".github/workflows/{platform}.yml"
-            and run.get("display_title") == f"Sonar candidate {sha}"
+            and run.get("display_title") == candidate_title(sha, require_build_access)
             and repository_name(run, "repository") == REPO and repository_name(run, "head_repository") == REPO)
 
 
@@ -99,9 +103,9 @@ def positive_int(value):
     return type(value) is int and value > 0
 
 
-def confirmed_run(platform, sha, run_id, run):
+def confirmed_run(platform, sha, run_id, run, require_build_access=False):
     return (isinstance(run, dict) and run.get("id") == run_id and positive_int(run.get("id"))
-            and identity(platform, sha, run) and run.get("status") in (*ACTIVE_RUN_STATES, "completed")
+            and identity(platform, sha, run, require_build_access) and run.get("status") in (*ACTIVE_RUN_STATES, "completed")
             and positive_int(run.get("run_attempt")) and positive_int(run.get("run_number"))
             and (run["status"] != "completed" or run.get("conclusion") in RUN_CONCLUSIONS))
 
@@ -122,42 +126,60 @@ def provisional_run(platform, run_id, run):
     return True
 
 
-def prepare(platform, sha, tags, keys, mobile_build, win_version):
-    for tag in tags:
-        matches = (re.fullmatch(rf"windows-v{re.escape(win_version)}\+[0-9]+", tag)
-                   if platform == "windows" else tag == f"{platform}-build-{mobile_build}")
-        if matches and builds.TAG_RE.fullmatch(tag):
-            try:
-                return verify_candidate(platform, tag, sha, keys)
-            except (KeyError, ValueError, subprocess.SubprocessError) as error:
-                # После частичного создания GitHub Release тег уже может остаться.
-                # Не перезаписываем опубликованные байты и не создаём соседний номер.
-                raise IncompleteCandidateError(tag) from error
+def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_access=False):
+    def package_tag(run):
+        return (f'windows-v{win_version}+{run["run_number"]}' if platform == "windows"
+                else f"{platform}-build-{mobile_build}")
+
+    existing = [tag for tag in tags if builds.TAG_RE.fullmatch(tag) and
+                (re.fullmatch(rf"windows-v{re.escape(win_version)}\+[0-9]+", tag)
+                 if platform == "windows" else tag == f"{platform}-build-{mobile_build}")]
+    if existing and not require_build_access:
+        try:
+            return verify_candidate(platform, existing[0], sha, keys)
+        except (KeyError, ValueError, subprocess.SubprocessError) as error:
+            # После частичного создания GitHub Release тег уже может остаться.
+            # Не перезаписываем опубликованные байты и не создаём соседний номер.
+            raise IncompleteCandidateError(existing[0]) from error
 
     # Узнаём точный активный/завершённый запрос. Не выбираем «самый свежий» посторонний CI.
     base = f"actions/workflows/{platform}.yml"
     runs = api(f"{base}/runs?branch=main&event=workflow_dispatch&head_sha={sha}&per_page=100")
     if runs["total_count"] > 100:
         raise ValueError("Слишком много запусков одного коммита: требуется сверка")
-    found = [run for run in runs["workflow_runs"] if identity(platform, sha, run)]
+    found = [(run, mode) for run in runs["workflow_runs"] for mode in (False, True)
+             if identity(platform, sha, run, mode)]
     if len(found) > 1:
         raise ValueError(f"{platform}: найдено несколько кандидатов одного коммита")
     attempt = 1
     metadata_delays = iter(())
     metadata_until = 0.0
+    enforced_run = require_build_access
     if found:
-        run = found[0]
+        run, enforced_run = found[0]
         run_id = run.get("id")
-        if not confirmed_run(platform, sha, run_id, run):
+        if not confirmed_run(platform, sha, run_id, run, enforced_run):
             raise ValueError(f"{platform}: метаданные не соответствуют ожидаемому запуску кандидата")
+        if require_build_access and not enforced_run:
+            if existing:
+                raise IncompleteCandidateError(existing[0])
+            raise ValueError(f"{platform}: прежний явный запуск не перезапущен без проверки допуска; нужен новый SHA или явный запрос")
+        if existing and (existing != [package_tag(run)] or
+                         (run["status"] == "completed" and run["conclusion"] != "success")):
+            raise IncompleteCandidateError(existing[0])
         if run["status"] == "completed" and run["conclusion"] != "success":
             attempt = run["run_attempt"] + 1
             api(f"actions/runs/{run_id}/rerun", {})  # тот же SHA и номер Windows
     else:
+        if existing:
+            # Без точного прогона с допуском не считаем старый явный пакет результатом автоматического запроса.
+            raise IncompleteCandidateError(existing[0])
         if api("git/ref/heads/main")["object"]["sha"] != sha:
             raise ValueError("main изменился до запуска; новый SHA не подставлен")
         # Никогда не повторяем POST автоматически после сетевой ошибки.
         args = {"publish": "true", "announce": "false", "refresh_latest": "false", "expected_sha": sha}
+        if require_build_access:
+            args["require_build_access"] = "true"
         response = api(f"{base}/dispatches", {"ref": "main", "inputs": args, "return_run_details": True})
         run_id = response.get("workflow_run_id")
         if not positive_int(run_id):
@@ -168,9 +190,10 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version):
     print(f"{platform}: {link}", flush=True)
     until = time.monotonic() + 105 * 60
     waiting_for_metadata = not found
+    run_number = found[0][0]["run_number"] if found else None
     while time.monotonic() < until:
         run = api(f"actions/runs/{run_id}")
-        if not confirmed_run(platform, sha, run_id, run):
+        if not confirmed_run(platform, sha, run_id, run, enforced_run):
             if not waiting_for_metadata or not provisional_run(platform, run_id, run):
                 raise ValueError(f"{link}: метаданные не соответствуют ожидаемому запуску кандидата")
             delay = next(metadata_delays, None)
@@ -179,12 +202,20 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version):
             time.sleep(delay)  # Повторяется только GET того же ID, не dispatch.
             continue
         waiting_for_metadata = False
+        if run_number is None:
+            run_number = run["run_number"]
+        elif run["run_number"] != run_number:
+            raise ValueError(f"{link}: номер подтвержденного запуска изменился")
         if run["status"] == "completed" and run["run_attempt"] >= attempt:
             if run["conclusion"] != "success":
                 raise ValueError(f'{link}: {run["conclusion"]}')
-            tag = (f'windows-v{win_version}+{run["run_number"]}' if platform == "windows"
-                   else f"{platform}-build-{mobile_build}")
-            return verify_candidate(platform, tag, sha, keys)
+            tag = package_tag(run)
+            try:
+                return verify_candidate(platform, tag, sha, keys)
+            except (KeyError, ValueError, subprocess.SubprocessError) as error:
+                if existing:
+                    raise IncompleteCandidateError(tag) from error
+                raise
         time.sleep(20)
     raise TimeoutError(f"{link}: ожидание не завершилось")
 
@@ -194,6 +225,12 @@ def main():
     if (os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/main"
             or not re.fullmatch("[0-9a-f]{40}", sha) or command("git", "rev-parse", "HEAD") != sha):
         raise ValueError("Требуется исходный main и точный SHA запуска")
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    mode = os.environ.get("SONAR_CANDIDATE_PUSH_MODE", "")
+    if not ((event == "workflow_dispatch" and not mode) or
+            (event == "push" and mode in ("automatic", "request"))):
+        raise ValueError("Требуется ручной запрос владельца или подтвержденный push")
+    require_build_access = mode == "automatic"
     keys = update_keys.artifact_keys()
     if not keys:
         raise ValueError("Не настроена SONAR_UPDATE_CI_PUBLIC_KEYS на уровне репозитория или организации (не окружения); запросы сборок не отправлены")
@@ -203,7 +240,7 @@ def main():
     success = True
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary, ThreadPoolExecutor(max_workers=3) as pool:
         print(f"## Кандидаты Sonar · `{sha}`", file=summary)
-        jobs = {pool.submit(prepare, p, sha, tags, keys, build, version): p for p in PLATFORMS}
+        jobs = {pool.submit(prepare, p, sha, tags, keys, build, version, require_build_access): p for p in PLATFORMS}
         for job in as_completed(jobs):
             try:
                 tag = job.result()

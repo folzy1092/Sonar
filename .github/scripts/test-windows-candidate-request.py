@@ -1,4 +1,4 @@
-"""Git fixtures for the trusted explicit and automatic Windows candidate paths."""
+"""Git fixtures for the trusted explicit Windows candidate path."""
 import os
 import runpy
 import subprocess
@@ -88,42 +88,25 @@ class RequestTests(unittest.TestCase):
         path.write_text("changed")
         return self.commit()
 
-    def test_owner_code_push_only_stages_automatically_after_rollout(self):
-        head = self.changed_file("windows/src/my-fix.ts")
-        self.assertIsNone(candidate(self.event(head), head))
-        self.assertEqual(candidate(self.event(head), head, auto_enabled=True), ("automatic", head))
-        for overrides in ({"ref": "refs/heads/dev"}, {"forced": True}, {"created": True},
-                          {"deleted": True}, {"after": self.before}, {"before": "0" * 40}):
-            self.assertIsNone(candidate(self.event(head, **overrides), head, auto_enabled=True))
-
-    def test_shared_runtime_input_counts_on_multi_commit_push(self):
-        self.changed_file("docs/READING.md")
-        head = self.changed_file("shared/settings-profile-codec.ts")
-        self.assertEqual(candidate(self.event(head), head, auto_enabled=True), ("automatic", head))
-
-    def test_docs_and_nested_shared_fixtures_are_not_runtime_inputs(self):
-        self.changed_file("docs/READING.md")
-        head = self.changed_file("shared/settings-profile/example.ts")
-        self.assertIsNone(candidate(self.event(head), head, auto_enabled=True))
-
-    def test_code_cannot_stage_when_gate_workflow_or_request_marker_also_changes(self):
-        self.changed_file("windows/src/my-fix.ts")
-        for path in (".github/workflows/windows.yml", ".github/scripts/windows-candidate-request.py", REQUEST):
+    def test_ordinary_push_is_left_to_the_all_platform_coordinator(self):
+        for path in ("windows/src/my-fix.ts", "shared/settings-profile-codec.ts",
+                     ".github/release-requests/all.txt"):
             with self.subTest(path=path):
                 head = self.changed_file(path)
-                self.assertIsNone(candidate(self.event(head), head, auto_enabled=True))
-                self.git("reset", "--hard", "HEAD^")
+                self.assertIsNone(candidate(self.event(head), head))
+                self.git("reset", "--hard", self.before)
 
-    def test_exact_explicit_request_still_uses_parent_even_with_auto_enabled(self):
+    def test_explicit_request_still_uses_parent(self):
         self.marker()
         head = self.commit()
-        self.assertEqual(candidate(self.event(head), head, auto_enabled=True), ("request", self.before))
+        self.assertEqual(candidate(self.event(head), head), ("request", self.before))
 
-    def test_non_fast_forward_does_not_stage_even_with_windows_change(self):
+    def test_non_fast_forward_does_not_stage_even_with_marker(self):
         sibling = self.changed_file("other")
         self.git("checkout", "--detach", "--quiet", self.before)
-        head = self.changed_file("windows/src/my-fix.ts")
-        self.assertIsNone(candidate(self.event(head, before=sibling), head, auto_enabled=True))
+        self.marker()
+        head = self.commit()
+        self.assertIsNone(candidate(self.event(head, before=sibling), head))
 
 
 if __name__ == "__main__":

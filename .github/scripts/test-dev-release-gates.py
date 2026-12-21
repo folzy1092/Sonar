@@ -134,7 +134,7 @@ class ReleaseGateTests(unittest.TestCase):
         preview = jobs["preview"]
         latest = next(step for step in writer["steps"] if "gh release upload windows-latest" in step.get("run", ""))
         announce = POLICY["_client_announcement"]("windows", writer)
-        for route in ("automatic", "request"):
+        for route in ("request",):
             with self.subTest(route=route):
                 self.assertTrue(POLICY["_eligible"](writer, "push", main, route=route))
                 self.assertFalse(POLICY["_eligible"](preview, "push", main, route=route))
@@ -143,19 +143,24 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertFalse(POLICY["_announcement_eligible"]("windows", writer, announce, "push", main, True, True, True, route))
                 for label in ("ios", "android"):
                     self.assertFalse(POLICY["_eligible"](self.workflows[label]["jobs"]["release"], "push", main, route=route))
-        self.assertFalse(POLICY["_eligible"](writer, "push", main, route="not-a-route"))
+        for route in ("automatic", "not-a-route"):
+            self.assertFalse(POLICY["_eligible"](writer, "push", main, route=route))
 
-    def test_automatic_windows_candidate_requires_both_rollout_checkpoint_guards(self):
+    def test_windows_gate_cannot_enable_old_standalone_auto_candidate(self):
         cfg = self.mutated()
         cfg["windows"]["jobs"]["request"]["steps"][1]["env"]["AUTO_CANDIDATE"] = "1"
-        with self.assertRaisesRegex(GateError, "explicit rollout"):
+        with self.assertRaisesRegex(GateError, "explicit request"):
             check(cfg)
 
-        cfg = self.mutated()
-        signed = next(step for step in cfg["windows"]["jobs"]["build"]["steps"] if "npx tauri build" in step.get("run", ""))
-        signed["run"] = signed["run"].replace('[[ "$SONAR_ENFORCE_BUILD_ACCESS" == "1" ]]', 'true')
-        with self.assertRaisesRegex(GateError, "compile with build access enabled"):
-            check(cfg)
+    def test_all_automatic_candidates_require_build_access_in_packaging_step(self):
+        for label, (job_name, _, _) in POLICY["ACCESS_STEPS"].items():
+            with self.subTest(label=label):
+                cfg = self.mutated()
+                step = next(s for s in cfg[label]["jobs"][job_name]["steps"]
+                            if POLICY["ACCESS_ENV"] in s.get("env", {}))
+                step["run"] = step["run"].replace('"$SONAR_ENFORCE_BUILD_ACCESS" != "1"', "false")
+                with self.assertRaisesRegex(GateError, "compile with build access enabled"):
+                    check(cfg)
 
     def test_announce_without_publish_is_never_eligible(self):
         eligible = POLICY["_announcement_eligible"]
@@ -182,7 +187,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_manual_client_inputs_cannot_default_to_true(self):
         for label in POLICY["CLIENTS"]:
-            for key in ("publish", "announce", "refresh_latest"):
+            for key in ("publish", "announce", "refresh_latest", "require_build_access"):
                 with self.subTest(workflow=label, input=key):
                     cfg = self.mutated()
                     cfg[label]["on"]["workflow_dispatch"]["inputs"][key]["default"] = "true"
