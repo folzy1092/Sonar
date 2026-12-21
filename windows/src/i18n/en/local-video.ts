@@ -1,4 +1,5 @@
 export default {
+  "Текущая позиция вне видео": "The current position is outside the video",
   "Не удалось открыть видеофайл": "Could not open the video file",
   "Локальный видеофон": "Local video background",
   "Выбрать видеофайл": "Choose a video file",

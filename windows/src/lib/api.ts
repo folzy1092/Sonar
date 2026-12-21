@@ -1,6 +1,7 @@
 // Вызовы Rust (src-tauri/src/commands.rs). Типы — те же, что в docs/API.md.
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
@@ -643,7 +644,7 @@ export const api = {
   /** Кандидаты клипа YouTube с сервера Sonar (`POST /clips/search`): только название, исполнители и длительность.
    *  Ошибка — код `clip_search_*` (поиск не настроен, квота, сбой YouTube) или обычный текст (`lib/clips/controller.ts`). */
   clipSearch: (title: string, artists: string[], durationMs?: number) =>
-    call<unknown>('clip_search', { title, artists, durationMs: durationMs ?? null }),
+    clipReleaseEnabled ? call<unknown>('clip_search', { title, artists, durationMs: durationMs ?? null }) : Promise.reject(new Error('clip_search_disabled')),
   lyricsTranslate: (lines: string[], to: string) => call<{ lines: string[]; source: string }>('lyrics_translate', { lines, to }),
   lyricsAnnotations: (track: Track) =>
     call<{ lines: string[]; body: string; reviewed: boolean }[]>('lyrics_annotations', { track }),

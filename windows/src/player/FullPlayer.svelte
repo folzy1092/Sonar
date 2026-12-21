@@ -69,7 +69,7 @@
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
-  const clipsOff = $derived(clips.remotelyDisabled)
+  const clipsOff = $derived(clips.unavailable)
   const clipStaged = $derived(!clipsOff && clips.staged)
   const currentLyrics = $derived(!!track && lyrics.ref === track.ref)
   const hasLyrics = $derived(currentLyrics && lyrics.status === 'ready' && !!lyrics.data?.lines.some(line => line.text.trim()))
@@ -395,7 +395,7 @@
         onload={e => e.currentTarget.classList.add('loaded')} onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
     {/key}
   {/if}
-  {#if track && !clipsOff}
+  {#if track && !clips.remotelyDisabled}
     <LocalVideoBackdrop trackRef={track.ref} positionMs={player.positionMs}
       playing={player.playing && !player.loading} rate={mediaRate} visible={!clipStaged}/>
   {/if}
@@ -615,25 +615,27 @@
         aria-label={moreTitle}
         title={moreTitle}
         aria-haspopup="menu"
-        onclick={(e) => track && trackMenu.openAt({ track }, e.currentTarget)}
+        onclick={(e) => track && trackMenu.openAt({ track, playerVideo: true }, e.currentTarget)}
       >
         <Icon name="dots" size={18} />
         {#if dlNote}<span class="mark" class:busy={dlBusy} class:done={dl === 'done'} class:failed={dl === 'failed'} aria-hidden="true"></span>{/if}
       </button>
     {:else if b === 'lyrics'}
-      <button
-        class="g-btn"
-        class:on={!clipsOff && clips.enabled}
-        disabled={clipsOff}
-        aria-label={clipsOff ? t('Клипы') + ': ' + t('Выключено') : t('Клипы')}
-        aria-pressed={clipMenuOn ? undefined : clips.enabled}
-        aria-haspopup={clipMenuOn ? 'menu' : undefined}
-        aria-expanded={clipMenuOn ? !!clipMenu : undefined}
-        title={clipsOff ? t('Клипы') + ': ' + t('Выключено') : clipMenuOn ? t('Клип: другой, ссылка, начало песни') : clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
-        onclick={videoButton}
-      >
-        <Icon name="video" size={18} />
-      </button>
+      {#if clips.released}
+        <button
+          class="g-btn"
+          class:on={!clipsOff && clips.enabled}
+          disabled={clipsOff}
+          aria-label={clipsOff ? t('Клипы') + ': ' + t('Выключено') : t('Клипы')}
+          aria-pressed={clipMenuOn ? undefined : clips.enabled}
+          aria-haspopup={clipMenuOn ? 'menu' : undefined}
+          aria-expanded={clipMenuOn ? !!clipMenu : undefined}
+          title={clipsOff ? t('Клипы') + ': ' + t('Выключено') : clipMenuOn ? t('Клип: другой, ссылка, начало песни') : clips.enabled ? t('Клипы включены — нажми, чтобы выключить') : t('Клипы')}
+          onclick={videoButton}
+        >
+          <Icon name="video" size={18} />
+        </button>
+      {/if}
       <button
         class="g-btn"
         class:on={!!menuAt}

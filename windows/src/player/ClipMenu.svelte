@@ -36,7 +36,7 @@
   }
   function external() {
     const url = view.kind === 'failed' ? watchUrl(view.video.id) : undefined
-    if (url && !clips.remotelyDisabled && !offline.on) void api.openUrl(url).catch(() => undefined)
+    if (url && !clips.unavailable && !offline.on) void api.openUrl(url).catch(() => undefined)
     onclose(true)
   }
 

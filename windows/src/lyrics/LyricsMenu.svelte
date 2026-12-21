@@ -4,7 +4,7 @@
   import type { IconName } from '../components/icons'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
-  import { pop, reducedMotion, slide } from '../lib/motion'
+  import { pop } from '../lib/motion'
   import { indicator } from '../lib/indicator'
   import Switch from '../components/settings/Switch.svelte'
   import { toMs } from './core/offset'
@@ -12,15 +12,10 @@
   import { lyricPick } from './lyric-pick.svelte'
   import { lyrics, lyricsAnimations, lyricsSizes, lyricsStyles, type LyricsViewMode, type LyricsAnimation, type LyricsStyle } from './lyrics.svelte'
 
-  import LocalVideoControls from '../components/LocalVideoControls.svelte'
-  import ManualClipLink from '../components/ManualClipLink.svelte'
   import OffsetSlider from '../components/OffsetSlider.svelte'
   import SonarSelect from '../components/SonarSelect.svelte'
-  import { deviceVideo } from '../lib/local-video/device.svelte'
-  import { clips } from '../lib/clips/session.svelte'
   let { at, opener, onclose, trackRef, currentView = lyrics.view, onview = (v: LyricsViewMode) => lyrics.setView(v), clipTextNote = '' }: { currentView?: LyricsViewMode; onview?: (v: LyricsViewMode) => void; trackRef?: string; clipTextNote?: string; at: { x: number; y: number } | null; opener: HTMLElement | null; onclose: (restoreFocus?: boolean) => void } = $props()
   let el = $state<HTMLDivElement>()
-  let videoBody = $state<HTMLDivElement>()
   let down = $state(false)
   const uid = $props.id()
   let list = $state<'style' | 'motion' | 'sync' | null>(null)
@@ -53,15 +48,6 @@
     set: (v: boolean) => { if (v) list = which; else if (list === which) list = null },
   })
   const styleList = listOpen('style'), motionList = listOpen('motion'), syncList = listOpen('sync')
-
-  let video = $state(false)
-  /** Что сейчас на фоне: клип YouTube этого трека, свой файл или ничего. */
-  const videoState = $derived.by(() => {
-    const v = clips.view
-    if (trackRef && v.kind === 'video' && v.ref === trackRef) return 'YouTube'
-    if (trackRef && deviceVideo.enabled && deviceVideo.entry(trackRef).file) return t('Свой файл')
-    return t('Выключено')
-  })
 
   function outside(e: PointerEvent) {
     const target = e.target as Node
@@ -129,7 +115,8 @@
     <h2 id="{uid}-title">{t('Вид и текст')}</h2>
     <button class="square" title={t('Закрыть')} aria-label={t('Закрыть')} onclick={() => onclose(true)}><Icon name="x" size={18} /></button>
   </header>
-  <div class="scroll">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (скролл панели доступен с клавиатуры) -->
+  <div class="scroll" role="region" aria-label={t('Вид и текст')} tabindex="0">
     <section class="section" aria-labelledby="{uid}-appearance">
       <h3 class="sr-only" id="{uid}-appearance">{t('Внешний вид')}</h3>
       <div class="choices views" role="group" aria-label={t('Вид')} use:indicator={{ key: currentView, kind: 'pill' }}>
@@ -140,23 +127,6 @@
         {/each}
       </div>
 
-      {#if trackRef && !clips.remotelyDisabled}
-        <button class="line video-row" aria-expanded={video} aria-controls="lyrics-video" onclick={() => (video = !video)}>
-          <span class="ic"><Icon name="video" size={16} /></span>
-          <span class="name">{t('Видео')}</span>
-          <span class="v">{videoState}</span>
-          <span class="chev"><Icon name="chevronDown" size={14} /></span>
-        </button>
-        {#if video}
-          <div class="video-body" id="lyrics-video" bind:this={videoBody} transition:slide={{ duration: 200 }}
-            onintroend={() => videoBody?.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' })}>
-            {#key trackRef}
-              <LocalVideoControls {trackRef} />
-              <ManualClipLink {trackRef} onplay={() => onclose(false)} />
-            {/key}
-          </div>
-        {/if}
-      {/if}
     </section>
 
     <section class="section" aria-labelledby="{uid}-lyrics">
@@ -238,9 +208,10 @@
   header h2 { margin: 0; font-size: calc(15px * var(--fs, 1)); font-weight: 700; }
   .scroll {
     display: grid; grid-template-columns: minmax(0, 1fr); padding: 0 12px 8px; overflow-y: auto; overflow-x: hidden;
-    min-height: 0; overscroll-behavior: contain; scrollbar-width: thin;
+    min-height: 0; overscroll-behavior: contain; scrollbar-width: none;
     container-type: inline-size;
   }
+  .scroll::-webkit-scrollbar { display: none; }
   .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 5px 0; }
   .section + .section { border-top: 1px solid var(--border); }
   .section h3 { margin: 0 8px 4px; font-size: calc(12px * var(--fs, 1)); font-weight: 600; color: var(--text-2); }
@@ -289,8 +260,6 @@
   .ic { display: grid; color: var(--text-2); }
   .name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
   .v { color: var(--text-2); text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-  .chev { display: grid; color: var(--text-3); transition: rotate var(--normal) var(--ease); }
-  .video-row[aria-expanded='true'] .chev { rotate: 180deg; }
   .text-actions {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px;
     padding-top: 5px; border-top: 1px solid var(--border);
@@ -306,33 +275,6 @@
   .switches { padding: 0 8px 2px; }
   .switches :global(button) { padding-block: 4px; }
   .switches :global(button:disabled) { opacity: .5; }
-
-  /* «Видео»: свои контролы файла и ссылки YouTube (LocalVideoControls, ManualClipLink) — в виде Sonar */
-  .video-body { display: grid; gap: var(--sp-3); padding: 10px; border-radius: var(--radius-m); background: var(--plate); overflow-wrap: anywhere; }
-  .video-body :global(small) { font-size: calc(12px * var(--fs, 1)); line-height: 1.4; color: var(--text-3); }
-  .video-body :global(label) { font-size: calc(13px * var(--fs, 1)); font-weight: 600; color: var(--text); }
-  .video-body :global(button) {
-    min-height: 30px; padding: 4px 10px; border-radius: var(--radius-s); background: var(--hover);
-    font-size: calc(12px * var(--fs, 1)); font-weight: 600; color: var(--text); transition: background var(--fast) var(--ease);
-  }
-  .video-body :global(button:hover:not(:disabled)) { background: var(--press); }
-  .video-body :global(button:disabled) { opacity: .45; cursor: default; }
-  .video-body :global(input:is([type='url'], [type='number'])) {
-    min-height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-s); background: var(--hover);
-    color: var(--text); font-weight: 400; outline: none;
-  }
-  .video-body :global(input:is([type='url'], [type='number']):focus-visible) { box-shadow: inset 0 0 0 1px var(--text-3); }
-  .video-body :global(input::placeholder) { color: var(--text-3); }
-  .video-body :global(input[type='checkbox']) {
-    appearance: none; flex: none; position: relative; width: 32px; height: 18px; margin: 0; border-radius: 999px;
-    background: var(--surface-3); cursor: pointer; transition: background var(--normal) var(--ease);
-  }
-  .video-body :global(input[type='checkbox'])::after {
-    content: ''; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%;
-    background: var(--text-2); transition: transform var(--normal) var(--ease), background var(--normal) var(--ease);
-  }
-  .video-body :global(input[type='checkbox']:checked) { background: var(--accent); }
-  .video-body :global(input[type='checkbox']:checked)::after { transform: translateX(14px); background: var(--accent-ink); }
 
   .spinning { animation: turn .9s linear infinite; }
   @keyframes turn { to { rotate: 360deg; } }

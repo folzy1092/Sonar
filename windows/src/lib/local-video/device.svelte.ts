@@ -3,6 +3,8 @@ import { remoteFlags } from '../remote-flags.svelte'
 import { clampOffset } from './timeline'
 import { saveVideo, savedVideo, validRef, videoFile, type VideoHandle } from './storage'
 
+type Display = 'loading' | 'visible' | 'outside' | 'failed'
+
 interface Entry {
   file?: File
   handle?: VideoHandle
@@ -19,6 +21,7 @@ class DeviceVideo {
   private generation = new Map<string, number>()
   private writes = new Map<string, Promise<void>>()
   enabled = $state(false)
+  display = $state.raw<{ ref: string; file: File; state: Display } | null>(null)
   private modeRevision = 0
   private remoteRevision = 0
 
@@ -29,6 +32,10 @@ class DeviceVideo {
   chooseIntent(stillOpen: () => boolean) {
     const revision = ++this.modeRevision
     return () => !remoteFlags.off('clips') && revision === this.modeRevision && stillOpen()
+  }
+  report(ref: string, file: File, state: Display) { this.display = { ref, file, state } }
+  clearReport(ref: string, file: File) {
+    if (this.display?.ref === ref && this.display.file === file) this.display = null
   }
   entry(ref: string) { return this.entries.get(ref) ?? blank() }
   private next(ref: string) { const seq = (this.generation.get(ref) ?? 0) + 1; this.generation.set(ref, seq); return seq }

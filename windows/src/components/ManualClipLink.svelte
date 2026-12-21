@@ -22,7 +22,7 @@
   }
   function forget() {
     if (!saved) return
-    if (clips.remotelyDisabled) return
+    if (clips.unavailable) return
     clips.saveMemory(rememberClip(loadClipMemory(), trackRef, saved, 'reject'))
     raw = ''
     error = ''

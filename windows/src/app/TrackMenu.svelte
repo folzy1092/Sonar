@@ -41,7 +41,12 @@
   import { clientId, dmLive } from '../lib/dm/dm-live.svelte'
   import { MOOD_KEYS, moodLabel, normalizeMoods, toggleMood, type MoodKey } from '../lib/track-moods'
 
-  type View = 'main' | 'downloads' | 'playlists' | 'share' | 'source' | 'suggest' | 'send' | 'mood'
+  import LocalVideoControls from '../components/LocalVideoControls.svelte'
+  import YouTubeLink from '../components/YouTubeLink.svelte'
+  import { remoteFlags } from '../lib/remote-flags.svelte'
+  import { windowsClipText } from '../lib/clips/windows-copy'
+
+  type View = 'main' | 'downloads' | 'playlists' | 'share' | 'source' | 'suggest' | 'send' | 'mood' | 'localVideo' | 'youtube'
   let el = $state<HTMLElement>()
   let scroller = $state<HTMLElement>()
   let view = $state<View>('main')
@@ -76,6 +81,12 @@
   }
 
   const liked = $derived(target ? library.isLiked(target.track.ref) : false)
+  const showVideo = $derived(!!target?.playerVideo && target.track.ref === player.current?.ref)
+  $effect(() => {
+    if (target?.playerVideo && !showVideo) untrack(() => trackMenu.close())
+    else if (view === 'localVideo' && remoteFlags.off('clips')) untrack(back)
+  })
+
   const added = $derived(
     target?.addedAt ? new Date(target.addedAt).toLocaleDateString(LOCALES[lang()], { day: 'numeric', month: 'long', year: 'numeric' }) : null,
   )
@@ -100,7 +111,7 @@
   const canDownload = $derived(canTrackFile || canCover || artists.length > 0)
 
   function focusFirst() {
-    el?.querySelector<HTMLElement>('.back, .scroll button:not(:disabled), .scroll input')?.focus({ preventScroll: true })
+    el?.querySelector<HTMLElement>('.back, .scroll button:not(:disabled), .scroll input:not([hidden])')?.focus({ preventScroll: true })
   }
 
   $effect.pre(() => {
@@ -192,7 +203,7 @@
       e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key) || (e.target instanceof HTMLInputElement && e.key !== 'Tab')) return
-    const rows = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')]
+    const rows = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([hidden])')]
     if (!rows.length) return
     const index = rows.indexOf(document.activeElement as HTMLElement)
     const n = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 :
@@ -343,7 +354,7 @@
   }
 </script>
 
-<svelte:window onpointerdown={onPointerDown} onkeydowncapture={onKey} onblur={() => trackMenu.close()} />
+<svelte:window onpointerdown={onPointerDown} onkeydowncapture={onKey} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
 
 {#snippet item(icon: IconName, label: string, fn: () => unknown, filled = false)}
   <button class="item" class:selected={filled} role="menuitem" title={label} onclick={() => run(fn)}>
@@ -380,7 +391,7 @@
       <button class="item back" role="menuitem" onclick={back} aria-label={t('Назад')}>
         <Icon name="chevronLeft" size={17} />
         <span>{view === 'downloads' ? t('Скачать') : view === 'share' ? t('Поделиться') :
-          view === 'source' ? t('Играть из') : view === 'mood' ? t('Настроение трека') :
+          view === 'localVideo' ? t('Локальный видеофон') : view === 'youtube' ? windowsClipText('Ссылка на YouTube') : view === 'source' ? t('Играть из') : view === 'mood' ? t('Настроение трека') :
           view === 'suggest' ? t('Предложить другу') : view === 'send' ? t('Отправить другу') : t('Добавить в плейлист')}</span>
       </button>
     {/if}
@@ -440,6 +451,12 @@
         {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
       {/if}
       {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
+      {#if showVideo}
+        {#if !remoteFlags.off('clips')}
+          {@render sub('localVideo', 'video', t('Локальный видеофон'), () => enter('localVideo'))}
+        {/if}
+        {@render sub('youtube', 'link', windowsClipText('Ссылка на YouTube'), () => enter('youtube'))}
+      {/if}
       {#if canPickSource}
         {@const tr = opened.track}
         {@render sub('source', 'headphones', t('Играть из'), () => openSources(tr))}
@@ -469,6 +486,10 @@
         {@const name = byId(serviceOf(opened.track.ref))?.name ?? ''}
         {@render item('link', t('Ссылка на {service}', { service: t(name) }), () => copy(url, t('Ссылка скопирована')))}
       {/if}
+    {:else if view === 'localVideo' && showVideo && !remoteFlags.off('clips')}
+      <div class="video-tools"><LocalVideoControls trackRef={opened.track.ref} /></div>
+    {:else if view === 'youtube' && showVideo}
+      <div class="video-tools"><YouTubeLink trackRef={opened.track.ref} /></div>
     {:else if view === 'downloads'}
       {#if dl === 'done'}
         {@render item('trash', t('Удалить из скачанного'), () => downloads.remove([opened.track.ref]))}
@@ -780,7 +801,10 @@
   .new button:disabled {
     opacity: 0.35;
   }
+  .video-tools { display: grid; padding: 8px; min-width: 0; }
+  .scroll::-webkit-scrollbar { display: none; }
   .scroll {
+    scrollbar-width: none;
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;

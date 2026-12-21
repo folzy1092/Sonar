@@ -10,6 +10,7 @@
   let pickerRef = '', error = $state('')
   let mayEnable = () => false
   const entry = $derived(deviceVideo.entry(trackRef))
+  const display = $derived(deviceVideo.display?.ref === trackRef && deviceVideo.display.file === entry.file ? deviceVideo.display.state : null)
   $effect(() => { const ref = trackRef; error = ''; untrack(() => { void deviceVideo.load(ref) }) })
   function choose() {
     if (clipsOff()) return
@@ -43,7 +44,10 @@
     <small>{t('Плюс пропускает вступление видео, минус откладывает его начало.')}</small>
   {/if}
   <small role="status">{error ||
-    (entry.state === 'missing' || entry.state === 'invalid' ? t('Не удалось открыть видеофайл') :
+    (entry.state === 'missing' || entry.state === 'invalid' || display === 'failed' ? t('Не удалось открыть видеофайл') :
+     entry.file && !deviceVideo.enabled ? t('Выключено') :
+     display === 'loading' ? t('Загрузка…') :
+     display === 'outside' ? t('Текущая позиция вне видео') :
      entry.file && !entry.persistent ? t('Фон доступен до закрытия приложения.') :
      t('Видео остается на этом устройстве. Играет только звук Sonar.'))}</small>
 </div>
@@ -54,6 +58,9 @@
   label { display: flex; align-items: center; gap: .5rem; }
   input[type='number'] { width: 6rem; }
   button, input { font: inherit; }
+  button, input[type='number'] { min-height: 32px; border-radius: var(--radius-s); background: var(--hover); padding: 4px 10px; }
+  button:hover { background: var(--press); }
+  input[type='checkbox'] { accent-color: var(--accent); }
   button:focus-visible, input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   small, .filename { overflow-wrap: anywhere; }
 </style>

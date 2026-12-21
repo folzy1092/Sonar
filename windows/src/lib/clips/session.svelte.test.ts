@@ -6,6 +6,9 @@ import { player } from '../../player/player.svelte'
 import { clips, splitKey } from './session.svelte'
 import { YT_PAUSED, YT_PLAYING } from './yt-embed'
 
+// Этот набор проверяет сохраненный режим, когда он включен в сборке.
+vi.mock('./release-enabled.json', () => ({ default: true }))
+
 const track = (ref: string): Track => ({ ref, title: 'Signals', artist: 'Foo', artists: [{ name: 'Foo' }] as Track['artists'], album: null,
   duration_ms: 200_000, cover_url: null, url: null, explicit: false, available: true })
 const ID_A = 'clipAAAAAA1'

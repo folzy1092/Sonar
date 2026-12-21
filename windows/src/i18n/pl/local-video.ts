@@ -1,4 +1,5 @@
 export default {
+  "Текущая позиция вне видео": "Bieżąca pozycja jest poza zakresem filmu",
   "Не удалось открыть видеофайл": "Nie udało się otworzyć pliku wideo",
   "Локальный видеофон": "Lokalne tło wideo",
   "Выбрать видеофайл": "Wybierz plik wideo",

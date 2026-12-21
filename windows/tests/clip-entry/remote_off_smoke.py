@@ -52,17 +52,15 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     expect(p.locator('iframe')).to_have_count(0)
     assert p.evaluate("fixture.clips.ctl.playManual('sc:42', 'sFG_1BkjmTw')") is False
     assert p.evaluate('fixture.calls === 1 && fixture.opened.length === 0')
-    p.get_by_role('button', name='Вид и текст', exact=True).click()
-    expect(p.locator('button[aria-controls=lyrics-video]')).to_have_count(0)
+    p.get_by_role('button', name='Меню трека', exact=True).click()
+    expect(p.get_by_role('menuitem', name='Локальный видеофон', exact=True)).to_have_count(0)
     p.keyboard.press('Escape')
 
     p.evaluate('fixture.setOff(false)')
     expect(p.get_by_title('Клипы', exact=True)).to_be_enabled()
     assert p.evaluate("fixture.clips.view.kind === 'off'")
-    p.get_by_role('button', name='Вид и текст', exact=True).click()
-    p.locator('button[aria-controls=lyrics-video]').click()
-    p.get_by_role('textbox', name='Ссылка на YouTube').fill('youtube.com/watch?v=sFG_1BkjmTw')
-    p.get_by_role('button', name='Включить в плеере', exact=True).click()
+    p.get_by_title('Клипы', exact=True).click()
+    assert p.evaluate("fixture.clips.ctl.playManual('sc:42', 'sFG_1BkjmTw')") is True
     expect(p.locator('iframe')).to_have_count(1)
     p.evaluate('fixture.play()')
     assert p.evaluate('fixture.clips.driving && !fixture.player.playing')
@@ -71,8 +69,8 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     p.wait_for_function("fixture.clips.view.kind === 'off' && fixture.resumes === 1 && fixture.player.playing")
 
     p.evaluate('fixture.setOff(false)')
-    p.get_by_role('button', name='Вид и текст', exact=True).click()
-    p.locator('button[aria-controls=lyrics-video]').click()
+    p.get_by_role('button', name='Меню трека', exact=True).click()
+    p.get_by_role('menuitem', name='Локальный видеофон', exact=True).click()
     with p.expect_file_chooser() as picker:
         p.get_by_role('button', name='Выбрать видеофайл').click(force=True)
     picker.value.set_files(path)

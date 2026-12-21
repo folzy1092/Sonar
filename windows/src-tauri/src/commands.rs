@@ -1059,6 +1059,15 @@ pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, D
   Ok(v)
 }
 
+/// Доступность клипов в этой сборке; тот же файл читает интерфейс.
+fn guard_clip_release() -> Res<()> {
+  if include_str!("../../src/lib/clips/release-enabled.json").trim() == "true" {
+    Ok(())
+  } else {
+    Err("clip_search_disabled".into())
+  }
+}
+
 /// Кандидаты клипа с сервера Sonar или из гостевого каталога YouTube Music.
 #[tauri::command]
 pub async fn clip_search(
@@ -1069,6 +1078,7 @@ pub async fn clip_search(
   artists: Vec<String>,
   duration_ms: Option<u64>,
 ) -> Res<serde_json::Value> {
+  guard_clip_release()?;
   crate::offline::guard()?;
   crate::remote_flags::guard_clips(&app)?;
   let query = clip_query(&title, &artists);
@@ -1085,12 +1095,14 @@ pub async fn clip_search(
     Err(e) if use_guest_clips(&e) => {}
     Err(e) => return Err(clip_search_error(e)),
   }
+  guard_clip_release()?;
   crate::offline::guard()?;
   crate::remote_flags::guard_clips(&app)?;
   let found = tokio::time::timeout(
     std::time::Duration::from_secs(8),
     crate::providers::youtube::YouTube::search_clips(core.http(), &query),
   ).await;
+  guard_clip_release()?;
   crate::offline::guard()?;
   crate::remote_flags::guard_clips(&app)?;
   match found {
@@ -2367,6 +2379,11 @@ mod tests {
 
   fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+  }
+
+  #[test]
+  fn clip_release_blocks_direct_native_search() {
+    assert_eq!(guard_clip_release().unwrap_err(), "clip_search_disabled");
   }
 
   #[test]
