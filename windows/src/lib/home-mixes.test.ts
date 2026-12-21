@@ -3,6 +3,7 @@ import type { Track } from './api'
 import {
   artistsPreview,
   cleanSimilar,
+  curatedMix,
   dayKey,
   dedupe,
   interleave,
@@ -10,6 +11,7 @@ import {
   isMixId,
   limitPerArtist,
   matchTracks,
+  mixSeeds,
   normName,
   parseSeed,
   pickFromPools,
@@ -288,5 +290,43 @@ describe('cleanSimilar', () => {
   it('нишевая подборка, где у всех мало прослушиваний, остаётся целой', () => {
     const list = [pop('1', 300), pop('2', 150), pop('3', 220)]
     expect(cleanSimilar(list, 0).map((t) => t.ref)).toEqual(['1', '2', '3'])
+  })
+})
+
+
+describe('30 real tracks in Windows Home listening collections', () => {
+  it('fills only the available distinct 30, chooses a preferred copy and spreads 15 artists', () => {
+    const pool = Array.from({ length: 16 }, (_, n) => [
+      tr(`sc:${n}a`, `Artist ${n}`, { title: `First song ${n}` }),
+      tr(`sc:${n}b`, `Artist ${n}`, { title: `Second song ${n}` }),
+    ]).flat()
+    const picked = curatedMix([
+      ...pool, tr('ym:1', 'Artist 0', { title: 'First song 0' }),
+      tr('sc:unplayable', 'Unplayable', { available: false }),
+    ], 'ym')
+    expect(picked).toHaveLength(30)
+    expect(picked[0].ref).toBe('ym:1')
+    expect(new Set(picked.map(t => t.ref)).size).toBe(30)
+    expect(picked.slice(0, 16).map(t => t.artist)).toHaveLength(16)
+    expect(new Set(picked.slice(0, 16).map(t => t.artist)).size).toBe(16)
+    expect(picked.some(t => t.ref === 'sc:0a' || t.ref === 'sc:unplayable')).toBe(false)
+    expect(curatedMix([pool[0], pool[0]], 'ym')).toEqual([pool[0]])
+  })
+
+  it('uses weaker evidence only for New, not for fresh trusted picks', () => {
+    const reliable = Array.from({ length: 8 }, (_, n) => tr(`ym:${n}`, `Familiar seed neighbour ${n}`))
+    const weak = Array.from({ length: 30 }, (_, n) => tr(`sc:${n}`, `New artist ${n}`))
+    const lists = [reliable, [...reliable, ...weak]]
+    const normal = pickFromPools(lists, { fillToLimit: true, preferSource: 'sc' })
+    expect(normal).toHaveLength(30)
+    expect(normal.slice(0, 8)).toEqual(reliable)
+    expect(normal.slice(8)).toEqual(weak.slice(0, 22))
+    expect(pickFromPools(lists, { fill: false, preferSource: 'sc' })).toEqual(reliable)
+  })
+
+  it('gives the second catalog an independent recommendation seed', () => {
+    const preferred = Array.from({ length: 12 }, (_, n) => tr(`sc:${n}`, `Listener artist ${n}`))
+    const other = tr('ym:42', 'Other seed')
+    expect(mixSeeds([...preferred, other], 'sc', 4).map(t => t.ref)).toEqual(['sc:0', 'ym:42', 'sc:1', 'sc:2'])
   })
 })

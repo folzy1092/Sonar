@@ -1,6 +1,7 @@
 // Вызовы Rust (src-tauri/src/commands.rs). Типы — те же, что в docs/API.md.
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
@@ -75,13 +76,15 @@ export interface Track {
   plays?: number
   /** «Почему этот трек» — только у треков Sonar Mix (wave.rs `why`). */
   why?: WaveWhy
+  /** Optional diagnostic on the first result of a partial Windows Wave response. */
+  wave_shortage?: 'matches' | 'provider'
 }
 
 /** Откуда трек пришёл в волну: `liked` — свой забытый лайк, `artist` — популярное у любимого
  *  артиста, `explore` — разведка, `session` — похож на зашедшее сейчас, `seed` — волна по треку,
- *  `similar` — похож на твой лайк или дослушанный. `title` / `artist` — сид (у `artist` — имя). */
+ *  `similar` — похож на твой лайк или дослушанный, `filter` — подходит под выбранный фильтр. `title` / `artist` — сид (у `artist` — имя). */
 export interface WaveWhy {
-  kind: 'liked' | 'artist' | 'explore' | 'session' | 'seed' | 'similar' | 'fresh'
+  kind: 'liked' | 'artist' | 'explore' | 'session' | 'seed' | 'similar' | 'fresh' | 'filter'
   title?: string
   artist?: string
 }
@@ -643,7 +646,7 @@ export const api = {
   /** Кандидаты клипа YouTube с сервера Sonar (`POST /clips/search`): только название, исполнители и длительность.
    *  Ошибка — код `clip_search_*` (поиск не настроен, квота, сбой YouTube) или обычный текст (`lib/clips/controller.ts`). */
   clipSearch: (title: string, artists: string[], durationMs?: number) =>
-    call<unknown>('clip_search', { title, artists, durationMs: durationMs ?? null }),
+    clipReleaseEnabled ? call<unknown>('clip_search', { title, artists, durationMs: durationMs ?? null }) : Promise.reject(new Error('clip_search_disabled')),
   lyricsTranslate: (lines: string[], to: string) => call<{ lines: string[]; source: string }>('lyrics_translate', { lines, to }),
   lyricsAnnotations: (track: Track) =>
     call<{ lines: string[]; body: string; reviewed: boolean }[]>('lyrics_annotations', { track }),

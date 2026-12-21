@@ -189,7 +189,7 @@
   {/if}
 
   {#if open && !blendOff}
-    <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="blend" role="dialog" aria-label={t('Сведение')} in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
+    <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="blend" role="dialog" aria-label={t('Сведение')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
       <Switch
         title={t('Сведение')}
         hint={blendLocked
@@ -396,8 +396,9 @@
     transform-origin: bottom right;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
+    scrollbar-width: none;
   }
+  .pop::-webkit-scrollbar { display: none; }
   .pop.down {
     top: calc(100% + var(--menu-gap));
     bottom: auto;

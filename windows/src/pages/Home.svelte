@@ -15,6 +15,7 @@
   import SonarCharts from '../components/SonarCharts.svelte'
   import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
+  import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_UNAVAILABLE, waveChoices } from '../lib/wave-controls'
   import WaveOptionsButton from './WaveOptionsButton.svelte'
   import type { Album } from '../lib/api'
   import { openRef, router } from '../app/router.svelte'
@@ -79,6 +80,25 @@
   })
 
   const playingWave = $derived(wave.active && player.playing)
+  const waveNotice = $derived.by(() => {
+    if (wave.shortage === 'provider') return { text: t(WAVE_PROVIDER_UNAVAILABLE), action: 'retry' } as const
+    const picked = waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre'))
+    const filtered = picked.track_language !== 'any' || picked.genre !== 'any'
+    if (wave.shortage === 'matches' || (filtered && wave.error === t(WAVE_FILTER_EMPTY))) {
+      return { text: t(WAVE_FILTER_EMPTY), action: filtered ? 'reset' : null } as const
+    }
+    return null
+  })
+  function retryWave() {
+    listen?.focus({ preventScroll: true })
+    void wave.retryShortage()
+  }
+  function resetWaveFilters() {
+    // Кнопка исчезает после сброса — оставить фокус в том же месте Главной, а не в body.
+    listen?.focus({ preventScroll: true })
+    settings.set('wave.track_language', 'any')
+    settings.set('wave.genre', 'any')
+  }
 
   function playSimilar(i: number) {
     void player.playList(home.similar, i, 'similar', t('Похоже на'))
@@ -106,7 +126,7 @@
           class="listen press"
           class:busy={wave.loading && !wave.active}
           bind:this={listen}
-          title={wave.error && !wave.active ? wave.error : undefined}
+          title={wave.error && !wave.active && !waveNotice ? wave.error : undefined}
           onclick={() => wave.toggle()}
         >
           <PlayPause playing={playingWave} size={18} />
@@ -114,9 +134,19 @@
         </button>
         <WaveOptionsButton />
       </div>
+      {#if waveNotice}
+        <div class="filter-notice">
+          <span role="status">{waveNotice.text}</span>
+          {#if waveNotice.action === 'reset'}
+            <button type="button" class="reset-filters" onclick={resetWaveFilters}>{t('Сбросить фильтры')}</button>
+          {:else if waveNotice.action === 'retry'}
+            <button type="button" class="reset-filters" disabled={wave.loading} onclick={retryWave}>{t('Повторить')}</button>
+          {/if}
+        </div>
+      {/if}
     </div>
   </div>
-  <div class="hero-field"><SonarField playing={playingWave} /></div>
+  <div class="hero-field"><SonarField playing={player.playing} /></div>
 </section>
 
 <PinShelf withHandoff onRestoreFocus={() => listen?.focus({ preventScroll: true })} />
@@ -214,9 +244,7 @@
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
     align-items: start;
     gap: var(--sp-4);
-    padding: var(--sp-4) var(--sp-4) var(--sp-5);
-    border-radius: var(--radius-m);
-    background: color-mix(in srgb, var(--plate) 60%, transparent);
+    padding: var(--sp-4) 0 var(--sp-5);
   }
   .hero-text {
     position: relative;
@@ -265,6 +293,24 @@
     color: var(--text-3);
     font-size: calc(15px * var(--fs, 1));
   }
+  .filter-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1) var(--sp-2);
+    min-width: 0;
+    color: var(--text-2);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+    overflow-wrap: anywhere;
+  }
+  .reset-filters {
+    padding: 2px 0;
+    color: var(--text);
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: .17em;
+  }
+  .reset-filters:hover { text-decoration-thickness: 2px; }
   @keyframes rise-in {
     from {
       opacity: 0;

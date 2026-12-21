@@ -26,7 +26,10 @@
   let linesRegion = $state<HTMLElement>()
   let preview = $state<{ ref: string | null; index: number } | null>(null)
   const browsing = $derived(preview !== null && preview.ref === lyrics.ref)
-  const index = $derived(browsing && preview ? Math.min(preview.index, lines.length - 1) : active)
+  const first = $derived(Math.max(0, lines.length - rows))
+  const index = $derived(synced
+    ? (browsing && preview ? Math.min(preview.index, lines.length - 1) : active)
+    : (preview ? Math.min(preview.index, first) : 0))
   let userScrollAt = 0
 
   // музыка Sonar: её кадры, пока видео не ведёт (загрузка, видео уступило, окно не дало запустить)
@@ -103,7 +106,8 @@
 
   function browse(step: number) {
     if (!lines.length) return
-    const i = Math.max(0, Math.min(lines.length - 1, index + step))
+    const last = synced ? lines.length - 1 : first
+    const i = Math.max(0, Math.min(last, index + step))
     if (i !== index) preview = { ref: lyrics.ref, index: i }
   }
   function wheel(e: WheelEvent) {
@@ -144,11 +148,11 @@
     <div class="line-group" class:browsing>
       <!-- Самостоятельно прокручиваемая область: фокус нужен для стрелок без мыши. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-      <div class="lines" class:one={rows < 2} class:three={rows === 3} bind:this={linesRegion} tabindex="0"
+      <div class="lines" class:three={rows === 3} bind:this={linesRegion} tabindex="0"
         role="region" aria-live="off" aria-label={t('Текст песни')} aria-keyshortcuts="ArrowUp ArrowDown" use:browseWheel onkeydown={lineKeys}>
         <div class="line-set" use:changeLines={{ index, ref: lyrics.ref, manual: browsing }}>
         {#if rows === 3}<p class="adjacent prev" title={text(index - 1)}>{text(index - 1)}</p>{/if}
-          <p class="cur" class:rest={!cur} title={rows === 3 && curSub ? `${cur} · ${curSub}` : cur}>
+          <p class="cur" class:rest={!cur} aria-current={!browsing && cur ? 'true' : undefined} title={rows === 3 && curSub ? `${cur} · ${curSub}` : cur}>
             {cur || '• • •'}{#if rows === 3 && curSub}<span class="inline-sub"> · {curSub}</span>{/if}
           </p>
         {#if rows >= 2}<p class="adjacent next" class:sub={second.sub} title={second.text}>{second.text}</p>{/if}
@@ -157,18 +161,30 @@
       {#if browsing}<button class="follow press" type="button" data-local-menu="clip-follow" onclick={follow}>{t('Продолжить')}</button>{/if}
     </div>
   {:else}
-    <!-- текст без таймингов: в поле строк — весь текст, листается руками (и стрелками — поэтому фокус) -->
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="lines plain" class:one={rows < 2} tabindex="0" role="region" aria-label={t('Текст песни')}>
-      {#each lines as l, i (i)}<p>{l.text}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</p>{/each}
+    <!-- Без таймингов листаем вручную целыми строками, ничего не подсвечиваем как «поётся сейчас». -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div class="lines plain" class:three={rows === 3} tabindex="0" role="region" aria-label={t('Текст песни')}
+      aria-keyshortcuts="ArrowUp ArrowDown" use:browseWheel onkeydown={lineKeys}>
+      <div class="line-set">
+        {#each lines.slice(index, index + rows) as l, i (index + i)}
+          {@const tr = sub(index + i)}
+          <p class="adjacent" title={tr ? l.text + ' · ' + tr : l.text}>
+            {l.text}{#if tr}<span class="inline-sub"> · {tr}</span>{/if}
+          </p>
+        {/each}
+      </div>
     </div>
   {/if}
 {:else}
-  <div class="full" class:picking={lyricPick.on} bind:this={list} onwheel={() => (userScrollAt = performance.now())} role="region" aria-label={t('Текст песни')}>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div class="full" class:picking={lyricPick.on} bind:this={list} tabindex="0"
+    onwheel={() => (userScrollAt = performance.now())}
+    onkeydown={e => { if (['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) userScrollAt = performance.now() }}
+    role="region" aria-label={t('Текст песни')}>
     {#each lines as l, i (i)}
       {#if synced || (lyricPick.on && l.text)}
         <button type="button" class="row" class:on={synced && i === active} class:past={synced && i < active} class:unsynced={!synced} class:picked={lyricPick.picked.includes(i)}
-          aria-pressed={lyricPick.on && l.text ? lyricPick.picked.includes(i) : undefined} data-i={i} onclick={() => rowClick(i, l.time)}
+          aria-pressed={lyricPick.on && l.text ? lyricPick.picked.includes(i) : undefined} aria-current={synced && i === active ? 'true' : undefined} data-i={i} onclick={() => rowClick(i, l.time)}
           >{l.text || '• • •'}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</button>
       {:else}
         <p class="row">{l.text}{#if sub(i)}<span class="tr">{sub(i)}</span>{/if}</p>
@@ -184,84 +200,50 @@
   .follow:hover { background: var(--hover); }
   .lines {
     --lc: calc(22px * var(--fs, 1));
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+    --line-main: calc(var(--lc) * 1.3);
+    --line-near: calc(var(--lc) * .78 * 1.3);
+    display: grid;
+    align-content: center;
     width: 100%;
-    height: calc(var(--lc) * 1.3 * 2);
+    height: 100%;
+    min-width: 0;
     overflow: hidden;
     text-align: center;
   }
-  .lines.one {
-    height: calc(var(--lc) * 1.3);
-  }
-  .line-set { display:flex; flex-direction:column; align-items:center; width:100%; min-height:0; }
+  .line-set { display: grid; width: 100%; min-width: 0; }
   .lines p {
     margin: 0;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-  .cur {
-    font-size: var(--lc);
-    line-height: 1.3;
-    font-weight: 750;
-    color: #fff;
-    /* длинная строка занимает и место следующей; в одну строку — троеточие */
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
-    flex: none;
-  }
-  .one .cur {
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
-  }
-  .cur.rest {
-    color: rgba(255, 255, 255, 0.45);
-  }
-  .three { height: 100%; }
-  .three .cur { -webkit-line-clamp: 1; line-clamp: 1; }
-  .three .adjacent { min-height: calc(var(--lc) * 0.78 * 1.3); line-height: calc(var(--lc) * 0.78 * 1.3); }
-  .lines:focus-visible { outline-offset: -2px; border-radius: var(--radius-s); }
-  .inline-sub { font-size: .78em; color: rgba(255, 255, 255, .55); }
-  .adjacent {
-    font-size: calc(var(--lc) * 0.78);
-    line-height: calc(var(--lc) * 1.3);
-    font-weight: 650;
-    color: rgba(255, 255, 255, 0.38);
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    flex: none;
+    line-height: var(--line-main);
   }
-  .adjacent.sub {
-    color: rgba(255, 255, 255, 0.55);
+  .cur {
+    font-size: var(--lc);
+    font-weight: 750;
+    color: #fff;
   }
-  .plain {
-    display: block;
-    overflow-y: auto;
-    font-size: calc(var(--lc) * 0.78);
-    line-height: 1.3;
-    color: rgba(255, 255, 255, 0.8);
-    scrollbar-width: thin;
+  .cur.rest { color: rgba(255,255,255,.55); }
+  .browsing .cur:not(.rest) { color: rgba(255,255,255,.82); font-weight: 700; }
+  .three .adjacent { min-height: var(--line-near); line-height: var(--line-near); }
+  .plain.three .adjacent:nth-child(2) { line-height: var(--line-main); }
+  .lines:focus-visible, .full:focus-visible { outline: 2px solid rgba(255,255,255,.58); outline-offset: -2px; border-radius: var(--radius-s); }
+  .inline-sub { font-size: .78em; color: rgba(255,255,255,.68); }
+  .adjacent {
+    font-size: calc(var(--lc) * .78);
+    font-weight: 600;
+    color: rgba(255,255,255,.64);
   }
-  .plain .tr {
-    display: block;
-    font-size: 0.85em;
-    color: rgba(255, 255, 255, 0.5);
-  }
-  .plain:focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.5);
-    border-radius: 6px;
-  }
+  .adjacent.sub { color: rgba(255,255,255,.75); }
+  .plain .adjacent { color: rgba(255,255,255,.87); }
   .full {
     height: 100%;
     overflow-y: auto;
     padding: 30vh 0;
     box-sizing: border-box;
     scrollbar-width: none;
+    overscroll-behavior: contain;
     mask-image: linear-gradient(to bottom, transparent, #000 12%, #000 88%, transparent);
   }
   .row {

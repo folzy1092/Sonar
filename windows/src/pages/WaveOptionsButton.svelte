@@ -4,7 +4,7 @@
   import Icon from '../components/Icon.svelte'
   import { t } from '../lib/i18n.svelte'
   import { settings } from '../lib/settings.svelte'
-  import { discoveryChoices, genreChoices, languageChoices, waveChoices, WAVE_FILTER_EMPTY } from '../lib/wave-controls'
+  import { discoveryChoices, genreChoices, languageChoices, waveChoices } from '../lib/wave-controls'
   import { wave, WAVE_MODES } from '../player/my-wave.svelte'
   import { pins } from '../lib/pins.svelte'
   import { pop } from '../lib/motion'
@@ -17,7 +17,6 @@
   const picked = $derived(waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre')))
   const selection = $derived(discoveryChoices.find(item => item.id === picked.discovery) ?? discoveryChoices[1])
   const activeFilters = $derived(picked.track_language !== 'any' || picked.genre !== 'any')
-  const noMatches = $derived(wave.error === t(WAVE_FILTER_EMPTY))
 
   function close(focus = true) {
     const trigger = active === 'mood' ? moodTrigger : musicTrigger
@@ -131,9 +130,6 @@
     {/if}
   </div>
 {/each}
-{#if noMatches && activeFilters && !active}
-  <div class="notice" role="status">{t(WAVE_FILTER_EMPTY)} <button type="button" onclick={reset}>{t('Сбросить фильтры')}</button></div>
-{/if}
 
 <style>
   .trigger { display:grid; place-items:center; width:46px; height:46px; flex:none; border-radius:50%; color:var(--text-2); background:var(--plate); border:1px solid var(--card-line) }
@@ -177,6 +173,5 @@
       color:HighlightText;
     }
   }
-  .notice { position:absolute; top:calc(100% + 4px); left:0; z-index:2; color:var(--text-2); font-size:12px; background:var(--surface-1, var(--surface-0)); border-radius:8px; padding:0 6px }
-  .notice button,.reset { color:var(--text); text-decoration:underline }
+  .reset { color:var(--text); text-decoration:underline }
 </style>

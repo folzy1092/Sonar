@@ -17,10 +17,11 @@ function setup(opts: { local?: string[]; blending?: boolean; transitioning?: boo
   const calls: Call[] = []
   const timers: (() => void)[] = []
   let memory: ClipMemory = readClipMemory(null)
-  const state = { offline: false, playing: true, current: null as string | null, pauses: 0, resumes: 0, nexts: 0,
+  const state = { offline: false, remotelyDisabled: false, playing: true, current: null as string | null, pauses: 0, resumes: 0, nexts: 0,
     commands: [] as string[], available: true, blending: !!opts.blending, transitioning: !!opts.transitioning, posMs: 0, seeks: [] as number[] }
   const host: ClipHost = {
     offline: () => state.offline,
+    remotelyDisabled: () => state.remotelyDisabled,
     search: q => new Promise((resolve, reject) => { calls.push({ q, resolve, reject }) }),
     hasLocal: async ref => (opts.local ?? []).includes(ref),
     readMemory: () => memory,
@@ -51,6 +52,50 @@ async function open(s: ReturnType<typeof setup>, t: ClipTrack) {
 }
 const kind = (s: ReturnType<typeof setup>) => s.ctl.view.kind
 const videoId = (s: ReturnType<typeof setup>) => s.ctl.view.kind === 'video' ? s.ctl.view.video.id : undefined
+
+describe('дистанционное отключение клипов', () => {
+  it('не запускает поиск и не сохраняет ручную ссылку, старый ответ отбрасывает и режим после снятия не включает', async () => {
+    const s = setup()
+    await open(s, A)
+    expect(s.calls).toHaveLength(1)
+    s.state.remotelyDisabled = true
+    expect(s.ctl.playManual(A.ref, 'clipAAAAAA1')).toBe(false)
+    s.ctl.enforceRemoteOff()
+    s.calls[0].resolve({ items: [ok(A, 'clipAAAAAA1')] })
+    await flush()
+    expect(s.ctl.view.kind).toBe('off')
+    expect(clipChoices(s.memory(), A.ref).selected).toBeUndefined()
+    s.ctl.enable()
+    await s.play(B)
+    expect(s.calls).toHaveLength(1)
+    s.state.remotelyDisabled = false
+    s.ctl.enforceRemoteOff()
+    expect(s.ctl.view.kind).toBe('off')
+    s.ctl.enable()
+    await flush()
+    expect(s.calls).toHaveLength(2)
+  })
+
+  it.each([false, true])('останавливает активное видео, не нарушая ручную паузу (%s)', async (held) => {
+    const s = setup()
+    await open(s, A)
+    const id = 'clipAAAAAA1'
+    s.calls[0].resolve({ items: [ok(A, id)] })
+    await flush()
+    s.ctl.videoReady(A.ref, id)
+    s.ctl.videoState(A.ref, id, YT_PLAYING)
+    expect(s.ctl.driving).toBe(true)
+    s.ctl.videoPaused(A.ref, id, held)
+    s.state.remotelyDisabled = true
+    s.ctl.videoState(A.ref, id, YT_ENDED)
+    s.ctl.enforceRemoteOff()
+    s.ctl.enforceRemoteOff()
+    expect(s.state.commands).toEqual(['pauseVideo'])
+    expect(s.state.resumes).toBe(held ? 0 : 1)
+    expect(s.state.nexts).toBe(0)
+    expect(s.ctl.driving).toBe(false)
+  })
+})
 
 describe('режим «Клипы»: поиск по смене записи', () => {
   it('гостевой каталог открывает совпавший клип и предлагает вариант со вступлением вручную', async () => {

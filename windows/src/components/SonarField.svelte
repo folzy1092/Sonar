@@ -49,9 +49,9 @@
   /** «Меньше движения»: насколько гаснет поле от клика. */
   const CALM_FADE = 0.3
   /** Середина спектра раскачивает течение точек: на полной — размах ×(1 + MID_SWAY). */
-  const MID_SWAY = 2
+  const MID_SWAY = 2.6
   /** Доля низов в надувании точек (остальное — кольца). */
-  const LOW_KICK = 0.7
+  const LOW_KICK = 0.95
 
   const D = /\sd="([^"]+)"/.exec(raw)?.[1] ?? ''
   const [VX, VY, VW, VH] = (/viewBox="([^"]+)"/.exec(raw)?.[1] ?? '0 0 24 24').split(/\s+/).map(Number)
@@ -202,11 +202,11 @@
       for (let row = 0; row < grid.rows; row++)
         for (let col = 0; col < grid.cols; col++) {
           const d = drift(col, row, ft, sway)
-          let v = fieldValue(col, row, grid, logo, ft, playing, music) * d.scale
+          let v = fieldValue(col, row, grid, logo, ft, playing && !calm, music) * d.scale
           let x = grid.ox + (col + 0.5) * grid.step
           let y = grid.oy + (row + 0.5) * grid.step
           // кольцо зажигает точки и вне фигуры; у кромки поля гаснет вместе с ней
-          const ping = pings.length ? stackPings(pings, Math.hypot(x - cx, y - cy), t) * edgeFade(col, row, grid) : 0
+          const ping = !lite && pings.length ? stackPings(pings, Math.hypot(x - cx, y - cy), t) * edgeFade(col, row, grid) : 0
           v = Math.min(1, v + ping)
           if (moving) {
             x += d.dx

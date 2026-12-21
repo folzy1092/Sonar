@@ -388,7 +388,8 @@ class Theme {
   private paint(input: ApplyInput, info: CoverInfo | null, waiting = false) {
     const { cover, preset, surface, light, glass, strength, tint } = input
     const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0]
-    const c = cover ? (info?.accent ?? null) : p.accent
+    const neutral = cover && (waiting || !!info?.automaticNeutral)
+    const c = cover ? (neutral ? null : (info?.accent ?? null)) : p.accent
     if (cover) this.accent = c
     const root = document.documentElement
     // AMOLED — чистый чёрный, в светлой теме его нет
@@ -402,10 +403,10 @@ class Theme {
     // под обложку поверхности ещё и уходят за её светлотой (Интерфейс → Тема → Сила)
     const shift = info ? { strength: strength in COVER_STRENGTH ? strength : 'medium', lightness: info.lightness } : null
     // подкраска: «Спокойно» / «Весь интерфейс» / «Два цвета» (фон — основной цвет обложки)
-    const paint = { tint: TINTS.includes(tint) ? tint : 'full', tone: info?.base ?? null }
+    const paint = { tint: TINTS.includes(tint) ? tint : 'full', tone: neutral ? null : (info?.base ?? null) }
     const t = themeFrom(c, surface in SURFACE_IDS ? surface : 'classic', light, shift, paint)
-    // Размытый фон рисуется из самих пикселей. Маленькая надпись не должна красить и этот слой.
-    root.classList.toggle('neutral-cover', cover && (waiting || (!!info && !info.accent && !info.base)))
+    // Размытый фон рисуется из самих пикселей; для нейтральной темы обесцвечиваем только этот слой.
+    root.classList.toggle('neutral-cover', neutral)
     root.dataset.surface = surface
     for (const k of DECOR_VARS) if (!(k in t.vars)) st.removeProperty(k)
     // прозрачность: фон окна — с альфой непрозрачности, карточки чуть плотнее (текст читается)

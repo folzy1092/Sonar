@@ -2,6 +2,7 @@
 // дубли, не больше N треков одного исполнителя, «и ещё N» на карточке, мозаика обложек, кэш на день.
 // Сеть и состояние — `mixes.svelte.ts`, страница — `pages/MixPage.svelte`.
 import type { ArtistRef, Track } from './api'
+import { serviceOf, type ServiceId } from './services'
 
 /** Какие подборки бывают. `capsule` — «Капсула дня» (`daily-capsule.ts`), `daypart` — «Твой вечер/утро/день/ночь»,
  *  `like` — «Похоже на трек». */
@@ -22,7 +23,7 @@ export const FRESH_MIN_PLAYS = 1_000
 /** Сколько треков одного исполнителя пускаем в подборку. */
 export const MAX_PER_ARTIST = 2
 /** Длина подборки по умолчанию. */
-export const MIX_LIMIT = 40
+export const MIX_LIMIT = 30
 /** Сколько исполнителей с аватарками на карточке, остальные — «и ещё N». */
 export const PREVIEW_ARTISTS = 3
 /** Прибавка к весу трека, если его исполнитель — сосед по графу кого-то из любимых. */
@@ -75,6 +76,52 @@ export function limitPerArtist(tracks: readonly Track[], max = MAX_PER_ARTIST): 
   })
 }
 
+/** Preferred source only replaces an otherwise identical recording; it cannot erase another service. */
+function preferCopies(tracks: readonly Track[], preferred?: ServiceId): Track[] {
+  const sources = new Set<string>()
+  const rows = new Map<string, Track>()
+  for (const track of tracks) {
+    if (track.available === false || sources.has(track.ref)) continue
+    sources.add(track.ref)
+    const key = `${normName(track.title)}\u0000${mainArtist(track) || track.ref}`
+    const previous = rows.get(key)
+    if (!previous || (preferred && serviceOf(previous.ref) !== preferred && serviceOf(track.ref) === preferred)) {
+      rows.set(key, track)
+    }
+  }
+  return [...rows.values()]
+}
+
+/** Preserve relevance order for each artist but let others appear before repeat slots. */
+export function curatedMix(tracks: readonly Track[], preferred?: ServiceId,
+                           maxPerArtist = MAX_PER_ARTIST, limit = MIX_LIMIT): Track[] {
+  const buckets = new Map<string, Track[]>()
+  for (const track of preferCopies(tracks, preferred)) {
+    const artist = mainArtist(track) || track.ref
+    const items = buckets.get(artist) ?? []
+    if (items.length < maxPerArtist) items.push(track)
+    buckets.set(artist, items)
+  }
+  const picked: Track[] = []
+  for (let turn = 0; turn < maxPerArtist && picked.length < limit; turn++) {
+    for (const rows of buckets.values()) {
+      if (rows[turn]) picked.push(rows[turn])
+      if (picked.length >= limit) break
+    }
+  }
+  return picked
+}
+
+export function mixSeeds(tracks: readonly Track[], preferred: ServiceId | undefined, limit: number): Track[] {
+  const spread = curatedMix(tracks, preferred, 2, tracks.length)
+  const diverse = spread.find(t => preferred && serviceOf(t.ref) !== preferred && serviceOf(t.ref) !== null)
+  // Keep the non-preferred branch early enough even with already selected top-track anchors.
+  if (diverse && limit >= 2 && spread[0] !== diverse) {
+    return [spread[0], diverse, ...spread.slice(1).filter(t => t !== diverse)].slice(0, limit)
+  }
+  return spread.slice(0, limit)
+}
+
 /** У трека есть честный признак малоизвестного: счётчик SoundCloud известен и мал. */
 export function isFresh(t: Track, maxPlays = FRESH_MAX_PLAYS, minPlays = FRESH_MIN_PLAYS): boolean {
   return typeof t.plays === 'number' && Number.isFinite(t.plays) && t.plays >= minPlays && t.plays < maxPlays
@@ -108,6 +155,9 @@ export interface PickOptions {
   seedLabels?: readonly string[]
   /** Добирать ли одиночными советами, если надёжных мало. `false` — только надёжные, пусть их и мало. */
   fill?: boolean
+  /** Real, weaker candidates may fill remaining slots, after the reliable tier. */
+  fillToLimit?: boolean
+  preferSource?: ServiceId
 }
 
 const noRelated = (): string[] => []
@@ -188,10 +238,20 @@ export function pickWithReasons(pools: readonly (readonly Track[])[], opts: Pick
   const limit = opts.limit ?? MIX_LIMIT
   const max = opts.maxPerArtist ?? MAX_PER_ARTIST
   const withWhy = (list: Track[]) => list.map((track) => ({ track, why: why(track) }))
-  const strong = limitPerArtist(dedupe(candidates.filter((c) => c.strong).map((c) => c.track)), max)
-  if (opts.fill === false || strong.length >= Math.min(limit, MIN_BEFORE_FILL)) return withWhy(strong.slice(0, limit))
+  const rawStrong = candidates.filter(c => c.strong).map(c => c.track)
+  const rawWeak = candidates.filter(c => !c.strong).map(c => c.track)
+  const strong = opts.preferSource || opts.fillToLimit
+    ? curatedMix(rawStrong, opts.preferSource, max, limit)
+    : limitPerArtist(dedupe(rawStrong), max)
+  if (opts.fill === false || strong.length >= limit || (!opts.fillToLimit && strong.length >= MIN_BEFORE_FILL)) {
+    return withWhy(strong.slice(0, limit))
+  }
+  if (opts.fillToLimit) {
+    const back = curatedMix(rawWeak, opts.preferSource, max, limit)
+    return withWhy(limitPerArtist(dedupe([...strong, ...back]), max).slice(0, limit))
+  }
   // надёжных мало — добираем случайными советами, но после надёжных
-  const all = limitPerArtist(dedupe([...strong, ...candidates.filter((c) => !c.strong).map((c) => c.track)]), max)
+  const all = limitPerArtist(dedupe([...strong, ...rawWeak]), max)
   return withWhy(all.slice(0, Math.min(limit, Math.max(strong.length, MIN_BEFORE_FILL))))
 }
 

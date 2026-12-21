@@ -1,4 +1,6 @@
 <script lang="ts">
+  import './clip-entry.css'
+  import Icon from './Icon.svelte'
   import { untrack } from 'svelte'
   // Кадр клипа в полноэкранном плеере (docs/WINDOWS_CLIP_LYRICS_UI.md): видимый плеер YouTube со своим звуком, поиск,
   // выбор и честная причина, если клипа нет. Размер задаёт родитель (player/clip-layout.ts), кадр заполняет его.
@@ -19,6 +21,7 @@
   let { covered = false }: { covered?: boolean } = $props()
   const view = $derived(clips.view)
   const ctl = clips.ctl
+  const uid = $props.id()
   const BRIDGE = 1
   const READY_TIMEOUT_MS = 15_000
   let frame = $state<HTMLIFrameElement>()
@@ -87,12 +90,12 @@
   const duration = (sec?: number) => sec ? `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}` : ''
   async function openSearch(ref: string) {
     const term = query.trim()
-    if (offline.on || !term || ref !== player.current?.ref) return
+    if (clips.unavailable || offline.on || !term || ref !== player.current?.ref) return
     searchOpenError = false
     try { await api.openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(term)) }
     catch { if (queriedRef === ref && query.trim() === term) searchOpenError = true }
   }
-  function external(id: string) { const url = watchUrl(id); if (url && !offline.on) void api.openUrl(url).catch(() => undefined) }
+  function external(id: string) { const url = watchUrl(id); if (url && !clips.unavailable && !offline.on) void api.openUrl(url).catch(() => undefined) }
 
   // мост IFrame API по postMessage: только наш iframe и только с источника youtube-nocookie;
   // события прошлого ролика не доходят — у каждого ролика свой обработчик и свой ключ в `clips.video`
@@ -108,7 +111,7 @@
     const post = (message: string) => target.postMessage(message, YT_ORIGIN)
     clips.connect((func, args) => post(commandMessage(BRIDGE, func, args)))
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== target || e.origin !== YT_ORIGIN) return
+      if (e.source !== target || e.origin !== YT_ORIGIN || clips.unavailable) return
       for (const ev of parseYtMessage(e.data)) {
         if (ctl.view.kind !== 'video' || ctl.view.instance !== instance) break
         if (ev.type === 'ready') {
@@ -168,29 +171,32 @@
 {/snippet}
 
 {#snippet search(ref: string)}
-  <form class="find" aria-busy={searching} onsubmit={e => { e.preventDefault(); if (selected) pick(); else find(ref) }}>
-    <div class="search-fields">
-      <label>{windowsClipText('Артист и название трека')}
-        <input type="search" bind:value={query} maxlength="200" autocomplete="off"
-          oninput={() => { selectedId = undefined; searchOpenError = false }} />
-      </label>
-      <button type={selected ? 'button' : 'submit'} disabled={!canSearch} onclick={() => { if (selected) find(ref) }}>{t('Поиск')}</button>
+  <form class="clip-entry-form" aria-busy={searching} onsubmit={e => { e.preventDefault(); if (selected) pick(); else find(ref) }}>
+    <label for="{uid}-search" class="clip-entry-label">{windowsClipText('Артист и название трека')}</label>
+    <div class="clip-entry-fields">
+      <input id="{uid}-search" class="clip-entry-input" type="search" bind:value={query} maxlength="200" autocomplete="off"
+        oninput={() => { selectedId = undefined; searchOpenError = false }} />
+      <button class="clip-entry-button primary" type={selected ? 'button' : 'submit'} disabled={!canSearch}
+        onclick={() => { if (selected) find(ref) }}>{t('Поиск')}</button>
     </div>
     {#if options.length}
-      <span class="source-label" id="clip-result-source">{windowsClipText('Результаты YouTube')}</span>
-      <ul aria-labelledby="clip-result-source">{#each options as o (o.id)}{@render option(o)}{/each}</ul>
-      <button class="primary" type="submit" disabled={!selected || offline.on}>{windowsClipText('Включить в плеере')}</button>
+      <span class="source-label" id="{uid}-results">{windowsClipText('Результаты YouTube')}</span>
+      <ul aria-labelledby="{uid}-results">{#each options as o (o.id)}{@render option(o)}{/each}</ul>
+      <button class="clip-entry-button primary choose" type="submit" disabled={!selected || offline.on}>{windowsClipText('Включить в плеере')}</button>
     {/if}
   </form>
-  {#if externalFallback}
-    <button class="secondary" type="button" disabled={offline.on || !query.trim()}
-      onclick={() => void openSearch(ref)}>{t('Открыть поиск на YouTube')}</button>
-  {/if}
-  {#if searchOpenError}<small role="status">{t('Не удалось открыть ссылку')}</small>{/if}
+  {#if searchOpenError}<small class="clip-entry-feedback" role="status">{t('Не удалось открыть ссылку')}</small>{/if}
 {/snippet}
 
 {#snippet back()}
-  <button type="button" onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
+  <button class="clip-entry-button quiet" type="button" onclick={() => ctl.skip()}>{t('Вернуться к треку')}</button>
+{/snippet}
+
+{#snippet modes(link: boolean, activate: (link: boolean) => void)}
+  <div class="entry-modes" role="group" aria-label={t('Клип')}>
+    <button type="button" aria-pressed={!link} onclick={() => activate(false)}><Icon name="search" size={16} />{windowsClipText('Поиск клипа')}</button>
+    <button type="button" aria-pressed={link} onclick={() => activate(true)}><Icon name="link" size={16} />{windowsClipText('Прямая ссылка')}</button>
+  </div>
 {/snippet}
 
 <div class="stage" role="region" aria-label={t('Клип')}>
@@ -213,32 +219,41 @@
       </div>
     </div>
   {:else if view.kind === 'searching' || view.kind === 'choose' || view.kind === 'none'}
-    <div class="screen note list">
-      <div class="entry-modes" role="group" aria-label={t('Клип')}>
-        <button type="button" aria-pressed={entryMode === 'search'} onclick={() => entryMode = 'search'}>{windowsClipText('Поиск клипа')}</button>
-        <button type="button" aria-pressed={entryMode === 'link'} onclick={() => entryMode = 'link'}>{windowsClipText('Прямая ссылка')}</button>
-      </div>
-      {#if entryMode === 'search'}
-        <p role="status">{view.kind === 'searching' ? t('Ищу клип…') : view.kind === 'none' ? noneText(view.reason)
-          : view.close ? t('Два похожих клипа — выбери нужный') : options.length ? t('Выбери клип') : t('Других клипов не нашлось')}</p>
-        {@render search(view.ref)}
-      {:else}
-        <div class="manual"><ManualClipLink trackRef={view.ref} /></div>
-      {/if}
-      <div class="actions">
-        {@render back()}
+    <div class="entry-scroll">
+      <div class="entry-panel">
+        {@render modes(entryMode === 'link', (link) => entryMode = link ? 'link' : 'search')}
+        {#if entryMode === 'search'}
+          <p class="entry-status" role="status">{view.kind === 'searching' ? t('Ищу клип…') : view.kind === 'none' ? noneText(view.reason)
+            : view.close ? t('Два похожих клипа — выбери нужный') : options.length ? t('Выбери клип') : t('Других клипов не нашлось')}</p>
+          {@render search(view.ref)}
+        {:else}
+          <ManualClipLink trackRef={view.ref} />
+        {/if}
+        <div class="entry-actions">
+          {#if entryMode === 'search' && externalFallback}
+            <button class="clip-entry-button quiet" type="button" disabled={offline.on || !query.trim()}
+              onclick={() => { if ('ref' in view) void openSearch(view.ref) }}>{t('Открыть поиск на YouTube')}</button>
+          {/if}
+          {@render back()}
+        </div>
       </div>
     </div>
   {:else if view.kind === 'failed'}
-    <div class="screen note list">
-      <p role="status">{failureText(view.failure)}</p>
-      {#if failedLink}<div class="manual"><ManualClipLink trackRef={view.ref} /></div>{/if}
-      <div class="actions">
-        <button type="button" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>
-        <button type="button" onclick={() => ctl.reject()}>{t('Это не тот клип')}</button>
-        <button type="button" aria-expanded={failedLink} onclick={() => failedLink = !failedLink}>{windowsClipText('Прямая ссылка')}</button>
-        {@render back()}
-        <button class="secondary" type="button" disabled={offline.on} onclick={() => external(view.video.id)}>{t('Открыть на YouTube')}</button>
+    <div class="entry-scroll">
+      <div class="entry-panel">
+        {@render modes(failedLink, (link) => failedLink = link)}
+        <p class="entry-status" role="status">{failureText(view.failure)}</p>
+        {#if failedLink}<ManualClipLink trackRef={view.ref} />
+        {:else}
+          <div class="entry-actions">
+            <button type="button" class="clip-entry-button primary" onclick={() => ctl.chooseOther()}>{t('Выбрать другой')}</button>
+            <button type="button" class="clip-entry-button" onclick={() => ctl.reject()}>{t('Это не тот клип')}</button>
+          </div>
+        {/if}
+        <div class="entry-actions">
+          <button class="clip-entry-button quiet" type="button" disabled={offline.on} onclick={() => { if (view.kind === 'failed') external(view.video.id) }}>{t('Открыть на YouTube')}</button>
+          {@render back()}
+        </div>
       </div>
     </div>
   {/if}
@@ -258,8 +273,20 @@
   .note { display: grid; align-content: center; justify-items: center; gap: var(--sp-3); padding: var(--sp-5);
     background: rgba(255, 255, 255, 0.06); text-align: center; box-sizing: border-box; }
   .note p { margin: 0; font-weight: 650; }
-  .note small { color: rgba(255, 255, 255, 0.65); }
-  .list { align-content: start; justify-items: stretch; overflow-y: auto; text-align: left; }
+  .entry-scroll {
+    display: flex; width: 100%; height: 100%; box-sizing: border-box;
+    overflow: auto; overscroll-behavior: contain; scrollbar-width: none; padding: var(--sp-2);
+  }
+  .entry-panel {
+    display: grid; gap: var(--sp-3); width: min(100%, 550px); margin: auto;
+    box-sizing: border-box; padding: clamp(12px, 3vw, 24px);
+    border-radius: var(--radius-l); border: 1px solid rgba(255,255,255,.13);
+    color: #fff; background: #171719;
+    --clip-entry-primary: #fff; --clip-entry-ink: #171719;
+  }
+  .entry-status { margin: 0; font-size: var(--fs-1); font-weight: 650; overflow-wrap: anywhere; }
+  .entry-actions { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+  .entry-actions :last-child { margin-inline-start: auto; }
   ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
   .option { display: grid; width: 100%; gap: 2px; padding: 8px 10px; border-radius: var(--radius-s); text-align: left;
     background: rgba(255, 255, 255, 0.06); color: #fff; }
@@ -275,20 +302,19 @@
   .actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
   .actions button.main { background: #fff; color: #000; }
   .actions button:disabled { opacity: 0.45; cursor: default; }
-  .find { display: grid; gap: 8px; }
-  .source-label { font-size: var(--fs-2); color: #fff; font-weight: 650; }
-  .search-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-  .find button { padding: 0 12px; }
-  .find .primary { justify-self: start; color: #171717; background: #fff; font-weight: 650; }
-  .entry-modes { display: flex; flex-wrap: wrap; gap: 6px; }
-  .entry-modes button { min-height: 36px; padding: 0 12px; border-radius: var(--radius-s); color: #fff; background: rgba(255, 255, 255, 0.08); }
-  .entry-modes button[aria-pressed='true'] { background: #fff; color: #171717; font-weight: 650; }
-  .list .secondary { justify-self: start; min-height: 32px; padding: 0 6px; color: #fff; background: none; text-decoration: underline; text-underline-offset: 3px; }
-  .list .secondary:disabled { opacity: .48; }
-  .find label { display: grid; flex: 1; min-width: min(150px, 100%); gap: 4px; font-size: var(--fs-2); }
-  .find input, .find button { min-height: 36px; border: 1px solid rgba(255,255,255,.32); border-radius: var(--radius-s); color: #fff; padding: 4px 10px; }
-  .find input { width: 100%; background: #141417; }
-  .find button:disabled { opacity: .48; }
-  .manual { display: grid; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--radius-s); background: rgba(255, 255, 255, 0.06); }
+  .source-label { font-size: var(--fs-2); color: rgba(255,255,255,.72); font-weight: 650; }
+  .choose { justify-self: start; }
+  .entry-modes {
+    display: flex; flex-wrap: wrap; gap: 4px; padding: 4px;
+    background: rgba(255,255,255,.065); border-radius: var(--radius-m);
+  }
+  .entry-modes button {
+    display: inline-flex; flex: 1 1 9rem; align-items: center; justify-content: center; gap: var(--sp-2);
+    min-height: var(--ctl-s); padding: 4px var(--sp-2); border-radius: var(--radius-s);
+    color: rgba(255,255,255,.76); font-weight: 650; text-align: center;
+  }
+  .entry-modes button:hover:not([aria-pressed='true']) { background: rgba(255,255,255,.06); color: #fff; }
+  .entry-modes button[aria-pressed='true'] { background: rgba(255,255,255,.16); color: #fff; }
+  .entry-modes button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
 
 </style>

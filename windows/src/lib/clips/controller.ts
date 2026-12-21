@@ -51,6 +51,7 @@ export type ClipView =
 
 export interface ClipHost {
   offline(): boolean
+  remotelyDisabled(): boolean
   /** Поиск по названию, исполнителям и длительности. Ошибка — код `clip_search_*` или текст. */
   search(q: { title: string; artists: string[]; durationMs?: number }): Promise<unknown>
   /** К записи на этом устройстве привязан локальный видеофайл (он играет под звук Sonar, без YouTube). */
@@ -114,7 +115,7 @@ export class ClipController {
   subscribe(fn: (view: ClipView) => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   private set(view: ClipView) { this.view = view; for (const fn of this.listeners) fn(view) }
   private fresh(id: number, ref: string) {
-    return id === this.seq && this.enabled && this.visible && this.track?.ref === ref && this.host.currentRef() === ref
+    return id === this.seq && !this.host.remotelyDisabled() && this.enabled && this.visible && this.track?.ref === ref && this.host.currentRef() === ref
   }
   private memory() { return this.host.readMemory() }
 
@@ -124,11 +125,18 @@ export class ClipController {
   toggle() { if (this.enabled) this.disable(); else this.enable() }
 
   enable() {
-    if (this.enabled) return
+    if (this.enabled || this.host.remotelyDisabled()) return
     this.enabled = true
     this.confirmed = false
     this.skipped.clear()
     this.resolve()
+  }
+
+  /** Do not re-enable a previous session on expiry or remote re-enabling. */
+  enforceRemoteOff() {
+    if (!this.host.remotelyDisabled() || !this.enabled) return
+    if (this.view.kind === 'video') this.host.frameCommand('pauseVideo')
+    this.disable()
   }
 
   disable() {
@@ -162,7 +170,7 @@ export class ClipController {
 
   /** Сеть пропала — отменить поиск и встройку; вернулась — попробовать заново, если ждали сеть. */
   networkChanged() {
-    if (!this.enabled || !this.visible) return
+    if (this.host.remotelyDisabled() || !this.enabled || !this.visible) return
     if (this.host.offline()) {
       const v = this.view
       if (v.kind === 'searching' || v.kind === 'video' || v.kind === 'confirm' || v.kind === 'choose' || v.kind === 'failed') {
@@ -179,6 +187,7 @@ export class ClipController {
   // ——— поиск ———
 
   private resolve() {
+    if (this.host.remotelyDisabled()) { this.enforceRemoteOff(); return }
     if (!this.enabled) { this.set({ kind: 'off' }); return }
     const track = this.track
     if (!this.visible || !track) { this.set({ kind: 'idle' }); return }
@@ -206,6 +215,7 @@ export class ClipController {
 
   private search(id: number, track: ClipTrack, then?: () => void) {
     const ref = track.ref
+    if (!this.fresh(id, ref)) return
     this.set({ kind: 'searching', ref })
     const artists = [...new Set([...(track.artists ?? []), track.artist].map(a => a.trim()).filter(Boolean))]
     const durationMs = track.durationMs && track.durationMs > 0 ? Math.round(track.durationMs) : undefined
@@ -249,7 +259,7 @@ export class ClipController {
   // ——— видео ———
 
   private start(ref: string, video: ClipVideo) {
-    if (!validId('yt', video.id)) return
+    if (this.host.remotelyDisabled() || !validId('yt', video.id)) return
     video = { ...video, startSec: this.positions.get(ref + '|' + video.id) ?? video.startSec }
     if (this.host.blending() && !this.confirmed) { this.set({ kind: 'confirm', ref, video }); return }
     this.set({ kind: 'video', ref, video, instance: ++this.frameInstance, phase: 'loading' })
@@ -258,7 +268,7 @@ export class ClipController {
   /** «Смотреть клип вместо сведения» — согласие на этот включённый режим. */
   confirm() {
     const v = this.view
-    if (v.kind !== 'confirm') return
+    if (this.host.remotelyDisabled() || v.kind !== 'confirm') return
     this.confirmed = true
     this.set({ kind: 'video', ref: v.ref, video: { ...v.video, playOnReady: true }, instance: ++this.frameInstance, phase: 'loading' })
   }
@@ -266,7 +276,7 @@ export class ClipController {
   private current(ref: string, id: string) {
     const v = this.view
     // Очередь плеера меняется синхронно, а setTrack от Svelte может прийти уже после сообщения кадра.
-    if (!this.enabled || !this.visible || this.track?.ref !== ref || this.host.currentRef() !== ref) return null
+    if (this.host.remotelyDisabled() || !this.enabled || !this.visible || this.track?.ref !== ref || this.host.currentRef() !== ref) return null
     return v.kind === 'video' && v.ref === ref && v.video.id === id ? v : null
   }
 
@@ -289,7 +299,7 @@ export class ClipController {
   /** «Смотреть» может закрывать меню, под которым тот же кадр уже готов. Дождаться именно этого кадра. */
   frameUncovered() {
     const v = this.view
-    if (v.kind !== 'video' || this.queuedStart !== v.instance || !this.host.frameAvailable()) return
+    if (this.host.remotelyDisabled() || v.kind !== 'video' || this.queuedStart !== v.instance || !this.host.frameAvailable()) return
     this.startFromButton()
   }
 
@@ -310,7 +320,7 @@ export class ClipController {
 
   cancelStarting(stayPaused = false) {
     const v = this.view
-    if (v.kind !== 'video' || v.phase !== 'starting') return false
+    if (this.host.remotelyDisabled() || v.kind !== 'video' || v.phase !== 'starting') return false
     this.clearStart()
     this.host.frameCommand('pauseVideo')
     if (stayPaused && this.host.playing()) this.host.pause()
@@ -406,7 +416,7 @@ export class ClipController {
   /** Sonar заиграл сам (пользователь, медиаклавиша), пока шло видео: видео уступает, двух дорожек нет. */
   sonarStarted() {
     const v = this.view
-    if (v.kind !== 'video') return
+    if (this.host.remotelyDisabled() || v.kind !== 'video') return
     if (v.phase === 'starting') {
       // Пользователь/пульт вновь запустил музыку, пока приходил ответ кадра: старой попытке больше не даем забирать звук.
       this.skip()
@@ -423,6 +433,7 @@ export class ClipController {
 
   /** «Вернуться к треку» / «Пропустить клип»: только эта запись; режим остаётся, следующий трек — снова поиск. */
   skip() {
+    if (this.host.remotelyDisabled()) return
     const v = this.view
     if (!('ref' in v) || v.kind === 'skipped') return
     this.seq++
@@ -433,6 +444,7 @@ export class ClipController {
 
   /** «Это не тот клип»: запомнить отказ для записи и взять следующий подходящий, если он есть. */
   reject() {
+    if (this.host.remotelyDisabled()) return
     const v = this.view
     if (v.kind !== 'video' && v.kind !== 'failed' && v.kind !== 'confirm') return
     const ref = v.ref
@@ -452,6 +464,7 @@ export class ClipController {
 
   /** «Выбрать другой»: список кандидатов записи (с каналом и длительностью), без нового поиска, если он уже был. */
   chooseOther() {
+    if (this.host.remotelyDisabled()) return
     const v = this.view
     const track = this.track
     if (!('ref' in v) || !track || v.ref !== track.ref) return
@@ -470,7 +483,7 @@ export class ClipController {
   /** Ручной поиск не меняет кэш автоподбора для этой записи. */
   searchFor(ref: string, raw: string): boolean {
     const title = raw.trim()
-    if (!title || title.length > 200 || this.host.offline() || !this.visible || !this.enabled ||
+    if (this.host.remotelyDisabled() || !title || title.length > 200 || this.host.offline() || !this.visible || !this.enabled ||
         this.host.currentRef() !== ref || this.track?.ref !== ref ||
         (this.view.kind !== 'choose' && this.view.kind !== 'none')) return false
     const id = ++this.seq
@@ -492,7 +505,7 @@ export class ClipController {
   pick(id: string) {
     const v = this.view
     if (v.kind !== 'choose' && v.kind !== 'none') return
-    if (!this.visible || !this.enabled || this.host.offline() || this.host.currentRef() !== v.ref || this.track?.ref !== v.ref) return
+    if (this.host.remotelyDisabled() || !this.visible || !this.enabled || this.host.offline() || this.host.currentRef() !== v.ref || this.track?.ref !== v.ref) return
     const option = v.options.find(o => o.id === id)
     if (!option) return
     this.host.writeMemory(rememberClip(this.memory(), v.ref, id, 'choose'))
@@ -502,7 +515,7 @@ export class ClipController {
 
   /** Ручная ссылка YouTube (`ManualClipLink`): тот же плеер, выбор запоминается для записи. */
   playManual(ref: string, id: string): boolean {
-    if (!validId('yt', id) || !this.visible || this.host.offline() || this.track?.ref !== ref || this.host.currentRef() !== ref) return false
+    if (this.host.remotelyDisabled() || !validId('yt', id) || !this.visible || this.host.offline() || this.track?.ref !== ref || this.host.currentRef() !== ref) return false
     const memory = this.memory()
     if (clipChoices(memory, ref).selected !== id) this.host.writeMemory(rememberClip(memory, ref, id, 'choose'))
     // Уже показанный плеер второй onReady не пришлёт. Сохраняем его фазу, часы и владельца звука.
@@ -526,6 +539,7 @@ export class ClipController {
 
   /** Повторить поиск после сбоя сети или сервера. */
   retry() {
+    if (this.host.remotelyDisabled()) return
     const v = this.view
     const track = this.track
     if (v.kind !== 'none' || !track || v.ref !== track.ref) return

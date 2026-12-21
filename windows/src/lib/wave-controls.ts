@@ -1,4 +1,20 @@
+export const WAVE_PROVIDER_UNAVAILABLE = 'Не удалось проверить все источники Sonar Mix. Попробуй ещё раз'
+export const WAVE_PROVIDER_CODE = 'wave_provider_unavailable'
+export type WaveShortage = 'matches' | 'provider'
+
 export const WAVE_FILTER_EMPTY = 'Мало совпадений. Попробуй другой язык или жанр'
+
+export function waveShortageFromError(error: unknown): WaveShortage | null {
+  const text = String(error)
+  if (text.includes(WAVE_PROVIDER_CODE)) return 'provider'
+  if (text.includes(WAVE_FILTER_EMPTY)) return 'matches'
+  return null
+}
+
+export function waveShortageFromTracks(tracks: readonly { wave_shortage?: WaveShortage }[]): WaveShortage | null {
+  const reason = tracks[0]?.wave_shortage
+  return reason === 'matches' || reason === 'provider' ? reason : null
+}
 
 export const discoveryChoices = [
   { id: 'low', title: 'Свой круг', detail: 'В основном те, кого ты уже слушаешь' },

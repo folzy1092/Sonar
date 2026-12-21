@@ -1,6 +1,9 @@
 import { SvelteMap } from 'svelte/reactivity'
+import { remoteFlags } from '../remote-flags.svelte'
 import { clampOffset } from './timeline'
 import { saveVideo, savedVideo, validRef, videoFile, type VideoHandle } from './storage'
+
+type Display = 'loading' | 'visible' | 'outside' | 'failed'
 
 interface Entry {
   file?: File
@@ -18,14 +21,21 @@ class DeviceVideo {
   private generation = new Map<string, number>()
   private writes = new Map<string, Promise<void>>()
   enabled = $state(false)
+  display = $state.raw<{ ref: string; file: File; state: Display } | null>(null)
   private modeRevision = 0
+  private remoteRevision = 0
 
   // Keep the file permission/binding on this device, not the current playback mode.
   // Starting Sonar must never start a video decoder without choosing the mode again.
-  toggle(value: boolean) { this.modeRevision++; this.enabled = value }
+  toggle(value: boolean) { this.modeRevision++; this.enabled = value && !remoteFlags.off('clips') }
+  stopRemotely() { this.remoteRevision++; this.toggle(false) }
   chooseIntent(stillOpen: () => boolean) {
     const revision = ++this.modeRevision
-    return () => revision === this.modeRevision && stillOpen()
+    return () => !remoteFlags.off('clips') && revision === this.modeRevision && stillOpen()
+  }
+  report(ref: string, file: File, state: Display) { this.display = { ref, file, state } }
+  clearReport(ref: string, file: File) {
+    if (this.display?.ref === ref && this.display.file === file) this.display = null
   }
   entry(ref: string) { return this.entries.get(ref) ?? blank() }
   private next(ref: string) { const seq = (this.generation.get(ref) ?? 0) + 1; this.generation.set(ref, seq); return seq }
@@ -39,7 +49,7 @@ class DeviceVideo {
     return work
   }
   async load(ref: string) {
-    if (!validRef(ref) || this.entries.has(ref)) return
+    if (remoteFlags.off('clips') || !validRef(ref) || this.entries.has(ref)) return
     const old = this.reads.get(ref)
     if (old) return old
     const seq = this.next(ref)
@@ -65,6 +75,7 @@ class DeviceVideo {
     } catch { if (this.current(ref, seq)) this.entries.set(ref, { ...entry, file: undefined, state: 'missing' }) }
   }
   async grant(ref: string) {
+    if (remoteFlags.off('clips')) return
     const e = this.entry(ref)
     if (!e.handle?.requestPermission) return
     const seq = this.next(ref)
@@ -72,16 +83,16 @@ class DeviceVideo {
     catch { /* cancelled or denied by the user; no automatic prompt */ }
   }
   async choose(ref: string, fallback: HTMLInputElement, mayEnable: () => boolean) {
-    if (!validRef(ref)) return
+    if (remoteFlags.off('clips') || !validRef(ref)) return
     const picker = (window as Window & { showOpenFilePicker?: FilePicker }).showOpenFilePicker
     if (!picker) { fallback.click(); return }
     // Call the chooser directly in the click gesture; never prompt on track or window change.
-    const seq = this.next(ref)
+    const seq = this.next(ref), epoch = this.remoteRevision
     try {
       const [handle] = await picker.call(window, options)
-      if (!handle || !this.current(ref, seq)) return
+      if (!handle || epoch !== this.remoteRevision || !this.current(ref, seq)) return
       const file = await handle.getFile()
-      if (!this.current(ref, seq)) return
+      if (epoch !== this.remoteRevision || !this.current(ref, seq)) return
       await this.useFile(ref, seq, file, mayEnable, handle)
     } catch (e) {
       // A host may expose the method without granting the capability; standard file input remains usable.
@@ -92,6 +103,7 @@ class DeviceVideo {
     if (file && validRef(ref)) await this.useFile(ref, this.next(ref), file, mayEnable)
   }
   private async useFile(ref: string, seq: number, file: File, mayEnable: () => boolean, handle?: VideoHandle) {
+    if (remoteFlags.off('clips')) return
     if (!videoFile(file)) { if (!this.entry(ref).file) this.entries.set(ref, { ...blank(), state: 'invalid' }); return }
     const e: Entry = { file, handle, offset: 0, persistent: !!handle, state: 'available' }
     this.entries.set(ref, e)
@@ -100,6 +112,7 @@ class DeviceVideo {
     catch { if (this.current(ref, seq)) this.entries.set(ref, { ...this.entry(ref), persistent: false }) }
   }
   async offset(ref: string, offset: number) {
+    if (remoteFlags.off('clips')) return
     const e = this.entries.get(ref)
     if (!e) return
     const next = { ...e, offset: clampOffset(offset) }
@@ -107,6 +120,7 @@ class DeviceVideo {
     if (e.handle) { try { await this.write(ref, () => saveVideo(ref, { handle: e.handle!, offset: next.offset })) } catch { /* current session still works */ } }
   }
   async forget(ref: string) {
+    if (remoteFlags.off('clips')) return
     if (!validRef(ref)) return
     this.next(ref); this.entries.set(ref, blank())
     await this.write(ref, () => saveVideo(ref, null))

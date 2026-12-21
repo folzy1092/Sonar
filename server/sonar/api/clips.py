@@ -3,7 +3,8 @@
 Вход обязателен. В теле — только `title`, `artists`, `duration_ms`; любое другое поле (путь файла, история, токены,
 текст песни) — `400`. Поход в YouTube — не чаще `PER_MINUTE` в минуту и `PER_DAY` в сутки на пользователя и не больше
 `ALL_PER_DAY` в сутки на весь сервер; ответ из кэша и присоединение к уже идущему такому же поиску в лимит не считаются.
-После ответа YouTube «квота кончилась» сервер не ходит в YouTube до её сброса.
+После ответа YouTube «квота кончилась» сервер не ходит в YouTube до её сброса. Пока действует флаг клипов, сессия
+Windows получает отказ до кэша и лимитов, другие платформы работают как раньше.
 """
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .. import clips
+from .. import clips, feature_flags
+from ..db import now_ms
 from ..events import Device
 from .deps import Limiter, device
 from .errors import ApiError
@@ -74,6 +76,8 @@ def _quota_error() -> ApiError:
 
 @router.post("/clips/search")
 async def clips_search(q: ClipQuery, request: Request, dev: Device = Depends(device)):
+    if feature_flags.is_disabled(request.app.state.con, "clips", dev.platform, now=now_ms()):
+        raise ApiError(403, "clip_search_disabled", "Клипы в плеере временно отключены")
     api_key = clips.key()
     if not api_key:
         raise ApiError(503, "clip_search_unconfigured", "Поиск клипов не настроен")

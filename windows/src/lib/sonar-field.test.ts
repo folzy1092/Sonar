@@ -316,8 +316,8 @@ describe('спектр: уровни для рисования', () => {
     const ripple = [0, 0.2, 0.4, 0.6].map((d) => audioSwell({ low: 0, mid: 0, high: 1 }, d, 1))
 
     // Assert
-    expect(bass).toBeGreaterThan(calm + 0.25)
-    expect(Math.max(...ripple) - Math.min(...ripple)).toBeGreaterThan(0.05)
+    expect(bass).toBeGreaterThan(calm + 0.4)
+    expect(Math.max(...ripple) - Math.min(...ripple)).toBeGreaterThan(0.08)
   })
 })
 

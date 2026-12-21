@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  coverPalette, COVER_STRENGTHS, keepsContrast, pickAccent, pickBase, readable, SURFACES, themeFrom, TINTS,
+  coverPalette, COVER_STRENGTHS, keepsContrast, pickAccent, pickBase, readable, rgbToOklch, SURFACES, themeFrom, TINTS,
   type RGB, type Surface,
 } from './palette'
-import { colorSources, theme } from './theme.svelte'
+import { colorOf, colorSources, theme } from './theme.svelte'
 
 const pixels = (rgb: RGB, n: number, alpha = 255) => Array.from({ length: n }, () => [...rgb, alpha]).flat()
 const gray: RGB = [36, 36, 36]
@@ -11,6 +11,10 @@ const yellow: RGB = [246, 210, 12]
 // Синтетика 64×64. Отдельно проверяем долю цветных пикселей (3,37%) и долю всего кластера (7,03%).
 const letters = [...pixels(gray, 3958), ...pixels(yellow, 138)]
 const olive = [...pixels(gray, 3808), ...pixels([154, 146, 105], 288)]
+const pale: RGB = [251, 249, 246]
+const ink: RGB = [17, 15, 14]
+const skin: RGB = [199, 144, 117]
+const portrait = [...pixels(pale, 530), ...pixels(ink, 170), ...pixels(skin, 300)]
 
 describe('площадь цвета на обложке', () => {
   it('не выбирает надпись или логотип на сером фоне, даже с шумом в тенях', () => {
@@ -22,7 +26,7 @@ describe('площадь цвета на обложке', () => {
     ]) {
       expect(pickAccent(px)).toBeNull()
       expect(pickBase(px)).toBeNull()
-      expect(coverPalette(px)).toMatchObject({ lightness: expect.any(Number) })
+      expect(coverPalette(px)).toMatchObject({ lightness: expect.any(Number), automaticNeutral: true })
     }
     expect(coverPalette(pixels(yellow, 50, 0))).toBeNull()
     expect(coverPalette(pixels([0, 0, 0], 50))?.lightness).toBe(0)
@@ -32,9 +36,39 @@ describe('площадь цвета на обложке', () => {
     const blue: RGB = [70, 80, 110]
     const red: RGB = [240, 30, 40]
     const duo = coverPalette([...pixels(blue, 920), ...pixels(red, 80)])
-    expect(duo).toMatchObject({ base: blue, accent: red })
+    expect(duo).toMatchObject({ base: blue, accent: red, automaticNeutral: false })
     const gold = coverPalette([...pixels(gray, 20), ...pixels(yellow, 80), ...pixels(gray, 1500, 0)])
     expect(gold).toMatchObject({ base: yellow, accent: yellow })
+  })
+
+  it('нижняя медиана покрытия гасит фон светлого портрета, не стирая локальную палитру картинки', () => {
+    const softWarm: RGB = [180, 161, 149]
+    const letterbox = [...pixels(pale, 500), ...pixels(skin, 500), ...pixels(yellow, 400, 0)]
+    const nearWhite = [...pixels(pale, 500), ...pixels(ink, 500)]
+    for (const px of [portrait, letterbox, nearWhite, pixels(softWarm, 100)]) {
+      expect(coverPalette(px)?.automaticNeutral).toBe(true)
+      // Порядок обхода пикселей не должен менять классификацию.
+      const reverse = new Uint8ClampedArray(Array.from({ length: px.length / 4 }, (_, n) =>
+        px.slice(px.length - 4 * (n + 1), px.length - 4 * n)).flat())
+      expect(coverPalette(reverse)?.automaticNeutral).toBe(true)
+    }
+    const result = coverPalette(portrait)!
+    expect(result.accent).toEqual(skin)
+    const expectedL = [pale, ink, skin].reduce((l, c, i) => l + rgbToOklch(c).l * [0.53, 0.17, 0.30][i], 0)
+    expect(result.lightness).toBeCloseTo(expectedL, 10)
+  })
+
+  it('не обесцвечивает коричневое и оливковое цветовые поля или разные насыщенные оттенки', () => {
+    const brown: RGB = [131, 72, 39]
+    const intentionallyOlive: RGB = [121, 113, 56]
+    const cyan: RGB = [20, 200, 190]
+    const red: RGB = [239, 35, 44]
+    for (const color of [brown, intentionallyOlive]) {
+      const px = [...pixels(color, 720), ...pixels(pale, 280)]
+      expect(coverPalette(px)).toMatchObject({ automaticNeutral: false, base: color })
+    }
+    expect(coverPalette([...pixels(cyan, 400), ...pixels(red, 390), ...pixels(ink, 210)])?.automaticNeutral).toBe(false)
+    expect(coverPalette([...pixels(brown, 501), ...pixels(pale, 499)])?.automaticNeutral).toBe(false)
   })
 
   it('нейтральные панели, акцент, шкалы и состояния сохраняют контраст', () => {
@@ -109,6 +143,17 @@ it('после таймаута старый цвет не возвращает�
     await load('replacement')
     expect(classes.has('neutral-cover')).toBe(true)
     await load('replacement', false)
+    expect(classes.has('neutral-cover')).toBe(false)
+    expect(vars.get('--accent')).toBe(themeFrom([62, 207, 142], 'classic').vars['--accent'])
+    const portraitLoad = load('white-portrait')
+    data = portrait
+    requests[3].onload!(new Event('load'))
+    await portraitLoad
+    expect(theme.accent).toBeNull()
+    expect(await colorOf('white-portrait')).toEqual(skin)
+    expect(vars.get('--tint')).toMatch(/0\.000 0/)
+    expect(classes.has('neutral-cover')).toBe(true)
+    await load('white-portrait', false)
     expect(classes.has('neutral-cover')).toBe(false)
     expect(vars.get('--accent')).toBe(themeFrom([62, 207, 142], 'classic').vars['--accent'])
     await load('replacement')

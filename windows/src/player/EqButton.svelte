@@ -151,7 +151,7 @@
   </button>
 
   {#if open && !catalogAway}
-    <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
+    <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
       <button class="head" role="switch" aria-checked={eq.enabled} onclick={() => eq.setEnabled(!eq.enabled)}>
         <span class="ht"><b>{t('Эквалайзер')}</b><small>{t('Настройка звука по частотам')}</small></span>
         <i class="switch" class:on={eq.enabled} aria-hidden="true"></i>
@@ -299,8 +299,9 @@
     box-shadow: 0 22px 50px -12px rgba(0, 0, 0, 0.7);
     transform-origin: bottom right;
     overflow-y: auto;
-    scrollbar-width: thin;
+    scrollbar-width: none;
   }
+  .pop::-webkit-scrollbar { display: none; }
   .pop.down {
     top: calc(100% + var(--menu-gap));
     bottom: auto;

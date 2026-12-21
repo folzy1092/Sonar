@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import Icon from '../components/Icon.svelte'
-  import HistoryButton from './HistoryButton.svelte'
   import ReleasesBell from './ReleasesBell.svelte'
   import FreeTestChip from './FreeTestChip.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -17,11 +16,10 @@
   } from '../lib/tauri'
 
   interface Props {
-    /** История прослушивания (в полноэкранном плеере её нет). Кнопки «Назад» нет совсем —
-     *  решение владельца 2026-11-16: назад — боковой кнопкой мыши, чёлка не меняет размер. */
-    history?: boolean
+    /** Новинки и индикатор тестового режима есть только в основном окне. */
+    extras?: boolean
   }
-  let { history = true }: Props = $props()
+  let { extras = true }: Props = $props()
 
   let maximized = $state(false)
   // Интерфейс → Вид → Кнопки окна: значки Windows или три кружка macOS
@@ -35,11 +33,9 @@
 </script>
 
 <div class="controls">
-  <!-- история прослушивания — часы -->
-  {#if history}
+  {#if extras}
     <FreeTestChip />
     {#if settings.get('notify.releases') && !offline.on}<ReleasesBell />{/if}
-    <HistoryButton />
   {/if}
   {#if mac}
     <div class="lights">
@@ -60,7 +56,7 @@
     </div>
   {:else}
     <button class="ctl press" aria-label={t('Свернуть')} title={t('Свернуть')} onclick={minimizeWindow}>
-      <Icon name="minus" size={16} stroke={1.8} />
+      <Icon name="minus" size={19} stroke={1.8} />
     </button>
     <button
       class="ctl press"
@@ -68,17 +64,10 @@
       title={maximized ? t('Восстановить') : t('Развернуть')}
       onclick={toggleMaximizeWindow}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        {#if maximized}
-          <rect x="5" y="9" width="10" height="10" rx="2" />
-          <path d="M9 9V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2" />
-        {:else}
-          <rect x="6" y="6" width="12" height="12" rx="2" />
-        {/if}
-      </svg>
+      <Icon name={maximized ? 'copy' : 'square'} size={17} stroke={1.8} />
     </button>
     <button class="ctl close press" aria-label={t('Закрыть')} title={t('Закрыть')} onclick={closeWindow}>
-      <Icon name="x" size={16} stroke={1.8} />
+      <Icon name="x" size={19} stroke={1.8} />
     </button>
   {/if}
 </div>
@@ -89,20 +78,21 @@
     align-items: center;
     gap: 2px;
   }
-  /* 28×28, приглушённые, при наведении светлеет только значок, у «×» — красный */
+  /* 34×32, приглушённые, при наведении светлеет только значок, у «×» — красный */
   .ctl {
     display: grid;
     place-items: center;
     flex: none;
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 32px;
     border-radius: 8px;
-    color: color-mix(in srgb, var(--text-2) 70%, transparent);
+    color: var(--text-2);
     transition:
       color var(--fast) var(--ease),
       transform var(--fast) var(--ease);
   }
-  .ctl:hover:not(:disabled) {
+  .ctl:hover:not(:disabled),
+  .ctl:focus-visible {
     color: var(--text);
   }
   .ctl.close:hover {

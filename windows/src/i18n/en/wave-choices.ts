@@ -20,4 +20,5 @@ export default {
   "Фильтры сработают при следующем подборе.": "Your filters apply the next time we pick tracks.",
   "Сбросить фильтры": "Reset filters",
   "Мало совпадений. Попробуй другой язык или жанр": "Not enough matches. Try another language or genre.",
+  "Не удалось проверить все источники Sonar Mix. Попробуй ещё раз": "Sonar Mix could not check all music sources. Try again",
 }

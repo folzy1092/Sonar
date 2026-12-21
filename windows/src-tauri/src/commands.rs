@@ -1059,16 +1059,28 @@ pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, D
   Ok(v)
 }
 
+/// Доступность клипов в этой сборке; тот же файл читает интерфейс.
+fn guard_clip_release() -> Res<()> {
+  if include_str!("../../src/lib/clips/release-enabled.json").trim() == "true" {
+    Ok(())
+  } else {
+    Err("clip_search_disabled".into())
+  }
+}
+
 /// Кандидаты клипа с сервера Sonar или из гостевого каталога YouTube Music.
 #[tauri::command]
 pub async fn clip_search(
+  app: tauri::AppHandle,
   core: State<'_, Arc<Core>>,
   db: State<'_, Db>,
   title: String,
   artists: Vec<String>,
   duration_ms: Option<u64>,
 ) -> Res<serde_json::Value> {
+  guard_clip_release()?;
   crate::offline::guard()?;
+  crate::remote_flags::guard_clips(&app)?;
   let query = clip_query(&title, &artists);
   if query.is_empty() {
     return Ok(serde_json::json!({ "items": [] }));
@@ -1076,16 +1088,23 @@ pub async fn clip_search(
   let body = clip_search_body(&title, &artists, duration_ms);
   let wait = std::time::Duration::from_secs(20);
   match crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait).await {
-    Ok(items) => return Ok(items),
+    Ok(items) => {
+      crate::remote_flags::guard_clips(&app)?;
+      return Ok(items);
+    }
     Err(e) if use_guest_clips(&e) => {}
     Err(e) => return Err(clip_search_error(e)),
   }
+  guard_clip_release()?;
   crate::offline::guard()?;
+  crate::remote_flags::guard_clips(&app)?;
   let found = tokio::time::timeout(
     std::time::Duration::from_secs(8),
     crate::providers::youtube::YouTube::search_clips(core.http(), &query),
   ).await;
+  guard_clip_release()?;
   crate::offline::guard()?;
+  crate::remote_flags::guard_clips(&app)?;
   match found {
     Ok(Ok(items)) => Ok(serde_json::json!({ "items": items })),
     _ => Err("clip_search_unavailable".into()),
@@ -1119,7 +1138,7 @@ fn use_guest_clips(error: &crate::account::CallError) -> bool {
   match error {
     CallError::SignedOut | CallError::Transport => true,
     CallError::Api(e) => {
-      if matches!(e.code.as_str(), "account_banned" | "clip_search_limit" | "too_many") {
+      if matches!(e.code.as_str(), "account_banned" | "clip_search_disabled" | "clip_search_limit" | "too_many") {
         return false;
       }
       is_unauthorized(e.status, &e.code) || (500..600).contains(&e.status)
@@ -1600,8 +1619,12 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
   // «Свежее» (docs/PACK_2.md §4): новинки исполнителей не старше 30 дней, которых нет в `plays`. Хватает —
   // только они; мало — честная плашка у интерфейса (`why.kind` ≠ `fresh`) и добор похожими, которых тоже нет в `plays`
   let played = if mode == "fresh" { db.0.lock().unwrap().played_refs_all().unwrap_or_default() } else { Default::default() };
-  let fresh: Vec<Track> = if mode == "fresh" { fresh_candidates(core.inner(), &db, has_ym, &played, &filter).await } else { Vec::new() };
-  let fresh_only = fresh.len() >= crate::wave::FRESH_MIN;
+  let (fresh, fresh_provider_failed) = if mode == "fresh" {
+    fresh_candidates(core.inner(), &db, has_ym, &played, &filter).await
+  } else { (Vec::new(), false) };
+  // Raw release count does not establish a requested language/genre. Keep the
+  // standard unplayed fallback available for typed filters until evidence is checked.
+  let fresh_only = !style.active() && fresh.len() >= crate::wave::FRESH_MIN;
   if fresh_only {
     seeds.clear();
   }
@@ -1628,7 +1651,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     let refs: Vec<String> = pool.iter().take(60).map(|t| t.ref_.clone()).collect();
     seeds = rng.sample(&refs, 6);
   }
-  if seeds.is_empty() && !fresh_only && starter_pool.is_empty() {
+  if seeds.is_empty() && !fresh_only && starter_pool.is_empty() && !style.active() {
     return Err("Волне пока не от чего оттолкнуться — лайкни или послушай пару треков.".into());
   }
   let limit = if filter.discovery == Some(crate::wave_discovery::Discovery::High) { 40 } else if mode == "own" { 25 } else { 35 };
@@ -1641,6 +1664,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
   let mut cands = starter_pool;
   let mut origin = Origin::default();
   let mut first_err = None;
+  let mut provider_failed = fresh_provider_failed;
   for (seed, r) in seeds.iter().zip(results) {
     match r {
       Ok(v) => {
@@ -1648,14 +1672,15 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
         cands.extend(v)
       }
       Err(e) => {
+        provider_failed = true;
         first_err.get_or_insert_with(|| e.to_string());
       }
     }
   }
   for (artist, top) in fav_artists.iter().zip(tops) {
-    if let Ok(v) = top {
-      origin.add_artist(artist, &v);
-      cands.extend(v);
+    match top {
+      Ok(v) => { origin.add_artist(artist, &v); cands.extend(v); }
+      Err(_) => provider_failed = true,
     }
   }
   if mode == "fresh" {
@@ -1663,7 +1688,7 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     cands.retain(|t| !played.contains(&t.ref_));
     cands.splice(0..0, fresh.iter().cloned());
   }
-  if cands.is_empty() {
+  if cands.is_empty() && !style.active() {
     return Err(first_err.unwrap_or_else(|| "Похожих треков не нашлось — попробуй лайкнуть что-нибудь ещё.".into()));
   }
   // второй шаг (разведка, docs/WAVE.md 4.2): похожие от лучших кандидатов незнакомых артистов —
@@ -1693,9 +1718,9 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
       .collect();
     let more = futures_util::future::join_all(hop_refs.iter().map(|r| similar_cached(&core, &db, r, 20))).await;
     for (r, res) in hop_refs.iter().zip(more) {
-      if let Ok(v) = res {
-        origin.add_hop(r, &v);
-        cands.extend(v);
+      match res {
+        Ok(v) => { origin.add_hop(r, &v); cands.extend(v); }
+        Err(_) => provider_failed = true,
       }
     }
   }
@@ -1716,13 +1741,52 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     pool
   } else { Vec::new() };
   if style.active() {
-    let tracks: Vec<_> = cands.iter().chain(&pool)
-      .filter(|t| t.available && !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_) && !filter.is_never(t))
-      .map(|track| (track.ref_.clone(), track.tags.clone())).collect();
-    filter.evidence = Some(tauri::async_runtime::spawn_blocking(move || {
-      let state = app.state::<Db>();
-      wave_style_ranks(&state.0, style, &tracks)
-    }).await.map_err(err)?);
+    // A selected track remains a related-only seed, and "fresh" remains release-date based.
+    let can_widen = req.seed.is_none() && mode != "fresh";
+    let sources = wave_style_sources(platform, has_ym);
+    if can_widen {
+      let cached = {
+        let store = db.0.lock().unwrap();
+        sources.iter().flat_map(|source| store.wave_style_reserve(source.as_str()).unwrap_or_default()).collect::<Vec<_>>()
+      };
+      cands.extend(cached);
+    }
+    let mut ranks = score_wave_style(&app, style, &filter, &cands, &pool).await?;
+    if can_widen && !wave_has_variety(cands.iter().chain(&pool), &ranks, n) {
+      crate::offline::guard()?;
+      let queries = style.supplement_queries(&mode);
+      let routes = sources.iter().flat_map(|source| queries.iter().map(move |query| (*source, query.as_str())));
+      let mut artists = std::collections::HashSet::new();
+      let compatible_anchors = cands.iter().chain(&pool)
+        .filter(|t| ranks.get(&t.ref_).is_some_and(|rank| *rank < 6))
+        .filter(|t| artists.insert(crate::wave::artist_key(t)))
+        .take(2).map(|t| t.ref_.clone()).collect::<Vec<_>>();
+      let budget = std::time::Duration::from_secs(5);
+      let (extra, near) = futures_util::join!(
+        futures_util::future::join_all(routes.map(|(source, query)| {
+          let core = &**core;
+          async move { tokio::time::timeout(budget, core.search(query, source.as_str(), 30)).await }
+        })),
+        futures_util::future::join_all(compatible_anchors.iter().map(|anchor| {
+          tokio::time::timeout(budget, similar_cached(&core, &db, anchor, 24))
+        })),
+      );
+      crate::offline::guard()?;
+      for result in extra {
+        match result {
+          Ok(Ok(tracks)) => cands.extend(tracks),
+          Ok(Err(_)) | Err(_) => provider_failed = true,
+        }
+      }
+      for (anchor, result) in compatible_anchors.iter().zip(near) {
+        match result {
+          Ok(Ok(tracks)) => { origin.add_hop(anchor, &tracks); cands.extend(tracks); }
+          Ok(Err(_)) | Err(_) => provider_failed = true,
+        }
+      }
+      ranks = score_wave_style(&app, style, &filter, &cands, &pool).await?;
+    }
+    filter.evidence = Some(ranks);
   }
   if k > 0 {
     let liked = crate::wave::pick_liked(pool, &taste, &session, &filter, &mode, k, &mut rng);
@@ -1730,7 +1794,8 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     cands.extend(liked.into_iter().map(|p| p.track));
   }
   let (mut out, mut repeats) = pick_with_stats(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
-  if out.len() < n.min(3) && mode != "fresh" {
+  let minimum = if style.active() { n } else { n.min(3) };
+  if out.len() < minimum && mode != "fresh" {
     let relaxed = pick_with_stats(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
     if relaxed.0.len() > out.len() { (out, repeats) = relaxed; }
   }
@@ -1738,8 +1803,9 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
   if repeats.relaxed_gap + repeats.relaxed_cap > 0 {
     log::info!("волна: повторы ослаблены — интервал {}, лимит {}, нехватка {}, не пустили правила {}", repeats.relaxed_gap, repeats.relaxed_cap, repeats.short, repeats.blocked);
   }
+  let shortage = (style.active() && out.len() < n).then_some(if provider_failed { "provider" } else { "matches" });
   if out.is_empty() && style.active() {
-    return Err("Мало совпадений. Попробуй другой язык или жанр".into());
+    return Err(if provider_failed { "wave_provider_unavailable" } else { "Мало совпадений. Попробуй другой язык или жанр" }.into());
   }
   let tracks: Vec<Track> = out.iter().map(|p| p.track.clone()).collect();
   let mut store = db.0.lock().unwrap();
@@ -1772,7 +1838,8 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
     tracks
       .into_iter()
       .zip(reasons)
-      .map(|(t, (kind, seed))| {
+      .enumerate()
+      .map(|(index, (t, (kind, seed)))| {
         let kind = if fresh_refs.contains(&t.ref_) { "fresh" } else { kind };
         let mut why = serde_json::json!({ "kind": kind });
         match (kind, seed) {
@@ -1790,10 +1857,49 @@ pub async fn wave_portion(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db:
         }
         let mut v = serde_json::to_value(&t).unwrap_or_default();
         v["why"] = why;
+        if index == 0 {
+          if let Some(reason) = shortage { v["wave_shortage"] = reason.into(); }
+        }
         v
       })
       .collect(),
   )
+}
+
+/// Search only playable catalogs, including alternatives to the preferred starting service.
+fn wave_style_sources(preferred: ServiceId, has_ym: bool) -> Vec<ServiceId> {
+  let mut out = vec![preferred, ServiceId::Sc, ServiceId::Yt];
+  if has_ym { out.push(ServiceId::Ym); }
+  let mut seen = std::collections::HashSet::new();
+  out.retain(|source| (*source != ServiceId::Ym || has_ym) && seen.insert(*source));
+  out
+}
+
+async fn score_wave_style(
+  app: &tauri::AppHandle, style: crate::wave_style::Policy, filter: &crate::wave::Filter,
+  candidates: &[Track], forgotten: &[Track],
+) -> Res<HashMap<String, u8>> {
+  let tracks = candidates.iter().chain(forgotten)
+    .filter(|t| t.available && !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_)
+      && !filter.paused_artists.contains(&crate::wave::artist_key(t)) && !filter.is_never(t))
+    .map(|track| (track.ref_.clone(), track.tags.clone())).collect::<Vec<_>>();
+  let app = app.clone();
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<Db>();
+    wave_style_ranks(&state.0, style, &tracks)
+  }).await.map_err(err)
+}
+
+fn wave_has_variety<'a>(candidates: impl Iterator<Item = &'a Track>, ranks: &HashMap<String, u8>, n: usize) -> bool {
+  let mut recordings = std::collections::HashSet::new();
+  let mut artists = std::collections::HashSet::new();
+  for t in candidates.filter(|t| ranks.contains_key(&t.ref_)) {
+    let key = crate::wave::styled_recording_key(t);
+    artists.insert(key.1.clone());
+    recordings.insert(key);
+    if recordings.len() >= n && artists.len() >= n.div_ceil(2) { return true; }
+  }
+  false
 }
 
 fn wave_style_ranks(
@@ -1804,8 +1910,13 @@ fn wave_style_ranks(
   use crate::wave_style::{Language, Memo};
   use std::collections::{HashMap, HashSet};
   static MEMO: std::sync::LazyLock<Mutex<Memo>> = std::sync::LazyLock::new(|| Mutex::new(Memo::default()));
-  let mut seen = HashSet::new();
-  let tracks: Vec<_> = tracks.iter().filter(|(reference, _)| seen.insert(reference.as_str())).collect();
+  let mut by_ref: BTreeMap<_, _> = BTreeMap::new();
+  for (reference, tags) in tracks {
+    by_ref.entry(reference).and_modify(|saved: &mut &Option<String>| {
+      if saved.as_deref().is_none_or(str::is_empty) { *saved = tags; }
+    }).or_insert(tags);
+  }
+  let tracks: Vec<_> = by_ref.into_iter().collect();
   let cached = if style.needs_lyrics() {
     let store = db.lock().unwrap();
     tracks.iter().map(|(r, _)| store.lyrics_cached(r).ok().flatten()).collect::<Vec<_>>()
@@ -1839,7 +1950,7 @@ static FRESH_MEMO: Mutex<FreshMemo> = Mutex::new(None);
 /// Новинки для «Свежего» (docs/PACK_2.md §4): исполнители лайков и самые слушаемые (`release_artist_refs`) и соседи
 /// по карте (`artist_graph::neighbor_refs`); у SoundCloud — свежие треки с датой, у альбомов и синглов не старше
 /// 30 дней — их треки. Отбор по дате и `plays` — `wave::fresh_pool`; дата неизвестна — не берём.
-async fn fresh_candidates(core: &Arc<Core>, db: &Db, has_ym: bool, played: &std::collections::HashSet<String>, filter: &crate::wave::Filter) -> Vec<Track> {
+async fn fresh_candidates(core: &Arc<Core>, db: &Db, has_ym: bool, played: &std::collections::HashSet<String>, filter: &crate::wave::Filter) -> (Vec<Track>, bool) {
   let today = crate::wave::today(crate::store::now_ms());
   let cached = FRESH_MEMO
     .lock()
@@ -1847,8 +1958,8 @@ async fn fresh_candidates(core: &Arc<Core>, db: &Db, has_ym: bool, played: &std:
     .as_ref()
     .filter(|(at, ym, _)| at.elapsed() < FRESH_TTL && *ym == has_ym)
     .map(|(_, _, v)| v.clone());
-  let all = match cached {
-    Some(v) => v,
+  let (all, provider_failed) = match cached {
+    Some(v) => (v, false),
     None => {
       let artists = {
         let store = db.0.lock().unwrap();
@@ -1865,34 +1976,44 @@ async fn fresh_candidates(core: &Arc<Core>, db: &Db, has_ym: bool, played: &std:
         let core = core.clone();
         async move {
           let mut out: Vec<(Track, Option<String>)> = Vec::new();
+          let mut failed = false;
           if is_kind(r, ServiceId::Sc, RefKind::Artist) {
-            for t in core.sc_recent_tracks(r, 6).await.unwrap_or_default() {
+            for t in fresh_provider_rows(core.sc_recent_tracks(r, 6).await, &mut failed) {
               out.push((t.track, t.released));
             }
           }
-          for a in core.artist_albums(r).await.unwrap_or_default().into_iter().take(3) {
+          for a in fresh_provider_rows(core.artist_albums(r).await, &mut failed).into_iter().take(3) {
             if !crate::wave::is_fresh(a.released.as_deref(), today) {
               continue;
             }
-            if let Ok(page) = core.album_page(&a.ref_).await {
-              out.extend(page.tracks.into_iter().take(12).map(|t| (t, a.released.clone())));
+            match core.album_page(&a.ref_).await {
+              Ok(page) => out.extend(page.tracks.into_iter().take(12).map(|t| (t, a.released.clone()))),
+              Err(_) => failed = true,
             }
           }
-          out
+          (out, failed)
         }
       }))
       .await;
-      let v: Vec<(Track, Option<String>)> = lists.into_iter().flatten().collect();
-      // пустой ответ (моргнула сеть) не держим полчаса
-      if !v.is_empty() {
+      let provider_failed = lists.iter().any(|(_, failed)| *failed);
+      let v: Vec<(Track, Option<String>)> = lists.into_iter().flat_map(|(rows, _)| rows).collect();
+      // Never memoize a partial or empty result: retry must be able to reach providers again.
+      if !provider_failed && !v.is_empty() {
         *FRESH_MEMO.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), has_ym, v.clone()));
       }
-      v
+      (v, provider_failed)
     }
   };
   // уже выданные в этой сессии — не кандидаты: иначе, когда новинки кончились, порог `FRESH_MIN` всё равно
   // проходил по выданным, и волна вставала вместо добора незнакомым
-  crate::wave::fresh_pool(all, today, played, filter).into_iter().filter(|t| !filter.exclude.contains(&t.ref_)).collect()
+  (crate::wave::fresh_pool(all, today, played, filter).into_iter().filter(|t| !filter.exclude.contains(&t.ref_)).collect(), provider_failed)
+}
+
+fn fresh_provider_rows<T, E>(rows: Result<Vec<T>, E>, failed: &mut bool) -> Vec<T> {
+  match rows {
+    Ok(rows) => rows,
+    Err(_) => { *failed = true; Vec::new() }
+  }
 }
 
 /// Сигнал волне: `dislike` / `undislike` (👎 и отмена), `skip` (ручной пропуск с оценкой < 0),
@@ -2346,6 +2467,16 @@ mod tests {
   use crate::providers::registry::info;
 
   #[test]
+  fn fresh_provider_empty_success_is_distinct_from_failed_request() {
+    let mut failed = false;
+    assert!(fresh_provider_rows::<u8, ()>(Ok(Vec::new()), &mut failed).is_empty());
+    assert!(!failed);
+    assert!(fresh_provider_rows::<u8, ()>(Err(()), &mut failed).is_empty());
+    assert_eq!(fresh_provider_rows::<u8, ()>(Ok(vec![1]), &mut failed), [1]);
+    assert!(failed, "a later successful route must not hide an earlier outage");
+  }
+
+  #[test]
   fn starter_artists_are_all_known_and_two_seed_the_pool() {
     // то же правило, что iOS `MyWave` и Android `MyWave.kt`: знакомы все выбранные, стартовая порция — от первых двух
     let artist = |r: &str, name: &str| crate::providers::ArtistRef { ref_: r.into(), name: name.into(), avatar_url: None };
@@ -2360,6 +2491,11 @@ mod tests {
 
   fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+  }
+
+  #[test]
+  fn clip_release_blocks_direct_native_search() {
+    assert_eq!(guard_clip_release().unwrap_err(), "clip_search_disabled");
   }
 
   #[test]
@@ -2392,6 +2528,7 @@ mod tests {
     for (status, code) in [
       (403, "account_banned"), (403, "forbidden"), (401, "error"), (401, "bad_credentials"),
       (429, "clip_search_limit"), (429, "too_many"), (429, "clip_search_quota"), (400, "bad_request"),
+      (403, "clip_search_disabled"), (503, "clip_search_disabled"),
       (503, "clip_search_limit"), (503, "account_banned"),
     ] {
       assert!(!use_guest_clips(&api(status, code)), "{status} {code}");
