@@ -13,7 +13,12 @@ const track = (ref: string): Track => ({
   cover_url: null, url: null, explicit: false, available: true,
 })
 
-describe('восстановление старого player_state', () => {
+describe.each(['player_state', 'snapshot v2'])('восстановление %s', (format) => {
+  const restore = () => format === 'player_state' ? player['applyLegacy']('queue', 'u1') : player['applySnapshot']({
+    v: 2, account: 'u1', seq: 7, saved_at: 1000, tracks: [track('sc:old')], index: 0, position_ms: 10_000,
+    shuffle: false, repeat: 'off', context: 'old-list', context_title: null,
+  }, 'queue')
+
   beforeEach(() => {
     player.tracks = []
     player.order = []
@@ -34,7 +39,7 @@ describe('восстановление старого player_state', () => {
     const gate = deferred<boolean>()
     const started = deferred<void>()
     vi.spyOn(api, 'offlineState').mockImplementation(() => { started.resolve(); return gate.promise })
-    const pending = player['applyLegacy']('queue', 'u1')
+    const pending = restore()
     await started.promise
     await player.playList([track('sc:new')], 0, 'new-list')
     gate.resolve(false)
@@ -48,7 +53,7 @@ describe('восстановление старого player_state', () => {
     const gate = deferred<string[]>()
     const started = deferred<void>()
     vi.spyOn(api, 'offlineRefs').mockImplementation(() => { started.resolve(); return gate.promise })
-    const pending = player['applyLegacy']('queue', 'u1')
+    const pending = restore()
     await started.promise
     player['snapAccount'] = 'u2'
     gate.resolve(['sc:old'])
@@ -59,7 +64,7 @@ describe('восстановление старого player_state', () => {
 
   it('без вмешательства восстанавливает прежний трек на паузе с прежней позиции', async () => {
     vi.spyOn(api, 'offlineState').mockResolvedValue(false)
-    await player['applyLegacy']('queue', 'u1')
+    await restore()
     expect(player.current?.ref).toBe('sc:old')
     expect(player.playing).toBe(false)
     expect(player.positionMs).toBe(10_000)
