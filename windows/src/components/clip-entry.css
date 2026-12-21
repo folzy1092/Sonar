@@ -1,0 +1,53 @@
+/* Search/Paste share the same control surface in the full player and compact menus. */
+.clip-entry-form { display: grid; gap: var(--sp-2); min-width: 0; }
+.clip-entry-label { color: currentColor; font-size: var(--fs-2); font-weight: 650; }
+.clip-entry-fields { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--sp-2); min-width: 0; }
+.clip-entry-input {
+  appearance: none;
+  flex: 1 1 12rem;
+  width: 0;
+  min-width: min(9rem, 100%);
+  min-height: var(--ctl-m);
+  margin: 0;
+  padding: 0 var(--sp-3);
+  box-sizing: border-box;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: var(--radius-m);
+  color: inherit;
+  font: inherit;
+}
+.clip-entry-input::placeholder { color: color-mix(in srgb, currentColor 64%, transparent); }
+.clip-entry-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--ctl-m);
+  max-width: 100%;
+  padding: var(--sp-1) var(--sp-3);
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--radius-m);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.clip-entry-button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 15%, transparent); }
+.clip-entry-button.primary { background: var(--clip-entry-primary, var(--text)); color: var(--clip-entry-ink, var(--surface-0-solid)); }
+.clip-entry-button.primary:hover:not(:disabled) { filter: brightness(.9); }
+.clip-entry-button.quiet { background: transparent; }
+.clip-entry-button:disabled { opacity: .48; cursor: default; }
+:is(.clip-entry-button, .clip-entry-input):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.clip-entry-button.primary:focus-visible { outline-color: var(--clip-entry-primary, var(--text)); }
+.clip-entry-feedback {
+  color: color-mix(in srgb, currentColor 72%, transparent);
+  font-size: var(--fs-2);
+  overflow-wrap: anywhere;
+}

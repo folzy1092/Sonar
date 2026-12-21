@@ -82,16 +82,16 @@ describe('тесное окно: меньше строк текста → под
   it('1322×761 — три строки, высота включает две более мелкие соседние строки', () => {
     expect(at(1322, 761)).toMatchObject({ rows: 3, compact: false, linesH: parts.lineCurrent + 2 * parts.lineNext })
   })
-  it('1280×720 — места для двух строк', () => {
-    expect(at(1280, 720)).toMatchObject({ rows: 2, compact: false })
+  it.each([[1296, 821], [1280, 720], [1280, 680], [1058, 609]])('%d×%d — читаемые три строки важнее увеличения кадра', (w, h) => {
+    const l = at(w, h)
+    expect(l).toMatchObject({ rows: 3, compact: false, linesH: parts.lineCurrent + 2 * parts.lineNext })
+    expect(l.used).toBeLessThanOrEqual(h)
   })
-  it('1280×680 — вторая строка убрана первой, подписи ещё в две строки', () => {
-    expect(at(1280, 680)).toMatchObject({ rows: 1, compact: false })
-  })
-  it('1058×609 (125 %) — одна строка и название с артистом в одну строку', () => {
-    const l = at(1058, 609)
-    expect(l).toMatchObject({ rows: 1, compact: true })
-    expect(l.used).toBeLessThanOrEqual(609)
+  it('в низком окне и с крупным шрифтом оставляет целое число строк', () => {
+    const l = at(900, 520, { lineCurrent: 40, lineNext: 32, footer: 94 })
+    expect(l.rows).toBeLessThan(3)
+    expect(l.used).toBeLessThanOrEqual(520)
+    expect(l.linesH).toBe(l.rows * 40)
   })
   it('совсем низкое окно — слов нет, кадр меньше, но всё влезает', () => {
     const l = at(900, 420)

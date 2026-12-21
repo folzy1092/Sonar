@@ -6,8 +6,8 @@
 
 /** Доля окна, которую кадр может занять сверху. */
 export const FRAME_SHARE = 0.85
-/** Кадр ниже этой доли окна считается сжатым: сначала сокращаем число строк и уплотняем подписи. */
-export const ROOM_SHARE = 0.65
+/** Нижний комфортный размер видео после резерва для читаемых слов. */
+export const ROOM_SHARE = 0.53
 export const PAD_X = 24
 /** Отступ кадра от верха, когда чёлки окна не мешают. */
 export const TOP_GAP = 12
@@ -78,7 +78,7 @@ export function clipLayout(i: ClipLayoutInput): ClipLayout {
 
   const linesH = (rows: ClipRows) => rows === 3 ? i.lineCurrent + i.lineNext * 2 : rows * i.lineCurrent
   const below = (l: Level) =>
-    (l.rows ? GAP_LINES + linesH(l.rows) : 0) + GAP_META + (l.compact ? i.metaCompact : i.metaFull) + (i.idle ? 12 : GAP_SEEK + i.seek + GAP_FOOTER + i.footer)
+    8 + (l.rows ? GAP_LINES + linesH(l.rows) : 0) + GAP_META + (l.compact ? i.metaCompact : i.metaFull) + (i.idle ? 12 : GAP_SEEK + i.seek + GAP_FOOTER + i.footer)
 
   const place = (l: Level) => {
     const frameW0 = i.side ? Math.max(0, Math.floor((availW - GAP_SIDE) * SIDE_SHARE)) : availW
@@ -103,10 +103,11 @@ export function clipLayout(i: ClipLayoutInput): ClipLayout {
   const ideal = Math.floor(Math.min(FRAME_SHARE * H, ((i.side ? Math.floor((availW - GAP_SIDE) * SIDE_SHARE) : availW) * 9) / 16))
   let pick = levels[levels.length - 1]
   let at = place(pick)
+  const comfortable = Math.min(ideal, Math.min(390, Math.ceil(ROOM_SHARE * H)))
   for (const l of levels) {
     const p = place(l)
-    // кадр упёрся в ширину или почти в свой потолок — убирать строки незачем; иначе — пока не станет просторно
-    if (p.h >= ideal - 1 || p.h >= ROOM_SHARE * H) { pick = l; at = p; break }
+    // Не жертвуем читаемой строкой ради чуть более крупного кадра.
+    if (p.h >= comfortable - 1) { pick = l; at = p; break }
   }
   const textW = i.side ? Math.max(0, availW - at.w - GAP_SIDE) : 0
   return { frameW: at.w, frameH: at.h, top: at.top, rows: pick.rows, compact: pick.compact, linesH: linesH(pick.rows), textW, used: at.used }
