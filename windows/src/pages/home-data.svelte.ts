@@ -19,28 +19,37 @@ const RECENT = 50
 /** «Похоже на»: сколько исполнителей из недавнего и сколько похожих на трек каждого. */
 const SIMILAR_SEEDS = 3
 const SIMILAR_PER_SEED = 16
-const WEEK = 7 * 24 * 3600_000
+// Локальная календарная дата. UTC используется только для арифметики дат без переходов на летнее время.
+const localDay = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+export function releaseDays(now = new Date()): string[] {
+  const today = localDay(now)
+  return Array.from({ length: 7 }, (_, i) => new Date(today - i * 86_400_000).toISOString().slice(0, 10))
+}
 
 export { DAYPART_TEXT, daypart, type Daypart } from '../lib/home-clock'
 
 /** Релизы за последние 7 дней (по дате выхода `released`, `YYYY-MM-DD`), новые первыми. */
 export function weekReleases(list: Album[], now = Date.now()): Album[] {
-  return list.filter((a) => {
-    if (!a.released) return false
-    const t = Date.parse(`${a.released}T00:00:00`)
-    return Number.isFinite(t) && t <= now && now - t < WEEK
-  })
+  const days = new Set(releaseDays(new Date(now)))
+  const seen = new Set<string>()
+  return list.filter(a => a.released && days.has(a.released))
+    .sort((a, b) => b.released!.localeCompare(a.released!))
+    .filter(a => {
+      if (seen.has(a.ref)) return false
+      seen.add(a.ref)
+      return true
+    }).slice(0, 20)
 }
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
 
 /** Подпись даты выхода: «сегодня», «вчера», «12 ноя». */
 export function releaseLabel(released: string | null | undefined, now = new Date()): string | undefined {
-  if (!released) return undefined
+  if (!released || !/^\d{4}-\d{2}-\d{2}$/.test(released)) return undefined
   const [y, m, d] = released.split('-').map(Number)
-  if (!y || !m || !d) return undefined
-  const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate())
-  const diff = Math.round((day(now) - Date.UTC(y, m - 1, d)) / 86_400_000)
+  const date = Date.UTC(y, m - 1, d)
+  if (new Date(date).toISOString().slice(0, 10) !== released) return undefined
+  const diff = (localDay(now) - date) / 86_400_000
   if (diff === 0) return t('сегодня')
   if (diff === 1) return t('вчера')
   return `${d} ${t(MONTHS[m - 1])}${y !== now.getFullYear() ? ` ${y}` : ''}`
@@ -89,12 +98,14 @@ class Home {
     }
   }
 
-  private async loadReleases() {
-    if (this.releasesLoading || (this.releases.length && Date.now() - this.releasesAt < TTL)) return
+  async loadReleases() {
+    const now = new Date()
+    if (this.releasesLoading || (this.releases.length && now.getTime() - this.releasesAt < TTL
+      && localDay(new Date(this.releasesAt)) === localDay(now))) return
     this.releasesLoading = true
     try {
-      this.releases = await api.homeReleases()
-      this.releasesAt = Date.now()
+      this.releases = await api.homeReleases(releaseDays(now))
+      this.releasesAt = now.getTime()
     } catch {
       // нет сети или сервисов — ряд покажет подсказку
     } finally {

@@ -706,7 +706,7 @@ export const api = {
   similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit }),
   cachedTracks: (refs: string[]) => call<Track[]>('cached_tracks', { refs }),
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
-  homeReleases: () => call<Album[]>('home_releases'),
+  homeReleases: (days: string[]) => call<Album[]>('home_releases', { days }),
   /** Новинки любимых исполнителей для колокольчика (commands.rs `release_feed`). */
   releaseFeed: (filter?: { allow: string[]; block: string[] }) => call<ReleaseItem[]>('release_feed', filter ?? {}),
   /** Сырьё «Вкуса» за 90 дней (commands.rs `taste_sources`, TASTE_AUTO). */

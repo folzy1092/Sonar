@@ -2094,28 +2094,31 @@ pub fn daypart_mix(db: State<'_, Db>, tz_min: Option<i64>, limit: Option<usize>)
   store.tracks(&refs).map_err(err)
 }
 
-/// «Релизы недели»: свежие альбомы и синглы тех, на кого стоят лайки (новые первыми, с датой
-/// `released`, неделю отсекает клиент); пусто — новинки Яндекса.
+/// Семь местных календарных дат из того же окна, которое выводит подписи на Главной.
 #[tauri::command]
-pub async fn home_releases(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<Vec<crate::providers::Album>> {
+pub async fn home_releases(core: State<'_, Arc<Core>>, db: State<'_, Db>, days: [String; 7]) -> Res<Vec<crate::providers::Album>> {
   crate::offline::guard()?;
   let artists = db.0.lock().unwrap().release_artist_refs(16).map_err(err)?;
   let has_ym = core.has_yandex().await;
   let artists: Vec<String> = artists.into_iter().filter(|r| has_ym || is_kind(r, ServiceId::Sc, RefKind::Artist)).collect();
-  let lists = futures_util::future::join_all(artists.iter().map(|r| core.artist_albums(r))).await;
-  let mut seen = std::collections::HashSet::new();
-  let mut albums: Vec<crate::providers::Album> =
-    lists.into_iter().flat_map(|r| r.unwrap_or_default().into_iter().take(6)).filter(|a| seen.insert(a.ref_.clone())).collect();
-  // свежие первыми: по дате выхода, без даты — по году (внутри — как отдал сервис)
-  albums.sort_by_cached_key(|a| std::cmp::Reverse(release_key(a)));
-  albums.truncate(20);
+  let lists = futures_util::future::join_all(artists.iter().map(|r| core.home_artist_albums(r))).await;
+  let mut albums = lists.into_iter().flatten().flatten().collect();
+  select_home_releases(&mut albums, &days);
   if albums.len() < 4 && has_ym {
-    if let Ok(more) = core.yandex_new_releases(16).await {
-      albums.extend(more.into_iter().filter(|a| seen.insert(a.ref_.clone())));
-      albums.truncate(20);
+    if let Ok(more) = core.yandex_new_releases().await {
+      albums.extend(more);
+      select_home_releases(&mut albums, &days);
     }
   }
   Ok(albums)
+}
+
+fn select_home_releases(albums: &mut Vec<crate::providers::Album>, days: &[String]) {
+  albums.retain(|a| a.released.as_ref().is_some_and(|d| days.contains(d)));
+  albums.sort_by(|a, b| b.released.cmp(&a.released));
+  let mut seen = std::collections::HashSet::new();
+  albums.retain(|a| seen.insert(a.ref_.clone()));
+  albums.truncate(20);
 }
 
 /// Новинка исполнителя для колокольчика «Новинки» (`lib/new-releases.svelte.ts`): альбом или сингл
@@ -2178,11 +2181,6 @@ pub async fn release_feed(
   items.sort_by(|a, b| b.released.cmp(&a.released));
   items.truncate(60);
   Ok(items)
-}
-
-/// Ключ сортировки релиза: `YYYY-MM-DD`, без даты — `YYYY-00-00`.
-fn release_key(a: &crate::providers::Album) -> String {
-  a.released.clone().unwrap_or_else(|| format!("{:04}-00-00", a.year.unwrap_or(0)))
 }
 
 /// Сырьё «Вкуса» (TASTE_AUTO): артисты за 90 дней — прослушивания, лайки, ранние пропуски, обложки — и пары соавторов.
@@ -2464,6 +2462,19 @@ pub fn set_tray_mode(on: bool) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn home_releases_filters_before_dedup_and_limit() {
+    let album = |id: u32, date: &str| yandex::album_from_json(&serde_json::json!({
+      "id": id, "title": "GTA 666 GOLDEN EDITION", "releaseDate": date
+    })).unwrap();
+    let mut list: Vec<_> = (1..=60).map(|id| album(id, "2033-11-27")).collect();
+    list.extend([album(1, "2026-12-20"), album(1, "2026-12-19"), album(2, "2026-12-21"), album(3, "2025-03-30")]);
+    let days: Vec<_> = (15..=21).map(|d| format!("2026-12-{d}")).collect();
+    select_home_releases(&mut list, &days);
+    assert_eq!(list, [album(2, "2026-12-21"), album(1, "2026-12-20")]);
+  }
+
   use crate::providers::registry::info;
 
   #[test]
