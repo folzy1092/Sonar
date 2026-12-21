@@ -46,7 +46,7 @@ class FakePlatega:
         total = Decimal(kw["amount"]) * (Decimal("1.01") if kw["method"] == 2 else 1)
         self.states[tid] = {"paymentMethod": kw["method"], "id": tid, "status": "PENDING", "payload": kw["order_id"],
                             "paymentDetails": {"amount": total, "currency": "RUB"}}
-        return Created(tid, f"https://pay.example/{tid}")
+        return Created(tid, f"https://pay.example/{tid}", kw["amount"] * 100 if kw["method"] == 2 else None)
 
     async def status(self, tid):
         if self.fail:

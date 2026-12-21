@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from .. import bans, pay_notify, payments, profile_look, public_profile, sessions, subs, topup_check, web_login_codes, web_sessions
 from ..accounts import AccountError
 from ..admin import prefs
-from ..db import now_ms
+from ..db import now_ms, tx
 from ..platega import Payer, PlategaError
 from . import pay
 from .auth import account_error, body, text_field
@@ -235,6 +235,8 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
     note = (topup_check.reason(st.con, order.id)
             if order and not can_start and order.status in ("pending", "mismatch") else None)
     return JSONResponse({"enabled": True, "balance": payments.balance(st.con, user.id),
+                         **({"receipt": topup_check.paid_summary(order)}
+                            if order and order.status == "paid" and order.invoice_kopecks is not None else {}),
                          **({"check_note": note} if note else {}),
                          "order_id": order.id if order else None,
                          "status": (payments.TEST_TOPUP_REVIEWED if can_start else order.status) if order else None,
@@ -265,7 +267,17 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
         pay_notify.payment_logged(order, "checkout", "create_failed")
         await pay_notify.order_error(st, order, err)
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил", headers=_PRIVATE) from None
-    payments.attach(st.con, order.id, created.transaction_id)
+    with tx(st.con):
+        payments.attach(st.con, order.id, created.transaction_id, invoice_kopecks=created.invoice_kopecks)
+        order = payments.get(st.con, order.id)
+        problem = topup_check.invoice_issue(order)
+        if problem:
+            # Запоминаем факт создания, но ссылку на неподтверждённый счёт не отдаём.
+            st.con.execute("UPDATE payments SET status='mismatch' WHERE id=? AND status='pending'", (order.id,))
+            topup_check.remember(st.con, order.id, problem)
+    if problem:
+        await pay_notify.payment_event(st, order, "checkout", "mismatch", reason=problem)
+        raise ApiError(502, problem, topup_check.REASONS[problem], headers=_PRIVATE)
     pay_notify.payment_logged(order, "checkout", "pending")
     return JSONResponse({"url": created.url}, headers=_PRIVATE)
 

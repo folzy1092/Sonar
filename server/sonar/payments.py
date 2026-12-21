@@ -61,6 +61,7 @@ class Order:
     created_at: int
     checked_at: int | None
     buyer_fee_kopecks: int
+    invoice_kopecks: int | None
 
     @property
     def expected(self) -> Decimal:
@@ -73,7 +74,7 @@ class Order:
         if r is None:
             return None
         return cls(r["id"], r["user_id"], r["plan"], r["months"], r["amount"], r["method"], r["provider_id"],
-                   r["status"], r["sub_id"], r["created_at"], r["checked_at"], r["buyer_fee_kopecks"])
+                   r["status"], r["sub_id"], r["created_at"], r["checked_at"], r["buyer_fee_kopecks"], r["invoice_kopecks"])
 
 
 def price(plan: str, period: str) -> int:
@@ -230,7 +231,7 @@ def _apply_topup(con, order, status, amount, currency, now, conflict):
         return "noop"
     if (conflict or not order.user_id or order.method != TEST_TOPUP_METHOD or order.amount != TEST_TOPUP_RUB
             or not isinstance(currency, str) or currency.upper() != "RUB"
-            or topup_check.amount(amount) != order.expected):
+            or topup_check.invoice_issue(order) or topup_check.amount(amount) != order.expected):
         _set(con, order.id, "mismatch", now)
         return "mismatch"
     con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
@@ -240,11 +241,13 @@ def _apply_topup(con, order, status, amount, currency, now, conflict):
     return "paid"
 
 
-def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None) -> None:
+def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None,
+           *, invoice_kopecks: int | None = None) -> None:
     """Platega приняла заказ: запомнить её номер, ждём оплату."""
     now = now or now_ms()
-    con.execute("UPDATE payments SET provider_id = ?, status = 'pending', updated_at = ?, checked_at = ? WHERE id = ?",
-                (provider_id, now, now, order_id))
+    con.execute("UPDATE payments SET provider_id = ?, invoice_kopecks = ?, status = 'pending', updated_at = ?,"
+                " checked_at = ? WHERE id = ? AND provider_id IS NULL AND status = 'created'",
+                (provider_id, invoice_kopecks, now, now, order_id))
 
 
 def fail(con: sqlite3.Connection, order_id: str, now: int | None = None) -> None:

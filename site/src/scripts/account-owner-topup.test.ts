@@ -8,6 +8,12 @@ describe('owner test topup profile', () => {
     expect(readOwnerTopup({ enabled: false, balance: 10, order_id: null, status: null })).toBe(null)
     expect(readOwnerTopup({ enabled: true, balance: '10', order_id: null, status: null })).toBe(null)
   })
+  it('shows the confirmed receipt only for a credited order', () => {
+    const receipt = 'Счёт 10 ₽. По сверке кассы 10,10 ₽. Зачислено 10 ₽.'
+    const order = { enabled: true, balance: 14, order_id: 'p', status: 'paid', receipt }
+    expect(readOwnerTopup(order)?.receipt).toBe(receipt)
+    expect(readOwnerTopup({ ...order, status: 'mismatch' })?.receipt).toBeUndefined()
+  })
   it('accepts only HTTPS checkout URLs without credentials', () => {
     expect(checkoutUrl({ url: 'https://pay.platega.io/id' })).toBe('https://pay.platega.io/id')
     for (const url of ['/account', 'javascript:alert(1)', 'http://pay.platega.io/id', 'https://host@pay.platega.io/id']) {

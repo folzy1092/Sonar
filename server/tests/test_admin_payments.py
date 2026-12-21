@@ -508,12 +508,14 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     st.settings.test_topup_enabled = True
     assert outsider.get(path, headers=cookies).json() == {
         "enabled": True, "balance": 10, "order_id": oid, "status": "paid", "can_start": False,
+        "receipt": "Счёт 10 ₽. По сверке кассы 10,10 ₽. Зачислено 10 ₽.",
     }
     assert sub_count(site.con, owner) == 0
     assert site.app.state.notices == []
     from sonar.admin.payments import dashboard
     assert dashboard(site.con, 1)["revenue"] == 0
-    assert "Тестовое пополнение" in client.get(f"/admin/payments/{oid}").text
+    card = client.get(f"/admin/payments/{oid}").text
+    assert "Тестовое пополнение" in card and "10,10 ₽" in card and "Зачислено" in card
     assert [r["delta"] for r in site.con.execute(
         "SELECT delta FROM balance_ledger WHERE payment_id = ?", (oid,))] == [10]
     st.platega.states["tx-1"]["status"] = "CHARGEBACKED"
@@ -558,6 +560,7 @@ def test_owner_profile_topup_poll_is_throttled_and_reconciles_verified_pending(s
     for _ in range(2):
         assert client.get(path, headers=cookie).json() == {
             "enabled": True, "balance": 10, "order_id": oid, "status": "paid", "can_start": False,
+            "receipt": "Счёт 10 ₽. По сверке кассы 10,10 ₽. Зачислено 10 ₽.",
         }
     assert calls == ["tx-1", "tx-1"]
     assert site.con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id = ?", (oid,)).fetchone()[0] == 1
@@ -570,7 +573,7 @@ def test_owner_profile_topup_poll_is_throttled_and_reconciles_verified_pending(s
 def test_owner_test_topup_requires_exact_rubles_from_provider(site, amount, currency):
     owner = add_user(site.con, "owner_mismatch")
     order = payments.create_test_topup(site.con, owner)
-    payments.attach(site.con, order.id, "topup_tx")
+    payments.attach(site.con, order.id, "topup_tx", invoice_kopecks=1000)
     assert payments.apply(site.con, order.id, "CONFIRMED", amount, currency, verified_provider=True) == "mismatch"
     assert payments.balance(site.con, owner) == 0
 
@@ -582,7 +585,7 @@ def test_topup_money_can_pay_for_deep_without_bonus_reset_or_double_reversal(sit
     owner = make_user(con, "walletuser", token="wallet-test-session")
     auth = {"Authorization": "Bearer wallet-test-session"}
     order = payments.create_test_topup(con, owner)
-    payments.attach(con, order.id, "tx-balance")
+    payments.attach(con, order.id, "tx-balance", invoice_kopecks=1000)
     assert payments.apply(con, order.id, "CONFIRMED", 10, "RUB") == "noop"
     assert payments.apply(con, order.id, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "paid"
     assert client.get("/api/me/subscription", headers=auth).json()["balance"] == 10
@@ -622,7 +625,7 @@ def test_topup_signed_duplicate_cannot_release_dispute_and_partial_is_not_full_d
     site.app.state.platega = Checkout()
     owner = add_user(con, "wallet_dispute")
     order = payments.create_test_topup(con, owner)
-    payments.attach(con, order.id, "tx")
+    payments.attach(con, order.id, "tx", invoice_kopecks=1000)
     tx = {"id": "tx", "paymentMethod": "SBPQR", "payload": order.id, "status": "CONFIRMED", "paymentDetails": {"amount": "10.10", "currency": "RUB"}}
     site.app.state.platega.states["tx"] = tx
     def callback(status, signed=True, **extra):
@@ -665,7 +668,7 @@ def test_topup_exact_provider_json_not_binary_float(site):
 
     owner = add_user(site.con, "precise")
     order = payments.create_test_topup(site.con, owner)
-    payments.attach(site.con, order.id, "tx-precise")
+    payments.attach(site.con, order.id, "tx-precise", invoice_kopecks=1000)
     raw = _STATUS_JSON('{"amount": 9.999999999999999999, "currency": "RUB"}')
     assert payments.apply(site.con, order.id, "CONFIRMED", **raw, verified_provider=True) == "mismatch"
     assert payments.balance(site.con, owner) == 0
@@ -778,7 +781,7 @@ def test_owner_rechecks_existing_mismatch_without_charging_or_unlocking(site):
     st.settings.owner_tg_id = 42
     uid = add_user(site.con, "owner_status_only", tg_id=42)
     order = payments.create_test_topup(site.con, uid)
-    payments.attach(site.con, order.id, "tx-recheck")
+    payments.attach(site.con, order.id, "tx-recheck", invoice_kopecks=1000)
     assert payments.apply(site.con, order.id, "CONFIRMED", None, "RUB", verified_provider=True) == "mismatch"
     provider = {"id": "tx-recheck", "payload": order.id, "status": "CONFIRMED",
                 "paymentMethod": "SBPQR", "paymentDetails": {"currency": "RUB"}}
@@ -810,7 +813,7 @@ def test_owner_rechecks_existing_mismatch_without_charging_or_unlocking(site):
 def test_owner_card_explains_unverified_currency_then_valid_status(site):
     uid = add_user(site.con, "currency_review")
     order = payments.create_test_topup(site.con, uid)
-    payments.attach(site.con, order.id, "tx-currency")
+    payments.attach(site.con, order.id, "tx-currency", invoice_kopecks=1000)
     tx = {"id": "tx-currency", "payload": order.id, "status": "CONFIRMED",
           "paymentMethod": "SBPQR", "paymentDetails": {"amount": "10.10"}}
     site.platega.states["tx-currency"] = tx
@@ -821,3 +824,39 @@ def test_owner_card_explains_unverified_currency_then_valid_status(site):
     act(site.owner, order.id, "check")
     assert payments.balance(site.con, uid) == 10
     assert "не подтвердила валюту" not in site.owner.get(f"/admin/payments/{order.id}").text
+
+
+@pytest.mark.parametrize(("invoice", "code"), [(None, "invoice_missing"), (1010, "invoice_mismatch")])
+def test_no_checkout_url_without_exact_sbp_invoice(site, invoice, code):
+    from sonar.platega import Created
+    from test_payments import FakePlatega as Checkout
+
+    st = site.app.state
+    st.platega = Checkout()
+    st.settings.owner_tg_id = 42
+    st.settings.test_topup_enabled = True
+    uid = add_user(site.con, "check_invoice", tg_id=42)
+    client = TestClient(site.app)
+    path = "/api/web/profile/test-topup"
+    headers = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, uid, None)}",
+               "Origin": st.settings.site_url}
+    create = st.platega.create
+
+    async def unverified(**kwargs):
+        original = await create(**kwargs)
+        return Created(original.transaction_id, original.url, invoice)
+
+    st.platega.create = unverified
+    result = client.post(path, headers=headers)
+    assert result.status_code == 502 and result.json()["error"]["code"] == code
+    assert "https://" not in result.text
+    status = client.get(path, headers=headers).json()
+    assert status["status"] == "mismatch" and not status["can_start"]
+    assert status["check_note"] == pay.topup_check.REASONS[code]
+    oid = status["order_id"]
+    payments.attach(site.con, oid, "other", invoice_kopecks=1000)
+    stored = payments.get(site.con, oid)
+    assert stored.provider_id == "tx-1" and stored.invoice_kopecks == invoice
+    st.platega.states["tx-1"]["status"] = "CONFIRMED"
+    assert client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED"}).status_code == 200
+    assert payments.balance(site.con, uid) == 0

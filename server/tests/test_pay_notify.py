@@ -337,7 +337,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     caplog.set_level("INFO", logger="sonar.pay_notify")
     owner = add_user(con, "owner_topup_private")
     order = payments.create_test_topup(con, owner)
-    payments.attach(con, order.id, "topup-tx")
+    payments.attach(con, order.id, "topup-tx", invoice_kopecks=1000)
     provider = {"id": "topup-tx", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
                 "paymentDetails": {"amount": Decimal("10.1100000000"), "currency": "RUB"},
                 "secret": "credential_PRIVATE", "checkout": "https://private.test/?token=PRIVATE"}
@@ -384,7 +384,7 @@ def test_replay_preexisting_topup_mismatch_reports_without_unlocking_it(client, 
 def test_untrusted_webhook_only_console_until_provider_or_authenticated_error(client, app, con, bot, caplog):
     owner = add_user(con, "owner_auth_probe")
     order = payments.create_test_topup(con, owner)
-    payments.attach(con, order.id, "auth-tx")
+    payments.attach(con, order.id, "auth-tx", invoice_kopecks=1000)
     app.state.platega.states["auth-tx"] = {"id": "auth-tx", "payload": order.id, "status": "PENDING",
                                           "paymentDetails": {"amount": 10, "currency": "RUB"}, "paymentMethod": 2}
     for _ in range(2):
@@ -446,7 +446,7 @@ def test_unattached_order_with_only_untrusted_callback_payload_does_not_notify(c
 def test_topup_unverified_details_are_not_credited(client, app, con, bot, caplog, patch, cause, expected):
     uid = add_user(con, "topup_incomplete")
     order = payments.create_test_topup(con, uid)
-    payments.attach(con, order.id, "provider_PRIVATE")
+    payments.attach(con, order.id, "provider_PRIVATE", invoice_kopecks=1000)
     provider = {"id": "provider_PRIVATE", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
                 "paymentDetails": {"amount": "10.10", "currency": "RUB"}, **patch}
     app.state.platega.states["provider_PRIVATE"] = provider
@@ -480,7 +480,7 @@ def test_topup_unverified_details_are_not_credited(client, app, con, bot, caplog
 def test_topup_conflicting_signed_event_cannot_be_cleared_by_poll(client, app, con, bot, conflict):
     uid = add_user(con, "topup_conflict")
     order = payments.create_test_topup(con, uid)
-    payments.attach(con, order.id, "provider")
+    payments.attach(con, order.id, "provider", invoice_kopecks=1000)
     app.state.platega.states["provider"] = {
         "id": "provider", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
         "paymentDetails": {"amount": "10.10", "currency": "RUB"}}
@@ -494,7 +494,7 @@ def test_topup_conflicting_signed_event_cannot_be_cleared_by_poll(client, app, c
 def test_topup_outage_and_missing_transaction_have_distinct_causes(app, con, bot, caplog):
     uid = add_user(con, "topup_outage")
     order = payments.create_test_topup(con, uid)
-    payments.attach(con, order.id, "unavailable")
+    payments.attach(con, order.id, "unavailable", invoice_kopecks=1000)
     pending = payments.get(con, order.id)
     for fail, cause in [(True, "provider_unavailable"), (False, "transaction_missing")]:
         app.state.platega.fail = fail
@@ -509,7 +509,7 @@ def test_topup_outage_and_missing_transaction_have_distinct_causes(app, con, bot
 def test_topup_late_confirmation_after_cancellation(client, app, con, bot):
     uid = add_user(con, "topup_canceled")
     order = payments.create_test_topup(con, uid)
-    payments.attach(con, order.id, "cancel")
+    payments.attach(con, order.id, "cancel", invoice_kopecks=1000)
     tx = {"id": "cancel", "payload": order.id, "status": "CANCELED", "paymentMethod": 2,
           "paymentDetails": {"amount": 10, "currency": "RUB"}}
     app.state.platega.states["cancel"] = tx

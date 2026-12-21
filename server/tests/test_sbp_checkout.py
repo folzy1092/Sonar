@@ -49,7 +49,7 @@ def test_sbp_requires_exact_verified_total(client, app, con, topup, bad):
     uid = add_user(con, "bob")
     if topup:
         oid = payments.create_test_topup(con, uid).id
-        payments.attach(con, oid, "tx-1")
+        payments.attach(con, oid, "tx-1", invoice_kopecks=1000)
         total = Decimal("10.10")
     else:
         oid = order(client, plan="ping", period="1m").json()["order_id"]
@@ -88,7 +88,7 @@ def test_topup_exact_sbp_gross_credits_nominal_once(client, app, con, caplog, fi
     ref = add_user(con, "sponsor")
     uid = add_user(con, "bob", referred_by=ref)
     oid = payments.create_test_topup(con, uid).id
-    payments.attach(con, oid, "tx-1")
+    payments.attach(con, oid, "tx-1", invoice_kopecks=1000)
     tx = _STATUS_JSON('{"id":"tx-1","status":"CONFIRMED","paymentMethod":"SBPQR",'
                       '"paymentDetails":{"currency":"RUB","amount":10.1000000000000000},'
                       '"comission":0.8000000000000000,"comissionType":0}')
@@ -125,6 +125,7 @@ def test_fee_frozen_on_creation_and_no_repricing_legacy_orders(tmp_path, monkeyp
     uid = add_user(con, "old")
     old = payments.create_test_topup(con, uid)
     payments.attach(con, old.id, "legacy")
+    con.execute("ALTER TABLE payments DROP COLUMN invoice_kopecks")
     con.execute("ALTER TABLE payments DROP COLUMN buyer_fee_kopecks")
     con.close()
     con = connect(path)
@@ -136,3 +137,42 @@ def test_fee_frozen_on_creation_and_no_repricing_legacy_orders(tmp_path, monkeyp
     assert payments.apply(con, old.id, "CONFIRMED", "10", "RUB", verified_provider=True) == "noop"
     assert payments.balance(con, uid) == 0
     con.close()
+
+
+@pytest.mark.parametrize(("details", "base"), [
+    ("10 RUB", 1000), ("10.100000 RUB", 1010), ("9.99 RUB", 999),
+    ("10.00000000000001 RUB", None), ("10 USD", None), (None, None), ({"amount": 10}, None),
+])
+def test_create_binds_provider_invoice_to_id(monkeypatch, details, base):
+    from sonar.platega import Payer, Platega
+    provider = Platega("merchant", "test", "https://example.test")
+
+    async def post(method, path, body):
+        assert method == "POST" and path == "/transaction/process"
+        assert body["paymentDetails"] == {"amount": 10, "currency": "RUB"}
+        return {"transactionId": "tx-test", "paymentDetails": details, "paymentMethod": "SBPQR",
+                "redirect": "https://example.test/pay", "merchantId": "merchant"}
+
+    monkeypatch.setattr(provider, "_call", post)
+    created = asyncio.run(provider.create(order_id="test", amount=10, method=2, description="Test",
+                                         return_url="", failed_url="", payer=Payer("user", 1, "test", "127.0.0.1")))
+    assert created.transaction_id == "tx-test" and created.invoice_kopecks == base
+
+
+@pytest.mark.parametrize(("fee", "invoice", "reason"), [
+    (1, None, "invoice_missing"), (1, 1010, "invoice_mismatch"),
+    (1, 999, "invoice_mismatch"), (0, 1000, None), (1, 1000, None), (2, 1000, None),
+])
+def test_topup_needs_base_and_exact_total(app, con, monkeypatch, fee, invoice, reason):
+    monkeypatch.setattr(payments, "SBP_BUYER_PERCENT", fee)
+    uid = add_user(con, "owner")
+    oid = payments.create_test_topup(con, uid).id
+    payments.attach(con, oid, "tx-1", invoice_kopecks=invoice)
+    app.state.platega.states["tx-1"] = {
+        "id": "tx-1", "payload": oid, "status": "CONFIRMED", "paymentMethod": "SBPQR",
+        "paymentDetails": {"currency": "RUB", "amount": Decimal("10") + Decimal(fee) / 10}}
+    for _ in range(2):
+        asyncio.run(pay.check_order(app.state, payments.get(con, oid)))
+    assert pay.topup_check.reason_code(con, oid) == reason
+    assert payments.balance(con, uid) == (0 if reason else 10)
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()[0] == int(not reason)

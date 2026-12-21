@@ -416,6 +416,7 @@ CREATE TABLE IF NOT EXISTS payments (
   plan          TEXT NOT NULL,
   months        INTEGER NOT NULL,
   amount        INTEGER NOT NULL,             -- ₽, считает сервер
+  invoice_kopecks INTEGER, -- RUB из ответа создания счёта СБП
   buyer_fee_kopecks INTEGER NOT NULL DEFAULT 0, -- доля покупателя на момент заказа
   currency      TEXT NOT NULL DEFAULT 'RUB',
   method        INTEGER,                      -- код способа Platega; NULL — выбор на форме
@@ -835,6 +836,7 @@ COLUMNS = [
     ("tickets", "log_code", "TEXT"),
     ("tickets", "verdict", "TEXT"),
     ("support_messages", "files", "TEXT"),
+    ("payments", "invoice_kopecks", "INTEGER"),
     ("payments", "buyer_fee_kopecks", "INTEGER NOT NULL DEFAULT 0"),
 ]
 

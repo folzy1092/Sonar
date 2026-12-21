@@ -4,7 +4,7 @@
 
 2026-12-22 — Windows различает [длину потока и причину замены](BLEND.md) в streamExtent, после отрывка ищет полную версию через after_preview. [Семь местных дат](SONAR_WINDOWS_HOME_CLIPS_FOLLOWUP.md) из releaseDays общие для Home и home_releases.
 
-2026-12-22 — [СБП](TEST_TOPUP.md). Номинал хранится в payments.amount, доля покупателя в buyer_fee_kopecks. Подписки и пополнение сверяются с Order.expected без округления. Старые счета не пересчитываются.
+2026-12-22 — [СБП](TEST_TOPUP.md). Номинал хранится в payments.amount, доля покупателя в buyer_fee_kopecks. Для нового пополнения также сверяется invoice_kopecks из ответа создания по тому же transactionId. Подписки и пополнение сверяются с Order.expected без округления. Старые счета не пересчитываются.
 
 2026-12-21 — [сверка тестового СБП](TEST_TOPUP.md) в `server/sonar/topup_check.py` и `api/pay.py`. Сверка из профиля использует GET с `recheck=1`. Запись `topup_check:` в kv поясняет результат и не даёт права на зачисление. С 22 декабря `pay_notify._safe_amount` использует `topup_check.display` только для вывода, сверка сравнивает исходное число.
 

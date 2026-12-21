@@ -114,7 +114,7 @@ def test_mismatch_callback_preserves_queue_and_business_result_without_provider_
     monkeypatch.setattr(pay_notify, "now_ms", lambda: at)
     uid = add_user(con, "owner_outbox_mismatch")
     order = payments.create_test_topup(con, uid)
-    payments.attach(con, order.id, "mismatch-notify")
+    payments.attach(con, order.id, "mismatch-notify", invoice_kopecks=1000)
     app.state.platega.states["mismatch-notify"] = {
         "id": "mismatch-notify", "payload": order.id, "status": "CONFIRMED", "paymentMethod": 2,
         "paymentDetails": {"amount": "10.11", "currency": "RUB"},
@@ -144,7 +144,7 @@ def test_queue_storage_rollback_does_not_change_callback_or_payment_state(
 
     uid = add_user(con, "owner_outbox_storage")
     order = payments.create_test_topup(con, uid)
-    payments.attach(con, order.id, "missing-outbox")
+    payments.attach(con, order.id, "missing-outbox", invoice_kopecks=1000)
     app.state.platega.states["missing-outbox"] = {
         "id": "missing-outbox", "payload": order.id, "status": "CONFIRMED", "paymentMethod": 2,
         "paymentDetails": {"amount": amount, "currency": "RUB"},

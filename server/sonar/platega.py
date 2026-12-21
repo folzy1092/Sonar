@@ -8,6 +8,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from functools import partial
@@ -28,6 +29,19 @@ class PlategaError(Exception):
 class Created:
     transaction_id: str
     url: str
+    invoice_kopecks: int | None = None
+
+
+def _sbp_invoice(data: dict, merchant: str) -> int | None:
+    """Ответ POST /transaction/process содержит строку вида «100 RUB», в GET другой формат."""
+    if data.get("paymentMethod") not in ("SBPQR", 2) or data.get("merchantId", merchant) != merchant:
+        return None
+    raw = data.get("paymentDetails")
+    # Не выводим номинал из итоговой суммы и не отбрасываем значащие доли копейки.
+    match = re.fullmatch(r"([0-9]{1,12})(?:[.]([0-9]{1,2})0{0,62})? RUB", raw) if isinstance(raw, str) else None
+    if not match:
+        return None
+    return int(match[1]) * 100 + int((match[2] or "").ljust(2, "0"))
 
 
 @dataclass(frozen=True)
@@ -77,9 +91,9 @@ class Platega:
             path = "/transaction/process"
         data = await self._call("POST", path, body)
         tid, url = data.get("transactionId"), data.get("redirect") or data.get("url")
-        if not isinstance(tid, str) or not isinstance(url, str) or not url.startswith("https://"):
+        if not isinstance(tid, str) or not tid.strip() or not isinstance(url, str) or not url.startswith("https://"):
             raise PlategaError("в ответе нет transactionId или ссылки на оплату")
-        return Created(tid, url)
+        return Created(tid, url, _sbp_invoice(data, self.merchant_id) if method == 2 else None)
 
     async def status(self, transaction_id: str) -> dict | None:
         """`{id, status, paymentDetails: {amount, currency}, payload, …}`; None — Platega такого платежа не знает."""

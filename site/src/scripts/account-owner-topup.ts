@@ -29,7 +29,8 @@ export function readOwnerTopup(value: unknown) {
     || !(x.order_id === null || typeof x.order_id === 'string')
     || !(x.status === null || typeof x.status === 'string')) return null
   const note = typeof x.check_note === 'string' && ['pending', 'mismatch'].includes(String(x.status)) ? x.check_note : ''
-  return { ...(note ? { note } : {}), balance: x.balance as number, order: x.order_id, status: x.status, canStart: x.can_start === true || (x.can_start === undefined && x.order_id === null) }
+  const receipt = x.status === 'paid' && typeof x.receipt === 'string' ? x.receipt : ''
+  return { ...(receipt ? { receipt } : {}), ...(note ? { note } : {}), balance: x.balance as number, order: x.order_id, status: x.status, canStart: x.can_start === true || (x.can_start === undefined && x.order_id === null) }
 }
 
 export function checkoutUrl(value: unknown): string | null {
@@ -45,6 +46,7 @@ export function checkoutUrl(value: unknown): string | null {
 
 export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
   const card = root.querySelector<HTMLElement>('[data-owner-topup]')
+  const terms = card?.querySelector<HTMLElement>('#owner-topup-amount')
   const balance = card?.querySelector<HTMLElement>('[data-topup-balance]')
   const status = card?.querySelector<HTMLElement>('[data-topup-status]')
   const error = card?.querySelector<HTMLElement>('[data-topup-error]')
@@ -85,7 +87,8 @@ export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
       }
       const message = value.status && Object.hasOwn(copy, value.status) ? copy[value.status] : ''
       status.textContent = value.note ? value.note + '. Не оплачивай повторно.'
-        : message || 'Один платеж. Подписку и бонусы не начисляем.'
+        : value.receipt || message || 'Один платеж. Подписку и бонусы не начисляем.'
+      if (terms) terms.hidden = !value.canStart
       balance.textContent = `${value.balance.toLocaleString('ru-RU')} ₽`
       start.hidden = !value.canStart
       recheck.hidden = value.order === null || value.canStart || !['pending', 'mismatch'].includes(value.status ?? '')

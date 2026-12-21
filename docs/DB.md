@@ -796,6 +796,7 @@ CREATE TABLE payments (                         -- заказ до формы Pl
   plan          TEXT NOT NULL,
   months        INTEGER NOT NULL,               -- 1 | 3 | 6 | 12
   amount        INTEGER NOT NULL,               -- ₽, считает сервер
+  invoice_kopecks INTEGER, -- сумма RUB в копейках из ответа создания тестового счёта. NULL, если не подтверждена
   buyer_fee_kopecks INTEGER NOT NULL DEFAULT 0, -- доля покупателя в копейках при создании заказа, старые счета без надбавки
   currency      TEXT NOT NULL DEFAULT 'RUB',
   method        INTEGER,                        -- код способа Platega; NULL — выбор на форме

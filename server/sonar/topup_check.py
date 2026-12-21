@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 INCOMPLETE = {"method_unverified", "amount_missing", "amount_invalid", "currency_missing"}
 
 REASONS = {
+    "invoice_missing": "Касса не подтвердила исходную сумму счёта при создании",
+    "invoice_mismatch": "Сумма при создании счёта не совпала с заказом",
     "provider_failed": "Касса сообщила о сбое платежа",
     "provider_unavailable": "Касса недоступна",
     "transaction_missing": "Касса не нашла транзакцию",
@@ -73,6 +75,22 @@ def details(data: dict) -> dict:
     return data["paymentDetails"] if isinstance(data.get("paymentDetails"), dict) else {}
 
 
+def paid_summary(order: Order) -> str:
+    # Состояние paid нового пополнения означает, что GET точно совпал с сохранённым итогом.
+    total = str(order.expected).replace(".", ",")
+    return f"Счёт {order.amount} ₽. По сверке кассы {total} ₽. Зачислено {order.amount} ₽."
+
+
+def invoice_issue(order: Order) -> str | None:
+    # У старых счетов без надбавки GET должен сам подтвердить ровно номинал.
+    if order.plan == "test_topup":
+        if order.invoice_kopecks is None:
+            return "invoice_missing" if order.buyer_fee_kopecks else None
+        if order.invoice_kopecks != order.amount * 100:
+            return "invoice_mismatch"
+    return None
+
+
 def issue(order: Order, data: dict, signed: dict | None = None) -> str | None:
     """После проверки привязки и статуса CONFIRMED. Подлинный callback может только остановить зачисление."""
     if order.method != 2 or data.get("paymentMethod") not in ("SBPQR", 2):
@@ -88,6 +106,8 @@ def issue(order: Order, data: dict, signed: dict | None = None) -> str | None:
         return "currency_missing"
     if currency.upper() != "RUB":
         return "currency_mismatch"
+    if problem := invoice_issue(order):
+        return problem
     if actual != order.expected:
         return "amount_mismatch"
     if not order.user_id:

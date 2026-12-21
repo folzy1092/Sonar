@@ -19,6 +19,13 @@
         <dt>Покупатель</dt><dd>{% if o.user_id %}<a href="{{ BASE }}/users/{{ o.user_id }}">{{ o.user_name }}</a> <span class="mono muted">{{ o.user_login }} · #{{ o.user_number }}</span>{% else %}аккаунт удалён{% endif %}</dd>
         {% if o.plan != 'test_topup' %}<dt>Тариф</dt><dd>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес.</dd>{% endif %}
         <dt>{{ 'Сумма счёта' if o.plan == 'test_topup' else 'Сумма' }}</dt><dd class="num">{{ o.amount | num }} ₽</dd>
+        {% if o.plan == 'test_topup' and o.invoice_kopecks is not none %}
+          <dt>При создании в кассе</dt><dd>{{ o.invoice_kopecks // 100 }},{{ '%02d' | format(o.invoice_kopecks % 100) }} ₽</dd>
+          {% if o.status == 'paid' %}
+            <dt>По сверке кассы</dt><dd>{{ o.amount + o.buyer_fee_kopecks // 100 }},{{ '%02d' | format(o.buyer_fee_kopecks % 100) }} ₽</dd>
+            <dt>Зачислено</dt><dd>{{ o.amount }} ₽</dd>
+          {% endif %}
+        {% endif %}
         {% if c.topup_note %}<dt>Сверка</dt><dd>{{ c.topup_note }}. Не оплачивай повторно.</dd>{% endif %}
         <dt>Способ</dt><dd>{{ METHOD_NAMES.get(o.method, 'выбор на форме кассы' if o.method is none else o.method) }}</dd>
         <dt>transactionId</dt><dd class="mono">{{ o.provider_id or 'не выдан: касса заказ не приняла' }}</dd>

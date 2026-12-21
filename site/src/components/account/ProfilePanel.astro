@@ -6,6 +6,7 @@
 // Разметка готовая, scripts/account.ts заполняет её данными `GET /api/web/profile`, scripts/account-referral.ts — блок
 // «Приглашения» (`GET /api/web/referral`).
 import Icon from '../Icon.astro'
+import { checkoutTotal, SBP_BUYER_PERCENT } from '../../lib/plans'
 import { jsonForScript } from '../../lib/json-for-script'
 import { href, useT, type Lang } from '../../i18n'
 import type { TabId } from '../../lib/account'
@@ -75,7 +76,7 @@ const inviteStrings = {
         <article class="owner-topup card" data-owner-topup hidden>
           <h3>Тестовое пополнение</h3>
           <p>Баланс: <strong data-topup-balance></strong></p>
-          <p id="owner-topup-amount">Счёт на 10 ₽ через СБП. С комиссией 1% к оплате 10,10 ₽. После сверки на баланс поступит 10 ₽.</p>
+          <p id="owner-topup-amount">Счёт на 10 ₽ через СБП. С комиссией {SBP_BUYER_PERCENT}% к оплате {checkoutTotal(10, 'sbp')}. После сверки на баланс поступит 10 ₽.</p>
           <p class="muted" data-topup-status aria-live="polite"></p>
           <button type="button" class="btn btn--primary" data-topup-start aria-describedby="owner-topup-amount" hidden>Сделать тестовый платеж</button>
           <button type="button" class="btn" data-topup-recheck hidden>Сверить существующий заказ</button>

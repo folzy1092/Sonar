@@ -305,6 +305,11 @@ def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None
         field_type = ("absent" if "amount" not in details else "null" if raw is None else
                       "string" if isinstance(raw, str) else "number" if type(raw) in (Decimal, int, float) else "invalid")
         diagnostic = f" paymentDetails.amount_type={field_type}"
+    if kind == "test_topup":
+        invoice = order.invoice_kopecks if order.invoice_kopecks is not None else "unknown"
+        diagnostic += f" nominal_rub={order.amount} invoice_kopecks={invoice}"
+        if outcome == "paid":
+            diagnostic += f" credited_rub={order.amount}"
     # В журнале показываем рубли, в уведомлениях оставляем код валюты из ответа кассы.
     logged = actual
     if kind == "test_topup" and currency == "RUB" and amount != "—":
@@ -322,6 +327,8 @@ def _technical_text(order: payments.Order, outcome: str, actual: str, reason: st
         what = topup_check.REASONS.get(reason or outcome, what)
         if outcome == "mismatch":
             what += ". Зачисления нет"
+            if reason in ("invoice_missing", "invoice_mismatch"):
+                suffix = ". Ссылка на оплату не выдана" if actual == "— —" else f". По сверке кассы {actual}"
     return _group_order_text(order, what + suffix)
 
 
@@ -335,7 +342,7 @@ async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, 
         return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual, reason),
                            None if historical else ERROR_EVERY_MS, durable=historical)
     if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):
-        words = {"paid": "подтверждено, баланс пополнен", "refunded": "касса подтвердила возврат",
+        words = {"paid": f"подтверждено, баланс пополнен. По сверке кассы {actual}. Зачислено {order.amount} ₽", "refunded": "касса подтвердила возврат",
                  "chargeback": "касса подтвердила чарджбек", "disputed": "открыт спор",
                  "partial_review": "частичный возврат, требуется сверка", "canceled": "касса отменила платёж"}
         return await _send(st, f"technical:{order.id}:{outcome}",
