@@ -141,6 +141,7 @@ class Tempo {
   hasTrack = $state(false)
 
   private lastRef: string | null = null
+  private trackSoundGeneration = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private pending: DeferredSoundSave | null = null
   private tempoFromProfile = false
@@ -177,6 +178,7 @@ class Tempo {
       eq.useTrack($state.snapshot(eq.saved))
       this.save([], false, true)
     } else {
+      this.trackSoundGeneration++
       this.leaveTrack()
       ownSound.mark(ref, false)
       void api.setTrackSound(ref, null).catch(() => {})
@@ -329,10 +331,16 @@ class Tempo {
 
   /** Новый трек: свой звук трека — звучит он; иначе общие настройки, а без «Сохранять между
    *  треками» скорость и тон возвращаются к 1×. */
-  trackChanged(ref: string | null) {
+  trackChanged(ref: string | null, savedSound?: TrackSound | null) {
     if (ref === this.lastRef) return
+    const generation = ++this.trackSoundGeneration
+    const account = importScopeEpoch()
     const first = this.lastRef === null
-    if (!this.perTrack && this.timer) { clearTimeout(this.timer); this.timer = null; this.flush() }
+    if (!this.perTrack && this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+      this.flush()
+    }
     this.leaveTrack()
     this.lastRef = ref
     this.hasTrack = ref !== null
@@ -342,16 +350,22 @@ class Tempo {
       this.save(['rate', 'pitch'], false, false, false)
     }
     if (!ref) return
+    if (savedSound !== undefined) {
+      if (savedSound) this.enterTrack(savedSound)
+      return
+    }
     void api
       .trackSound(ref)
       .then((s) => {
-        // пока читали, трек сменился — не наш
-        if (s && ref === this.lastRef) this.enterTrack(s)
+        // Пока читали, могли сменить трек (даже A→B→A), профиль или вручную поправить звук.
+        if (s && generation === this.trackSoundGeneration && account === importScopeEpoch()) this.enterTrack(s)
       })
       .catch(() => {})
   }
 
   private save(keys: (keyof Saved)[], space = false, editTrack = true, manual = true) {
+    // Don't let an in-flight track read overwrite a manual edit. Automatic 1× resets still allow the read.
+    if (manual) this.trackSoundGeneration++
     const scope = importScopeEpoch(), ref = this.lastRef
     if (this.pending && (this.pending.scope !== scope || this.pending.ref !== ref)) {
       if (this.timer) clearTimeout(this.timer)

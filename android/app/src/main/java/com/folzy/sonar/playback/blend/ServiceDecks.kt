@@ -20,6 +20,7 @@ import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.blend.BlendTrace
 import com.folzy.sonar.core.blend.BlendVocalSnapshot
+import com.folzy.sonar.core.blend.finishPendingReleases
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.PRELOAD_LEAD_MS
@@ -115,8 +116,11 @@ internal interface DecksHost {
     /**
      * Разрешить поток [track], поставить его в [deck] на паузе с [startMs] и дождаться готовности. false — не вышло.
      * [stale] — нужно бросить (дек уже отпустили или трек сменился): тогда в дек ничего не ставить.
+     * [beforeMount] вызывается на главном потоке непосредственно перед установкой актуального трека, не во время поиска ссылки.
      */
-    suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean
+    suspend fun prepareDeck(
+        deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit = {}, stale: () -> Boolean,
+    ): Boolean
 
     /** Играющий трек дослушан (для истории и волны), вызывается до смены позиции. */
     fun finishPlay()
@@ -185,7 +189,7 @@ internal class ServiceDecks(
     val blend = BlendController(blendHost).also { it.onFallback = host::blendFallback }
 
     private var prepared: Prepared? = null
-    private var preparing = false
+    private var preparingRef: String? = null
     private var prepToken = 0
     private var retryAtSec = Double.NEGATIVE_INFINITY
     private var outgoing: Outgoing? = null
@@ -301,6 +305,10 @@ internal class ServiceDecks(
 
     private fun startCrossfadeIfDue(durationMs: Long, positionMs: Long, rate: Double, overlap: Double) {
         val next = prepared ?: return
+        if (!next.forBlend && host.upcoming?.ref != next.ref) {
+            dropPrepared()
+            return
+        }
         if (fadeProbe != null || next.forBlend || standby.ref != next.ref || !standby.isReady) return
         val span = CrossfadeMath.overlapSpan(overlap, durationMs / MS_IN_SEC, next.durationSec)
         if (CrossfadeMath.shouldStart(durationMs, positionMs, rate, span)) startCrossfade(span)
@@ -309,15 +317,21 @@ internal class ServiceDecks(
     // MARK: - подгрузка во второй дек
 
     private fun prepareNext() {
-        if (prepared != null || preparing || host.nowSec() < retryAtSec) return
+        if (prepared != null || preparingRef != null || host.nowSec() < retryAtSec) return
         val next = host.upcoming ?: return
         val token = ++prepToken
         val deck = standby
-        preparing = true
+        preparingRef = next.ref
         scope.launch {
-            val ok = host.prepareDeck(deck, next, 0) { token != prepToken }
+            // Пока ищется источник, старый B может дозвучать. До замены файла завершаем его отложенный сброс:
+            // таймер отмененного DJ больше не сможет очистить находящийся в том же физическом деке новый трек.
+            val ok = host.prepareDeck(deck, next, 0, beforeMount = blend::finishPendingReleases) { token != prepToken }
             if (token != prepToken) return@launch
-            preparing = false
+            preparingRef = null
+            if (host.upcoming?.ref != next.ref) {
+                deck.reset()
+                return@launch
+            }
             if (ok) {
                 prepared = Prepared(next.ref, forBlend = false, durationSec = next.durationMs / MS_IN_SEC)
             } else {
@@ -330,9 +344,9 @@ internal class ServiceDecks(
     /** Выкинуть подгруженное во второй дек. Это B сведения — контроллер сам затихает и отпускает его. */
     fun dropPrepared() {
         clearFadeProbe()
-        val wasPreparing = preparing
+        val wasPreparing = preparingRef != null
         prepToken += 1
-        preparing = false
+        preparingRef = null
         val p = prepared
         prepared = null
         when {
@@ -503,14 +517,14 @@ internal class ServiceDecks(
 
     /** Очередь или повтор поменялись: подгруженное во второй дек не то, что играет следом, — выкинуть. */
     fun onQueueChanged() {
-        val p = prepared ?: return
-        if (host.upcoming?.ref != p.ref || host.repeatOne) dropPrepared()
+        val expected = prepared?.ref ?: preparingRef ?: return
+        if (host.upcoming?.ref != expected || host.repeatOne) dropPrepared()
     }
 
     /** Ошибка плеера [deck]. true — сведение или перекрытие обработали её сами. */
     fun onDeckError(deck: DeckPlayer): Boolean {
         if (blend.onDeckError(deck)) return true
-        if (deck !== standby || (prepared == null && !preparing)) return false
+        if (deck !== standby || (prepared == null && preparingRef == null)) return false
         fadeProbe?.let { failedFade = it.from to it.to }
         dropPrepared()
         retryAtSec = host.nowSec() + PRELOAD_RETRY_MS / MS_IN_SEC
@@ -579,13 +593,15 @@ internal class ServiceDecks(
             stopOutgoing()
             val token = ++prepToken
             val deck = standby
+            preparingRef = next.ref
             scope.launch {
                 val ok = host.prepareDeck(deck, next, (max(0.0, startSec) * MS_IN_SEC).toLong()) { token != prepToken }
                 if (token != prepToken) {
                     done(null)
                     return@launch
                 }
-                if (!ok) {
+                preparingRef = null
+                if (!ok || host.upcoming?.ref != next.ref) {
                     deck.reset()
                     done(null)
                     return@launch

@@ -41,6 +41,18 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertFalse(triggers(self.workflows["windows"], "push", POLICY["MAIN"], changelog))
         self.assertTrue(triggers(self.workflows["site"], "push", POLICY["MAIN"], changelog))
 
+    def test_client_checks_marker_never_selects_a_publication_job(self):
+        marker = POLICY["CLIENT_CHECKS"]
+        for label in POLICY["CLIENTS"]:
+            with self.subTest(workflow=label):
+                workflow = self.workflows[label]
+                writer = workflow["jobs"][POLICY["WRITERS"][label]]
+                for ref in (POLICY["MAIN"], POLICY["DEV"]):
+                    self.assertTrue(POLICY["_triggers"](workflow, "push", ref, marker))
+                    self.assertFalse(POLICY["_eligible"](writer, "push", ref, True))
+                for event, ref in (("push", POLICY["WORK"]), ("pull_request", POLICY["PULL"])):
+                    self.assertFalse(POLICY["_triggers"](workflow, event, ref, marker))
+
     def test_site_preview_cannot_share_publication_queue(self):
         for group, cancel in (("site", "false"), (POLICY["SITE_GROUP"], "true")):
             with self.subTest(group=group, cancel_in_progress=cancel):
@@ -93,7 +105,7 @@ class ReleaseGateTests(unittest.TestCase):
                     with self.assertRaisesRegex(GateError, "main writer guard"):
                         check(cfg)
 
-    def test_push_to_main_never_publishes_any_client(self):
+    def test_unapproved_push_to_main_never_publishes_any_client(self):
         eligible = POLICY["_eligible"]
         main = POLICY["MAIN"]
         for label in POLICY["CLIENTS"]:
@@ -114,6 +126,36 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertTrue(eligible(preview, "push", main))
         self.assertTrue(eligible(preview, "workflow_dispatch", main, False))
         self.assertFalse(eligible(preview, "workflow_dispatch", main, True))
+
+    def test_verified_owner_push_stages_only_windows_without_any_release_side_effects(self):
+        main = POLICY["MAIN"]
+        jobs = self.workflows["windows"]["jobs"]
+        writer = jobs["build"]
+        preview = jobs["preview"]
+        latest = next(step for step in writer["steps"] if "gh release upload windows-latest" in step.get("run", ""))
+        announce = POLICY["_client_announcement"]("windows", writer)
+        for route in ("automatic", "request"):
+            with self.subTest(route=route):
+                self.assertTrue(POLICY["_eligible"](writer, "push", main, route=route))
+                self.assertFalse(POLICY["_eligible"](preview, "push", main, route=route))
+                self.assertFalse(POLICY["_eligible"](writer, "push", POLICY["DEV"], route=route))
+                self.assertFalse(POLICY["_windows_latest_eligible"](writer, latest, "push", main, True, True, True, route))
+                self.assertFalse(POLICY["_announcement_eligible"]("windows", writer, announce, "push", main, True, True, True, route))
+                for label in ("ios", "android"):
+                    self.assertFalse(POLICY["_eligible"](self.workflows[label]["jobs"]["release"], "push", main, route=route))
+        self.assertFalse(POLICY["_eligible"](writer, "push", main, route="not-a-route"))
+
+    def test_automatic_windows_candidate_requires_both_rollout_checkpoint_guards(self):
+        cfg = self.mutated()
+        cfg["windows"]["jobs"]["request"]["steps"][1]["env"]["AUTO_CANDIDATE"] = "1"
+        with self.assertRaisesRegex(GateError, "explicit rollout"):
+            check(cfg)
+
+        cfg = self.mutated()
+        signed = next(step for step in cfg["windows"]["jobs"]["build"]["steps"] if "npx tauri build" in step.get("run", ""))
+        signed["run"] = signed["run"].replace('[[ "$SONAR_ENFORCE_BUILD_ACCESS" == "1" ]]', 'true')
+        with self.assertRaisesRegex(GateError, "compile with build access enabled"):
+            check(cfg)
 
     def test_announce_without_publish_is_never_eligible(self):
         eligible = POLICY["_announcement_eligible"]
@@ -192,12 +234,93 @@ class ReleaseGateTests(unittest.TestCase):
                 cfg = self.mutated()
                 step = POLICY["_mobile_candidate"](label, cfg[label]["jobs"]["release"])
                 step["if"] = step["if"].replace(" && inputs.refresh_latest == true", "")
-                with self.assertRaisesRegex(GateError, "latest alias requires its own opt-in"):
+                with self.assertRaisesRegex(GateError, "latest alias requires its own explicit opt-in"):
                     check(cfg)
                 cfg = self.mutated()
                 candidate = next(s for s in cfg[label]["jobs"]["release"]["steps"] if s.get("id") == "candidate")
                 candidate["run"] = candidate["run"].replace("--prerelease --latest=false", "--latest=true")
                 with self.assertRaisesRegex(GateError, "candidate must retain signing"):
+                    check(cfg)
+
+    def test_build_access_requires_explicit_one_on_candidate_packaging_only(self):
+        for label, (job_name, _, _) in POLICY["ACCESS_STEPS"].items():
+            with self.subTest(workflow=label):
+                cfg = self.mutated()
+                job = cfg[label]["jobs"][job_name]
+                key = POLICY["ACCESS_ENV"]
+                step = next(s for s in job["steps"] if key in s.get("env", {}))
+                step["env"][key] = "1"
+                with self.assertRaisesRegex(GateError, "requires an explicit 1 on candidate builds only"):
+                    check(cfg)
+
+                cfg = self.mutated()
+                cfg[label]["jobs"][job_name].setdefault("env", {})[key] = "1"
+                with self.assertRaisesRegex(GateError, "scoped to one packaging step"):
+                    check(cfg)
+
+        cfg = self.mutated()
+        job = cfg["ios"]["jobs"]["build"]
+        step = next(s for s in job["steps"] if POLICY["ACCESS_ENV"] in s.get("env", {}))
+        step["env"][POLICY["ACCESS_ENV"]] = "${{ " + POLICY["ACCESS_FLAG"] + " }}"
+        with self.assertRaisesRegex(GateError, "candidate builds only"):
+            check(cfg)
+
+    def test_ios_build_access_is_passed_and_verified_in_the_archive(self):
+        cfg = self.mutated()
+        job = cfg["ios"]["jobs"]["build"]
+        step = next(s for s in job["steps"] if POLICY["ACCESS_ENV"] in s.get("env", {}))
+        step["run"] = step["run"].replace("Print :SonarEnforceBuildAccess", "Print :OtherKey")
+        with self.assertRaisesRegex(GateError, "pass and verify build access"):
+            check(cfg)
+
+    def test_mobile_candidate_does_not_refresh_latest_without_opt_in(self):
+        for label in ("ios", "android"):
+            with self.subTest(workflow=label):
+                job = self.workflows[label]["jobs"]["release"]
+                alias = POLICY["_mobile_candidate"](label, job)
+                gate = POLICY["_mobile_latest_eligible"]
+                for event, ref, publish, latest, ready, outcome in (
+                    ("workflow_dispatch", POLICY["MAIN"], True, False, True, False),
+                    ("workflow_dispatch", POLICY["MAIN"], True, True, True, True),
+                    ("workflow_dispatch", POLICY["MAIN"], True, True, False, False),
+                    ("workflow_dispatch", POLICY["MAIN"], False, True, True, False),
+                    ("workflow_dispatch", POLICY["DEV"], True, True, True, False),
+                    ("push", POLICY["MAIN"], True, True, True, False),
+                ):
+                    self.assertEqual(gate(label, job, alias, event, ref, publish, latest, ready), outcome)
+
+                cfg = self.mutated()
+                alias = POLICY["_mobile_candidate"](label, cfg[label]["jobs"]["release"])
+                alias["if"] = "true"
+                with self.assertRaisesRegex(GateError, "latest alias requires its own explicit opt-in"):
+                    check(cfg)
+
+    def test_mobile_alias_and_announcement_never_bypass_sha_or_android_key(self):
+        for label in ("ios", "android"):
+            with self.subTest(workflow=label):
+                job = self.workflows[label]["jobs"]["release"]
+                alias = POLICY["_mobile_candidate"](label, job)
+                post = POLICY["_client_announcement"](label, job)
+                latest = POLICY["_mobile_latest_eligible"]
+                announce = POLICY["_announcement_eligible"]
+                args = (label, job, "workflow_dispatch", POLICY["MAIN"], True, True, True)
+                self.assertFalse(latest(*args[:2], alias, *args[2:], matches_sha=False))
+                self.assertFalse(announce(*args[:2], post, *args[2:], matches_sha=False))
+                self.assertEqual(latest(*args[:2], alias, *args[2:], has_key=False), label == "ios")
+                self.assertEqual(announce(*args[:2], post, *args[2:], has_key=False), label == "ios")
+                cfg = self.mutated()
+                candidate = next(s for s in cfg[label]["jobs"]["release"]["steps"] if s.get("id") == "candidate")
+                candidate["env"]["CANDIDATE_ONLY"] = "false"
+                with self.assertRaisesRegex(GateError, "guarded release job"):
+                    check(cfg)
+
+    def test_mobile_candidate_never_becomes_github_latest(self):
+        for label in ("ios", "android"):
+            with self.subTest(workflow=label):
+                cfg = self.mutated()
+                step = next(s for s in cfg[label]["jobs"]["release"]["steps"] if s.get("id") == "candidate")
+                step["run"] = step["run"].replace("--latest=false", "--latest=true")
+                with self.assertRaisesRegex(GateError, "candidate must retain signing, SHA binding and prerelease-only creation"):
                     check(cfg)
 
     def test_windows_candidate_sha_and_signatures_are_kept(self):

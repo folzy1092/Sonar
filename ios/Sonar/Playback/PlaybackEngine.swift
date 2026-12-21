@@ -36,7 +36,13 @@ final class PlaybackEngine {
 
     private(set) var tracks: [Track] = []
     /// Индексы в `tracks` в порядке воспроизведения.
-    private(set) var order: [Int] = []
+    private(set) var order: [Int] = [] {
+        didSet {
+            // При повторе всей очереди даже добавление в конец меняет следующий трек после последнего.
+            preloadLease.invalidateUnless { preloadTargetMatches($0, ref: $1) }
+            if let next = preloaded, !preloadTargetMatches(next.pos, ref: next.ref) { dropPreload() }
+        }
+    }
     private(set) var pos = 0
     /// Откуда играем: «Любимые», «Поиск», название плейлиста.
     private(set) var contextTitle = ""
@@ -208,6 +214,7 @@ final class PlaybackEngine {
     /// Подгруженный следующий: где он (в очереди текущей деки или во второй деке) и что играет.
     private struct Preloaded {
         var pos: Int
+        var ref: String
         var item: AVPlayerItem
         var onStandby: Bool
         var quality: String
@@ -1453,6 +1460,13 @@ final class PlaybackEngine {
         }
     }
 
+    private func preloadTargetMatches(_ target: Int, ref: String) -> Bool {
+        guard order.indices.contains(pos), order.indices.contains(target), target != pos,
+              QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) == target,
+              tracks.indices.contains(order[target]) else { return false }
+        return tracks[order[target]].ref == ref
+    }
+
     private func dropPreload() {
         preloadLease.invalidate()
         if let preloaded {
@@ -1532,26 +1546,26 @@ final class PlaybackEngine {
     private func preloadNext() {
         guard preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
               Date() >= preloadRetryAt, sleep?.isEndOfTrack != true, let currentItem,
+              player.currentItem === currentItem,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
-              target != pos else { return }
+              target != pos, order.indices.contains(target), tracks.indices.contains(order[target]) else { return }
         let track = tracks[order[target]]
         guard gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
         let token = loadToken
-        let lease = preloadLease.begin()
+        let lease = preloadLease.begin(position: target, ref: track.ref)
         Task {
             defer { self.preloadLease.finish(lease) }
             @MainActor func stillOwnsRequest() -> Bool {
                 self.preloadLease.owns(lease) && token == self.loadToken && self.currentItem === currentItem &&
-                    self.preloaded == nil && self.outgoing == nil && self.sleep?.isEndOfTrack != true &&
-                    QueueMath.nextPos(self.pos, length: self.order.count, repeat: self.loopMode, manual: false) == target &&
-                    self.order.indices.contains(target) && self.tracks[self.order[target]].ref == track.ref
+                    self.player.currentItem === currentItem && self.preloaded == nil && self.outgoing == nil &&
+                    self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: track.ref)
             }
             let playable: MusicCore.Playable
             do {
                 playable = try await Self.source(for: track, fresh: false, blend: self.blendOn)
             } catch {
                 guard stillOwnsRequest() else { return }
-                // ссылка не получена — строка в журнал (раз на трек, без ссылок) и вторая попытка со свежей
+                // Строка в журнал без ссылок и повтор со свежим источником, только для текущего запроса.
                 let reason = PreloadMiss.describe(error)
                 if self.preloadFailure?.ref != track.ref {
                     CrashLog.warn("подгрузка следующего не удалась: \(reason), пробую со свежей ссылкой")
@@ -1564,8 +1578,7 @@ final class PlaybackEngine {
                 playable = again
             }
             guard stillOwnsRequest() else { return }
-            // Recompute after the await. A failed blend must use a fresh item on
-            // the normal route, not reclaim the standby deck as ordinary overlap.
+            // После неудачного сведения не переиспользуем вторую деку для обычного кроссфейда.
             let overlap = self.overlapSec > 0 && !self.needsSingleDeckFallback(to: track.ref)
             guard self.gapless || overlap else { return }
             self.preloadFailure = nil
@@ -1581,7 +1594,7 @@ final class PlaybackEngine {
                 self.player.insert(item, after: currentItem)
             }
             let hls = Self.streamsHLS(source)
-            self.preloaded = Preloaded(pos: target, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via)
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via)
             if !hls {
                 let leveler = track.loudness == nil
                 self.preloadStatus = item.publisher(for: \.status)
@@ -2821,8 +2834,9 @@ extension PlaybackEngine: BlendHost {
     }
 
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
-        guard let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
-              target != pos, tracks[order[target]].ref == ref else {
+        guard let currentItem, player.currentItem === currentItem, sleep?.isEndOfTrack != true,
+              let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
+              preloadTargetMatches(target, ref: ref) else {
             done(nil)
             return
         }
@@ -2831,10 +2845,16 @@ extension PlaybackEngine: BlendHost {
         stopOutgoing()
         let token = loadToken
         let blendToken = blend.generation
+        let lease = preloadLease.begin(position: target, ref: ref)
         Task {
+            defer { self.preloadLease.finish(lease) }
+            @MainActor func stillOwnsRequest() -> Bool {
+                self.preloadLease.owns(lease) && token == self.loadToken && blendToken == self.blend.generation &&
+                    self.currentItem === currentItem && self.player.currentItem === currentItem &&
+                    self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: ref)
+            }
             guard let playable = try? await Self.source(for: track, fresh: false, blend: self.blendOn),
-                  token == self.loadToken, blendToken == self.blend.generation,
-                  self.preloaded == nil else {
+                  stillOwnsRequest(), self.preloaded == nil else {
                 done(nil)
                 return
             }
@@ -2846,7 +2866,7 @@ extension PlaybackEngine: BlendHost {
             standby.removeAllItems()
             standby.volume = 0
             standby.insert(item, after: nil)
-            self.preloaded = Preloaded(pos: target, item: item, onStandby: true, quality: Self.label(source), hls: hls,
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: true, quality: Self.label(source), hls: hls,
                                        via: playable.via, forBlend: !hls, withoutOverlap: hls)
             // Native HLS has no AudioTap evidence. Do not start a parallel
             // beatmix with a guessed position; keep this item for natural end.
@@ -2856,8 +2876,8 @@ extension PlaybackEngine: BlendHost {
                 return
             }
             let deck = self.blendDeck(for: item, on: standby, hls: false)
-            guard await Self.blendReady(item), token == self.loadToken, blendToken == self.blend.generation,
-                  self.preloaded?.item === item else {
+            guard await Self.blendReady(item), stillOwnsRequest(), self.preloaded?.item === item,
+                  standby.currentItem === item else {
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
@@ -2865,8 +2885,7 @@ extension PlaybackEngine: BlendHost {
             AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp)
             let positioned = await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
                                              toleranceBefore: .zero, toleranceAfter: .zero)
-            guard positioned, token == self.loadToken, blendToken == self.blend.generation,
-                  self.preloaded?.item === item, standby.currentItem === item else {
+            guard positioned, stillOwnsRequest(), self.preloaded?.item === item, standby.currentItem === item else {
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return

@@ -102,6 +102,10 @@ class AccountStore(
         if (generation == _ownerGeneration.value) edit() else null
     }
 
+    internal fun sessionForOwner(generation: Long, userId: String): String? = withCurrentOwner(generation) {
+        if (core.user?.id == userId && enabled()) vault.tokenFor(userId) else null
+    }
+
     val state: StateFlow<AccountState> = _state.asStateFlow()
 
     /** Сервер ответил на `/health` при последней проверке (`checkServer`). */

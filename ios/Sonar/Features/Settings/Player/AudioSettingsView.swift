@@ -205,8 +205,8 @@ struct AudioSettingsView: View {
 }
 
 /// Эквалайзер (как на ПК, `EqButton.svelte`): 12 полос ±12 дБ — тянуть пальцем вверх-вниз, звучит сразу;
-/// сверху — кривая (настоящая АЧХ фильтров), пресеты чипами: свои («Мои» на ПК, `audio.eq_presets`) первыми,
-/// «+» сохраняет текущую кривую, долгое нажатие на свой — удалить; переключатель вкл/выкл. Кривая одна на
+/// сверху — кривая (настоящая АЧХ фильтров), затем пресеты сообщества и личные `audio.eq_presets`.
+/// «+» открывает каталог. Сохранение личной кривой — отдельное действие. Кривая одна на
 /// все треки, а у трека со своим звуком («Для этого трека» в листе скорости) — его (`PlaybackEngine.saveEq`).
 /// Сейчас играет поток HLS — подсказка, что на нём эквалайзер не слышен.
 struct EqualizerSheet: View {
@@ -218,6 +218,12 @@ struct EqualizerSheet: View {
     @State private var dragging: Int?
     @State private var naming = false
     @State private var newName = ""
+    @State private var account = AccountStore.shared
+    @State private var communityPresets = CommunityEQSnapshots.shared
+    @State private var showCommunityEQ = false
+    @State private var editorOpened = false
+    @State private var editorOwner: CommunityEQOwner?
+    @State private var publicationDraft: CommunityEQDraft?
     /// Встроенный пресет, который держат пальцем: пока держат — звучит и рисуется он, `gains` не трогаем.
     @State private var peek: Equalizer.Preset?
     @State private var gate = HoldGate()
@@ -241,7 +247,18 @@ struct EqualizerSheet: View {
         .scrollIndicators(.hidden)
         .scrollDisabled(dragging != nil)
         .animation(Motion.spring, value: enabled)
+        .onAppear {
+            if !editorOpened {
+                editorOwner = CommunityEQSettingsView.owner(account)
+                editorOpened = true
+            }
+        }
         .onDisappear { handle(gate.cancel(), nil) }
+        .sheet(isPresented: $showCommunityEQ) {
+            CommunityEQSettingsView(fromEqualizer: true, draft: publicationDraft)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
         .alert(t("Сохранить текущий"), isPresented: $naming) {
             TextField(t("Название"), text: $newName)
             Button(t("Отмена"), role: .cancel) { newName = "" }
@@ -298,6 +315,7 @@ struct EqualizerSheet: View {
             EqualizerCurveView(gains: shown, active: dragging, enabled: enabled)
                 .padding(.horizontal, 14)
 
+            communityPresetRow
             presets
                 .opacity(enabled ? 1 : 0.4)
                 .allowsHitTesting(enabled)
@@ -380,6 +398,73 @@ struct EqualizerSheet: View {
         .animation(Motion.quick, value: active)
     }
 
+    private var communityPresetRow: some View {
+        let scope = CommunityEQSettingsView.scope(account)
+        let snapshots = communityPresets.list(scope: scope)
+        let active = snapshots.first { item in
+            gains.count == item.gains.count && zip(gains, item.gains).allSatisfy { abs($0 - $1) < 0.05 }
+        }?.id
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(t("Из сообщества"))
+                    .sonarFont(.small, weight: .semibold)
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                Button {
+                    handle(gate.cancel(), nil)
+                    if let editorOwner, editorOwner == CommunityEQSettingsView.owner(account) {
+                        publicationDraft = CommunityEQDraft(owner: editorOwner, gains: gains)
+                    } else {
+                        publicationDraft = nil
+                    }
+                    showCommunityEQ = true
+                } label: {
+                    SonarIcon(.plus, size: 18)
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 44, height: 44)
+                        .background(Theme.plate, in: Circle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.9))
+                .accessibilityLabel(t("Открыть каталог эквалайзера"))
+            }
+            if !snapshots.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(snapshots) { snapshot in
+                            let selected = active == snapshot.id
+                            Button {
+                                guard CommunityEQSettingsView.scope(account) == scope else { return }
+                                apply(Equalizer.Preset(name: snapshot.name, gains: snapshot.gains))
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(snapshot.name).sonarFont(.small, weight: .semibold)
+                                    Text(snapshot.authorDisplayName).sonarFont(.meta)
+                                }
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .foregroundStyle(selected ? Theme.background : Theme.text)
+                                .background(selected ? Theme.accent : Theme.plate, in: Capsule())
+                            }
+                            .buttonStyle(PressableStyle(scale: 0.95))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .contextMenu {
+                                Button(t("Удалить из добавленных"), role: .destructive) {
+                                    guard CommunityEQSettingsView.scope(account) == scope else { return }
+                                    communityPresets.remove(snapshot.id, scope: scope)
+                                }
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.4)
+            }
+        }
+        .padding(.horizontal, 14)
+    }
+
     private var presets: some View {
         let mine = userPresets
         let current = EqualizerUserPresets.matching(gains, user: mine)?.name
@@ -389,13 +474,14 @@ struct EqualizerSheet: View {
                     newName = ""
                     naming = true
                 } label: {
-                    SonarIcon(.plus, size: 18)
+                    Text(t("Сохранить текущий"))
+                        .sonarFont(.small, weight: .semibold)
                         .foregroundStyle(Theme.text)
-                        .frame(width: 44, height: 44)
-                        .background(Theme.plate, in: Circle())
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(Theme.plate, in: Capsule())
                 }
                 .buttonStyle(PressableStyle(scale: 0.9))
-                .accessibilityLabel(t("Сохранить текущий"))
                 ForEach(mine) { preset in
                     presetChip(preset, on: preset.name == current, builtin: false)
                         .contextMenu {

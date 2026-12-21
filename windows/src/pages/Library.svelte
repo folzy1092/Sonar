@@ -40,6 +40,7 @@
   import { downloads } from '../lib/downloads.svelte'
   import { readCache, shelfState, writeCache } from '../lib/service-shelf'
   import { groupAlbums, groupArtists, groupId, type OfflineGroup } from '../lib/offline-groups'
+  import { offlineListCounts } from '../lib/offline-list-counts'
 
   const allTabs = ['Все', 'Плейлисты', 'Альбомы', 'Исполнители'] as const
   let tab = $state<(typeof allTabs)[number]>('Все')
@@ -91,20 +92,17 @@
   const smart = $derived(smartLists.list.filter((p) => !offline.on || (availIn[p.id] ?? 0) > 0))
   const metaOf = (id: string, total: number) => (offline.on ? offline.countText(availIn[id] ?? 0, total) : tracksText(total))
 
-  async function countOffline(ids: readonly string[], smartIds: readonly string[]) {
-    const lists = await Promise.all([
-      ...ids.map((id) => api.playlist(id).then((p) => [id, p.tracks ?? []] as const)),
-      ...smartIds.map((id) => api.smartPlaylist(id).then((p) => [id, p.tracks ?? []] as const)),
-    ]).catch((e) => (console.warn('офлайн: плейлисты не посчитались', e), []))
-    availIn = Object.fromEntries(lists.map(([id, tracks]) => [id, offline.only(tracks).length]))
-  }
   $effect(() => {
     if (!offline.on) return
-    offline.refs
-    void countOffline(
-      library.playlists.map((p) => p.id),
-      smartLists.list.filter((p) => !p.error).map((p) => p.id),
-    )
+    const refs = offline.refs
+    let live = true
+    const ownIds = library.playlists.map((p) => p.id)
+    const smartIds = smartLists.list.filter((p) => !p.error).map((p) => p.id)
+    void offlineListCounts(
+      [...ownIds.map((id) => [id, () => api.playlist(id)] as const), ...smartIds.map((id) => [id, () => api.smartPlaylist(id)] as const)],
+      (tracks) => tracks.filter((track) => refs.has(track.ref)).length,
+    ).then((counts) => { if (live) availIn = counts })
+    return () => { live = false }
   })
   const imported = $derived(new Set(library.playlists.map((p) => p.source_ref).filter(Boolean)))
   /** Исполнители — плитками или картой (переключатель «Список · Карта», запоминается). */

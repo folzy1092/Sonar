@@ -168,6 +168,15 @@ final class LibraryStore {
         save()
     }
 
+    /// One edit-save, including reordering: keep the current rows and dates of every surviving like.
+    func applyEditedLikes(_ rows: [Track], removedRefs: Set<String>) {
+        guard rows != liked else { return }
+        liked = rows
+        likedRefs.subtract(removedRefs)
+        for ref in removedRefs { likedAt.removeValue(forKey: ref) }
+        save()
+    }
+
     /// Что ушло из Любимых целиком (ни одной копии не осталось) при последнем `removeLikedAt`, и когда это было
     /// лайкнуто — чтобы «Отменить» вернула прежнюю дату, а не новую.
     @ObservationIgnored private var undoGone: Set<String> = []

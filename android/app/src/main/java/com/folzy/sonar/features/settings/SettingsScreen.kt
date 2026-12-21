@@ -65,6 +65,7 @@ fun SettingsScreen(
     val account = SonarApp.account
     val accountState by account.state.collectAsState()
     var showSignIn by remember { mutableStateOf(false) }
+    var showCommunityEq by remember { mutableStateOf(false) }
     val direction = LocalLayoutDirection.current
     Box(modifier.fillMaxSize()) {
     ProfileBackdrop(Modifier.align(Alignment.TopStart))
@@ -110,6 +111,16 @@ fun SettingsScreen(
         }
         item { SettingsProfileSection() }
         item { SoundSection() }
+        item {
+            SettingsSection(title = t("Сообщество")) {
+                LinkRow(
+                    icon = R.drawable.ic_sliders,
+                    title = t("Эквалайзер"),
+                    value = null,
+                    onClick = { showCommunityEq = true },
+                )
+            }
+        }
         item { TransitionSection() }
         if (onOpenAppIcon != null) {
             item { SettingsCard { LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon) } }
@@ -146,6 +157,7 @@ fun SettingsScreen(
     }
     }
     if (showSignIn) SignInDialog(account, onDismiss = { showSignIn = false })
+    if (showCommunityEq) CommunityEqScreen(onDismiss = { showCommunityEq = false })
 }
 
 /** «При запуске» (`general.restore`): что вернуть при открытии — ничего, трек или очередь; как «Очередь» → «При запуске» на ПК. */

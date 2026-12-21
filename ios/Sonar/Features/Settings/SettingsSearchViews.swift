@@ -25,6 +25,8 @@ extension SettingsPane {
         case .yandex: Service.yandex.icon
         case .youtube: Service.youtube.icon
         case .apiKey: .link
+        case .community: .globe
+        case .communityEQ: .sliders
         case .general: .settings
         case .updates: .download
         case .storage: .album
@@ -62,6 +64,8 @@ struct SettingsDestination: View {
         case .youtube: ServicesView(only: .youtube)
         case .apiKey:
             ApiKeyView()
+        case .community: CommunitySettingsView()
+        case .communityEQ: CommunityEQSettingsView()
         case .general: GeneralSettingsView()
         case .updates: UpdatesSettingsView()
         case .storage: StorageSettingsView()

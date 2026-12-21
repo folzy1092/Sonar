@@ -143,6 +143,16 @@ class LogGroup:
         except Exception as e:  # noqa: BLE001
             log.warning("лог не отправлен: %s", e)
 
+    async def backup_notice(self, state: str, message: str) -> None:
+        """Только статус, в существующие темы. Планировщик должен узнать об отказе Telegram."""
+        if not self.chat_id:
+            raise RuntimeError("Не задана лог-группа резервных копий")
+        ok = state == "ok"
+        text = (card("✅", message) if ok else
+                card("❌", "Резервная копия Sonar", lines=[f"<code>{escape(message)}</code>"]))
+        await self._send(TOPIC if ok else ERROR_TOPIC, self.bot.send_message,
+                         text=text, parse_mode="HTML", link_preview_options={"is_disabled": True})
+
     async def admin_alarm(self, text: str) -> None:
         """Тревога о входе в админку — в свою тему «Админка» (admin/alarm.py). Текст — готовый HTML."""
         if not self.chat_id:

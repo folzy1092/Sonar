@@ -23,7 +23,12 @@ LAST = "backup:encrypted:last"
 DURATION = "backup:encrypted:duration"
 # Отдельно: фактический статус для панели и последний статус, обработанный уведомлением.
 CURRENT_STATE = "backup:encrypted:current_state"
-STATE = "backup:encrypted:state"
+# В старых версиях отправитель мог молча вернуть управление после отказа Telegram.
+LEGACY_STATE = "backup:encrypted:state"
+STATE = "backup:encrypted:notified_state_v2"
+PENDING_NOTICE = "backup:encrypted:pending_notice"
+NOTICE_RETRY_AT = "backup:encrypted:notice_retry_at"
+NOTICE_RETRY_S = 600
 VERIFIED = "backup:encrypted:verified"
 FAILURES = "backup:encrypted:failures"
 RETRY_AT = "backup:encrypted:retry_at"
@@ -77,35 +82,67 @@ async def backup_loop(
     con: sqlite3.Connection, settings: Settings,
     notify: Callable[[str, str], Awaitable[None]], check_every_s: int = 600,
 ) -> None:
-    async def report(state: str, message: str) -> None:
-        kv_set(con, CURRENT_STATE, state)
-        previous = kv_get(con, STATE)
-        if previous != state and (state != "ok" or previous is not None):
-            if state == "ok":
-                log.info("%s", message)
-            else:
-                log.warning("%s", message)
-            try:
-                await notify(state, message)
-            except Exception as error:  # уведомление не доставлено — оставляем старую отметку, чтобы сохранить повтор
-                log.warning("Уведомление о резервной копии не отправлено: %s", type(error).__name__)
-                return
-        kv_set(con, STATE, state)
-
-    async def failed(state: str, message: str, last: float) -> None:
-        failures = int(_kv_number(con, FAILURES)) + 1
+    def record(state: str, message: str) -> None:
+        current, previous = kv_get(con, CURRENT_STATE), kv_get(con, STATE)
+        pending = kv_get(con, PENDING_NOTICE)
         with tx(con):
-            kv_set(con, FAILURES, str(failures))
-            kv_set(con, RETRY_AT, str(time.time() + retry_delay(failures)))
+            kv_set(con, CURRENT_STATE, state)
+            # Первый штатный успех не анонсируем. Учитываем прежнюю аварию при обновлении.
+            first_ok = previous is None and state == "ok" and kv_get(con, LEGACY_STATE) in (None, "ok")
+            if previous == state or first_ok:
+                kv_set(con, STATE, state)
+                if pending:
+                    kv_set(con, PENDING_NOTICE, "")
+                    kv_set(con, NOTICE_RETRY_AT, "0")
+            elif state != current or not pending:
+                kv_set(con, PENDING_NOTICE, message)
+                kv_set(con, NOTICE_RETRY_AT, "0")
+                (log.info if state == "ok" else log.warning)("%s", message)
+            elif message != pending:
+                kv_set(con, PENDING_NOTICE, message)  # после перезапуска причина могла уточниться
+
+    async def deliver() -> None:
+        message = kv_get(con, PENDING_NOTICE)
+        if not message or time.time() < _kv_number(con, NOTICE_RETRY_AT):
+            return
+        state = kv_get(con, CURRENT_STATE)
+        try:
+            await notify(state, message)
+        except Exception as error:
+            log.warning("Уведомление о резервной копии не отправлено: %s", type(error).__name__)
+            kv_set(con, NOTICE_RETRY_AT, str(time.time() + NOTICE_RETRY_S))
+        else:
+            with tx(con):
+                kv_set(con, STATE, state)
+                kv_set(con, PENDING_NOTICE, "")
+                kv_set(con, NOTICE_RETRY_AT, "0")
+
+    def failed(state: str, message: str, last: float) -> None:
+        failures = int(_kv_number(con, FAILURES)) + 1
         if last > 0 and time.time() - last > STALE_AFTER_S:
             # Одно состояние на всё время простоя: смена причины не шлёт новое уведомление.
             state, message = "stale", f"Нет успешной копии больше 26 часов. {message}"
-        await report(state, message)
+        with tx(con):
+            kv_set(con, FAILURES, str(failures))
+            kv_set(con, RETRY_AT, str(time.time() + retry_delay(failures)))
+            record(state, message)
 
     await asyncio.to_thread(remove_stale_workdirs, settings.data_dir)
     if not settings.backup_remote or not settings.backup_recipients:
-        await report("unconfigured", "Не заданы внешнее хранилище и открытые ключи резервных копий.")
+        missing = [name for name, value in (("SONAR_BACKUP_REMOTE", settings.backup_remote),
+                                           ("SONAR_BACKUP_RECIPIENTS", settings.backup_recipients)) if not value]
+        record("unconfigured", "Для резервных копий не заданы: " + ", ".join(missing) + ".")
+        while kv_get(con, PENDING_NOTICE):
+            await deliver()
+            if kv_get(con, PENDING_NOTICE):
+                await asyncio.sleep(max(0.05, _kv_number(con, NOTICE_RETRY_AT) - time.time()))
         return
+    if kv_get(con, CURRENT_STATE) == "unconfigured":
+        # Конфигурацию уже вернули: не отправляем прежнюю ошибку и не обещаем успех до загрузки.
+        with tx(con):
+            kv_set(con, CURRENT_STATE, "scheduled")
+            kv_set(con, PENDING_NOTICE, "")
+            kv_set(con, NOTICE_RETRY_AT, "0")
     while True:
         now = time.time()
         slot = last_backup_slot(now)
@@ -115,15 +152,15 @@ async def backup_loop(
             try:
                 result = await asyncio.to_thread(run_backup, settings)
             except BackupError as error:
-                await failed("archive_failed", f"Не удалось создать зашифрованную копию ({error.code}).", last)
+                failed("archive_failed", f"Не удалось создать зашифрованную копию ({error.code}).", last)
             except BackupStoreError:
-                await failed("upload_failed", "Внешнее хранилище не приняло зашифрованную копию.", last)
+                failed("upload_failed", "Внешнее хранилище не приняло зашифрованную копию.", last)
             except OSError:
-                await failed("disk_failed", "Не удалось записать временные файлы резервной копии.", last)
+                failed("disk_failed", "Не удалось записать временные файлы резервной копии.", last)
             except Exception as error:
                 # Текст исключения может содержать данные из базы: в журнал только тип.
                 log.error("Резервная копия: неожиданная ошибка %s", type(error).__name__)
-                await failed(
+                failed(
                     "archive_failed", f"Не удалось создать зашифрованную копию (unexpected_{type(error).__name__}).", last
                 )
             else:
@@ -134,9 +171,11 @@ async def backup_loop(
                     kv_set(con, RETRY_AT, "0")
                     if result.retention_ok:
                         kv_set(con, VERIFIED, str(result.verified_at or 0))
-                if result.retention_ok:
-                    await report("ok", "Резервное копирование восстановлено.")
-                else:
-                    await report("retention_failed", "Копия сохранена. Не удалось завершить очистку старых копий.")
+                        record("ok", "Резервное копирование восстановлено.")
+                    else:
+                        record("retention_failed", "Копия сохранена. Не удалось завершить очистку старых копий.")
+        await deliver()
         until_slot = last_backup_slot(time.time()) + BACKUP_EVERY_S - time.time()
-        await asyncio.sleep(max(0.05, min(check_every_s, until_slot)))
+        until_notice = (_kv_number(con, NOTICE_RETRY_AT) - time.time()
+                        if kv_get(con, PENDING_NOTICE) else check_every_s)
+        await asyncio.sleep(max(0.05, min(check_every_s, until_slot, until_notice)))

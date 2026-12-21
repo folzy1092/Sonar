@@ -32,7 +32,7 @@ import kotlin.math.min
 internal fun BlendController.preroll() {
     val p = pair ?: return
     // отложенное прошлого перехода (в т. ч. его `PROMOTE_COMPLETED` / `TRANSITION_COMPLETED`) — до нового ID
-    flush()
+    finishPendingReleases()
     traceActive = false
     phase = BlendPhase.PREROLLING
     current = BlendCurrent(p.a, p.b, p.plan)
@@ -473,8 +473,8 @@ private fun BlendController.runJob(id: Int) {
     job.run()
 }
 
-/** Отложенное прошлого перехода — сейчас (новый не ждёт, пока старый B отпустят). */
-private fun BlendController.flush() {
+/** Закончить очистку старых деков до того, как один из них займёт новое сведение или обычный кроссфейд. */
+internal fun BlendController.finishPendingReleases() {
     for (id in jobs.keys.sorted()) {
         val job = jobs.remove(id) ?: continue
         job.timer.cancel()

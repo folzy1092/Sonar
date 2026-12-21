@@ -42,6 +42,7 @@ def install(app: FastAPI) -> None:
     order_limit = Limiter(limit=ORDERS_PER_IP, window_s=ORDERS_WINDOW_S)
     app.state.api_limits = (api_limit, auth_limit)
     app.state.order_limit = order_limit
+    app.state.eq_preset_publish_limit = Limiter(limit=community.EQ_PUBLISH_PER_MIN, window_s=WINDOW_S)
     app.state.support_limits = web_support.make_limits()     # на аккаунт: обращения, сообщения, загрузки
 
     @app.middleware("http")

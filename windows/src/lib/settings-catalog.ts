@@ -57,6 +57,7 @@ export const CATALOG: readonly CatalogEntry[] = [
   ...rows('account', 'notifications', [
     ['Уведомления', 'Заявки в друзья, реакции и треки от друзей', undefined, 'оповещения колокольчик notifications заявки друзья'],
   ]),
+  ...rows('community', 'community-eq', [['Эквалайзер', 'Пресеты эквалайзера от слушателей Sonar', undefined, 'эквалайзер equalizer eq пресеты звук сообщество']]),
   ...rows('subscription', 'plans', [['Sonar Deep', 'Тарифы Ping, Echo, Pod, Fleet и оплата на сайте', undefined, 'подписка оплата тариф premium плюс deep']]),
   ...rows('account', 'stats', [['Статистика', 'Сколько и что ты слушаешь', undefined, 'итоги прослушивания минуты']]),
   ...rows('interface', 'style', [
@@ -233,6 +234,7 @@ export const SUB_LEADS: Readonly<Record<string, string>> = {
   style: 'Характер интерфейса: поверхности, шрифты и анимации — целиком или по частям',
   look: 'Цвета, прозрачность, шрифт, форма, масштаб и вкладки',
   audio: 'Куда и в каком качестве идёт звук',
+  'community-eq': 'Пресеты эквалайзера от слушателей Sonar',
   taste: 'Каких артистов ставить чаще, реже или никогда и какие треки ты убрал',
   view: 'Страница плеера: стиль, визуализатор, ползунок, обложка и очередь',
   mini: 'Плеер внизу окна: вид, место и форма',

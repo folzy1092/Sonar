@@ -65,6 +65,42 @@ class InstalledBuildGateTest {
         val req = g.begin(); tick += InstalledBuildGate.MAX_LEASE_MS
         g.accept(req, true, paid.copy(until = time + 1_000_000)); assertFalse(g.permits())
     }
+    @Test fun offlineLeaseRequiresTransportFailureAndNeverOutlivesServerDeadline() {
+        val g = gate()
+        g.accept(g.begin(), true, paid.copy(offlineUntil = time + 50_000))
+        val check = g.begin()
+        tick = 40_000; time += 40_000
+        assertFalse(g.permits(), "online confirmation expired")
+        g.fail(check); assertTrue(g.permits())
+        time += 10_000
+        assertFalse(g.permits(), "known access expiry must also survive a forward wall-clock change")
+    }
+    @Test fun repeatedNetworkFailureAndClockRollbackNeverExtendOfflineHour() {
+        val g = gate()
+        g.accept(g.begin(), true, paid.copy(offlineUntil = time + 8_000_000))
+        tick = 300_001; time -= 120_000
+        assertFalse(g.permits())
+        g.fail(g.begin()); assertTrue(g.permits())
+        tick = InstalledBuildGate.MAX_OFFLINE_MS - 1
+        g.fail(g.begin()); assertTrue(g.permits())
+        tick++
+        g.fail(g.begin()); assertFalse(g.permits())
+    }
+    @Test fun refusalMalformedReplyAndSessionBoundaryDiscardCachedOfflineGrant() {
+        val g = gate()
+        val lease = paid.copy(offlineUntil = time + 50_000)
+        for (lose in listOf<(InstalledBuildGate) -> Unit>(
+            { it.accept(it.begin(), true, deny) },
+            { it.accept(it.begin(), true, lease.copy(platform = "ios")) },
+            { it.reject(it.begin()) },
+            { it.invalidate() },
+        )) {
+            g.accept(g.begin(), true, lease)
+            g.fail(g.begin()); assertTrue(g.permits())
+            lose(g)
+            g.fail(g.begin()); assertFalse(g.permits())
+        }
+    }
     @Test fun checksExactServerWireSchemaAndDoesNotUseChannelSelectorForEntitlement() {
         val value = Json.decodeFromString(BuildAccessReply.serializer(), """{"platform":"android","build":42,"tag":"android-build-42","allowed":true,"reason":"entitled","channel":"release","valid_until_ms":1700000040000,"fallback_channel":"release"}""")
         val g = gate(); g.accept(g.begin(), true, value); assertTrue(g.permits()); assertFalse(receipt)

@@ -34,6 +34,7 @@ final class InstalledBuildAccess {
     private let origin = URL(string: "https://try-sonar.ru")!
     private var publicAllowed: Bool
     private var lease: Lease?
+    private var offlineLease: Lease?
     private(set) var checking = false
     private(set) var unreachable = false
     private var request: Task<Void, Never>?
@@ -98,18 +99,23 @@ final class InstalledBuildAccess {
     func refresh() {
         guard enforced, let build, build > 0 else { return }
         let scope = session
+        if offlineLease?.session != scope || offlineLease?.valid == false { offlineLease = nil }
         if let lease, lease.session != scope || !lease.valid { dropLease() }
-        stopIfBlocked()
         generation += 1
         let attempt = generation
         request?.cancel()
         retry?.cancel()
-        guard !offline() else { checking = false; unreachable = true; return }
+        guard !offline() else {
+            checking = false
+            applyTransportUnavailable(in: scope)
+            return
+        }
+        stopIfBlocked()
         checking = !permitsUse
         unreachable = false
         request = Task {
             let fetch = await Self.fetch(origin: origin, build: build, token: scope.token)
-            guard !Task.isCancelled, generation == attempt, scope == session, !offline() else { return }
+            guard !Task.isCancelled, generation == attempt, scope == session else { return }
             checking = false
             let now = AppOpen.nowMs()
             switch fetch {
@@ -117,13 +123,9 @@ final class InstalledBuildAccess {
                 let decision = InstalledBuildAccessPolicy.decide(reply, build: build, signedIn: scope.signedIn, nowMs: now)
                 applyVerified(decision, session: scope, nowMs: now)
             case .unavailable:
-                // Офлайн и сетевой сбой сами по себе не отзывают ещё действующий допуск.
-                unreachable = true
+                applyTransportUnavailable(in: scope)
             case .invalid:
-                publicAllowed = false
-                defaults.removeObject(forKey: Self.publicKey(build))
-                dropLease()
-                stopIfBlocked()
+                applyVerified(.invalid, session: scope, nowMs: now)
             }
             retry = Task { [weak self] in
                 do { try await ContinuousClock().sleep(for: .seconds(60)) } catch { return }
@@ -137,12 +139,30 @@ final class InstalledBuildAccess {
         guard enforced, let build, session == scope else { return }
         publicAllowed = decision == .permanentPublic
         defaults.set(publicAllowed, forKey: Self.publicKey(build))
-        if case let .lease(milliseconds) = decision, scope.signedIn, milliseconds > 0,
-           milliseconds <= InstalledBuildAccessPolicy.maxLeaseMs {
-            renew(Lease(session: scope, wallExpiry: nowMs + milliseconds,
-                        deadline: ContinuousClock.now.advanced(by: .milliseconds(milliseconds))))
+        offlineLease = nil
+        if case let .lease(milliseconds, offlineMilliseconds) = decision, scope.signedIn, milliseconds > 0,
+           milliseconds <= InstalledBuildAccessPolicy.maxLeaseMs, nowMs <= .max - InstalledBuildAccessPolicy.maxOfflineMs {
+            let instant = ContinuousClock.now
+            func lease(for duration: Int64) -> Lease {
+                Lease(session: scope, wallExpiry: nowMs + duration,
+                      deadline: instant.advanced(by: .milliseconds(duration)))
+            }
+            if let offlineMilliseconds, offlineMilliseconds >= milliseconds,
+               offlineMilliseconds <= InstalledBuildAccessPolicy.maxOfflineMs {
+                offlineLease = lease(for: offlineMilliseconds)
+            }
+            renew(lease(for: milliseconds))
         } else {
             dropLease()
+        }
+        stopIfBlocked()
+    }
+
+    func applyTransportUnavailable(in scope: Session) {
+        guard enforced, session == scope else { return }
+        unreachable = true
+        if let cached = offlineLease, cached.session == scope, cached.valid, lease != cached {
+            renew(cached)
         }
         stopIfBlocked()
     }
@@ -185,13 +205,20 @@ final class InstalledBuildAccess {
         defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return .unavailable }
-            if http.statusCode == 404 || http.statusCode == 429 || http.statusCode >= 500 { return .unavailable }
+            guard let http = response as? HTTPURLResponse else { return .invalid }
             guard http.statusCode == 200, data.count <= 8_192,
                   let reply = try? JSONDecoder().decode(InstalledBuildAccessPolicy.Reply.self, from: data) else { return .invalid }
             return .reply(reply)
+        } catch let error as URLError {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+                 .dnsLookupFailed, .timedOut, .dataNotAllowed, .internationalRoamingOff:
+                return .unavailable
+            default:
+                return .invalid
+            }
         } catch {
-            return .unavailable
+            return .invalid
         }
     }
 }

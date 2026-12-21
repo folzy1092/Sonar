@@ -2,6 +2,8 @@
 // кривые обеих цепочек, общий темп и фазу B, в нужный такт отдаёт B плееру («принять играющий дек», §6.5).
 // Плеер знает о нём только через `BlendHost`, поэтому всё ядро гоняется в тестах на поддельных деках.
 
+import type { TrackSound } from '../../lib/api'
+import { GLIDE_MS, glideRate } from '../rate-glide'
 import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
 import { type BlendCurves, curvesFor, tempoAt } from './curves'
@@ -33,6 +35,8 @@ export interface OwnSound {
   rate: number
   pitch: number
   linked: boolean
+  /** Уже прочитанный профиль B; undefined — чтение не удалось, null — своего звука нет. */
+  savedSound?: { value: TrackSound | null; scope: number }
 }
 
 export interface BlendSettings {
@@ -67,7 +71,9 @@ export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   /** Загрузить трек во второй дек на паузе с позиции `startSec`; `null` — не вышло. */
   load(track: T, startSec: number): Promise<D | null>
   /** B стал текущим без `load()`; он играет уже `listenedMs`. */
-  promote(deck: D, listenedMs: number): void
+  promote(deck: D, listenedMs: number, sound: OwnSound): void
+  /** Живая цель уже текущего B: пользователь мог изменить её, пока ещё звучал A. */
+  targetRate?(deck: D): number | undefined
   /** Дек больше не нужен: остановить элемент (цепочку не рвать — в ней может звенеть хвост эха).
    *  `onStep` — журналу перехода: элемент остановлен (`stopped`) и цепочка приведена в покой (`released`), мс шага. */
   release(deck: D, onStep?: (step: 'stopped' | 'released', opMs: number) => void): void
@@ -224,6 +230,7 @@ interface Live<T, D> {
   bAdvancedAt: number
   seekCooldownUntil: number
   promoted: boolean
+  promotedRate: number
   aReleased: boolean
   bar: number
   lastNow: number
@@ -439,7 +446,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (c.tempoTarget) {
       const rate = fixedTempoRate(c.tempoTarget, anB)
       if (rate === undefined) return null
-      soundB = { rate, linked: false, pitch: pitchAtUserRate(soundB.linked, soundB.rate, soundB.pitch) }
+      soundB = { ...soundB, rate, linked: false, pitch: pitchAtUserRate(soundB.linked, soundB.rate, soundB.pitch) }
     }
     const input = {
       ...settings, vocalsA,
@@ -553,6 +560,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       bAdvancedAt: -Infinity,
       seekCooldownUntil: 0,
       promoted: false,
+      promotedRate: 1,
       aReleased: false,
       bar: this.barOfA(),
       lastNow: this.host.now(),
@@ -648,13 +656,19 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
         return
       } else if (!live.bPlaying) return
       this.syncA(live.bar)
-      if ((!attempt || recovering) && this.syncB(deckB, now)) return // sync may issue a new seek on the promotion tick
+      if ((!attempt || recovering) && this.syncB(deckB, now, secPerBar)) return // sync may issue a new seek on the promotion tick
     }
     if (this.phase === 'prerolling' && live.bar >= Math.min(0, p.bStartBar)) this.phase = 'running'
     this.schedule(now, secPerBar, join ? TICK_MS / 1000 : 0)
     this.watch(live, now)
     if (live.bPlaying && !live.promoted && live.bar >= p.curves.promoteBar) this.promote()
     if (live.promoted && live.bar >= p.curves.endBar) this.wrapUp(A_REST_SEC)
+    else if (live.promoted && p.curves.endBar > p.curves.promoteBar) {
+      // «Эхо» и «На дроп»: после передачи B в миксе ещё слышен хвост A.
+      const duration = p.curves.endBar - p.curves.promoteBar
+      const elapsed = live.bar - p.curves.promoteBar
+      setRate(deckB.el, glideRate(live.promotedRate, this.targetRate(deckB), elapsed, duration))
+    }
   }
 
   /** Журнал хода перехода: начало сведения громкостей и раз в секунду прогресс. */
@@ -852,7 +866,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   }
 
   /** Фаза B к сетке A (§6.3): мелкая ошибка — поправка скорости, большая — перемотка за 10 мс тишины. */
-  private syncB(deck: D, now: number) {
+  private syncB(deck: D, now: number, secPerBar: number) {
     const p = this.pair!
     const live = this.live!
     const base = this.rateB(live.bar)
@@ -863,6 +877,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const wantMs = expectedB(p.plan, p.anB, live.bar)
     const errMs = (deck.el.currentTime * 1000 - wantMs) / (deck.el.playbackRate || 1)
     this.phaseErrMs = errMs
+    // Фазовая поправка нужна в миксе, а не для сольного B. У края перекрытия её вклад плавно исчезает.
+    const remain = Math.max(0, p.curves.promoteBar - live.bar) * secPerBar
+    const progress = clamp(remain * 1000 / GLIDE_MS, 0, 1)
+    const weight = progress * progress * (3 - 2 * progress)
     if (Math.abs(errMs) > PHASE_SEEK_MS && wantMs >= 0 && now >= live.seekCooldownUntil) {
       this.armStart(p, live).playResolved = true
       rampDeck(deck.chain, { gain: 0 }, now, DIP_SEC)
@@ -882,7 +900,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (Math.abs(errMs) <= PHASE_OK_MS) setRate(deck.el, base)
     else {
       const corr = clamp(errMs / CORR_FULL_MS, -CORR_MAX, CORR_MAX)
-      setRate(deck.el, base * (1 - Math.sign(corr) * Math.max(CORR_MIN, Math.abs(corr))))
+      setRate(deck.el, base * (1 - Math.sign(corr) * Math.max(CORR_MIN, Math.abs(corr)) * weight))
     }
     return false
   }
@@ -904,12 +922,13 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.emit(live, 'TRANSITION_PROMOTING_STARTED', `bar=${live.bar.toFixed(2)} promote_bar=${p.curves.promoteBar.toFixed(2)} end_bar=${p.curves.endBar.toFixed(2)}`)
     this.emit(live, 'PROMOTE_STARTED', `listened_ms=${Math.round((this.host.now() - live.bStartedAt) * 1000)}`)
     live.promoted = true
+    live.promotedRate = live.deckB!.el.playbackRate
     this.phase = 'promoting'
     this.done = { from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
     // B уже звучит: снимок до передачи показывает, в каком виде дек уходит плееру
     this.emit(live, 'PROMOTE_NEW_DECK_ACTIVATED', '', { active: ['A', 'A'] })
     const t0 = performance.now()
-    this.host.promote(live.deckB!, (this.host.now() - live.bStartedAt) * 1000)
+    this.host.promote(live.deckB!, (this.host.now() - live.bStartedAt) * 1000, p.soundB)
     this.emit(live, 'PROMOTE_PRIMARY_DECK_SWITCHED', '', { op: performance.now() - t0, active: ['A', 'B'] })
     if (p.curves.promoteBar < p.curves.endBar) return
     this.later(CANCEL_SEC, () => this.releaseA(live, deckA))
@@ -927,8 +946,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (promoted && live.settledExtra !== null) this.emit(live, 'TRANSITION_COMPLETED', live.settledExtra, { active: ['B', 'B'] })
   }
 
-  /** Конец автоматизации: цепочки в нейтраль, скорость B — своя (плавно, её выезд делает хост), дальше снимаем
-   *  сдвиг тона. Менять в трёх местах: ПК, iPhone (`BlendController.swift`), Android (`BlendController*.kt`). */
+  private targetRate(deck: D): number {
+    return this.host.targetRate?.(deck) ?? this.pair!.soundB.rate
+  }
+
+  /** Конец автоматизации: B уже на своей скорости, цепочки в нейтраль, затем снимаем сдвиг тона. */
   private wrapUp(sec: number) {
     const p = this.pair!
     const live = this.live!
@@ -943,8 +965,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const trim = trimAt(p.curves, 'b', live.bar, p.gainMul)
     rampDeck(deckB.chain, { ...p.curves.rest, gain: trim }, t, sec)
     if (trim !== 1) deckB.chain.gain.gain.linearRampToValueAtTime(1, t + sec + GAIN_SETTLE_SEC)
-    // скорость B контроллер здесь не трогает: к своей (из меню / «Для этого трека») её выводит хост плавно —
-    // `hold(false)` → `applySpeed(true)`. Прыжок `playbackRate` слышимого дека — это обрыв звука на передаче (1.0.1)
+    // На штатном конце остаётся только погрешность последнего тика. При раннем «Следующем» или новой
+    // ручной скорости применяем актуальную цель здесь, а не оставляем коэффициент на сольном B.
+    const target = this.targetRate(deckB)
+    if (deckB.el.playbackRate !== target) deckB.el.playbackRate = target
     this.host.hold(false)
     live.settleFrom = t
     live.paused = false

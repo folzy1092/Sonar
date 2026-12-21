@@ -266,6 +266,12 @@ final class PlaylistStore {
         edit(id) { $0.tracks = list }
     }
 
+    /// Rows from the current playlist, reordered by PlaylistEditPlan without dropping new or duplicate entries.
+    func applyEditedTracks(_ tracks: [Track], in id: String) {
+        guard let current = playlist(id), current.tracks != tracks else { return }
+        edit(id) { $0.tracks = tracks }
+    }
+
     /// `live: false` — правка, которой нет в снимке «Поделиться» (скрытие в Медиатеке): живая ссылка не переотправляется.
     private func edit(_ id: String, live: Bool = true, _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }

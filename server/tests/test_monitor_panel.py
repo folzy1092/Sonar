@@ -154,6 +154,19 @@ def test_monitor_backup_status(app, client, con, last_notified, current, label):
     assert f"{label} · последняя копия" in page.text
 
 
+def test_monitor_legacy_status_and_pending_notice_are_distinct(app, client, con):
+    logged_in(client)
+    kv_set(con, "backup:encrypted:state", "stale")  # реальная отметка прежней версии
+    before = client.get("/admin/monitor").text
+    note = "Telegram еще не подтвердил доставку"
+    assert "Давно нет успешной копии · последняя копия" in before and note not in before
+    kv_set(con, backup_jobs.CURRENT_STATE, "ok")
+    kv_set(con, backup_jobs.PENDING_NOTICE, "test-only-private-value")
+    after = client.get("/admin/monitor").text
+    assert "Сохранена · последняя копия" in after and note in after
+    assert "test-only-private-value" not in after
+
+
 @pytest.mark.parametrize(
     ("state", "verified_age", "overdue"),
     [

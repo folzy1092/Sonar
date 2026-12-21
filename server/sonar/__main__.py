@@ -292,13 +292,7 @@ async def main() -> Updater:
     log.info("бот @%s запущен, база %s", me.username, settings.db_path)
     web = asyncio.create_task(serve_web(con, settings, status, ctx))
     checks = asyncio.create_task(status.loop())
-    async def backup_notice(state: str, message: str) -> None:
-        if state == "ok":
-            await logs.event("✅", "Резервное копирование восстановлено")
-        else:
-            await logs.error("Резервная копия Sonar", message)
-
-    backups = asyncio.create_task(backup_jobs.backup_loop(con, settings, backup_notice))
+    backups = asyncio.create_task(backup_jobs.backup_loop(con, settings, logs.backup_notice))
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))
     deep_chat = asyncio.create_task(deep_chat_loop(ctx))

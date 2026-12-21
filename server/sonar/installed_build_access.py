@@ -12,6 +12,7 @@ from . import builds, subs, subscriber_beta
 from .accounts import User
 
 PRIVATE_TTL_MS = 5 * 60_000
+PRIVATE_OFFLINE_TTL_MS = 60 * 60_000
 _NUMBER = re.compile(r"[1-9][0-9]{0,8}")
 
 
@@ -32,9 +33,10 @@ def identity(platform: str, build: str, tag: str | None) -> tuple[int, str] | No
 
 def decide(con: sqlite3.Connection, platform: str, number: int, tag: str, user: User | None,
            *, owner_tg_id: int | None, now: int) -> dict:
-    def verdict(reason: str, channel=None, until=None) -> dict:
+    def verdict(reason: str, channel=None, until=None, offline_until=None) -> dict:
         return {"platform": platform, "build": number, "tag": tag, "allowed": channel is not None,
-                "reason": reason, "channel": channel, "valid_until_ms": until, "fallback_channel": "release"}
+                "reason": reason, "channel": channel, "valid_until_ms": until,
+                "offline_until_ms": offline_until, "fallback_channel": "release"}
 
     # История выдачи всем переживает удаление строки/файла. Пауза распространения не отзывает обычное приложение.
     history = {r[0] for r in con.execute("SELECT sha256 FROM public_build_history WHERE platform=? AND tag=?",
@@ -85,7 +87,9 @@ def decide(con: sqlite3.Connection, platform: str, number: int, tag: str, user: 
                 continue
             needs_deep = True
         until = now + PRIVATE_TTL_MS
+        offline_until = now + PRIVATE_OFFLINE_TTL_MS
         if needs_deep:
             until = min(until, deep.ends_at)
-        return verdict("entitled", b.channel, until)
+            offline_until = min(offline_until, deep.ends_at)
+        return verdict("entitled", b.channel, until, offline_until)
     return verdict("access_denied")

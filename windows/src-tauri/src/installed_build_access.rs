@@ -9,6 +9,7 @@ use crate::commands::Db;
 
 const ORIGIN: &str = "https://try-sonar.ru";
 const MAX_LEASE_MS: u64 = 5 * 60_000;
+const MAX_OFFLINE_MS: u64 = 60 * 60_000;
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -17,11 +18,12 @@ pub(crate) struct Access {
   reason: Option<&'static str>,
   valid_for_ms: Option<u64>,
   valid_until_ms: Option<u64>,
+  offline_until_ms: Option<u64>,
 }
 
 impl Access {
   fn state(kind: &'static str) -> Self {
-    Self { kind, reason: None, valid_for_ms: None, valid_until_ms: None }
+    Self { kind, reason: None, valid_for_ms: None, valid_until_ms: None, offline_until_ms: None }
   }
 
   fn denied(reason: &'static str) -> Self {
@@ -38,6 +40,7 @@ struct Decision {
   reason: String,
   channel: Option<String>,
   valid_until_ms: Option<u64>,
+  offline_until_ms: Option<u64>,
   fallback_channel: String,
 }
 
@@ -45,16 +48,37 @@ fn interpret(d: Decision, build: u64, tag: &str, authenticated: bool, now: u64) 
   if d.platform != "windows" || d.build != build || d.tag != tag || d.fallback_channel != "release" {
     return Access::state("unavailable");
   }
+  if (d.reason != "entitled" || !d.allowed) && d.offline_until_ms.is_some() {
+    return Access::state("unavailable");
+  }
   match (d.allowed, d.reason.as_str(), d.channel.as_deref(), d.valid_until_ms) {
     (true, "public", Some("release"), None) => Access::state("public"),
     (true, "entitled", Some("dev" | "beta" | "release"), Some(until)) if authenticated && until > now => {
-      Access { valid_for_ms: Some((until - now).min(MAX_LEASE_MS)), valid_until_ms: Some(until), ..Access::state("restricted") }
+      let online = until.min(now.saturating_add(MAX_LEASE_MS));
+      let offline = d.offline_until_ms.unwrap_or(online).min(now.saturating_add(MAX_OFFLINE_MS));
+      if offline < online { return Access::state("unavailable"); }
+      Access { valid_for_ms: Some(online - now), valid_until_ms: Some(online), offline_until_ms: Some(offline), ..Access::state("restricted") }
     }
     (false, "sign_in_required", None, None) => Access::denied("sign_in_required"),
     (false, "access_denied", None, None) => Access::denied("access_denied"),
     (false, "unpublished" | "unavailable", None, None) => Access::denied("unpublished"),
     _ => Access::state("unavailable"),
   }
+}
+
+fn network_unavailable(error: &reqwest::Error) -> bool {
+  use std::io::ErrorKind;
+  if error.is_timeout() { return true; }
+  let mut cause = std::error::Error::source(error);
+  while let Some(error) = cause {
+    if error.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(e.kind(),
+      ErrorKind::NetworkDown | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable
+        | ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+        | ErrorKind::TimedOut
+    )) { return true; }
+    cause = error.source();
+  }
+  false
 }
 
 fn public_cached(path: &Path, tag: &str) -> bool {
@@ -83,18 +107,29 @@ pub(crate) async fn installed_build_access(app: AppHandle) -> Access {
   let path = app.path().app_data_dir().ok().map(|dir| dir.join("public-installed-build-v1").join(&tag));
   // Public promotion is durable on the server. Cache only the exact current public build, never a private lease.
   if path.as_deref().is_some_and(|p| public_cached(p, &tag)) { return Access::state("public"); }
-  if crate::offline::guard().is_err() { return Access::state("unavailable"); }
+  if crate::offline::guard().is_err() { return Access::state("offline"); }
 
   // Never send a token belonging to a configured custom account server to the official origin.
   let session = official_session(&app);
   let request = crate::net::update_client().get(format!("{ORIGIN}/api/updates/access/windows/{build}"))
     .query(&[("tag", &tag)]).timeout(Duration::from_secs(8));
   let request = if let Some(token) = session.as_deref() { request.bearer_auth(token) } else { request };
-  let Ok(mut response) = request.send().await else { return Access::state("unavailable"); };
+  let mut response = match request.send().await {
+    Ok(response) => response,
+    Err(error) if session.is_some() && session == official_session(&app) && network_unavailable(&error) =>
+      return Access::state("offline"),
+    Err(_) => return Access::state("unavailable"),
+  };
   if response.status() != reqwest::StatusCode::OK { return Access::state("unavailable"); }
   let mut body = Vec::new();
-  while let Ok(chunk) = response.chunk().await {
-    let Some(chunk) = chunk else {
+  loop {
+    let next = match response.chunk().await {
+      Ok(chunk) => chunk,
+      Err(error) if session.is_some() && session == official_session(&app) && network_unavailable(&error) =>
+        return Access::state("offline"),
+      Err(_) => return Access::state("unavailable"),
+    };
+    let Some(chunk) = next else {
       if crate::offline::guard().is_err() || session != official_session(&app) { return Access::state("unavailable"); }
       let Ok(d) = serde_json::from_slice::<Decision>(&body) else { break; };
       let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else { return Access::state("unavailable"); };
@@ -121,7 +156,19 @@ mod tests {
   fn pending() -> Decision {
     Decision { platform: "windows".into(), build: 42, tag: "windows-v1.2.0+42".into(),
       allowed: true, reason: "entitled".into(), channel: Some("beta".into()), valid_until_ms: Some(1700),
-      fallback_channel: "release".into() }
+      offline_until_ms: None, fallback_channel: "release".into() }
+  }
+
+  #[test]
+  fn offline_window_is_bounded_and_cannot_override_contradictory_response() {
+    let now = 1500;
+    let tag = "windows-v1.2.0+42";
+    let lease = Decision { offline_until_ms: Some(now + MAX_OFFLINE_MS * 2), ..pending() };
+    assert_eq!(interpret(lease, 42, tag, true, now).offline_until_ms, Some(now + MAX_OFFLINE_MS));
+    let old = interpret(pending(), 42, tag, true, now);
+    assert_eq!(old.offline_until_ms, old.valid_until_ms);
+    let inconsistent = Decision { offline_until_ms: Some(1699), ..pending() };
+    assert_eq!(interpret(inconsistent, 42, tag, true, now).kind, "unavailable");
   }
 
   #[test]

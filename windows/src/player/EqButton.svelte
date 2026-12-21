@@ -4,7 +4,7 @@
   // ползунков со значением в дБ сверху и частотой снизу (тянуть мышью, колесо — ±0.5 дБ, двойной клик —
   // 0). Правки звучат сразу (пресет можно только послушать — удержать), «Сохранить» делает кривую общей для всех треков; закрыл без сохранения —
   // вернулась сохранённая. Включён и не ровный — кнопка подсвечена. Открывается и закрывается только кликом.
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import { pop } from '../lib/motion'
@@ -12,6 +12,9 @@
   import { cascadeAll } from '../lib/cascade'
   import { holdPreview } from '../lib/hold-preview'
   import { t } from '../lib/i18n.svelte'
+  import { communityEqLibrary } from '../lib/community-eq.svelte'
+  import { settingsPanel } from '../pages/settings-section.svelte'
+  import { toast } from '../lib/toast.svelte'
   import { EQ_FREQS, EQ_GROUPS, EQ_MAX_DB, PRESET_GROUPS, eq, freqLabel, type EqGroup } from './eq.svelte'
 
   let open = $state(false)
@@ -22,6 +25,10 @@
   let justSaved = $state(false)
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   let drag = $state<number | null>(null)
+  let catalogAway = $state(false)
+  let catalogButton = $state<HTMLButtonElement>()
+  let opener = $state<HTMLButtonElement>()
+  const shared = $derived(communityEqLibrary.saved)
 
   /** Подсветка кнопки: эквалайзер включён и кривая не ровная. */
   const active = $derived(eq.enabled && eq.gains.some((g) => Math.abs(g) >= 0.05))
@@ -44,7 +51,7 @@
     if (root) bounds = boundsFor(root, 340)
   }
   $effect(() => {
-    if (!open || !root) return
+    if (!open || catalogAway || !root) return
     return watchMenuAnchor(root, place)
   })
 
@@ -55,9 +62,39 @@
   }
 
   function close() {
+    unpeek()
     open = false
     naming = false
     eq.discard()
+  }
+
+  function browseCommunity() {
+    unpeek()
+    catalogAway = true
+    settingsPanel.showCommunityEq()
+  }
+
+  $effect(() => {
+    if (!catalogAway || settingsPanel.open) return
+    catalogAway = false
+    place()
+    void tick().then(() => catalogButton?.focus({ preventScroll: true }))
+  })
+
+  async function removeCommunity(id: string) {
+    if (!communityEqLibrary.remove(id)) {
+      toast.show(t('Не получилось удалить копию с этого ПК'))
+      return
+    }
+    await tick()
+    catalogButton?.focus({ preventScroll: true })
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !open || catalogAway) return
+    e.stopPropagation()
+    close()
+    opener?.focus({ preventScroll: true })
   }
 
   function save() {
@@ -94,19 +131,26 @@
 
   onMount(() => {
     const outside = (e: MouseEvent) => {
-      if (open && root && !root.contains(e.target as Node)) close()
+      if (open && !catalogAway && root && !root.contains(e.target as Node)) close()
     }
+    const panel = root
+    panel?.addEventListener('keydown', onKey)
     window.addEventListener('mousedown', outside, true)
-    return () => window.removeEventListener('mousedown', outside, true)
+    return () => {
+      panel?.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', outside, true)
+      clearTimeout(savedTimer)
+      if (catalogAway) eq.discard()
+    }
   })
 </script>
 
 <div class="eq" bind:this={root}>
-  <button class="icon-btn" class:active class:open aria-label={t('Эквалайзер')} title={t('Эквалайзер')} aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>
+  <button class="icon-btn" class:active class:open bind:this={opener} aria-label={t('Эквалайзер')} title={t('Эквалайзер')} aria-haspopup="dialog" aria-expanded={open && !catalogAway} onclick={toggle}>
     <Icon name="adjustments" size={18} />
   </button>
 
-  {#if open}
+  {#if open && !catalogAway}
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
       <button class="head" role="switch" aria-checked={eq.enabled} onclick={() => eq.setEnabled(!eq.enabled)}>
         <span class="ht"><b>{t('Эквалайзер')}</b><small>{t('Настройка звука по частотам')}</small></span>
@@ -119,6 +163,30 @@
             <button class:on={group === g.id} aria-pressed={group === g.id} onclick={() => (group = g.id)}>{t(g.label)}</button>
           {/each}
         </div>
+
+        {#if group === 'mine'}
+          <div class="community-line">
+            <h4>{t('Из сообщества')}</h4>
+            <button type="button" class="chip community-add" bind:this={catalogButton} onclick={browseCommunity}
+              aria-label={t('Открыть пресеты сообщества')} title={t('Открыть пресеты сообщества')}>
+              <Icon name="plus" size={16} />
+            </button>
+          </div>
+          {#if shared.length}
+            <div class="grid shared" use:cascadeAll>
+              {#each shared as p (p.id)}
+                <span class="chip" class:on={p.gains.every((g, i) => Math.abs(g - eq.gains[i]) < 0.05)}>
+                  <button class="pick" title={p.author_display_name ? `${p.name} · ${p.author_display_name}` : p.name}
+                    use:holdPreview={{ onhold: () => peek(p.gains), onrelease: unpeek }}
+                    onclick={() => eq.set(p.gains)}>{p.name}</button>
+                  <button class="del" type="button" aria-label={t('Удалить копию «{name}»', { name: p.name })}
+                    title={t('Удалить')} onclick={() => removeCommunity(p.id)}><Icon name="x" size={11} /></button>
+                </span>
+              {/each}
+            </div>
+          {/if}
+          <h4 class="personal-label">{t('Мои')}</h4>
+        {/if}
 
         {#key group}
           <div class="grid" use:cascadeAll>
@@ -389,9 +457,16 @@
     opacity: 0;
     transition: opacity var(--fast) var(--ease);
   }
-  .chip:hover .del {
+  .chip:hover .del,
+  .chip:focus-within .del {
     opacity: 1;
   }
+  .community-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+  .community-line h4, .personal-label { margin: 0; font-size: calc(12px * var(--fs, 1)); font-weight: 650; color: var(--text-2); }
+  .personal-label { margin-top: 12px; }
+  .shared { margin-top: 7px; }
+  .community-add { width: 32px; }
+  .community-add:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .chip.add {
     grid-column: 1 / -1;
     gap: 6px;

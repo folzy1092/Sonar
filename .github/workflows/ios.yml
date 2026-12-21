@@ -17,6 +17,7 @@ on:
       - 'ios/**'
       - 'windows/src/i18n/**'
       - '.github/workflows/ios.yml'
+      - '.github/build-requests/client-checks.txt'
   pull_request:
     paths:
       - 'ios/**'
@@ -251,16 +252,21 @@ jobs:
 
       - name: Сборка IPA
         env:
+          SONAR_ENFORCE_BUILD_ACCESS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true && inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}
           SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
           SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
           xcodebuild archive -project Sonar.xcodeproj -scheme Sonar -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/Sonar.xcarchive -derivedDataPath build/DDR \
             CODE_SIGNING_ALLOWED=NO SONAR_RELEASE_AT="$(date -u +%s)" CURRENT_PROJECT_VERSION="$BUILD" \
+            SONAR_ENFORCE_BUILD_ACCESS="$SONAR_ENFORCE_BUILD_ACCESS" \
             SONAR_UPDATE_CI_PUBLIC_KEYS="$SONAR_UPDATE_CI_PUBLIC_KEYS" \
             SONAR_UPDATE_DECISION_PUBLIC_KEYS="$SONAR_UPDATE_DECISION_PUBLIC_KEYS" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
           mkdir -p build/Payload
           cp -R build/Sonar.xcarchive/Products/Applications/Sonar.app build/Payload/
+          # Не полагаемся на архив из кеша: сверяем фактический флаг и для кандидата, и для preview.
+          ACCESS_FLAG="$(/usr/libexec/PlistBuddy -c 'Print :SonarEnforceBuildAccess' build/Payload/Sonar.app/Info.plist 2>/dev/null || true)"
+          test "$ACCESS_FLAG" = "$SONAR_ENFORCE_BUILD_ACCESS"
           # виджет «Домой» встроен в приложение (без него сборка не нужна — ловим сразу)
           test -f build/Payload/Sonar.app/PlugIns/SonarWidget.appex/Info.plist
           # в нём — символ знака Sonar для кнопки Пункта управления (sonar.mark.symbolset → Assets.car)

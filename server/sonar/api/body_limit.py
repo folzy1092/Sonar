@@ -15,6 +15,7 @@ LARGER = (
     (PREFIX + "/sync/", 6 * 1024 * 1024),
     (PREFIX + "/plays/import", 6 * 1024 * 1024),
 )
+SMALLER = {PREFIX + "/community/eq-presets": 1024}
 SKIP_SUFFIX = "/support/uploads"
 
 
@@ -25,7 +26,7 @@ def limit_for(path: str) -> int | None:
     for prefix, cap in LARGER:
         if path.startswith(prefix):
             return cap
-    return DEFAULT_MAX
+    return SMALLER.get(path, DEFAULT_MAX)
 
 
 BODY = json.dumps({"error": {"code": "too_large", "message": "Тело запроса слишком большое"}}, ensure_ascii=False).encode()

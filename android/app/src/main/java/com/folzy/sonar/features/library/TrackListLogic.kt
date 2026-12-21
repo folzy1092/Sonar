@@ -36,6 +36,9 @@ class TrackListBackend(
 }
 
 object TrackListLogic {
+    /** Only the owner sees playlist management. An ordinary local list has no server owner. */
+    fun showOwnerMenu(list: SonarPlaylist, viewer: String?, offline: Boolean): Boolean = !offline && list.owned(viewer)
+
     /** «217 треков, 6 ч 51 мин» у своего плейлиста, как на ПК; у Любимых и пустого — только число. */
     fun countLine(count: Int, durationMs: Long, withDuration: Boolean): String =
         if (withDuration && durationMs > 0) tracksCount(count) + ", " + PlaylistDuration.text(durationMs) else tracksCount(count)

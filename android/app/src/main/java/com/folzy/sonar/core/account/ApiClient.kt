@@ -226,6 +226,11 @@ class ApiClient(
         catch (_: IllegalArgumentException) { throw ApiError.badResponse }
     }
 
+    /** A write without a response body, bound to the session that initiated it. */
+    internal suspend fun callForSession(method: String, path: String, expectedSession: String) {
+        execute(method, path, expectedSession = expectedSession)
+    }
+
     /** Runtime decision: the guest request must not pick up a login which happened after dispatch. */
     internal suspend fun installedBuildAccess(number: Int, expectedSession: String?): com.folzy.sonar.core.update.BuildAccessReply {
         val bytes = execute("GET", "updates/access/android/$number", authorized = expectedSession != null,

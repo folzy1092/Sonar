@@ -3,7 +3,7 @@
 import { action } from '../lib/actions'
 import type { IconName } from '../components/icons'
 
-export type SettingsTab = 'account' | 'subscription' | 'interface' | 'player' | 'services' | 'integrations' | 'system'
+export type SettingsTab = 'account' | 'subscription' | 'interface' | 'player' | 'services' | 'integrations' | 'community' | 'system'
 
 // Названия вкладок и подразделов — по-русски: это ключи перевода, `t()` при показе (SettingsPanel),
 // чтобы смена языка подхватывалась сразу.
@@ -15,6 +15,7 @@ export const TABS: { id: SettingsTab; title: string }[] = [
   { id: 'player', title: 'Плеер' },
   { id: 'services', title: 'Сервисы' },
   { id: 'integrations', title: 'Интеграции' },
+  { id: 'community', title: 'Сообщество' },
   { id: 'system', title: 'Система' },
 ]
 
@@ -51,6 +52,7 @@ export const SUBS: Record<SettingsTab, SettingsSub[]> = {
   ],
   services: [{ id: 'services', title: 'Сервисы', icon: 'key' }],
   integrations: [{ id: 'apps', title: 'Приложения', icon: 'stack' }],
+  community: [{ id: 'community-eq', title: 'Сообщество', icon: 'world' }],
   system: [
     { id: 'general', title: 'Общее', icon: 'adjustments' },
     { id: 'hotkeys', title: 'Клавиши', icon: 'keyboard' },
@@ -91,6 +93,7 @@ export const NAV: NavGroup[] = [
       { tab: 'integrations', sub: 'apps' },
       { tab: 'system', sub: 'hotkeys' },
       { tab: 'system', sub: 'remote' },
+      { tab: 'community', sub: 'community-eq' },
     ],
   },
   {
@@ -133,6 +136,8 @@ class SettingsPanel {
   open = $state(false)
   tab = $state<SettingsTab>('player')
   sub = $state('audio')
+  returnToEq = $state(false)
+  eqJump = $state(0)
 
   show(tab?: SettingsTab, sub?: string) {
     action('open settings')
@@ -145,13 +150,21 @@ class SettingsPanel {
     this.open = true
   }
 
+  showCommunityEq() {
+    this.returnToEq = true
+    this.eqJump++
+    this.show('community', 'community-eq')
+  }
+
   close() {
     this.open = false
+    this.returnToEq = false
   }
 
   toggle() {
     if (!this.open) action('open settings')
-    this.open = !this.open
+    if (this.open) this.close()
+    else this.open = true
   }
 }
 

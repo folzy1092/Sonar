@@ -105,12 +105,16 @@ internal class ServiceDeckHost(
 
     override fun after(sec: Double, run: () -> Unit): BlendTimer = BlendCoroutineTimer(scope, sec, run)
 
-    override suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean {
+    override suspend fun prepareDeck(
+        deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit, stale: () -> Boolean,
+    ): Boolean {
         val player = deck as? BlendPlayerDeck ?: return false
         val resolver = localFirst(PlaybackService.resolve, AppLocalSources)
         val raw = resolveForPreload(resolver, track) ?: return false
         val source = withStitch(track, raw, fresh = false)
         val cover = AppLocalSources.coverOffMain(track)
+        if (stale()) return false
+        beforeMount()
         if (stale()) return false
         player.load(mediaItemOf(track, source, cover), startMs)
         return awaitReady(player, stale)

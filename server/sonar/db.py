@@ -114,6 +114,17 @@ CREATE TABLE IF NOT EXISTS user_blocks (
   created_at    INTEGER NOT NULL,
   PRIMARY KEY (user_id, blocked_id)
 ) WITHOUT ROWID;
+-- Каталог эквалайзера: публикуются только явно выбранные снимки кривой (COMMUNITY_EQ.md).
+CREATE TABLE IF NOT EXISTS community_eq_presets (
+  id            TEXT PRIMARY KEY NOT NULL,
+  author_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  gains_json    TEXT NOT NULL,
+  version       INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS community_eq_presets_feed ON community_eq_presets(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS community_eq_presets_author ON community_eq_presets(author_id);
 -- совместные плейлисты (collab.py): кто в составе; строки плейлиста — у каждого в sync_rows
 CREATE TABLE IF NOT EXISTS playlist_collab (
   playlist_id   TEXT NOT NULL,

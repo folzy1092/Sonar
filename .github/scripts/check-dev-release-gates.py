@@ -31,17 +31,20 @@ MOBILE_READY = "steps.candidate.outputs.ready == 'true' && "
 MOBILE_HAS_KEY = {"ios": "", "android": "env.HAS_KEY == 'true' && "}
 WINDOWS_REQUEST = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'folzy1092/Sonar' && github.actor_id == github.repository_owner_id && github.event.sender.id == fromJSON(github.repository_owner_id) }}"
 WINDOWS_REQUEST_SCRIPT = """set -euo pipefail
-# Before executing a tracked helper, prove that the push did not change it.
-parent="$(git rev-parse --verify HEAD^ 2>/dev/null)" || exit 0
-[[ "$parent" == "$EVENT_BEFORE" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 0
-[[ "$(git diff-tree --no-commit-id -r --no-renames --name-only "$parent" HEAD)" == '.github/release-requests/windows.txt' ]] || exit 0
+# Run the gate only against a fast-forward with unchanged action and gate code.
+[[ "$EVENT_BEFORE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 0
+git merge-base --is-ancestor "$EVENT_BEFORE" HEAD || exit 0
+git diff --quiet "$EVENT_BEFORE" HEAD -- .github/workflows/windows.yml .github/scripts/windows-candidate-request.py || exit 0
 python3 .github/scripts/windows-candidate-request.py
 """
-WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '')) }}"
+WINDOWS_SIGN = "${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && needs.request.result == 'skipped' && inputs.publish == true) || (github.event_name == 'push' && needs.request.result == 'success' && needs.request.outputs.approved == 'true' && needs.request.outputs.source != '' && (needs.request.outputs.route == 'request' || needs.request.outputs.route == 'automatic'))) }}"
 WINDOWS_PREVIEW = "${{ !cancelled() && (needs.request.result == 'success' || needs.request.result == 'skipped') && needs.request.outputs.approved != 'true' && !(" + MANUAL_PUBLISH + ") }}"
 DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' && "
 ALLOW_ANNOUNCE = "inputs.announce == true"
 WINDOWS_REFRESH = DISPATCH_ONLY + "steps.ver.outputs.release == 'true' && inputs.refresh_latest == true"
+MOBILE_REFRESH = {
+    label: key + MOBILE_READY + "inputs.refresh_latest == true" for label, key in MOBILE_HAS_KEY.items()
+}
 ANNOUNCE_GUARDS = {
     "ios": MOBILE_READY + ALLOW_ANNOUNCE,
     "android": MOBILE_HAS_KEY["android"] + MOBILE_READY + ALLOW_ANNOUNCE,
@@ -50,18 +53,27 @@ ANNOUNCE_GUARDS = {
 READ = {"contents": "read"}
 WRITE = {"contents": "write"}
 
+CLIENT_CHECKS = ".github/build-requests/client-checks.txt"
 PUSH_PATHS = {
-    "ios": ("ios/**", "windows/src/i18n/**", ".github/workflows/ios.yml"),
-    "android": ("android/**", "windows/src/i18n/**", ".github/workflows/android.yml"),
-    "windows": ("windows/**", "shared/settings-profile*.ts", ".github/workflows/windows.yml", ".github/release-requests/windows.txt"),
+    "ios": ("ios/**", "windows/src/i18n/**", ".github/workflows/ios.yml", CLIENT_CHECKS),
+    "android": ("android/**", "windows/src/i18n/**", ".github/workflows/android.yml", CLIENT_CHECKS),
+    "windows": ("windows/**", "shared/settings-profile*.ts", ".github/workflows/windows.yml", CLIENT_CHECKS, ".github/release-requests/windows.txt"),
     "site": ("site/**", "shared/settings-profile*.ts", "updates/**", "brand/**", "windows/src/lib/subscription.ts",
              "windows/src/lib/share-link.ts", ".github/workflows/site.yml"),
     "server": ("server/**", ".github/workflows/server.yml", "updates/flags-vectors.json", "updates/signing-vectors.json"),
 }
-PR_PATHS = {label: PUSH_PATHS[label] for label in ("ios", "android", "server")}
+PR_PATHS = {label: tuple(path for path in PUSH_PATHS[label] if path != CLIENT_CHECKS)
+            for label in ("ios", "android", "server")}
 PREVIEWS = {"ios": ("translations", "test", "build"), "android": ("scripts", "build"),
             "windows": ("preview",), "site": ("preview",), "server": ("test",)}
 WRITERS = {"ios": "release", "android": "release", "windows": "build", "site": "build"}
+ACCESS_ENV = "SONAR_ENFORCE_BUILD_ACCESS"
+ACCESS_FLAG = "inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || ''"
+ACCESS_STEPS = {
+    "ios": ("build", "xcodebuild archive", "${{ " + MANUAL_PUBLISH + " && " + ACCESS_FLAG + " }}"),
+    "android": ("release", "./gradlew assembleRelease", "${{ " + ACCESS_FLAG + " }}"),
+    "windows": ("build", "npx tauri build", "${{ " + ACCESS_FLAG + " }}"),
+}
 SAMPLES = {"ios": "ios/Sonar/App.swift", "android": "android/app/build.gradle.kts",
            "windows": "windows/src/index.ts", "site": "site/src/index.astro", "server": "server/sonar/web.py"}
 RELEASE = re.compile(r"\bgh\s+release\s+(create|upload|edit|delete)\b")
@@ -103,11 +115,15 @@ def _windows(workflow: dict) -> None:
     gate = jobs["request"]
     require(gate.get("if") == WINDOWS_REQUEST and gate.get("permissions") == READ
             and gate.get("outputs") == {"approved": "${{ steps.request.outputs.approved }}",
-                                        "source": "${{ steps.request.outputs.source }}"}
+                                        "source": "${{ steps.request.outputs.source }}",
+                                        "route": "${{ steps.request.outputs.route }}"}
             and gate.get("steps") == [
-                {"uses": "actions/checkout@v5", "with": {"fetch-depth": "2", "persist-credentials": "false"}},
-                {"id": "request", "shell": "bash", "env": {"EVENT_BEFORE": "${{ github.event.before }}"}, "run": WINDOWS_REQUEST_SCRIPT},
-            ], "Windows request must validate an explicit trusted push with read-only permissions")
+                {"uses": "actions/checkout@v5", "with": {"fetch-depth": "0", "persist-credentials": "false"}},
+                {"id": "request", "shell": "bash",
+                 "env": {"EVENT_BEFORE": "${{ github.event.before }}",
+                         "AUTO_CANDIDATE": "${{ vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}"},
+                 "run": WINDOWS_REQUEST_SCRIPT},
+            ], "Windows candidate gate must validate trusted pushes with read-only permissions and explicit rollout")
     _checks_only("windows/request", workflow, gate)
     require("concurrency" not in workflow
             and jobs["build"].get("concurrency") == {"group": "windows-release-main", "cancel-in-progress": "false"}
@@ -147,6 +163,11 @@ def _windows(workflow: dict) -> None:
             and "secrets.TAURI_SIGNING_PRIVATE_KEY" in signed[0].get("env", {}).get("TAURI_SIGNING_PRIVATE_KEY", "")
             and 'test -n "$SONAR_UPDATE_CI_PUBLIC_KEYS" && test -n "$SONAR_UPDATE_DECISION_PUBLIC_KEYS"' in signed[0]["run"],
             "Windows main build needs signing and both trust-key sets")
+    require(signed[0].get("env", {}).get("CANDIDATE_ROUTE") == "${{ needs.request.outputs.route }}" and
+            'if [[ "$CANDIDATE_ROUTE" == "automatic" ]]; then' in signed[0]["run"] and
+            '[[ "$SONAR_ENFORCE_BUILD_ACCESS" == "1" ]]' in signed[0]["run"].split("fi", 1)[0] and
+            "exit 1" in signed[0]["run"].split("fi", 1)[0],
+            "Windows automatic candidate must compile with build access enabled")
     publish = [s for s in main_steps if PUBLISH.search(s.get("run", ""))]
     require(len(publish) == 3 and all("steps.ver.outputs.release == 'true'" in s.get("if", "") for s in publish),
             "Windows GitHub release, optional latest and server announcement must retain the release output gate")
@@ -163,21 +184,50 @@ def _windows(workflow: dict) -> None:
 
 
 def _windows_latest_eligible(job: dict, step: dict, event: str, ref: str, publish: bool,
-                             refresh_latest: bool, release_ready: bool) -> bool:
+                             refresh_latest: bool, release_ready: bool, route: str | None = None) -> bool:
     require(step.get("if") == WINDOWS_REFRESH, "Windows latest alias requires its own explicit opt-in")
-    return _eligible(job, event, ref, publish) and refresh_latest and release_ready
+    return event == "workflow_dispatch" and _eligible(job, event, ref, publish, route) and refresh_latest and release_ready
+
+
+def _build_access_opt_in(label: str, workflow: dict) -> None:
+    jobs = workflow["jobs"]
+    candidates = [(job_name, step) for job_name, job in jobs.items() for step in job["steps"]
+                  if ACCESS_ENV in step.get("env", {})]
+    require(all(ACCESS_ENV not in job.get("env", {}) for job in jobs.values()) and len(candidates) == 1,
+            f"{label}: build access flag must be scoped to one packaging step")
+    [(job_name, step)] = candidates
+    candidate_job, command, expression = ACCESS_STEPS[label]
+    body = step.get("run", "")
+    require(job_name == candidate_job and command in body and step["env"][ACCESS_ENV] == expression,
+            f"{label}: build access requires an explicit 1 on candidate builds only")
+    if label == "ios":
+        require('SONAR_ENFORCE_BUILD_ACCESS="$SONAR_ENFORCE_BUILD_ACCESS"' in body and
+                "Print :SonarEnforceBuildAccess" in body,
+                "ios: pass and verify build access in the archived application")
+
+
+def _mobile_latest_eligible(label: str, job: dict, step: dict, event: str, ref: str, publish: bool,
+                            refresh_latest: bool, release_ready: bool, *, matches_sha: bool = True,
+                            has_key: bool = True) -> bool:
+    require(step.get("if") == MOBILE_REFRESH[label], f"{label}: latest alias requires its own explicit opt-in")
+    return (event == "workflow_dispatch" and _eligible(job, event, ref, publish, matches_sha=matches_sha)
+            and refresh_latest and release_ready and (has_key or label != "android"))
 
 
 def _mobile_candidate(label: str, job: dict) -> dict:
     steps = job["steps"]
     aliases = [step for step in steps if re.search(rf"gh release (?:create|upload|edit) {label}-latest\b",
                                                   step.get("run", ""))]
-    require(len(aliases) == 1 and aliases[0].get("if") == MOBILE_HAS_KEY[label] + MOBILE_READY + "inputs.refresh_latest == true",
-            f"{label}: latest alias requires its own opt-in and a ready candidate")
+    require(len(aliases) == 1 and aliases[0].get("if") == MOBILE_REFRESH[label],
+            f"{label}: latest alias requires its own explicit opt-in and a ready candidate")
     candidates = [s for s in steps if s.get("id") == "candidate"]
     require(len(candidates) == 1 and steps.index(candidates[0]) < steps.index(aliases[0]),
             f"{label}: prepare the candidate before refreshing latest")
-    body = candidates[0].get("run", "")
+    candidate = candidates[0]
+    body = candidate.get("run", "")
+    require(candidate.get("if") == ("env.HAS_KEY == 'true'" if label == "android" else MAIN_ONLY)
+            and candidate.get("env", {}).get("CANDIDATE_ONLY") == "${{ !inputs.refresh_latest && !inputs.announce }}",
+            f"{label}: signed candidate must stay in the guarded release job")
     require('gh release create "$TAG"' in body and '--target "$GITHUB_SHA"' in body
             and '--prerelease --latest=false' in body and 'sign-artifact.mjs' in body and 'sonar-artifact.jws' in body
             and '"$CANDIDATE_ONLY" == true && -z "$SONAR_UPDATE_CI_PRIVATE_KEY"' in body
@@ -226,7 +276,8 @@ def _triggers(workflow: dict, event: str, ref: str, path: str) -> bool:
     return any(fnmatchcase(path, pattern) for pattern in event_settings["paths"])
 
 
-def _eligible(job: dict, event: str, ref: str, publish: bool = False, *, matches_sha: bool = True) -> bool:
+def _eligible(job: dict, event: str, ref: str, publish: bool = False, route: str | None = None,
+              *, matches_sha: bool = True) -> bool:
     condition = job.get("if")
     if condition is None:
         return True
@@ -240,17 +291,22 @@ def _eligible(job: dict, event: str, ref: str, publish: bool = False, *, matches
         return event == "workflow_dispatch" and ref == MAIN and publish and matches_sha
     if condition in (WINDOWS_SIGN, WINDOWS_PREVIEW):
         manual_release = event == "workflow_dispatch" and ref == MAIN and publish
-        return not manual_release if condition == WINDOWS_PREVIEW else manual_release
+        verified_push = event == "push" and ref == MAIN and route in ("request", "automatic")
+        if condition == WINDOWS_PREVIEW:
+            return not (manual_release or verified_push)
+        return manual_release or (condition == WINDOWS_SIGN and verified_push)
     raise GateError(f"unrecognized job guard: {condition}")
 
 
 def _announcement_eligible(
     label: str, job: dict, step: dict, event: str, ref: str,
-    publish: bool, announce: bool, release_ready: bool,
+    publish: bool, announce: bool, release_ready: bool, route: str | None = None,
+    *, matches_sha: bool = True, has_key: bool = True,
 ) -> bool:
     condition = step.get("if")
     require(condition == ANNOUNCE_GUARDS[label], f"{label}: unrecognized announcement guard: {condition}")
-    return _eligible(job, event, ref, publish) and announce and release_ready
+    return (event == "workflow_dispatch" and _eligible(job, event, ref, publish, route, matches_sha=matches_sha)
+            and announce and release_ready and (has_key or label != "android"))
 
 
 def check(workflows: dict[str, dict]) -> int:
@@ -271,6 +327,7 @@ def check(workflows: dict[str, dict]) -> int:
                     f"{label}: pull-request paths changed")
         if label in CLIENTS:
             _inputs(workflow, label)
+            _build_access_opt_in(label, workflow)
 
         require(workflow.get("permissions") == READ and "env" not in workflow,
                 f"{label}: workflow defaults must not provide write permissions or shared environment")

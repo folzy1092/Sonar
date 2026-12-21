@@ -656,6 +656,12 @@ CREATE TABLE list_share_saves (
 CREATE INDEX list_share_saves_at ON list_share_saves(at);
 ```
 
+## Снимки эквалайзера сообщества (сервер)
+
+`community_eq_presets`: ID пресета, `author_id` (FK на `users`, CASCADE), `name`, `gains_json`, `version`, `created_at`.
+Лента читает индекс по `(created_at, id)`, лимит автора — индекс по `author_id`. Только явно опубликованные кривые;
+личные пресеты не копируются. См. [COMMUNITY_EQ.md](COMMUNITY_EQ.md).
+
 ## Вебхуки (сервер, PACK_2 §8, 2026-12-01)
 
 ```sql

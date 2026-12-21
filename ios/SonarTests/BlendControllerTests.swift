@@ -1167,12 +1167,12 @@ final class BlendControllerTests: XCTestCase {
 
     func testRetiredPreloadCannotCommitOrClearANewerRequest() {
         var lease = PlaybackPreloadLease()
-        let retired = lease.begin()
+        let retired = lease.begin(position: 1, ref: "b")
         XCTAssertTrue(lease.owns(retired))
         lease.invalidate()
         XCTAssertFalse(lease.owns(retired))
 
-        let next = lease.begin()
+        let next = lease.begin(position: 1, ref: "replacement")
         XCTAssertFalse(lease.owns(retired))
         lease.finish(retired)
         XCTAssertTrue(lease.owns(next))

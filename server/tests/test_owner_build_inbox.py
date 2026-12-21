@@ -278,7 +278,7 @@ def test_review_does_not_change_role_or_release_and_stale_review_is_noop(ctx, co
 def test_private_test_churn_does_not_prune_current_reviewed_subscriber_package(ctx, con):
     from sonar import subscriber_beta
     first = "ios-build-776"
-    ctx.github.by_tag[first]["published_at"] = "2026-12-16T12:00:00Z"  # до всех следующих сборок
+    ctx.github.by_tag[first]["published_at"] = "2026-12-16T12:00:00Z"  # до всех следующих сборок, независимо от даты запуска
     press(ctx, "bld:self:" + first)
     private(ctx, first)
     reviewed(ctx, first)

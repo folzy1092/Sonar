@@ -11,6 +11,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.model.Track
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Test
@@ -147,6 +148,8 @@ private class FakeHost : DecksHost {
     override var isLoading = false
     override var blendOn = false
     override var crossfadeSec = 0.0
+    val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
+    val buffering = mutableMapOf<String, CompletableDeferred<Unit>>()
     var prepareOk = true
     var analyses = mapOf<String, BlendAnalysis>()
     var nowValue = 0.0
@@ -183,10 +186,21 @@ private class FakeHost : DecksHost {
         return FakeTimer { timers.remove(id) }
     }
 
-    override suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean {
+    override suspend fun prepareDeck(
+        deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit, stale: () -> Boolean,
+    ): Boolean {
         prepares.add(Prepare(deck, track, startMs))
+        pending[track.ref]?.await()
         if (stale() || !prepareOk) return false
+        beforeMount()
+        if (stale()) return false
         (deck as FakeDeck).load(track, startMs)
+        buffering[track.ref]?.let {
+            deck.isReady = false
+            it.await()
+            if (stale() || deck.ref != track.ref) return false
+            deck.isReady = true
+        }
         return true
     }
 
@@ -569,6 +583,52 @@ class ServiceDecksCrossfadeTest {
     }
 
     @Test
+    fun replacingNextWhilePreparingNeverPromotesOldAudioUnderNewTitle() {
+        for (oldFirst in listOf(true, false)) {
+            val r = rig()
+            val old = CompletableDeferred<Unit>()
+            val fresh = CompletableDeferred<Unit>()
+            r.host.pending.putAll(mapOf("b" to old, "c" to fresh))
+            r.seekMain(182.0)
+            r.decks.tick(1.0, false)
+            assertEquals(listOf("b"), r.host.prepares.map { it.track.ref })
+            r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 180_000), r.host.tracks[1])
+            r.decks.onQueueChanged()
+            r.decks.tick(1.0, false)
+            if (oldFirst) old.complete(Unit)
+            fresh.complete(Unit)
+            r.seekMain(195.0)
+            r.decks.tick(1.0, false)
+            if (!oldFirst) old.complete(Unit)
+            assertSame(r.first, r.main, "prepared media alone must not promote the next deck")
+            assertEquals(1f, r.first.volume)
+            r.run(0.15)
+            assertEquals("c", r.host.currentTrack?.ref)
+            assertEquals("c", r.main.ref)
+            assertEquals(1, r.host.promotions.size)
+        }
+    }
+
+    @Test
+    fun appendBehindNextPreservesAlreadyPendingPreload() {
+        val r = rig()
+        val pending = CompletableDeferred<Unit>()
+        r.host.pending["b"] = pending
+        r.seekMain(182.0)
+        r.decks.tick(1.0, false)
+        r.host.tracks += FakeHost.track("c", 180_000)
+        r.decks.onQueueChanged()
+        r.decks.tick(1.0, false)
+        pending.complete(Unit)
+        r.seekMain(195.0)
+        r.decks.tick(1.0, false)
+        assertEquals(listOf("b"), r.host.prepares.map { it.track.ref })
+        assertSame(r.first, r.main)
+        r.run(0.15)
+        assertEquals("b", r.main.ref)
+    }
+
+    @Test
     fun sleepEndOfTrackDropsPreparedAndSilencesOutgoing() {
         val r = rig()
         r.seekMain(171.0)
@@ -790,6 +850,52 @@ class ServiceDecksBlendTest {
             r.main.timeSec += 0.5
             r.run(0.5)
         }
+    }
+
+    @Test
+    fun cancelledDjReleaseCannotClearReadyReplacement() = checkCancelledDj(slowSource = false, slowBuffer = false)
+
+    @Test
+    fun cancelledDjReleaseCannotClearBufferingReplacement() = checkCancelledDj(slowSource = false, slowBuffer = true)
+
+    @Test
+    fun cancelledDjFadeCanFinishWhileReplacementIsResolving() = checkCancelledDj(slowSource = true, slowBuffer = false)
+
+    private fun checkCancelledDj(slowSource: Boolean, slowBuffer: Boolean) {
+        val r = rig()
+        loadedForBlend(r)
+        assertEquals("b", r.standby.ref)
+        val gate = CompletableDeferred<Unit>()
+        if (slowSource) r.host.pending["c"] = gate
+        if (slowBuffer) r.host.buffering["c"] = gate
+        // У C нет анализа: после отмены DJ тот же дек нужен обычному кроссфейду.
+        r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 122_000))
+        r.decks.onQueueChanged()
+        r.seekMain(100.0)
+        r.decks.tick(1.0, false)
+        assertEquals("c", r.host.prepares.last().track.ref)
+        if (slowSource) {
+            r.host.advance(0.20)
+            assertEquals("b", r.standby.ref, "пока ищется источник C, B может дозвучать")
+            r.host.advance(0.15)
+            assertNull(r.standby.ref, "старый B не остается в деке после затухания")
+            gate.complete(Unit)
+        }
+        assertEquals("c", r.standby.ref)
+        assertEquals(!slowBuffer, r.standby.isReady)
+        val resetCount = r.standby.resets
+        r.host.advance(0.35)
+        assertEquals(resetCount, r.standby.resets, "старый таймер не должен сбрасывать новый C")
+        assertEquals("c", r.standby.ref)
+        if (slowBuffer) gate.complete(Unit)
+        r.seekMain(118.0)
+        r.decks.tick(1.0, false)
+        assertSame(r.first, r.main, "a surviving replacement must still pass the fresh output probe")
+        r.run(0.15)
+        assertSame(r.second, r.main)
+        assertEquals("c", r.host.currentTrack?.ref)
+        assertEquals("c", r.main.ref)
+        assertTrue(r.main.isPlaying)
     }
 
     @Test

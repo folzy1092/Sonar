@@ -12,6 +12,7 @@ vi.mock('../lib/api', () => ({
   },
 }))
 
+import { api } from '../lib/api'
 import { tempo } from './tempo.svelte'
 import { ownSound } from './blend/player-host'
 
@@ -42,6 +43,36 @@ describe('tempo.nextSound', () => {
     expect(tempo.nextSound).toEqual({ rate: 1, pitch: 0, linked: true })
     // сведение: B без своего звука получает именно это
     expect(ownSound(null, tempo.keep, tempo.nextSound)).toEqual({ rate: 1, pitch: 0, linked: true })
+  })
+
+  it('готовый звук B применяется при передаче синхронно и не перечитывается', () => {
+    const calls = vi.mocked(api.trackSound).mock.calls.length
+    tempo.trackChanged('b', { ...own, rate: 0.85 })
+    expect(tempo.perTrack).toBe(true)
+    expect(tempo.rate).toBe(0.85)
+    expect(vi.mocked(api.trackSound).mock.calls).toHaveLength(calls)
+  })
+
+  it('устаревший ответ A не меняет A после A→B→A и новой ручной скорости', async () => {
+    let oldA!: (sound: typeof own) => void
+    vi.mocked(api.trackSound).mockImplementationOnce(() => new Promise(resolve => { oldA = resolve }))
+    tempo.trackChanged('a')
+    tempo.trackChanged('b', null)
+    tempo.trackChanged('a', { ...own, rate: 0.85 })
+    tempo.setRate(2)
+    oldA(own)
+    await flush()
+    expect(tempo.rate).toBe(2)
+  })
+
+  it('ответ текущего трека не перетирает ручную скорость, заданную пока его искали', async () => {
+    let reply!: (sound: typeof own) => void
+    vi.mocked(api.trackSound).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    tempo.trackChanged('a')
+    tempo.setRate(2)
+    reply(own)
+    await flush()
+    expect(tempo.rate).toBe(2)
   })
 
   it('без «Сохранять для след. треков» — 1× и тон 0, связь тона остаётся', async () => {

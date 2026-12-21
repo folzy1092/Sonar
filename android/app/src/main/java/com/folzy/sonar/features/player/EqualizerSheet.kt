@@ -24,9 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,6 +48,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.community.CommunityEqSnapshot
+import com.folzy.sonar.features.settings.CommunityEqScreen
+import com.folzy.sonar.features.settings.communityEqCopies
+import com.folzy.sonar.features.settings.rememberCommunityEqOwner
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
@@ -61,7 +68,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 // Лист «Эквалайзер» — порт `EqualizerSheet` iPhone (`ios/Sonar/Features/Settings/Player/AudioSettingsView.swift`): 12 полос
 // ±12 дБ — каждая строкой с горизонтальным ползунком (слева частота, справа дБ; середина — 0), сверху кривая АЧХ, пресеты
-// чипами (свои — «Мои», `audio.eq_presets`, первыми; «+» сохраняет текущую кривую, долгое нажатие на свой — «Удалить»),
+// чипами («Из сообщества» и «Мои», `audio.eq_presets`; «+» открывает каталог, отдельное сохранение — для личной кривой),
 // переключатель вкл / выкл и «Сбросить». Кривая — в `SoundPrefs.setEqGains`: плеер слышит сразу. Логика —
 // `EqualizerLogic`. **Менять в обоих местах: iOS, Android.**
 
@@ -95,6 +102,10 @@ internal fun EqualizerContent() {
     val sound by prefs.state.collectAsState()
     var mine by remember { mutableStateOf(EqualizerUserPresets.load(presetStore)) }
     var naming by remember { mutableStateOf(false) }
+    var showCommunity by remember { mutableStateOf(false) }
+    val owner = rememberCommunityEqOwner()
+    val fromCommunity = communityEqCopies(owner)
+    var selectedCommunity by remember(owner) { mutableStateOf<CommunityEqSnapshot?>(null) }
     var active by remember { mutableStateOf<Int?>(null) }
     val gains = sound.eqGains
     val enabled = sound.eqEnabled
@@ -114,15 +125,38 @@ internal fun EqualizerContent() {
             enabled = enabled,
             canReset = enabled && !EqMath.isFlat(gains),
             onToggle = prefs::setEqEnabled,
-            onReset = { prefs.setEqGains(EqMath.flat) },
+            onReset = {
+                selectedCommunity = null
+                prefs.setEqGains(EqMath.flat)
+            },
             modifier = Modifier.padding(horizontal = Sp.gutter),
         )
         EqualizerCurve(gains = gains, active = active, enabled = enabled, modifier = Modifier.padding(horizontal = Sp.gutter))
+        val selected = selectedCommunity?.takeIf { it.gains == gains }
+        CommunityPresets(
+            presets = fromCommunity,
+            selectedId = selected?.id,
+            enabled = enabled,
+            onOpen = { showCommunity = true },
+            onApply = { preset ->
+                if (owner != null) {
+                    SonarApp.account.withCurrentOwner(owner.generation) {
+                        if (SonarApp.account.user?.id == owner.accountId) {
+                            prefs.setEqGains(preset.gains)
+                            selectedCommunity = preset
+                        }
+                    }
+                }
+            },
+        )
         Presets(
             mine = mine,
-            current = current,
+            current = current.takeIf { selected == null },
             enabled = enabled,
-            onApply = { prefs.setEqGains(it.gains) },
+            onApply = {
+                selectedCommunity = null
+                prefs.setEqGains(it.gains)
+            },
             onSave = { naming = true },
             onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
         )
@@ -139,11 +173,15 @@ internal fun EqualizerContent() {
                 onActive = { active = it },
                 onGain = { band, db ->
                     val now = prefs.state.value.eqGains
-                    if (db != now[band]) prefs.setEqGains(EqualizerLogic.withGain(now, band, db))
+                    if (db != now[band]) {
+                        selectedCommunity = null
+                        prefs.setEqGains(EqualizerLogic.withGain(now, band, db))
+                    }
                 },
             )
         }
     }
+    if (showCommunity) CommunityEqScreen(onDismiss = { showCommunity = false })
     if (naming) {
         NameDialog(
             title = t("Сохранить текущий"),
@@ -186,7 +224,45 @@ private fun Header(enabled: Boolean, canReset: Boolean, onToggle: (Boolean) -> U
     }
 }
 
-/** Чипы пресетов: «+», свои, встроенные; подсвечен тот, что совпадает с кривой. */
+/** Catalog navigation stays available even when the EQ itself is off. */
+@Composable
+private fun CommunityPresets(
+    presets: List<CommunityEqSnapshot>,
+    selectedId: String?,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    onApply: (CommunityEqSnapshot) -> Unit,
+) {
+    Text(
+        t("Из сообщества"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold),
+        modifier = Modifier.padding(horizontal = Sp.gutter),
+    )
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(PlusSide)
+                .pressable(scale = 0.9f, onClick = onOpen)
+                .semantics { contentDescription = t("Открыть пресеты сообщества") }
+                .background(Theme.raised.copy(alpha = CHIP_ALPHA), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_plus), contentDescription = null, tint = Theme.text, modifier = Modifier.size(18.dp))
+        }
+        for (preset in presets) {
+            key(preset.id) {
+                Box(Modifier.alpha(if (enabled) 1f else DISABLED_ALPHA)) {
+                    Chip(preset.name, on = preset.id == selectedId, enabled = enabled, onClick = { onApply(preset) })
+                }
+            }
+        }
+    }
+}
+
+/** Personal presets retain their existing key and name replacement; saving isn't the catalog button. */
 @Composable
 private fun Presets(
     mine: List<EqMath.Preset>,
@@ -197,6 +273,14 @@ private fun Presets(
     onDelete: (EqMath.Preset) -> Unit,
 ) {
     Row(
+        Modifier.fillMaxWidth().padding(horizontal = Sp.gutter),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+    ) {
+        Text(t("Мои"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold), modifier = Modifier.weight(1f))
+        TextButton(onClick = onSave, enabled = enabled) { Text(t("Сохранить текущий")) }
+    }
+    if (mine.isNotEmpty()) Row(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
@@ -205,19 +289,20 @@ private fun Presets(
         horizontalArrangement = Arrangement.spacedBy(Sp.s2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(PlusSide)
-                .pressable(scale = 0.9f, enabled = enabled, onClick = onSave)
-                .semantics { contentDescription = t("Сохранить текущий") }
-                .background(Theme.raised.copy(alpha = CHIP_ALPHA), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(painterResource(R.drawable.ic_plus), contentDescription = null, tint = Theme.text, modifier = Modifier.size(18.dp))
-        }
         for (preset in mine) {
             UserChip(preset, on = current?.builtin == false && current.name == preset.name, enabled, onApply, onDelete)
         }
+    }
+    Text(
+        t("Встроенные"), color = Theme.textSecondary, style = TypeScale.small.style(FontWeight.SemiBold),
+        modifier = Modifier.padding(horizontal = Sp.gutter),
+    )
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         for (preset in EqMath.presets) {
             Chip(t(preset.name), on = current?.builtin == true && current.name == preset.name, enabled = enabled, onClick = { onApply(preset) })
         }

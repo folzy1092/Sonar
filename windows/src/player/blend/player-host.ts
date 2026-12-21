@@ -5,6 +5,7 @@
 import Hls from 'hls.js'
 import { releaseMse } from '../mse/mse-stream'
 import { api, type StreamUrl, type Track, type TrackSound } from '../../lib/api'
+import { importScopeEpoch } from '../../lib/import-scope'
 import { settings } from '../../lib/settings.svelte'
 import { tempo } from '../tempo.svelte'
 import type { BlendAnalysis } from './analysis'
@@ -29,7 +30,8 @@ export interface HostSide {
   analysis(ref: string): BlendAnalysis | null
   vocals?(ref: string): BlendVocalSnapshot | undefined
   /** B стал текущим; вернуть hls.js прежнего дека, чтобы хост освободил его вместе с деком. */
-  promote(el: HTMLAudioElement, hls: Hls | null, stream: StreamUrl, track: Track, listenedMs: number): Hls | null
+  promote(el: HTMLAudioElement, hls: Hls | null, stream: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null): Hls | null
+  targetRate?(el: HTMLAudioElement): number | undefined
   hold(on: boolean): void
   /** Фатальная ошибка hls.js у загруженного B. */
   deckError(el: HTMLAudioElement): void
@@ -204,21 +206,24 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     vocals: (ref) => side.vocals?.(ref),
     sound: async (ref) => {
       // не текущие значения: у A может быть свой звук, а B его не получит (tempo.trackChanged вернёт общий)
-      const cur = tempo.nextSound
-      const s = await api.trackSound(ref).catch(() => null)
-      return ownSound(s, tempo.keep, cur)
+      const scope = importScopeEpoch()
+      const value = await api.trackSound(ref).catch(() => undefined)
+      const savedSound = value === undefined || scope !== importScopeEpoch() ? undefined : { value, scope }
+      return { ...ownSound(savedSound?.value ?? null, tempo.keep, tempo.nextSound), savedSound }
     },
     load,
-    promote(deck, listenedMs) {
+    promote(deck, listenedMs, sound) {
       const h = held.get(deck.el)
       if (!h?.stream || !h.track) return
       held.delete(deck.el)
-      const oldHls = side.promote(deck.el, h.hls, h.stream, h.track, listenedMs)
+      const savedSound = sound.savedSound?.scope === importScopeEpoch() ? sound.savedSound.value : undefined
+      const oldHls = side.promote(deck.el, h.hls, h.stream, h.track, listenedMs, savedSound)
       // прежний текущий дек контроллер отпустит через `release` — вместе с его hls.js
       const prev = side.otherDeck()
       if (prev) held.set(prev, { hls: oldHls, stream: null, track: null })
     },
     release,
+    targetRate: (deck) => side.targetRate?.(deck.el),
     hold: (on) => side.hold(on),
     event,
     disabledRemotely: () => side.disabledRemotely?.() ?? false,

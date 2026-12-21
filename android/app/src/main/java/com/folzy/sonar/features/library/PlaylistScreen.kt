@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.HiddenPlaylists
 import com.folzy.sonar.core.account.PrivacyKey
 import com.folzy.sonar.core.i18n.t
@@ -61,6 +62,8 @@ fun PlaylistScreen(
     LaunchedEffect(current == null) { if (current == null) onClose() }
     val allTracks = current?.tracks.orEmpty()
     val offline by OfflineFlag.state.collectAsState()
+    val accountState by SonarApp.account.state.collectAsState()
+    val viewer = (accountState as? AccountState.SignedIn)?.user?.username
     val downloaded by SonarApp.downloads.downloaded.collectAsState()
     // офлайн: только то, что есть на телефоне (`docs/OFFLINE.md` §6)
     val tracks = remember(allTracks, offline, downloaded) { if (offline) SonarApp.offline.filter.tracks(allTracks) else allTracks }
@@ -100,7 +103,7 @@ fun PlaylistScreen(
             when {
                 current == null -> Unit
                 // свой плейлист: «⋯» с правками и инструментами списка
-                current.owned(null) && !offline -> PlaylistMenu(store, current, showUndo)
+                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo)
                 // чужой (совместный, где ты участник) и офлайн: правок нет, экспорт — как на iPhone; дубли — не в офлайне
                 else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo)
             }

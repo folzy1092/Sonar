@@ -178,10 +178,12 @@ function setup(over: Setup = {}) {
     promoted: [] as { deck: Deck; listenedMs: number }[],
     released: [] as Deck[],
     held: [] as boolean[],
+    releaseRates: [] as number[],
     loads: 0,
     events: [] as Ev[],
   }
   let vocal: BlendVocalSnapshot | undefined
+  let requestedRate: number | undefined
   const ctl = new BlendController<Track, Deck>({
     now: clock,
     nyquist: NYQUIST,
@@ -204,7 +206,11 @@ function setup(over: Setup = {}) {
       log.released.push(deck)
       onStep?.('released', 2)
     },
-    hold: (on) => log.held.push(on),
+    targetRate: () => requestedRate,
+    hold: (on) => {
+      log.held.push(on)
+      if (!on && log.promoted.length) log.releaseRates.push(log.promoted.at(-1)!.deck.el.playbackRate)
+    },
     event: (name, extra, info) => log.events.push({ name, extra, info, bWrites: info?.deckB?.el.rateWrites.length ?? 0 }),
     disabledRemotely: () => remotelyOff,
   })
@@ -266,7 +272,7 @@ function setup(over: Setup = {}) {
   const bUnpaused = () => !!deckB() && !deckB()!.el.paused
   const bPlaying = () => bUnpaused() && log.events.some((e) => e.name === 'TRANSITION_SECOND_DECK_STARTED')
 
-  return {
+  return { setTargetRate: (rate: number) => { requestedRate = rate },
     ctl,
     deckA,
     deckB,
@@ -677,7 +683,7 @@ describe('BlendController', () => {
     expect(s.ctl.phase).toBe('idle')
     expect(s.log.held).toEqual([true, false])
   })
-  it('синк с разным BPM: после промоута контроллер не пишет скорость B ни разу, до него — без скачков больше поправки фазы', async () => {
+  it('синк с разным BPM: сглаженная фазовая поправка исчезает к снятию удержания', async () => {
     const s = setup({ bpmB: 124, soundB: { rate: 1.07, pitch: 0, linked: false } })
     await s.toPreroll()
     await s.until(s.bPlaying)
@@ -699,9 +705,28 @@ describe('BlendController', () => {
     const atPromote = s.log.events.find((e) => e.name === 'PROMOTE_NEW_DECK_ACTIVATED')!.bWrites
     expect(atPromote).toBeGreaterThan(first)
     for (const w of b.rateWrites.slice(first, atPromote)) expect(Math.abs(w.to - w.from)).toBeLessThanOrEqual(0.03)
-    // промоут, wrapUp и снятие сдвига: скорость слышимого B контроллер не трогает — к своей её выводит хост плавно
-    expect(b.rateWrites).toHaveLength(atPromote)
+    for (const w of b.rateWrites.slice(atPromote)) expect(Math.abs(w.to - w.from)).toBeLessThanOrEqual(0.003)
+    expect(s.log.releaseRates).toEqual([1.07])
     expect(s.log.held).toEqual([true, false])
+  })
+
+  it('на хвосте эха B меняет скорость до снятия удержания и завершает на актуальной цели', async () => {
+    const s = setup({ settings: { type: 'echo' }, soundB: { rate: 1, pitch: 0, linked: false } })
+    await s.toPreroll()
+    await s.until(() => s.log.promoted.length > 0)
+    const b = s.deckB()!.el
+    const before = b.playbackRate
+    s.setTargetRate(0.85)
+    await s.advance(STEP)
+    expect(s.log.held).toEqual([true])
+    expect(b.playbackRate).toBeLessThan(before)
+    expect(b.playbackRate).toBeGreaterThan(0.85)
+    await s.until(() => s.log.releaseRates.length > 0)
+    expect(s.log.releaseRates).toEqual([0.85])
+    expect(b.paused).toBe(false)
+    const writes = b.rateWrites.length
+    await s.advance(1.65)
+    expect(b.rateWrites).toHaveLength(writes)
   })
 
   it('журнал: один id на весь переход, события передачи дека идут по порядку', async () => {

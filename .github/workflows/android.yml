@@ -29,6 +29,7 @@ on:
       - 'android/**'
       - 'windows/src/i18n/**'
       - '.github/workflows/android.yml'
+      - '.github/build-requests/client-checks.txt'
   pull_request:
     paths:
       - 'android/**'
@@ -182,6 +183,7 @@ jobs:
       - name: Подписанный release-APK
         if: env.HAS_KEY == 'true'
         env:
+          SONAR_ENFORCE_BUILD_ACCESS: ${{ inputs.refresh_latest != true && inputs.announce != true && vars.SONAR_ENFORCE_BUILD_ACCESS == '1' && '1' || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
