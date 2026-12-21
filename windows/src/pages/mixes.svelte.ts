@@ -5,15 +5,17 @@
 import { api, type Artist, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
 import { t } from '../lib/i18n.svelte'
-import { isLocalRef } from '../lib/services'
+import { byId, isLocalRef } from '../lib/services'
 import { relatedLookup } from '../lib/artist-map/api'
 import {
   cleanPool,
   cleanSimilar,
+  curatedMix,
   dayKey,
   dedupe,
   isFresh,
-  limitPerArtist,
+  MIX_LIMIT,
+  mixSeeds,
   parseSeed,
   pickWithReasons,
   readCache,
@@ -32,11 +34,12 @@ import { prefList } from '../lib/artist-prefs-core'
 import { TEMPLATES } from '../lib/smart'
 
 // v2 — «Свежие» без хвоста и добора, с причинами: старый кэш дня с мусором не читаем
-const CACHE_KEY = 'sonar.home-mixes.v2'
+const CACHE_KEY = 'sonar.home-mixes.v3'
+const preferredSource = () => byId(settings.get('general.platform'))?.id
 /** Сколько затравок (любимых треков) спрашиваем о похожем. */
-const SEEDS = 6
+const SEEDS = 8
 /** Сколько похожих берём на одну затравку. */
-const PER_SEED = 30
+const PER_SEED = 40
 /** Сколько истории смотрим, чтобы понять, каких исполнителей пользователь уже знает. */
 const KNOWN_HISTORY = 500
 /** В «Твоём вечере» и «Похоже на трек» одного исполнителя может быть больше, чем в «Новом». */
@@ -58,6 +61,8 @@ function storageSet(c: MixCache) {
   }
 }
 
+const eligibleMix = (t: Track) => t.available !== false && !wave.isDisliked(t.ref) && !artistTaste.isNever(t)
+
 /** Любимые, которые давно не играли (как шаблон умного плейлиста «Давно не слушал», но окно — месяц). */
 const CAPSULE_STALE_DAYS = 30
 
@@ -77,9 +82,10 @@ async function gatherTaste() {
   ])
   const statArtists = [stats?.top_artist?.name, ...(stats?.more_artists ?? []).map((a) => a.name)].filter((n): n is string => !!n)
   const known = [...recent, ...favs].flatMap((x) => trackArtists(x).map((a) => a.name)).concat(liked.map((a) => a.name), statArtists)
-  const seedRefs = [...(stats?.top_tracks ?? []).slice(0, 3).map((x) => x.ref), ...favs.slice(0, 3).map((x) => x.ref), ...recent.slice(0, 3).map((x) => x.ref)]
-  // файлы с компьютера похожего не знают — не затравки
-  const seeds = [...new Set(seedRefs)].filter((ref) => !isLocalRef(ref)).slice(0, SEEDS)
+  const seedsFromMedia = mixSeeds([...favs.slice(0, 30), ...recent.slice(0, 30)].filter(x => !isLocalRef(x.ref)), preferredSource(), SEEDS)
+  // Keep the most-played anchors, then distinct artists and both catalogs if available.
+  const head = (stats?.top_tracks ?? []).slice(0, 2).map(x => x.ref).filter(ref => !isLocalRef(ref))
+  const seeds = [...new Set([...head, ...seedsFromMedia.map(x => x.ref)])].slice(0, SEEDS)
   // подпись затравки для «почему этот трек» — её исполнитель
   const artistOf = new Map<string, string>()
   for (const x of [...(stats?.top_tracks ?? []), ...favs, ...recent]) if (x.artist && !artistOf.has(x.ref)) artistOf.set(x.ref, x.artist)
@@ -121,9 +127,9 @@ class Mixes {
       case 'capsule':
         return this.capsule
       case 'daypart':
-        return limitPerArtist(dedupe(home.mix), MAX_PER_ARTIST_LOOSE)
+        return curatedMix(home.mix.filter(eligibleMix), preferredSource(), MAX_PER_ARTIST_LOOSE)
       case 'recent':
-        return dedupe(home.recent)
+        return dedupe(home.recent.filter(x => x.available !== false)).slice(0, MIX_LIMIT)
       case 'new':
         return this.newTracks
       case 'fresh':
@@ -264,10 +270,10 @@ class Mixes {
       const pools = ok.map((x) => x.pool)
       const seedLabels = ok.map((x) => seedLabel(x.ref))
       const exclude = new Set(seeds)
-      const base = { known, taste, related, exclude, seedLabels }
-      const picked = pickWithReasons(pools, base)
+      const base = { known, taste, related, exclude, seedLabels, preferSource: preferredSource() }
+      const picked = pickWithReasons(pools, { ...base, filter: eligibleMix, fillToLimit: true, maxPerArtist: MAX_PER_ARTIST_LOOSE })
       // «Свежие» — только надёжные (советуют ≥ 2 затравки или сосед любимых): мало — значит мало, без добора
-      const fresh = pickWithReasons(pools, { ...base, filter: (x) => isFresh(x), fill: false })
+      const fresh = pickWithReasons(pools, { ...base, filter: (x) => eligibleMix(x) && isFresh(x), fill: false })
       this.newTracks = picked.map((p) => p.track)
       this.fresh = fresh.map((p) => p.track)
       this.reasons = Object.fromEntries([...picked, ...fresh].map((p) => [p.track.ref, p.why]))
@@ -296,7 +302,10 @@ class Mixes {
     }
     // пока грузили, выбрали другой трек — его запрос пропустили из-за флага, грузим заново
     if (this.seed?.ref !== seed.ref) return this.loadLike(force)
-    this.like = list ? limitPerArtist(cleanSimilar(dedupe(list.filter((x) => x.ref !== seed.ref))), MAX_PER_ARTIST_LOOSE) : []
+    const related = list?.filter(x => x.ref !== seed.ref && eligibleMix(x)) ?? []
+    // Keep source choice before the length/copy cleanup, then spread real related tracks.
+    const distinct = curatedMix(related, preferredSource(), MAX_PER_ARTIST_LOOSE, related.length)
+    this.like = curatedMix(cleanSimilar(distinct, MIX_LIMIT), preferredSource(), MAX_PER_ARTIST_LOOSE)
     this.likeFor = seed.ref
     if (list) this.save()
   }

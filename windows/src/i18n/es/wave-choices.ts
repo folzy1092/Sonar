@@ -20,4 +20,5 @@ export default {
   "Фильтры сработают при следующем подборе.": "Los filtros se aplicarán a la próxima selección.",
   "Сбросить фильтры": "Restablecer filtros",
   "Мало совпадений. Попробуй другой язык или жанр": "No hay suficientes coincidencias. Prueba otro idioma o género.",
+  "Не удалось проверить все источники Sonar Mix. Попробуй ещё раз": "Sonar Mix no pudo comprobar todas las fuentes. Inténtalo otra vez",
 }

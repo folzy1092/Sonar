@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { WavePickRevision, waveChoiceKey, waveChoices } from './wave-controls'
+import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_CODE, waveShortageFromError, waveShortageFromTracks, WavePickRevision, waveChoiceKey, waveChoices } from './wave-controls'
 
 it('normalizes unknown defaults and keeps novelty, genre and language independent', () => {
   const ordinary = waveChoices(null, undefined, 'x')
@@ -23,4 +23,16 @@ it('discards the oldest result on A → B → A, but not repeated identical read
       expect(stamps[Number(from)] === stamps[Number(to)], row).toBe(expected === 'true')
     }
   }
+})
+
+
+describe('partial typed Wave response', () => {
+  it('distinguishes scarcity and provider errors without calling a valid partial result a failure', () => {
+    expect(waveShortageFromError(WAVE_FILTER_EMPTY)).toBe('matches')
+    expect(waveShortageFromError(new Error(WAVE_PROVIDER_CODE))).toBe('provider')
+    expect(waveShortageFromError(new Error('offline'))).toBeNull()
+    expect(waveShortageFromTracks([{ wave_shortage: 'matches' }])).toBe('matches')
+    expect(waveShortageFromTracks([{ wave_shortage: 'provider' }, {}])).toBe('provider')
+    expect(waveShortageFromTracks([{}])).toBeNull()
+  })
 })

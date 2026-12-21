@@ -45,7 +45,14 @@ with sync_playwright() as pw:
           gen.start(); await ctx.resume(); player.analyser=analyser; player.playing=true
           const sample=document.createElement('canvas'); sample.width=96; sample.height=48
           const capture=sample.getContext('2d',{willReadFrequently:true})
+          let retries = 0
           window.heroArt = {
+            shortage: cause => {
+              wave.error = null
+              wave.shortage = cause
+              wave.retryShortage = async () => { retries++; wave.shortage = null }
+            },
+            retries: () => retries,
             tone: on => gain.gain.setTargetAtTime(on?.75:0, ctx.currentTime, .02),
             filters: () => [settings.get('wave.track_language'), settings.get('wave.genre')],
             frame: () => {
@@ -71,6 +78,17 @@ with sync_playwright() as pw:
         expect(status).to_have_count(0)
         expect(hero.locator('.listen')).to_be_focused()
         assert p.evaluate('heroArt.filters()') == ['any', 'any']
+
+        p.evaluate("heroArt.shortage('matches')")
+        expect(status).to_contain_text('Мало совпадений')
+        expect(reset).to_have_count(0)  # No misleading reset if filters are already unrestricted.
+        p.evaluate("heroArt.shortage('provider')")
+        expect(status).to_contain_text('Не удалось проверить все источники Sonar Mix')
+        expect(reset).to_have_count(0)
+        hero.get_by_role('button', name='Повторить', exact=True).press('Enter')
+        expect(status).to_have_count(0)
+        assert p.evaluate('heroArt.retries()') == 1
+        expect(hero.locator('.listen')).to_be_focused()
 
         collage = p.locator('.mix .art:has(.grid)').first
         expect(collage.locator('.grid img')).to_have_count(4)

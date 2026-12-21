@@ -68,7 +68,7 @@ class Home {
   async load() {
     this.loading = !this.recent.length
     try {
-      ;[this.recent, this.mix] = await Promise.all([api.recentTracks(RECENT), api.daypartMix(24).catch(() => [])])
+      ;[this.recent, this.mix] = await Promise.all([api.recentTracks(RECENT), api.daypartMix(90).catch(() => [])])
     } catch {
       // вне приложения — пусто
     } finally {

@@ -128,6 +128,34 @@ impl Policy {
   pub fn needs_lyrics(self) -> bool { self.language.is_some() }
   pub fn active(self) -> bool { self.needs_lyrics() || self.rap }
 
+  /// Fixed discovery queries widen the pool; the query itself is never evidence about a track.
+  pub fn supplement_queries(self, mode: &str) -> Vec<String> {
+    let (language, vocal) = match self.language {
+      Some(0) => ("english", "english vocals"),
+      Some(1) => ("русский", "русский вокал"),
+      _ => ("", ""),
+    };
+    let genre = if self.rap { if self.language == Some(1) { "хип-хоп" } else { "hip hop" } } else { "" };
+    let mood = match (mode, self.language) {
+      ("sad", Some(1)) => "грустная музыка",
+      ("sad", _) => "melancholic songs",
+      ("fun", Some(1)) => "весёлая музыка",
+      ("fun", _) => "upbeat songs",
+      ("calm" | "sleep" | "focus", Some(1)) => "спокойная музыка",
+      ("calm" | "sleep" | "focus", _) => "soft chill songs",
+      ("hard", Some(1)) => "энергичная музыка",
+      ("hard", _) => "high energy songs",
+      ("night", Some(1)) => "ночная музыка",
+      ("night", _) => "late night songs",
+      (_, Some(1)) => "современная музыка",
+      _ => "alternative pop songs",
+    };
+    let join = |parts: &[&str]| parts.iter().copied().filter(|value| !value.is_empty()).collect::<Vec<_>>().join(" ");
+    let first = join(&[language, mood, genre]);
+    let second = join(&[vocal, genre]);
+    std::iter::once(first).chain((!second.is_empty()).then_some(second)).collect()
+  }
+
   /// Меньше — увереннее. None — кандидат точно не подходит или данных нет даже для добора.
   pub fn rank(self, reference: &str, tags: &str, original: Language) -> Option<u8> {
     let words = tokens(tags);
@@ -142,24 +170,32 @@ impl Policy {
       if reference.starts_with("ym:") { rank = 2; } // слабая подсказка жанра альбома
     }
     let Some(wanted) = self.language else { return Some(rank); };
-    let voiced: Vec<_> = SOURCE_LANG.iter().enumerate().filter(|(_, lang)| has(&["vocals", lang])
-      || has(&["vocal", "language", lang]) || has(&["lyrics", "language", lang])).map(|(i, _)| i).collect();
-    let evidence = if original != Language::Unknown { original }
-      else if voiced.len() == 1 { Language::Primary(voiced[0]) }
-      else if has(&["instrumental"]) || has(&["instrumental", "only"]) || has(&["no", "vocals"]) {
-        Language::Instrumental
-      } else { Language::Unknown };
-    let language_rank = match evidence {
+    let language_names: [&[&str]; 6] = [
+      &["english"], &["русский", "russian"], &["español", "spanish"], &["українська", "ukrainian"],
+      &["deutsch", "german"], &["polski", "polish"],
+    ];
+    let language_rank = match original {
       Language::Primary(i) if i == wanted => 0,
       Language::Primary(_) | Language::Instrumental => return None,
       Language::Mixed { counts, recognized } if counts[wanted] * 10 >= recognized * 3 => 1,
       Language::Mixed { .. } => return None,
       Language::Unknown => {
-        let tags_for: Vec<_> = SOURCE_LANG.iter().enumerate().filter(|(i, lang)| has(&["language", lang]) || has(&["lang", lang])
-          || (*i == 0 && has(&["english", "rap"])) || (*i == 1 && (has(&["russian", "rap"]) || has(&["русский", "рэп"]))))
-          .map(|(i, _)| i).collect();
-        if voiced.len() > 1 || tags_for != [wanted] { return None; }
-        2
+        if has(&["instrumental"]) || has(&["no", "vocals"]) { return None; }
+        let mut declarations = [false; SOURCE_LANG.len()];
+        let mut voiced = false;
+        for (i, code) in SOURCE_LANG.iter().enumerate() {
+          let voice = std::iter::once(code).chain(language_names[i].iter()).any(|name| {
+            has(&["vocals", name]) || has(&[name, "vocals"]) || has(&["vocal", "language", name])
+              || has(&["lyrics", "language", name])
+          }) || (i == 1 && (has(&["русский", "вокал"]) || has(&["вокал", "русский"])));
+          let tag = std::iter::once(code).chain(language_names[i].iter())
+            .any(|name| has(&["language", name]) || has(&["lang", name]))
+            || (i == 0 && has(&["english", "rap"])) || (i == 1 && (has(&["russian", "rap"]) || has(&["русский", "рэп"])));
+          declarations[i] = voice || tag;
+          voiced |= voice;
+        }
+        if !declarations[wanted] || declarations.iter().filter(|&&declared| declared).count() != 1 { return None; }
+        if voiced { 0 } else { 2 }
       }
     };
     Some(3 * language_rank + rank)
@@ -186,6 +222,21 @@ mod tests {
       let actual = style.rank(fields[3], fields[4], classify(&original)).map(i16::from).unwrap_or(-1);
       assert_eq!(actual, fields[5].parse::<i16>().unwrap(), "{}", fields[0]);
     }
+  }
+
+  #[test]
+  fn english_any_genre_discovery_keeps_signal_per_record() {
+    let policy = Policy::new(Some("en"), None);
+    assert_eq!(policy.supplement_queries("sad"), ["english melancholic songs", "english vocals"]);
+    assert!(!policy.supplement_queries("sad").iter().any(|q| q.contains("hip hop")));
+    assert_eq!(policy.rank("sc:1", "indie English Vocals", Language::Unknown), Some(0));
+    assert_eq!(policy.rank("yt:1", "english pop aesthetic", Language::Unknown), None);
+    assert_eq!(policy.rank("sc:1", "English Vocals", Language::Primary(1)), None);
+    assert_eq!(policy.rank("sc:1", "English Vocals instrumental", Language::Unknown), None);
+    assert_eq!(policy.rank("sc:1", "English Vocals language ru", Language::Unknown), None);
+    assert_eq!(policy.rank("sc:1", "English vocals Russian vocals", Language::Unknown), None);
+    assert_eq!(policy.rank("sc:1", "English vocals Russian vocals", Language::Primary(0)), Some(0));
+    assert_eq!(policy.rank("sc:1", "vocals English language en", Language::Unknown), Some(0));
   }
 
   #[test]

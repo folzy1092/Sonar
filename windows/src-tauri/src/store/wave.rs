@@ -97,6 +97,16 @@ impl Store {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
   }
 
+  /// Use existing library/listening anchors, not arbitrary tracks seen on this installation.
+  /// Cached original lyrics/tags are evaluated against the current policy after selection.
+  pub fn wave_style_reserve(&self, source: &str) -> Result<Vec<crate::providers::Track>> {
+    let mut seen = HashSet::new();
+    let refs = self.recent_like_refs(250)?.into_iter().chain(self.recent_play_refs(250)?)
+      .filter(|r| r.split_once(':').is_some_and(|(key, _)| key == source) && seen.insert(r.clone()))
+      .take(100).collect::<Vec<_>>();
+    self.tracks(&refs)
+  }
+
   /// Последние лайки треков (новые первыми).
   pub fn recent_like_refs(&self, n: usize) -> Result<Vec<String>> {
     self.refs(

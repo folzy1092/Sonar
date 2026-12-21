@@ -13,6 +13,9 @@ describe('«Свежее» в Sonar Mix', () => {
     expect(freshShort('own', [similar])).toBe(false)
     expect(freshShort('fresh', [{}])).toBe(true)
   })
+  it('каталожный добор новому слушателю не приписывает лайки или историю', () => {
+    expect(waveWhyText({ kind: 'filter' })).toBe('Подходит под выбранный фильтр')
+  })
   it('причина у свежего трека', () => {
     expect(waveWhyText({ kind: 'fresh' })).toBe('Свежий релиз: ты его ещё не слышал')
   })

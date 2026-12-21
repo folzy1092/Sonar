@@ -25,7 +25,7 @@ import { offline } from '../lib/offline.svelte'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext } from '../lib/rooms/room-context'
 import { telemetry } from '../lib/telemetry.svelte'
-import { WAVE_FILTER_EMPTY, waveChoices } from '../lib/wave-controls'
+import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_UNAVAILABLE, waveChoices, waveShortageFromError, waveShortageFromTracks, type WaveShortage } from '../lib/wave-controls'
 import { recommendationStartPending, startRecommendation } from './recommendation-start'
 
 export const WAVE_CONTEXT = 'wave'
@@ -54,7 +54,10 @@ const preferences = () => waveChoices(settings.get('wave.discovery'), settings.g
 function ctx(sid: string) {
   return { mode: settings.get('wave.mode'), starter_artists: firstArtists.selected, ...preferences(), tz_min: new Date().getTimezoneOffset(), session_id: sid }
 }
-const waveErrorText = (error: unknown) => String(error).includes(WAVE_FILTER_EMPTY) ? t(WAVE_FILTER_EMPTY) : errorText(error)
+const waveErrorText = (error: unknown) => {
+  const reason = waveShortageFromError(error)
+  return reason === 'matches' ? t(WAVE_FILTER_EMPTY) : reason === 'provider' ? t(WAVE_PROVIDER_UNAVAILABLE) : errorText(error)
+}
 
 /** Id сессии волны. `crypto.randomUUID` есть только в безопасном контексте — на всякий случай запасной путь. */
 const newSessionId = () =>
@@ -77,6 +80,7 @@ const MAX_START_RESTARTS = 3
 class Wave {
   loading = $state(false)
   error = $state<string | null>(null)
+  shortage = $state<WaveShortage | null>(null)
   /** Заранее подобранная порция — обложки на главной и мгновенный старт. */
   preview = $state<Track[]>([])
   /** Обложки на главной — «лицо» стиля волны. Задаются при подборе порции, включении и смене
@@ -187,6 +191,7 @@ class Wave {
           this.preview = []
           this.previewFilter = ''
           this.error = null
+          this.shortage = null
           if (!this.active) this.covers = []
         })
       })
@@ -243,10 +248,12 @@ class Wave {
       this.previewAt = Date.now()
       if (!this.active || !this.covers.length) this.covers = this.preview.slice(0, 3)
       this.error = null
+      if (!this.active) this.shortage = waveShortageFromTracks(tracks)
       this.retries = 0
     } catch (e) {
       if (!current()) return
       this.error = waveErrorText(e)
+      if (!this.active) this.shortage = waveShortageFromError(e)
       // на старте сервисы могут ещё подключаться — пробуем ещё пару раз, чтобы главная не осталась пустой
       if (this.error !== t(WAVE_FILTER_EMPTY) && !this.covers.length && this.retries < 3) {
         this.retries++
@@ -305,11 +312,14 @@ class Wave {
         sid = newSessionId()
         tracks = await api.wavePortion({ seed: seed ?? null, ...ctx(sid) })
       }
-      if (current()) this.error = null
-      else stale = true
+      if (current()) {
+        this.error = null
+        this.shortage = waveShortageFromTracks(tracks)
+      } else stale = true
     } catch (e) {
       if (current()) {
         this.error = waveErrorText(e)
+        this.shortage = waveShortageFromError(e)
         toast.show(this.error)
         return
       }
@@ -396,6 +406,10 @@ class Wave {
     return run
   }
 
+  retryShortage(): Promise<void> {
+    return this.active ? this.more() : this.prefetch(true)
+  }
+
   private orderedTracks(): Track[] {
     return player.order.map(i => player.tracks[i]).filter(Boolean)
   }
@@ -445,11 +459,17 @@ class Wave {
           this.tagGeneratedEntries(before, firstAdded)
           await appending
         }
-        if (current()) this.error = null
+        if (current()) {
+          this.error = null
+          this.shortage = waveShortageFromTracks(tracks)
+        }
         return
       }
     } catch (e) {
-      if (current()) this.error = waveErrorText(e)
+      if (current()) {
+        this.error = waveErrorText(e)
+        this.shortage = waveShortageFromError(e)
+      }
     } finally {
       this.finishLoad(id)
     }

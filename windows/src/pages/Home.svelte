@@ -15,7 +15,7 @@
   import SonarCharts from '../components/SonarCharts.svelte'
   import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
-  import { WAVE_FILTER_EMPTY, waveChoices } from '../lib/wave-controls'
+  import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_UNAVAILABLE, waveChoices } from '../lib/wave-controls'
   import WaveOptionsButton from './WaveOptionsButton.svelte'
   import type { Album } from '../lib/api'
   import { openRef, router } from '../app/router.svelte'
@@ -80,10 +80,19 @@
   })
 
   const playingWave = $derived(wave.active && player.playing)
-  const waveFilterNotice = $derived.by(() => {
+  const waveNotice = $derived.by(() => {
+    if (wave.shortage === 'provider') return { text: t(WAVE_PROVIDER_UNAVAILABLE), action: 'retry' } as const
     const picked = waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre'))
-    return wave.error === t(WAVE_FILTER_EMPTY) && (picked.track_language !== 'any' || picked.genre !== 'any')
+    const filtered = picked.track_language !== 'any' || picked.genre !== 'any'
+    if (wave.shortage === 'matches' || (filtered && wave.error === t(WAVE_FILTER_EMPTY))) {
+      return { text: t(WAVE_FILTER_EMPTY), action: filtered ? 'reset' : null } as const
+    }
+    return null
   })
+  function retryWave() {
+    listen?.focus({ preventScroll: true })
+    void wave.retryShortage()
+  }
   function resetWaveFilters() {
     // Кнопка исчезает после сброса — оставить фокус в том же месте Главной, а не в body.
     listen?.focus({ preventScroll: true })
@@ -117,7 +126,7 @@
           class="listen press"
           class:busy={wave.loading && !wave.active}
           bind:this={listen}
-          title={wave.error && !wave.active && !waveFilterNotice ? wave.error : undefined}
+          title={wave.error && !wave.active && !waveNotice ? wave.error : undefined}
           onclick={() => wave.toggle()}
         >
           <PlayPause playing={playingWave} size={18} />
@@ -125,10 +134,14 @@
         </button>
         <WaveOptionsButton />
       </div>
-      {#if waveFilterNotice}
+      {#if waveNotice}
         <div class="filter-notice">
-          <span role="status">{t(WAVE_FILTER_EMPTY)}</span>
-          <button type="button" class="reset-filters" onclick={resetWaveFilters}>{t('Сбросить фильтры')}</button>
+          <span role="status">{waveNotice.text}</span>
+          {#if waveNotice.action === 'reset'}
+            <button type="button" class="reset-filters" onclick={resetWaveFilters}>{t('Сбросить фильтры')}</button>
+          {:else if waveNotice.action === 'retry'}
+            <button type="button" class="reset-filters" disabled={wave.loading} onclick={retryWave}>{t('Повторить')}</button>
+          {/if}
         </div>
       {/if}
     </div>

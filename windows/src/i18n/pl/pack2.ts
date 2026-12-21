@@ -23,6 +23,7 @@ export default {
   'Свежее': 'Świeże',
   'релизы за месяц, которых ты не слышал': 'premiery z miesiąca, których nie słyszałeś',
   'Свежего мало, добавил незнакомое': 'Mało świeżego, dodałem nieznane',
+  'Подходит под выбранный фильтр': 'Pasuje do wybranego filtra',
   'Свежий релиз: ты его ещё не слышал': 'Świeża premiera: jeszcze jej nie słyszałeś',
   // наушники AutoEq
   'Коррекция под модель наушников из открытой базы AutoEq. Звучит до твоего эквалайзера': 'Korekcja pod model słuchawek z otwartej bazy AutoEq. Działa przed twoim korektorem',

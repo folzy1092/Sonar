@@ -950,6 +950,45 @@ pub fn pick_with(
   pick_with_stats(cands, taste, origin, session, filter, prefer, mode, n, relaxed, rng).0
 }
 
+pub(crate) fn styled_recording_key(track: &Track) -> (String, String) {
+  let title = track.title.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+  let artist = artist_key(track).split_whitespace().collect::<Vec<_>>().join(" ");
+  (title, artist)
+}
+
+fn unique_styled_recordings(pool: Vec<Track>, ranks: &HashMap<String, u8>, origin: &Origin, filter: &Filter, prefer: Option<&str>) -> Vec<Track> {
+  use crate::providers::registry::service_of;
+  let mut groups: HashMap<_, Vec<(u64, usize)>> = HashMap::new();
+  let mut out: Vec<Track> = Vec::new();
+  for track in pool {
+    let key = styled_recording_key(&track);
+    if key.0.is_empty() || key.1.is_empty() {
+      out.push(track);
+      continue;
+    }
+    let duration = track.duration_ms;
+    let group = groups.entry(key).or_default();
+    // Keep explicit version suffixes; do not strip “live”, “remix”, etc. Stable
+    // duration anchors prevent chaining slightly different edits together.
+    if let Some(&(_, i)) = group.iter().find(|&&(anchor, _)| {
+      (anchor == 0 && duration == 0) || (anchor != 0 && duration != 0 && anchor.abs_diff(duration) <= 3_000)
+    }) {
+      let quality = |t: &Track| (
+        !filter.fresh.contains(&t.ref_),
+        ranks[&t.ref_],
+        !filter.forgotten.contains(&t.ref_),
+        !origin.seed_of.contains_key(&t.ref_),
+        prefer.is_some_and(|p| service_of(&t.ref_).map(|service| service.as_str()) != Some(p)),
+      );
+      if quality(&track) < quality(&out[i]) { out[i] = track; }
+    } else {
+      group.push((duration, out.len()));
+      out.push(track);
+    }
+  }
+  out
+}
+
 /// [`pick_with`] плюс диагностика повторов исполнителей: сколько мест пришлось ослабить и почему
 /// (`repeats::Stats`). Правило окна (`session.repeats`) действует в обеих ветках отбора поверх прежних лимитов
 /// по главному артисту: сначала любой кандидат без повтора, потом ослабленный интервал, потом лимит.
@@ -980,6 +1019,9 @@ pub fn pick_with_stats(
     // случайные заливы незнакомых авторов SoundCloud (мало прослушиваний) — мимо
     .filter(|t| filter.min_plays_unknown == 0 || is_known(t, taste) || t.plays.is_none_or(|p| p >= filter.min_plays_unknown))
     .collect();
+  if let Some(ranks) = &filter.evidence {
+    pool = unique_styled_recordings(pool, ranks, origin, filter, prefer);
+  }
   if is_mood(mode) {
     let fit = |t: &Track| mood_score(mode, t, &taste.own_moods);
     let fits = pool.iter().filter(|t| fit(t) > 0.0).count();
@@ -1001,6 +1043,8 @@ pub fn pick_with_stats(
         "hop2"
       } else if origin.artist_top.contains(&track.ref_) {
         "artist"
+      } else if filter.evidence.is_some() && !origin.seed_of.contains_key(&track.ref_) {
+        "filter"
       } else {
         "similar"
       };
@@ -1156,13 +1200,14 @@ pub fn insert_liked(mut out: Vec<Picked>, liked: Vec<Picked>, n: usize) -> Vec<P
 /// «Почему этот трек» — строка под названием в плеере для треков волны: откуда трек пришёл в
 /// порцию. `kind`: `liked` (свой забытый лайк), `artist` (популярное у любимого артиста), `explore`
 /// (разведка — похожие на похожие), `session` (похож на то, что зашло сейчас), `seed` (волна по
-/// треку), `similar` (похож на твой лайк / дослушанный). Второе — ref сида, от которого пришёл.
+/// треку), `similar` (похож на твой лайк / дослушанный), `filter` (соответствует фильтру без известного сида). Второе — ref сида, от которого пришёл.
 pub fn why(p: &Picked, origin: &Origin, by_seed: Option<&str>) -> (&'static str, Option<String>) {
   let seed = origin.seed_of.get(&p.track.ref_).cloned();
   match p.source {
     "liked" => ("liked", None),
     "artist" => ("artist", seed),
     "hop2" => ("explore", None),
+    "filter" => ("filter", None),
     _ if seed.is_some() && seed.as_deref() == by_seed => ("seed", seed),
     _ if origin.from_session.contains(&p.track.ref_) => ("session", seed),
     _ => ("similar", seed),
@@ -1188,6 +1233,50 @@ mod tests {
       plays: None,
       tags: None,
     }
+  }
+
+  #[test]
+  fn styled_strict_and_relaxed_dedupe_recordings_without_inventing_likes() {
+    let mut soundcloud = t("sc:1", "Singer");
+    soundcloud.title = "Song  One".into();
+    let mut youtube = t("yt:1", "Singer");
+    youtube.title = "song one".into();
+    youtube.duration_ms += 1_200;
+    let catalog = t("yt:2", "Independent");
+    let filter = Filter {
+      evidence: Some(HashMap::from([(soundcloud.ref_.clone(), 0), (youtube.ref_.clone(), 0), (catalog.ref_.clone(), 0)])),
+      ..Default::default()
+    };
+    let mut origin = Origin::default();
+    origin.add("sc:seed", std::slice::from_ref(&soundcloud), false);
+    for relaxed in [false, true] {
+      let (out, _) = pick_with_stats(
+        vec![youtube.clone(), soundcloud.clone(), catalog.clone()],
+        &Taste::default(), &origin, &Session::default(), &filter, Some("yt"), "own", 10, relaxed, &mut Rng::new(1),
+      );
+      assert_eq!(out.len(), 2);
+      let proven = out.iter().find(|picked| picked.track.ref_ == soundcloud.ref_).unwrap();
+      assert_eq!(why(proven, &origin, None), ("similar", Some("sc:seed".into())));
+      let unseeded = out.iter().find(|picked| picked.track.ref_ == catalog.ref_).unwrap();
+      assert_eq!(why(unseeded, &origin, None), ("filter", None));
+    }
+  }
+
+  #[test]
+  fn styled_recordings_keep_distinct_edits_and_prefer_confirmed_evidence() {
+    let mut sc = t("sc:1", "Singer");
+    sc.title = "Song".into();
+    let mut yt = t("yt:1", "Singer");
+    yt.title = "Song".into();
+    yt.duration_ms += 2_500;
+    let mut length_edit = t("yt:2", "Singer");
+    length_edit.title = "Song".into();
+    length_edit.duration_ms += 5_000;
+    let mut live = t("yt:3", "Singer");
+    live.title = "Song (Live)".into();
+    let ranks = HashMap::from([(sc.ref_.clone(), 6), (yt.ref_.clone(), 0), (length_edit.ref_.clone(), 0), (live.ref_.clone(), 0)]);
+    let out = unique_styled_recordings(vec![sc, yt, length_edit, live], &ranks, &Origin::default(), &Filter::default(), Some("sc"));
+    assert_eq!(out.iter().map(|track| track.ref_.as_str()).collect::<Vec<_>>(), ["yt:1", "yt:2", "yt:3"]);
   }
 
   #[test]

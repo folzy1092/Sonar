@@ -76,13 +76,15 @@ export interface Track {
   plays?: number
   /** «Почему этот трек» — только у треков Sonar Mix (wave.rs `why`). */
   why?: WaveWhy
+  /** Optional diagnostic on the first result of a partial Windows Wave response. */
+  wave_shortage?: 'matches' | 'provider'
 }
 
 /** Откуда трек пришёл в волну: `liked` — свой забытый лайк, `artist` — популярное у любимого
  *  артиста, `explore` — разведка, `session` — похож на зашедшее сейчас, `seed` — волна по треку,
- *  `similar` — похож на твой лайк или дослушанный. `title` / `artist` — сид (у `artist` — имя). */
+ *  `similar` — похож на твой лайк или дослушанный, `filter` — подходит под выбранный фильтр. `title` / `artist` — сид (у `artist` — имя). */
 export interface WaveWhy {
-  kind: 'liked' | 'artist' | 'explore' | 'session' | 'seed' | 'similar' | 'fresh'
+  kind: 'liked' | 'artist' | 'explore' | 'session' | 'seed' | 'similar' | 'fresh' | 'filter'
   title?: string
   artist?: string
 }

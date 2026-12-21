@@ -11,6 +11,8 @@ export function waveWhyText(w: WaveWhy | undefined | null): string {
       return t('Из твоих Любимых — давно не звучал')
     case 'artist':
       return w.artist ? t('Ты часто слушаешь {artist}', { artist: w.artist }) : t('Популярное у любимого артиста')
+    case 'filter':
+      return t('Подходит под выбранный фильтр')
     case 'fresh':
       return t('Свежий релиз: ты его ещё не слышал')
     case 'explore':
