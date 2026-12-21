@@ -799,6 +799,7 @@ CREATE TABLE payments (                         -- заказ до формы Pl
 CREATE INDEX payments_user ON payments(user_id, created_at);
 CREATE INDEX payments_status ON payments(status, created_at);
 
+-- Тестовый заказ остается mismatch после сверки; событие pay_test_review в admin_audit хранит оператора и причину.
 CREATE TABLE balance_ledger (                   -- внутренний баланс: сумма строк, ₽; не выводится
   id            INTEGER PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -168,6 +168,8 @@ def _order_json(con, order: payments.Order) -> dict:
 
 async def check_order(st, order: payments.Order) -> str:
     """Вебхук мог потеряться: сверяем заказ с Platega сами (сайт после возврата с формы и фоновая сверка)."""
+    if order.plan == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(st.con, order.id):
+        return "noop"
     payments.touch(st.con, order.id)
     try:
         tx = await st.platega.status(order.provider_id)
@@ -191,7 +193,7 @@ async def check_order(st, order: payments.Order) -> str:
             return "noop"
     outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
                              verified_provider=True)
-    await pay_notify.payment_event(st, order, "poll", _report_outcome(outcome, status, order), data=tx)
+    await pay_notify.payment_event(st, order, "poll", _report_outcome(st.con, outcome, status, order), data=tx)
     await _notify(st, order.id, outcome, str(tx.get("refundId") or f"{order.provider_id}:{str(tx.get('status', '')).upper()}"))
     return outcome
 
@@ -299,10 +301,12 @@ def _topup_status(status: str, tx: dict) -> str:
     return status
 
 
-def _report_outcome(outcome: str, status: str, order: payments.Order) -> str:
+def _report_outcome(con, outcome: str, status: str, order: payments.Order) -> str:
     if outcome != "noop":
         return outcome
     if status.upper() == "CONFIRMED" and order.status == "mismatch":
+        if order.plan == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(con, order.id):
+            return "noop"
         # Повтор из колбэка/ручной сверки может доставить неуспешное уведомление, не меняя зачисление.
         return "mismatch"
     if status.upper() == "FAILED":
@@ -397,7 +401,7 @@ async def _platega_callback(request: Request):
                              details.get("amount") if test_topup else details.get("amount", data.get("amount")),
                              details.get("currency") if test_topup else details.get("currency", data.get("currency")),
                              from_callback=True, verified_provider=True)
-    report = _report_outcome(outcome, status, order)
+    report = _report_outcome(st.con, outcome, status, order)
     if verified_event:
         await pay_notify.payment_event(st, order, "callback", report, data=tx)
     else:

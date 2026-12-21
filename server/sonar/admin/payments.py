@@ -23,7 +23,7 @@ REASON_MAX = 300
 
 STATUS_NAMES = {
     "created": "Создан", "pending": "Ждёт оплаты", "paid": "Оплачен", "canceled": "Отменён", "refunded": "Возврат",
-    "partial_review": "Частичный возврат: сверить сумму", "chargeback": "Чарджбек", "disputed": "Спор", "failed": "Не ушёл в кассу", "mismatch": "Расхождение суммы",
+    "test_reviewed": "Сверено без зачисления", "partial_review": "Частичный возврат: сверить сумму", "chargeback": "Чарджбек", "disputed": "Спор", "failed": "Не ушёл в кассу", "mismatch": "Расхождение суммы",
 }
 METHOD_NAMES = {2: "СБП", 3: "ЕРИП", 11: "Карта", 12: "Международная карта", 13: "Крипта", 14: "SberPay"}
 METHOD_ANY = "none"   # способ не выбран при создании — человек выбирал на форме кассы
@@ -85,11 +85,18 @@ def parse_filters(args) -> dict[str, str]:
             "q": args.get("q", "").strip()[:80]}
 
 
+_REVIEWED = payments.TEST_TOPUP_REVIEWED_SQL.replace("payments.id", "p.id")
+
+
 def _where(f: dict[str, str]) -> tuple[str, list]:
     cond, args = [], []
-    if f["s"]:
+    if f["s"] == payments.TEST_TOPUP_REVIEWED:
+        cond.append(_REVIEWED)
+    elif f["s"]:
         cond.append("p.status = ?")
         args.append(f["s"])
+        if f["s"] == "mismatch":
+            cond.append(f"NOT {_REVIEWED}")
     if f["method"] == METHOD_ANY:
         cond.append("p.method IS NULL")
     elif f["method"]:
@@ -120,9 +127,9 @@ def listing(con: sqlite3.Connection, f: dict[str, str], page: int) -> tuple[list
     join = "FROM payments p LEFT JOIN users u ON u.id = p.user_id"
     total = con.execute(f"SELECT COUNT(*) {join} {where}", args).fetchone()[0]
     rows = con.execute(
-        f"SELECT p.*, u.login AS user_login, u.username AS user_username, u.number AS user_number {join} {where}"
+        f"SELECT p.*, {_REVIEWED} AS reviewed, u.login AS user_login, u.username AS user_username, u.number AS user_number {join} {where}"
         " ORDER BY p.created_at DESC, p.id LIMIT ? OFFSET ?", args + [PAGE, (max(page, 1) - 1) * PAGE]).fetchall()
-    return [dict(r) for r in rows], total
+    return [dict(r) | ({"status": payments.TEST_TOPUP_REVIEWED} if r["reviewed"] else {}) for r in rows], total
 
 
 # ---- «Требует внимания» ----
@@ -139,7 +146,7 @@ def attention(con: sqlite3.Connection, now: int | None = None) -> dict:
     """`pending` дольше часа, расхождение суммы, спор, чарджбек + метки последней сверки и колбэка."""
     now = now or now_ms()
     marks = ",".join("?" * len(ATTENTION_STATUSES))
-    cond = f"(p.status = 'pending' AND p.created_at < ?) OR p.status IN ({marks})"
+    cond = f"((p.status = 'pending' AND p.created_at < ?) OR p.status IN ({marks})) AND NOT {_REVIEWED}"
     args = [now - payments.HOUR_MS, *ATTENTION_STATUSES]
     base = f"FROM payments p LEFT JOIN users u ON u.id = p.user_id WHERE {cond}"
     total = con.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
@@ -147,7 +154,7 @@ def attention(con: sqlite3.Connection, now: int | None = None) -> dict:
                        " ORDER BY p.created_at DESC LIMIT ?", args + [ATTENTION_SHOWN]).fetchall()
     counts = {r[0]: r[1] for r in con.execute(
         "SELECT status, COUNT(*) FROM payments WHERE status IN ('mismatch', 'disputed', 'partial_review', 'chargeback')"
-        " GROUP BY status")}
+        f" AND NOT {payments.TEST_TOPUP_REVIEWED_SQL} GROUP BY status")}
     stuck = con.execute("SELECT COUNT(*) FROM payments WHERE status = 'pending' AND created_at < ?",
                         (now - payments.HOUR_MS,)).fetchone()[0]
     pay = _pay()
@@ -191,10 +198,13 @@ def card(con: sqlite3.Connection, order_id: str) -> dict | None:
     journal = [dict(x) for x in con.execute(
         "SELECT at, admin, action, detail FROM admin_audit WHERE target = ? AND action LIKE 'pay\\_%' ESCAPE '\\'"
         " ORDER BY at DESC, id DESC LIMIT 50", (order_id,))]
+    reviewed = o["plan"] == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(con, order_id)
     return {"o": o, "timeline": timeline, "ledger": ledger, "journal": journal,
+            "test_reviewed": reviewed,
             "can_credit": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CREDITABLE,
             "can_close": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CLOSABLE,
-            "can_check": bool(o["provider_id"]), "can_refund": o["status"] == "paid" and bool(o["provider_id"])}
+            "can_review_test": payments.can_close_test_topup(con, payments.Order.of(o)),
+            "can_check": bool(o["provider_id"]) and not reviewed, "can_refund": o["status"] == "paid" and bool(o["provider_id"])}
 
 
 # ---- действия владельца ----
@@ -220,6 +230,8 @@ async def reconcile(st, admin: str, order_id: str) -> str:
     → ключ сообщения (`pay_out_<исход>`). Если касса не ответила — PayAdminError('pay_no_answer')."""
     pay = _pay()
     order = _order(st.con, order_id)
+    if order.plan == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(st.con, order.id):
+        return "pay_test_reviewed"
     if getattr(st, "platega", None) is None:
         raise PayAdminError("pay_off")
     if not order.provider_id:
@@ -234,7 +246,8 @@ async def reconcile(st, admin: str, order_id: str) -> str:
         raise PayAdminError("pay_no_answer")
     if order.plan == payments.TEST_TOPUP_PLAN:
         if after and after.status == "mismatch":
-            return "pay_out_topup_mismatch"
+            return ("pay_test_reviewed" if payments.test_topup_reviewed(st.con, order.id)
+                    else "pay_out_topup_mismatch")
         if outcome in ("paid", "refunded", "chargeback"):
             return "pay_out_topup_" + outcome
     return f"pay_out_{outcome}"
@@ -275,6 +288,18 @@ def close_failed(con: sqlite3.Connection, admin: str, order_id: str, reason_text
             raise PayAdminError("pay_not_closable")
         users.audit(con, admin, "pay_close", order_id, reason=reason or None, before=order.status)
     return "pay_closed"
+
+
+def close_test_mismatch(con: sqlite3.Connection, admin: str, order_id: str, reason_text: str) -> str:
+    reason = _clean_reason(reason_text, required=False)
+    if not reason:
+        raise PayAdminError("pay_test_need_reason")
+    with tx(con):
+        order = _order(con, order_id)
+        if not payments.can_close_test_topup(con, order):
+            raise PayAdminError("pay_test_not_reviewable")
+        users.audit(con, admin, payments.TEST_TOPUP_REVIEW_ACTION, order.id, reason=reason, before=order.status)
+    return "pay_test_reviewed"
 
 
 # ---- B4: «Платежи» в карточке пользователя ----

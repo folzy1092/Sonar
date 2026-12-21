@@ -138,11 +138,50 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
     return get(con, oid)
 
 
+TEST_TOPUP_REVIEWED = "test_reviewed"   # представление для профиля, не финансовый статус
+TEST_TOPUP_REVIEW_ACTION = "pay_test_review"
+# Знак сверки и журнал — одна неизменяемая запись. Индекс admin_audit_target ищет ее по заказу.
+TEST_TOPUP_REVIEWED_SQL = (
+    "EXISTS (SELECT 1 FROM admin_audit WHERE target = payments.id AND action = 'pay_test_review')"
+)
+
+
+def test_topup_reviewed(con: sqlite3.Connection, order_id: str) -> bool:
+    return con.execute("SELECT 1 FROM admin_audit WHERE target = ? AND action = ?",
+                       (order_id, TEST_TOPUP_REVIEW_ACTION)).fetchone() is not None
+
+
+def can_start_test_topup(con: sqlite3.Connection, user_id: str) -> bool:
+    return con.execute(
+        f"SELECT 1 FROM payments WHERE user_id = ? AND plan = ? AND NOT {TEST_TOPUP_REVIEWED_SQL}",
+        (user_id, TEST_TOPUP_PLAN),
+    ).fetchone() is None
+
+
+def current_test_topup(con: sqlite3.Connection, user_id: str) -> tuple[Order | None, bool]:
+    row = con.execute(
+        f"SELECT *, {TEST_TOPUP_REVIEWED_SQL} AS reviewed FROM payments WHERE user_id = ? AND plan = ?"
+        " ORDER BY reviewed, created_at DESC, rowid DESC LIMIT 1",
+        (user_id, TEST_TOPUP_PLAN),
+    ).fetchone()
+    return Order.of(row), row is None or bool(row["reviewed"])
+
+
+def can_close_test_topup(con: sqlite3.Connection, order) -> bool:
+    return (order.plan == TEST_TOPUP_PLAN and order.status == "mismatch"
+            and bool(order.user_id and order.provider_id) and order.sub_id is None
+            and not test_topup_reviewed(con, order.id)
+            and con.execute(
+                "SELECT 1 FROM payments WHERE id = ? AND paid_at IS NULL"
+                " AND NOT EXISTS (SELECT 1 FROM balance_ledger WHERE payment_id = payments.id)",
+                (order.id,),
+            ).fetchone() is not None)
+
+
 def create_test_topup(con: sqlite3.Connection, user_id: str) -> Order:
     now = now_ms()
     with tx(con):
-        if con.execute("SELECT 1 FROM payments WHERE user_id = ? AND plan = ?",
-                       (user_id, TEST_TOPUP_PLAN)).fetchone():
+        if not can_start_test_topup(con, user_id):
             raise PayError(409, "pay_test_exists", "Проверочный заказ уже создан")
         oid = "p_" + secrets.token_urlsafe(16)
         con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
@@ -161,7 +200,7 @@ def _exact_topup(amount, currency) -> bool:
 
 def _apply_topup(con, order, status, amount, currency, now):
     """Только после сверки привязанной транзакции. Денежная проводка и состояние — одна транзакция."""
-    if order.status in ("refunded", "chargeback"):
+    if order.status in ("refunded", "chargeback") or test_topup_reviewed(con, order.id):
         return "noop"
     if status in ("REFUNDED", "CHARGEBACKED"):
         outcome = "chargeback" if status == "CHARGEBACKED" and not _own_refund(con, order.id) else "refunded"

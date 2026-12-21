@@ -15,6 +15,7 @@ const copy: Record<string, string> = {
   disputed: 'Платеж на проверке, эти 10 ₽ временно недоступны.',
   partial_review: 'Частичный возврат на сверке, эти 10 ₽ пока недоступны.',
   failed: 'Ссылка не получена. Сначала проверь платеж в кабинете Platega.',
+  test_reviewed: 'Предыдущий заказ сверили и закрыли без зачисления. Можно начать новый тест.',
   mismatch: 'Данные кассы не совпали с заказом. Зачисления нет. Не оплачивай повторно: сначала нужна сверка.',
 }
 
@@ -27,7 +28,7 @@ export function readOwnerTopup(value: unknown) {
   if (x.enabled !== true || !Number.isSafeInteger(x.balance)
     || !(x.order_id === null || typeof x.order_id === 'string')
     || !(x.status === null || typeof x.status === 'string')) return null
-  return { balance: x.balance as number, order: x.order_id, status: x.status }
+  return { balance: x.balance as number, order: x.order_id, status: x.status, canStart: x.can_start === true || (x.can_start === undefined && x.order_id === null) }
 }
 
 export function checkoutUrl(value: unknown): string | null {
@@ -48,7 +49,7 @@ export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
   const error = card?.querySelector<HTMLElement>('[data-topup-error]')
   const start = card?.querySelector<HTMLButtonElement>('[data-topup-start]')
   const recheck = card?.querySelector<HTMLButtonElement>('[data-topup-recheck]')
-  if (!card || !balance || !status || !error || !start || !recheck) return { load() {}, reset() {} }
+  if (!card || !balance || !status || !error || !start || !recheck) return { async load() {}, reset() {} }
   let epoch = 0
   let operation = 0
   let busy = false
@@ -84,8 +85,8 @@ export function initOwnerTopup(root: HTMLElement, request: RequestTopup) {
       const message = value.status && Object.hasOwn(copy, value.status) ? copy[value.status] : ''
       status.textContent = message || 'Один платеж. Подписку и бонусы не начисляем.'
       balance.textContent = `${value.balance.toLocaleString('ru-RU')} ₽`
-      start.hidden = value.order !== null
-      recheck.hidden = value.order === null
+      start.hidden = !value.canStart
+      recheck.hidden = value.order === null || value.canStart
       enable(true)
       alert('')
     } catch {

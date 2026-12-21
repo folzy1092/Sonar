@@ -2,9 +2,10 @@
 {% block title %}Заказ {{ c.o.id }}{% endblock %}
 {% block main %}
 {% set o = c.o %}
+{% set display_status = 'test_reviewed' if c.test_reviewed else o.status %}
 <div class="head">
   <div>
-    <h1>Заказ <span class="mono">{{ o.id }}</span> <span class="tag{{ ' bad' if o.status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if o.status == 'paid' }}">{{ STATUS_NAMES.get(o.status, o.status) }}</span></h1>
+    <h1>Заказ <span class="mono">{{ o.id }}</span> <span class="tag{{ ' bad' if display_status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if o.status == 'paid' }}">{{ STATUS_NAMES.get(display_status, display_status) }}</span></h1>
     <p>{% if o.plan == 'test_topup' %}Тестовое пополнение{% else %}{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес.{% endif %} · {{ o.amount | num }} ₽</p>
   </div>
   <a class="btn ghost" href="{{ BASE }}/payments">К списку</a>
@@ -65,6 +66,7 @@
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="btn primary">Сверить сейчас</button>
       </form>
+      {% elif c.test_reviewed %}<div class="empty">Сверка уже закрыта без зачисления</div>
       {% else %}<div class="empty">У заказа нет номера платежа в кассе, сверять нечего</div>{% endif %}
     </div>
     <div class="panel">
@@ -91,6 +93,18 @@
       </form>
       {% else %}<div class="empty">Закрыть можно только заказ, который ждёт оплаты</div>{% endif %}
     </div>
+    {% if c.can_review_test %}
+    <div class="panel">
+      <h2>Закрыть сверку без зачисления</h2>
+      <p class="note">Только после проверки в Platega. Sonar не зачислит этот заказ и не вернёт деньги. Новый тест можно будет начать отдельно в профиле.</p>
+      <form method="post" action="{{ BASE }}/payments/{{ o.id }}/close-test-review">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="field"><label for="review-reason">Результат сверки (попадёт в журнал)</label><input id="review-reason" name="reason" type="text" maxlength="300" required></div>
+        <div class="field"><label><input type="checkbox" name="confirm" value="1" required> Я сверил этот заказ в кассе</label></div>
+        <button class="btn danger">Закрыть сверку без зачисления</button>
+      </form>
+    </div>
+    {% endif %}
     <div class="panel">
       <h2>Возврат</h2>
       <p class="note">Полный возврат покупателю через кассу. Подписка снимется, когда касса подтвердит возврат. Частичный возврат тут не делается</p>
