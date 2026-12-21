@@ -49,13 +49,18 @@ describe('комната: роли', () => {
     expect(err(played, 'host', { type: 'play' })).toBe('noop')
   })
 
-  it('передача лидера: новый лидер управляет, старый — нет, позиция не прыгает', () => {
+  it('передача лидера: пауза остаётся у хоста, позиция не прыгает', () => {
     const r = ok(applyOp(room(), 'host', { type: 'play', position_ms: 10_000 }, 2000))
     const passed = ok(applyOp(r, 'host', { type: 'leader.set', username: 'ann' }, 5000))
     expect(passed.leader).toBe('ann')
     expect(anchorPosition(passed, 5000)).toBe(13_000)
-    expect(can(passed, 'ann', 'pause')).toBe(true)
-    expect(can(passed, 'host', 'pause')).toBe(false)
+    expect(can(passed, 'ann', 'pause')).toBe(false)
+    expect(can(passed, 'ann', 'play')).toBe(false)
+    expect(can(passed, 'ann', 'dj.set')).toBe(false)
+    expect(can(passed, 'ann', 'next')).toBe(true)
+    expect(can(passed, 'host', 'next')).toBe(true)
+    const paused = ok(applyOp(passed, 'host', { type: 'pause', position_ms: 0 }, 6000))
+    expect(anchorPosition(paused, 36_000)).toBe(14_000)
     // хост всё равно раздаёт роли
     expect(can(passed, 'host', 'leader.set')).toBe(true)
     expect(err(passed, 'host', { type: 'leader.set', username: 'nope' })).toBe('no_user')

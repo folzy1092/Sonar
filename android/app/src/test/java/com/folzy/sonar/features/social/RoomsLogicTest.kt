@@ -179,7 +179,8 @@ class RoomsLogicTest {
     fun `now playing footer tells who holds the remote`() {
         assertEquals("Пульт у тебя: пауза и перемотка — у всех сразу", RoomsLogic.nowPlayingFooter(room(), "ann", names))
         assertEquals("Пультом управляет ann", RoomsLogic.nowPlayingFooter(room(), "bob", names))
-        assertEquals("Пультом управляет Боб", RoomsLogic.nowPlayingFooter(room(leader = "bob"), "ann", names))
+        assertEquals("Пульт у тебя: пауза и перемотка — у всех сразу", RoomsLogic.nowPlayingFooter(room(leader = "bob"), "ann", names))
+        assertEquals("Пультом управляет ann", RoomsLogic.nowPlayingFooter(room(leader = "bob"), "bob", names))
     }
 
     @Test
@@ -202,14 +203,15 @@ class RoomsLogicTest {
     }
 
     @Test
-    fun `role buttons show for host and leader, not for the leader row, dj not for host`() {
+    fun `only the host assigns roles after passing control`() {
         val r = room(host = "ann", leader = "bob")
         val ann = member("ann")
         val bob = member("bob")
         val cat = member("cat")
         assertTrue(RoomsLogic.canGiveRoles(r, "ann", ann))
         assertFalse(RoomsLogic.canGiveRoles(r, "ann", bob))
-        assertTrue(RoomsLogic.canGiveRoles(r, "bob", cat))
+        assertFalse(RoomsLogic.canGiveRoles(r, "bob", cat))
+        assertTrue(RoomsLogic.canGiveRoles(r, "ann", cat))
         assertFalse(RoomsLogic.canGiveRoles(r, "cat", ann))
         assertFalse(RoomsLogic.canToggleDj(r, ann))
         assertTrue(RoomsLogic.canToggleDj(r, cat))

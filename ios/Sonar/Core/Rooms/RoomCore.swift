@@ -1,7 +1,7 @@
 import Foundation
 
 // Комната совместного прослушивания (docs/ROOMS.md) — порт ПК `windows/src/lib/rooms/room-core.ts`: состояние,
-// роли и права, операции с `rev`. Без сети: пока им живёт демо-экран, сервер комнат будет следовать тем же правилам.
+// роли и права, операции с `rev`. Клиент предсказывает результат, сервер подтверждает снимком.
 // Правила менять во всех четырёх местах (ПК, iPhone, Android `core/rooms/RoomCore.kt`, сервер `rooms.py`), в docs/ROOMS.md
 // и в тестах (`RoomCoreTests`).
 
@@ -151,7 +151,7 @@ enum RoomCore {
     static func mainRole(_ room: Room, _ username: String) -> RoomRole? { roles(room, username).first }
 
     static func canControl(_ room: Room, _ username: String) -> Bool {
-        room.isMember(username) && room.leader == username
+        room.isMember(username) && (room.host == username || room.leader == username)
     }
 
     static func canEditQueue(_ room: Room, _ username: String) -> Bool {
@@ -159,7 +159,7 @@ enum RoomCore {
     }
 
     static func canManageRoles(_ room: Room, _ username: String) -> Bool {
-        room.isMember(username) && (room.host == username || room.leader == username)
+        room.isMember(username) && room.host == username
     }
 
     static func can(_ room: Room, _ username: String, _ op: RoomOp) -> Bool {
@@ -168,7 +168,8 @@ enum RoomCore {
         switch op {
         case .join: return !room.closed
         case .leave, .suggest: return true
-        case .play, .pause, .seek, .next, .prev, .jump: return canControl(room, username)
+        case .play, .pause: return room.host == username
+        case .seek, .next, .prev, .jump: return canControl(room, username)
         case .queueAdd, .queueRemove, .queueMove: return canEditQueue(room, username)
         case .leaderSet, .djSet: return canManageRoles(room, username)
         case .close: return room.host == username
@@ -218,9 +219,9 @@ enum RoomCore {
         case let .play(position):
             if room.playing && position == nil { return .failure(.noop) }
             return done(room, at(position ?? now, playing: true))
-        case let .pause(position):
+        case .pause:
             if !room.playing { return .failure(.noop) }
-            return done(room, at(position, playing: false))
+            return done(room, at(now, playing: false))
         case let .seek(position):
             return done(room, at(position))
         case .next:

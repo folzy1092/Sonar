@@ -71,10 +71,10 @@ object RoomsLogic {
     fun trackArtist(track: Track?): String = track?.artist.orEmpty()
 
     fun nowPlayingFooter(room: Room, me: String, nameOf: (String) -> String): String =
-        if (RoomCore.canControl(room, me)) {
+        if (room.host == me) {
             t("Пульт у тебя: пауза и перемотка — у всех сразу")
         } else {
-            t("Пультом управляет {name}", mapOf("name" to nameOf(room.leader)))
+            t("Пультом управляет {name}", mapOf("name" to nameOf(room.host)))
         }
 
     /**

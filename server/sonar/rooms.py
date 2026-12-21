@@ -84,7 +84,7 @@ def roles_of(room: Room, username: str) -> list[str]:
 
 
 def can_control(room: Room, username: str) -> bool:
-    return _is_member(room, username) and room["leader"] == username
+    return _is_member(room, username) and username in (room["host"], room["leader"])
 
 
 def can_edit_queue(room: Room, username: str) -> bool:
@@ -93,7 +93,7 @@ def can_edit_queue(room: Room, username: str) -> bool:
 
 
 def can_manage_roles(room: Room, username: str) -> bool:
-    return _is_member(room, username) and (room["host"] == username or room["leader"] == username)
+    return _is_member(room, username) and room["host"] == username
 
 
 def can(room: Room, username: str, op: str) -> bool:
@@ -104,7 +104,9 @@ def can(room: Room, username: str, op: str) -> bool:
         return False
     if op in ("leave", "suggest"):
         return True
-    if op in ("play", "pause", "seek", "next", "prev", "jump"):
+    if op in ("play", "pause"):
+        return room["host"] == username
+    if op in ("seek", "next", "prev", "jump"):
         return can_control(room, username)
     if op in ("queue.add", "queue.remove", "queue.move"):
         return can_edit_queue(room, username)
@@ -161,7 +163,7 @@ def _op_play(room: Room, by: str, op: dict, now: int) -> Result:
 
 
 def _op_pause(room: Room, by: str, op: dict, now: int) -> Result:
-    return _fail("noop") if not room["playing"] else _ok(room, **_at(room, now, op["position_ms"], False))
+    return _fail("noop") if not room["playing"] else _ok(room, **_at(room, now, anchor_position(room, now), False))
 
 
 def _op_seek(room: Room, by: str, op: dict, now: int) -> Result:

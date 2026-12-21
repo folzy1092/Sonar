@@ -1,5 +1,5 @@
 // Комната совместного прослушивания (docs/ROOMS.md): состояние, роли и права, операции с `rev`.
-// Чистое ядро без сети: пока комнат на сервере нет, им пользуется демо-экран, потом тем же правилам следует сервер
+// Чистая модель без сети. Клиент предсказывает результат операции, последнее слово за сервером
 // (он — источник истины, клиент только принимает снимки с бо́льшим `rev`). iPhone — `Core/Rooms/RoomCore.swift`,
 // Android — `core/rooms/RoomCore.kt`, сервер — `server/sonar/rooms.py`: правила менять во всех четырёх местах и в docs/ROOMS.md.
 
@@ -86,9 +86,9 @@ export function mainRole(room: Room, username: string): RoomRole | null {
   return rolesOf(room, username)[0] ?? null
 }
 
-/** Управляет воспроизведением: только лидер. */
+/** Меняет трек и позицию: хост и назначенный ведущий. */
 export function canControl(room: Room, username: string): boolean {
-  return isMember(room, username) && room.leader === username
+  return isMember(room, username) && (room.host === username || room.leader === username)
 }
 
 /** Меняет очередь: хост, лидер и диджеи. */
@@ -96,9 +96,9 @@ export function canEditQueue(room: Room, username: string): boolean {
   return isMember(room, username) && (room.host === username || room.leader === username || room.djs.includes(username))
 }
 
-/** Раздаёт лидерство и диджеев: хост и действующий лидер. */
+/** Назначает ведущего и диджеев только хост. */
 export function canManageRoles(room: Room, username: string): boolean {
-  return isMember(room, username) && (room.host === username || room.leader === username)
+  return isMember(room, username) && room.host === username
 }
 
 /** Разрешена ли операция (без проверки аргументов — их проверяет `applyOp`). */
@@ -111,6 +111,7 @@ export function can(room: Room, username: string, op: RoomOp['type']): boolean {
       return true
     case 'play':
     case 'pause':
+      return room.host === username
     case 'seek':
     case 'next':
     case 'prev':
@@ -167,7 +168,7 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
       return done(room, at(op.position_ms ?? anchorPosition(room, serverNow), true))
     case 'pause':
       if (!room.playing) return fail('noop')
-      return done(room, at(op.position_ms, false))
+      return done(room, at(anchorPosition(room, serverNow), false))
     case 'seek':
       return done(room, at(op.position_ms))
     case 'next':

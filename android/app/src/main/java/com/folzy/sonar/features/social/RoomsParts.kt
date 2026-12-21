@@ -288,7 +288,7 @@ private fun NowPlayingProgress(room: Room, track: Track?, control: Boolean, live
                     onClick = { live.op(RoomsLogic.playPauseOp(room, track, live.now())) },
                     size = MainButton,
                     iconSize = MainIcon,
-                    enabled = control,
+                    enabled = room.host == live.me,
                 )
                 CircleButton(
                     R.drawable.ic_next,

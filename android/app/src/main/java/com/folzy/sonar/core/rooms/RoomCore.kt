@@ -172,13 +172,13 @@ object RoomCore {
     fun mainRole(room: Room, username: String): RoomRole? = roles(room, username).firstOrNull()
 
     fun canControl(room: Room, username: String): Boolean =
-        room.isMember(username) && room.leader == username
+        room.isMember(username) && (room.host == username || room.leader == username)
 
     fun canEditQueue(room: Room, username: String): Boolean =
         room.isMember(username) && (room.host == username || room.leader == username || username in room.djs)
 
     fun canManageRoles(room: Room, username: String): Boolean =
-        room.isMember(username) && (room.host == username || room.leader == username)
+        room.isMember(username) && room.host == username
 
     fun can(room: Room, username: String, op: RoomOp): Boolean {
         if (op is RoomOp.Join) return !room.closed
@@ -186,7 +186,8 @@ object RoomCore {
         return when (op) {
             is RoomOp.Join -> !room.closed
             RoomOp.Leave, is RoomOp.Suggest -> true
-            is RoomOp.Play, is RoomOp.Pause, is RoomOp.Seek, RoomOp.Next, RoomOp.Prev, is RoomOp.Jump ->
+            is RoomOp.Play, is RoomOp.Pause -> room.host == username
+            is RoomOp.Seek, RoomOp.Next, RoomOp.Prev, is RoomOp.Jump ->
                 canControl(room, username)
             is RoomOp.QueueAdd, is RoomOp.QueueRemove, is RoomOp.QueueMove -> canEditQueue(room, username)
             is RoomOp.LeaderSet, is RoomOp.DjSet -> canManageRoles(room, username)
@@ -231,7 +232,7 @@ object RoomCore {
                 else done(room, at(op.position ?: now, playing = true))
             }
             is RoomOp.Pause -> {
-                if (!room.playing) fail(RoomError.Noop) else done(room, at(op.position, playing = false))
+                if (!room.playing) fail(RoomError.Noop) else done(room, at(now, playing = false))
             }
             is RoomOp.Seek -> done(room, at(op.position))
             RoomOp.Next -> {

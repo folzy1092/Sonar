@@ -95,7 +95,7 @@
             <button class="round press" disabled={!control} aria-label={t('Предыдущий трек')} onclick={() => onop({ type: 'prev' })}><Icon name="prev" size={18} /></button>
             <button
               class="round big press"
-              disabled={!control}
+              disabled={room.host !== viewer}
               aria-label={room.playing ? t('Пауза') : t('Играть')}
               onclick={() => onop(room.playing ? { type: 'pause', position_ms: pauseAt() } : { type: 'play' })}
             >
@@ -105,7 +105,7 @@
           </span>
         </div>
         <small class="hint">
-          {control ? t('Пульт у тебя: пауза и перемотка — у всех сразу') : t('Пультом управляет {name}', { name: nameOf(room.leader) })}
+          {room.host === viewer ? t('Пульт у тебя: пауза и перемотка — у всех сразу') : t('Пультом управляет {name}', { name: nameOf(room.host) })}
         </small>
         {#if resync}
           <!-- слушатель уехал от лидера (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки -->

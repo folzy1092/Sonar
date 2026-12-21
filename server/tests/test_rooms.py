@@ -64,7 +64,7 @@ def test_roles():
     assert rooms.can_manage_roles(room, "mira") and not rooms.can_manage_roles(room, "kostya")
 
 
-def test_only_leader_controls_playback():
+def test_listener_and_dj_cannot_control_playback():
     room = fresh()
     for who in ("kostya", "lev"):
         for kind, kw in (("play", {}), ("seek", {"position_ms": 5}), ("next", {}), ("prev", {}), ("jump", {"index": 1})):
@@ -178,8 +178,24 @@ def test_leader_and_dj_management():
     assert err(op(room, "kostya", "dj.set", username="lev", on=True)) == "forbidden"
     assert ok(op(room, "mira", "dj.set", username="lev", on=True))["djs"] == ["kostya", "lev"]
     assert ok(op(room, "mira", "dj.set", username="kostya", on=False))["djs"] == []
-    # новый лидер сам раздаёт роли
-    assert ok(op(new, "lev", "dj.set", username="dasha", on=True))["djs"] == ["kostya", "dasha"]
+    for target in ("lev", "dasha"):
+        assert err(op(new, "lev", "dj.set", username=target, on=True)) == "forbidden"
+        assert err(op(new, "lev", "leader.set", username=target)) == "forbidden"
+
+
+def test_pause_stays_with_host_after_delegation():
+    playing = ok(op(fresh(), "mira", "play"))
+    led = ok(op(playing, "mira", "leader.set", now=NOW + 100, username="lev"))
+    for guest in ("kostya", "lev", "dasha"):
+        assert err(op(led, guest, "pause", position_ms=1)) == "forbidden"
+    paused = ok(op(led, "mira", "pause", now=NOW + 200, position_ms=999999))
+    assert rooms.anchor_position(paused, NOW + 30000) == 200
+    assert err(op(paused, "lev", "play", position_ms=0)) == "forbidden"
+    for actor in ("lev", "mira"):
+        for kind, kw in (("seek", {"position_ms": 5}), ("next", {}), ("prev", {}), ("jump", {"index": 1})):
+            changed = ok(op(paused, actor, kind, now=NOW + 500, **kw))
+            assert not changed["playing"]
+    assert ok(op(paused, "mira", "play", now=NOW + 30000))["playing"]
 
 
 def test_leader_leaves_host_takes_remote_at_same_second():

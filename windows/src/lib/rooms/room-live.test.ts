@@ -290,8 +290,8 @@ describe('операции: предсказание и откат', () => {
     expect(h.toast).toHaveBeenCalledWith('Нет связи с сервером — комната подключится, когда она появится')
   })
 
-  it('то, что ядро запрещает (слушатель жмёт паузу), на сервер не уходит', () => {
-    live({ type: 'room.state', room: room({ rev: 2, leader: 'mira', members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] }) })
+  it('то, что ядро запрещает (слушатель перематывает), на сервер не уходит', () => {
+    live({ type: 'room.state', room: room({ rev: 2, host: 'mira', leader: 'mira', members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] }) })
     h.invoke.mockClear()
     roomLive.op({ type: 'seek', position_ms: 1 })
     expect(sent()).toEqual([])

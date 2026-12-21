@@ -107,9 +107,9 @@ struct SocialPreviewView: View {
     private func nowPlaying(_ room: Room) -> some View {
         let current = room.queue.indices.contains(room.pos) ? live.tracks[room.queue[room.pos].ref] : nil
         let control = RoomCore.canControl(room, me)
-        return SystemSection(title: roomTitle, footer: control
+        return SystemSection(title: roomTitle, footer: room.host == me
             ? t("Пульт у тебя: пауза и перемотка — у всех сразу")
-            : t("Пультом управляет {name}", ["name": live.nameOf(room.leader)])) {
+            : t("Пультом управляет {name}", ["name": live.nameOf(room.host)])) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 14) {
                     CoverImage(url: current?.coverURL, cornerRadius: 12).frame(width: 72, height: 72)
@@ -136,6 +136,8 @@ struct SocialPreviewView: View {
                                     let now = min(duration > 0 ? duration : .max, RoomCore.anchorPosition(room, serverNow: live.now()))
                                     act(room.playing ? .pause(position: now) : .play(position: nil))
                                 }
+                                .disabled(room.host != me)
+                                .opacity(control && room.host != me ? 0.4 : 1)
                                 CircleButton(icon: .next, size: 38, iconSize: 18, label: t("Следующий трек")) { act(.next) }
                             }
                             .disabled(!control)
