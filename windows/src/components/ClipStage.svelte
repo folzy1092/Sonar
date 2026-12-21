@@ -162,7 +162,8 @@
     {#if !offline.on}<img alt="" width="64" height="36" loading="lazy"
       src={offline.src('https://i.ytimg.com/vi/' + o.id + '/mqdefault.jpg')} referrerpolicy="no-referrer"
       onerror={e => e.currentTarget.setAttribute('hidden', '')} />{/if}
-    <b>{o.title}</b><small>{o.channel}{#if o.durationSec} · {duration(o.durationSec)}{/if}</small>
+    <b>{o.title}</b>
+    <small>{[o.official && windowsClipText('Официальный клип'), o.channel, o.durationSec && duration(o.durationSec)].filter(Boolean).join(' · ')}</small>
   </button></li>
 {/snippet}
 
@@ -267,7 +268,7 @@
   .option:has(img:not([hidden])) { grid-template-columns: 64px minmax(0, 1fr); column-gap: 10px; align-items: center; }
   .option img { grid-row: span 2; border-radius: 4px; object-fit: cover; }
   .option b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .option small { color: rgba(255, 255, 255, 0.65); }
+  .option small { overflow-wrap: anywhere; color: rgba(255, 255, 255, 0.65); }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); }
   .actions button { height: var(--ctl-s); padding: 0 var(--sp-4); border-radius: 999px; font-weight: 600; color: #fff;
     background: rgba(255, 255, 255, 0.1); }

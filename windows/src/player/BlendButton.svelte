@@ -1,7 +1,7 @@
 <script lang="ts">
   // Кнопка «Сведение» в плеере (docs/BLEND.md §10.1): включить, вид, длина, сколько можно срезать,
   // тональность и карточка «Следующий переход» с «Другой момент» / «К переходу». Включено — кнопка
-  // подсвечена, на ней короткое имя вида. Открывается и закрывается только кликом, как SpeedButton.
+  // подсвечена, на ней короткое имя вида. Escape возвращает фокус на кнопку, как в SpeedButton.
   import { onMount } from 'svelte'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
@@ -28,6 +28,7 @@
   const uid = $props.id()
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
+  let trigger = $state<HTMLButtonElement>()
 
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): кнопка неактивна, настройка `audio.blend` не трогается. */
   const blendOff = $derived(remoteFlags.off('blend'))
@@ -132,6 +133,15 @@
     open = !open
   }
 
+  function closeKey(e: KeyboardEvent) {
+    // Первый Escape обрабатывает вложенный SonarSelect и возвращает фокус на строку.
+    if (!open || timingOpen || e.key !== 'Escape' || e.defaultPrevented) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    open = false
+    trigger?.focus({ preventScroll: true })
+  }
+
   /** Выключили в сете — сет кончается, очередь остаётся. */
   function setOn(v: boolean) {
     if (blendOff) return
@@ -154,8 +164,11 @@
   })
 </script>
 
+<svelte:window onkeydowncapture={closeKey} />
+
 <div class="wrap" bind:this={root}>
   <button
+    bind:this={trigger}
     class="blend"
     class:active={on}
     class:open

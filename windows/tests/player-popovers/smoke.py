@@ -19,6 +19,19 @@ with sync_playwright() as pw:
         toggle.press('Space')
         expect(toggle).not_to_have_attribute('aria-checked', before)
         assert page.evaluate('fixture.toggles()') == 0
+        if menu == 'blend':
+            timing = panel.locator('[data-select="timing"]')
+            timing.press('Enter')
+            expect(timing).to_have_attribute('aria-expanded', 'true')
+            page.keyboard.press('Escape')
+            expect(timing).to_have_attribute('aria-expanded', 'false')
+            expect(timing).to_be_focused()
+            expect(panel).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(panel).to_be_hidden()
+            expect(opener).to_be_focused()
+            opener.click()
+            expect(panel).to_be_visible()
         page.set_viewport_size({'width': 320, 'height': 340})
         for align in ('bottom', 'top'):
             page.locator('#sound').evaluate("(node, align) => node.style.cssText = 'position:fixed; display:flex; left:12px; '+ align +':12px; gap:4px;'", align)
@@ -34,22 +47,32 @@ with sync_playwright() as pw:
     handoff = page.locator('.handoff')
     expect(handoff.get_by_role('button', name='Продолжить с iPhone')).to_be_visible()
     pindiv = page.locator('#pins .pin')
-    for width, coordinates in [(1100, ['3', '2']), (500, ['2', '3']), (350, ['1', 'auto'])]:
+    # Карточка занимает следующую ячейку общей сетки и переносится только после полного ряда.
+    grid = page.locator('#pins ul')
+    for width, columns in [(1100, 4), (500, 2), (350, 1)]:
         page.set_viewport_size({'width': width, 'height': 720})
-        rect = None
-        for count in (0, 1, 3, 5, 6):
+        for count in range(7):
             page.evaluate('n => fixture.setPins(n)', count)
-            expect(pindiv).to_have_count(min(count, 5))
-            assert handoff.evaluate('el => [getComputedStyle(el).gridColumnStart, getComputedStyle(el).gridRowStart]') == coordinates
-            if width > 360:
-                spot = handoff.bounding_box()
-                assert spot is not None
-                pos = (spot['x'], spot['y'])
-                if rect is None: rect = pos
-                assert pos == rect, (count, width, pos, rect)
+            n = min(count, 5)
+            expect(pindiv).to_have_count(n)
+            page.wait_for_function('[...document.querySelectorAll(".pins li")].every(e => e.getAnimations().every(a => a.playState === "finished"))')
+            spot = handoff.bounding_box()
+            bounds = grid.bounding_box()
+            gap = grid.evaluate('el => parseFloat(getComputedStyle(el).columnGap)')
+            assert abs(spot['width'] - 232) <= 1
+            assert abs(spot['x'] - bounds['x'] - (n % columns) * (232 + gap)) <= 1
+            if not n:
+                assert abs(spot['y'] - bounds['y']) <= 1
+            else:
+                last = pindiv.last.bounding_box()
+                if n % columns:
+                    assert abs(spot['y'] - last['y']) <= 1
+                    assert abs(spot['x'] - last['x'] - last['width'] - gap) <= 1
+                else:
+                    assert spot['y'] >= last['y'] + last['height'] + gap - 1
     page.evaluate("fixture.homeServer.elsewhere.device.platform = 'android'")
     expect(handoff.get_by_role('button', name='Продолжить с Android')).to_be_visible()
     page.evaluate('fixture.homeServer.elsewhere = null')
     expect(handoff).to_be_hidden()
     browser.close()
-    print('PASS: mounted Blend/EQ keyboard and resizing; fixed Home handoff slot across pin counts and window widths')
+    print('PASS: mounted Blend/EQ keyboard and resizing; Home handoff follows pins across rows and window widths')

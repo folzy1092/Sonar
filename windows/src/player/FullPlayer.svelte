@@ -702,6 +702,9 @@
   footer {
     position: relative;
   }
+  /* Только фоновый слой ArtBackdrop, без обложки в плеере и без локального видео. */
+  :global(.neutral-cover) .fs > :global(.bg) { filter: grayscale(1); }
+  :global(.neutral-cover) .clip-poster { --clip-gray: 1; }
   .clip-poster:global(.loaded) { opacity: 1; }
   .clip-poster {
     opacity: 0;
@@ -710,7 +713,7 @@
     width: 120%;
     height: 120%;
     object-fit: cover;
-    filter: blur(60px) brightness(.42);
+    filter: blur(60px) brightness(.42) grayscale(var(--clip-gray, 0));
     pointer-events: none;
   }
   .viz {

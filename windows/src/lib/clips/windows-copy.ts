@@ -2,6 +2,7 @@ import { lang } from '../i18n.svelte'
 
 // Desktop-only clip chooser copy. Keep the shared cross-platform dictionary unchanged.
 const copy = {
+  "Официальный клип": { en: "Official music video", uk: "Офіційний кліп", es: "Videoclip oficial", de: "Offizielles Musikvideo", pl: "Oficjalny teledysk" },
   "Поиск клипа": { en: "Clip search", uk: "Пошук кліпу", es: "Buscar un videoclip", de: "Musikvideo suchen", pl: "Szukaj teledysku" },
   "Прямая ссылка": { en: "Direct link", uk: "Пряме посилання", es: "Enlace directo", de: "Direktlink", pl: "Link bezpośredni" },
   "Ссылка на YouTube": { en: "YouTube video link", uk: "Посилання на YouTube", es: "Enlace al vídeo de YouTube", de: "YouTube-Videolink", pl: "Link do filmu w YouTube" },

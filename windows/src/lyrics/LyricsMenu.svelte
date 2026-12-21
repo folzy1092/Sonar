@@ -27,7 +27,7 @@
   const views: { id: LyricsViewMode; icon: IconName; label: string; short: string }[] = [
     { id: 'cover', icon: 'eyeClosed', label: 'Только обложка', short: 'Обложка' },
     { id: 'both', icon: 'eye', label: 'Обложка и текст', short: 'Вместе' },
-    { id: 'lyrics', icon: 'textLines', label: 'Только текст', short: 'Текст песни' },
+    { id: 'lyrics', icon: 'textLines', label: 'Только текст', short: 'Текст' },
   ]
   const sampleSize = { S: 15, M: 17, L: 20, XL: 24 }
   // Неподвижный образец: меняется от настройки или нового текста, а не с каждой строкой в плеере.
@@ -131,7 +131,7 @@
   </header>
   <div class="scroll">
     <section class="section" aria-labelledby="{uid}-appearance">
-      <h3 id="{uid}-appearance">{t('Внешний вид')}</h3>
+      <h3 class="sr-only" id="{uid}-appearance">{t('Внешний вид')}</h3>
       <div class="choices views" role="group" aria-label={t('Вид')} use:indicator={{ key: currentView, kind: 'pill' }}>
         {#each views as v (v.id)}
           <button class:on={currentView === v.id} aria-pressed={currentView === v.id} aria-label={t(v.label)} title={t(v.label)} onclick={() => onview(v.id)}>
@@ -140,6 +140,27 @@
         {/each}
       </div>
 
+      {#if trackRef}
+        <button class="line video-row" aria-expanded={video} aria-controls="lyrics-video" onclick={() => (video = !video)}>
+          <span class="ic"><Icon name="video" size={16} /></span>
+          <span class="name">{t('Видео')}</span>
+          <span class="v">{videoState}</span>
+          <span class="chev"><Icon name="chevronDown" size={14} /></span>
+        </button>
+        {#if video}
+          <div class="video-body" id="lyrics-video" bind:this={videoBody} transition:slide={{ duration: 200 }}
+            onintroend={() => videoBody?.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' })}>
+            {#key trackRef}
+              <LocalVideoControls {trackRef} />
+              <ManualClipLink {trackRef} onplay={() => onclose(false)} />
+            {/key}
+          </div>
+        {/if}
+      {/if}
+    </section>
+
+    <section class="section" aria-labelledby="{uid}-lyrics">
+      <h3 id="{uid}-lyrics">{t('Текст песни')}</h3>
       {#if clipTextNote}<p class="text-note" role="status">{clipTextNote}</p>{/if}
       <div class="sample">
         <div class="sample-head">
@@ -159,6 +180,14 @@
       <SonarSelect label={t('Анимация')} name="motion" value={lyrics.animation} bind:open={motionList.get, motionList.set}
         options={Object.entries(lyricsAnimations).map(([id, label]) => ({ id: id as LyricsAnimation, label: t(label) }))}
         onchange={(v) => lyrics.setAnimation(v)} />
+      <div class="switches">
+        <Switch title={t('Перевод')} hint={lyrics.translating ? t('Перевожу…') : t('Перевод строк на язык интерфейса')}
+          on={lyrics.translateOn} disabled={!hasText} onchange={() => lyrics.toggleTranslate()} />
+        {#if lyrics.hasTranslit}
+          <Switch title={t('Транслитерация')} on={lyrics.translitOn} onchange={() => lyrics.toggleTranslit()} />
+        {/if}
+      </div>
+      {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
     </section>
 
     <section class="section" aria-labelledby="{uid}-sync">
@@ -175,51 +204,20 @@
       </div>
     </section>
 
-    {#if trackRef}
-      <section class="section video" aria-label={t('Видео')}>
-        <button class="line video-row" aria-expanded={video} aria-controls="lyrics-video" onclick={() => (video = !video)}>
-          <span class="ic"><Icon name="video" size={16} /></span>
-          <span class="name">{t('Видео')}</span>
-          <span class="v">{videoState}</span>
-          <span class="chev"><Icon name="chevronDown" size={14} /></span>
-        </button>
-        {#if video}
-          <div class="video-body" id="lyrics-video" bind:this={videoBody} transition:slide={{ duration: 200 }}
-            onintroend={() => videoBody?.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' })}>
-            {#key trackRef}
-              <LocalVideoControls {trackRef} />
-              <ManualClipLink {trackRef} onplay={() => onclose(false)} />
-            {/key}
-          </div>
-        {/if}
-      </section>
-    {/if}
-
-    <section class="section" aria-labelledby="{uid}-actions">
-      <h3 id="{uid}-actions">{t('Действия с текстом')}</h3>
-      <div class="switches">
-        <Switch title={t('Перевод')} hint={lyrics.translating ? t('Перевожу…') : t('Перевод строк на язык интерфейса')}
-          on={lyrics.translateOn} disabled={!hasText} onchange={() => lyrics.toggleTranslate()} />
-        {#if lyrics.hasTranslit}
-          <Switch title={t('Транслитерация')} on={lyrics.translitOn} onchange={() => lyrics.toggleTranslit()} />
-        {/if}
-      </div>
-      <div class="text-actions">
-        <button class="line act" disabled={!hasText} onclick={() => { lyricPick.start(); onclose(false) }}>
-          <span class="ic"><Icon name="photo" size={16} /></span>
-          <span class="name">{t('Карточка со строками')}</span>
-        </button>
-        <button class="line act search" onclick={() => void lyrics.reload()}
-          aria-label={offline.on ? t('Нет сети для поиска текста') : lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
-          aria-busy={lyrics.checking}
-          aria-disabled={!lyrics.canCheck || lyrics.checking || (!!lyrics.checkResult && lyrics.checkResult !== 'error')}>
-          <span class="ic" class:spinning={lyrics.checking}><Icon name={lyrics.checkResult && ['found','current','text_updated','sync_updated'].includes(lyrics.checkResult) ? 'check' : 'refresh'} size={16} /></span>
-          <span class="name" role="status">{offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
-          {#if lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
-        </button>
-      </div>
-      {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
-    </section>
+    <div class="text-actions" role="group" aria-label={t('Действия с текстом')}>
+      <button class="line act" disabled={!hasText} onclick={() => { lyricPick.start(); onclose(false) }}>
+        <span class="ic"><Icon name="photo" size={16} /></span>
+        <span class="name">{t('Карточка со строками')}</span>
+      </button>
+      <button class="line act search" onclick={() => void lyrics.reload()}
+        aria-label={offline.on ? t('Нет сети для поиска текста') : lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
+        aria-busy={lyrics.checking}
+        aria-disabled={!lyrics.canCheck || lyrics.checking || (!!lyrics.checkResult && lyrics.checkResult !== 'error')}>
+        <span class="ic" class:spinning={lyrics.checking}><Icon name={lyrics.checkResult && ['found','current','text_updated','sync_updated'].includes(lyrics.checkResult) ? 'check' : 'refresh'} size={16} /></span>
+        <span class="name" role="status">{offline.on ? t('Нет сети для поиска текста') : searchLabel}</span>
+        {#if lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
+      </button>
+    </div>
   </div>
 </div>
 
@@ -236,16 +234,17 @@
   .looks.down { transform-origin: top right; }
   /* фокус на самой панели (при открытии) — без рамки: она не кнопка */
   .looks:focus-visible { outline: none; }
-  header { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px 2px 16px; flex: none; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px 6px 16px; flex: none; }
   header h2 { margin: 0; font-size: calc(15px * var(--fs, 1)); font-weight: 700; }
   .scroll {
-    display: grid; padding: 0 12px 8px; overflow-y: auto; overflow-x: hidden;
+    display: grid; grid-template-columns: minmax(0, 1fr); padding: 0 12px 8px; overflow-y: auto; overflow-x: hidden;
     min-height: 0; overscroll-behavior: contain; scrollbar-width: thin;
     container-type: inline-size;
   }
-  .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 4px 0; }
+  .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 5px 0; }
   .section + .section { border-top: 1px solid var(--border); }
-  .section h3 { margin: 0 8px 2px; font-size: calc(12px * var(--fs, 1)); font-weight: 600; color: var(--text-2); }
+  .section h3 { margin: 0 8px 4px; font-size: calc(12px * var(--fs, 1)); font-weight: 600; color: var(--text-2); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .choices { display: grid; gap: 3px; padding: 3px; border-radius: var(--radius-m); background: var(--plate); }
   .views { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 3px; }
   .choices :global(.tab-ind.pill) { border-radius: var(--radius-s); background: var(--text); }
@@ -264,16 +263,16 @@
   .square { display: grid; min-width: 30px; min-height: 30px; place-content: center; border-radius: var(--radius-s); color: var(--text-2); }
   .square:hover { background: var(--hover); color: var(--text); }
 
-  .sample, .offset-card { padding: 3px 8px; border-radius: var(--radius-m); background: var(--plate); }
-  .sample { display: grid; gap: 2px; margin-bottom: 2px; }
-  .sample-head { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .sample { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-bottom: 2px; padding: 0 8px; }
+  .sample-head { display: flex; min-height: 33px; min-width: 0; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
   .sizes { grid-template-columns: repeat(4, minmax(28px, 1fr)); }
   .sizes button { min-height: 26px; }
   .sample-line {
     min-height: calc(25px * var(--fs, 1)); margin: 0;
-    display: grid; align-content: center; font-weight: 650; line-height: 1.26; overflow-wrap: anywhere;
+    font-weight: 650; line-height: 1.25; color: var(--text-2);
+    white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
   }
-  .offset-card { margin-top: 3px; }
+  .offset-card { padding: 3px 8px; }
   .offset-card :global(.head) { min-height: 28px; padding-left: 0; }
   .offset-card :global(.sq) { background: var(--hover); }
   .offset-card :global(.sq:hover:not(:disabled)) { background: var(--press); }
@@ -291,12 +290,14 @@
   .name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
   .v { color: var(--text-2); text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   .chev { display: grid; color: var(--text-3); transition: rotate var(--normal) var(--ease); }
-  .video-row { background: var(--plate); }
   .video-row[aria-expanded='true'] .chev { rotate: 180deg; }
-  .text-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; }
+  .text-actions {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px;
+    padding-top: 5px; border-top: 1px solid var(--border);
+  }
   .text-actions .line { column-gap: 5px; }
   @container (max-width: 260px) { .text-actions { grid-template-columns: minmax(0, 1fr); } }
-  .act { min-height: 32px; }
+  .act { min-height: 40px; background: var(--plate); }
   .line.search { grid-template-columns: auto minmax(0, 1fr); }
   .search .v { grid-column: 2; text-align: left; }
   .act .name { font-weight: 500; }

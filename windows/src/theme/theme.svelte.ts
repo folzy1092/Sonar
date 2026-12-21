@@ -379,13 +379,13 @@ class Theme {
     if (coverPending(cover, url)) {
       const state = await settleCover(url, ticket, () => this.req, () => pending)
       if (state === 'stale' || ticket !== this.req) return
-      if (state === 'neutral') this.paint(input, null)
+      if (state === 'neutral') this.paint(input, null, true)
     }
     const info = await pending
     if (ticket === this.req) this.paint(input, info)
   }
 
-  private paint(input: ApplyInput, info: CoverInfo | null) {
+  private paint(input: ApplyInput, info: CoverInfo | null, waiting = false) {
     const { cover, preset, surface, light, glass, strength, tint } = input
     const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0]
     const c = cover ? (info?.accent ?? null) : p.accent
@@ -404,6 +404,8 @@ class Theme {
     // подкраска: «Спокойно» / «Весь интерфейс» / «Два цвета» (фон — основной цвет обложки)
     const paint = { tint: TINTS.includes(tint) ? tint : 'full', tone: info?.base ?? null }
     const t = themeFrom(c, surface in SURFACE_IDS ? surface : 'classic', light, shift, paint)
+    // Размытый фон рисуется из самих пикселей. Маленькая надпись не должна красить и этот слой.
+    root.classList.toggle('neutral-cover', cover && (waiting || (!!info && !info.accent && !info.base)))
     root.dataset.surface = surface
     for (const k of DECOR_VARS) if (!(k in t.vars)) st.removeProperty(k)
     // прозрачность: фон окна — с альфой непрозрачности, карточки чуть плотнее (текст читается)

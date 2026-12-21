@@ -62,7 +62,7 @@ describe('режим «Клипы»: поиск по смене записи', (
       { ...guest, id: 'guestClip01', duration_s: 205 },
     ] })
     await flush()
-    expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'guestClip01', source: 'auto' }, phase: 'loading' })
+    expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'guestClip01', source: 'auto', official: true }, phase: 'loading' })
     expect(s.state.pauses).toBe(0)
 
     await s.play(B)
@@ -71,7 +71,27 @@ describe('режим «Клипы»: поиск по смене записи', (
       { ...guest, id: 'guestIntro1', title: B.title, duration_s: 290 },
     ] })
     await flush()
-    expect(s.ctl.view).toMatchObject({ kind: 'none', reason: 'weak', options: [{ id: 'guestIntro1' }] })
+    expect(s.ctl.view).toMatchObject({ kind: 'none', reason: 'weak', options: [{ id: 'guestIntro1', official: true }] })
+  })
+
+  it('два похожих OMV требуют выбора, ручной поиск отличает метку каталога от названия', async () => {
+    const s = setup()
+    const guest = { title: A.title, channel: A.artist, source: 'youtube-music', artists: [A.artist], duration_s: 200 }
+    await open(s, A)
+    s.calls[0].resolve({ items: [{ ...guest, id: 'guestClip01' }, { ...guest, id: 'guestClip02' }] })
+    await flush()
+    expect(s.ctl.view).toMatchObject({ kind: 'choose', close: true, options: [
+      { id: 'guestClip01', official: true }, { id: 'guestClip02', official: true },
+    ] })
+    expect(s.ctl.searchFor(A.ref, 'Foo Signals')).toBe(true)
+    s.calls[1].resolve({ items: [ok(A, 'clipAAAAAA1'), { ...guest, id: 'guestClip03' }] })
+    await flush()
+    expect(s.ctl.view).toMatchObject({ kind: 'choose', close: false, options: [
+      { id: 'clipAAAAAA1', official: false }, { id: 'guestClip03', official: true },
+    ] })
+    s.ctl.pick('guestClip03')
+    expect(s.ctl.view).toMatchObject({ kind: 'video', video: { source: 'chosen', official: true } })
+    expect(s.state.pauses).toBe(0)
   })
 
   it('A → B → C: поздний ответ B не включает чужой клип, сбой C не трогает музыку и режим', async () => {
@@ -81,7 +101,7 @@ describe('режим «Клипы»: поиск по смене записи', (
     expect(s.calls[0].q).toEqual({ title: 'Signals', artists: ['Foo'], durationMs: 200_000 })
     s.calls[0].resolve({ items: [ok(A, 'clipAAAAAA1')] })
     await flush()
-    expect(videoId(s)).toBe('clipAAAAAA1')
+    expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'clipAAAAAA1', official: false } })
 
     await s.play(B)
     expect(kind(s)).toBe('searching')
@@ -162,6 +182,7 @@ describe('режим «Клипы»: поиск по смене записи', (
     await open(s, A)
     expect(s.calls).toHaveLength(0)
     expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'savedAAAAA1', source: 'saved' } })
+    expect(s.ctl.view).not.toHaveProperty('video.official')
   })
 
   it('коды сервера → причины', () => {
@@ -408,6 +429,7 @@ describe('звук: одна дорожка за раз', () => {
     expect(s.ctl.playManual(A.ref, 'manualAAAA1')).toBe(true)
     expect(s.ctl.enabled).toBe(true)
     expect(s.ctl.view).toMatchObject({ kind: 'video', video: { id: 'manualAAAA1', source: 'manual' } })
+    expect(s.ctl.view).not.toHaveProperty('video.official')
     expect(clipChoices(s.memory(), A.ref).selected).toBe('manualAAAA1')
     expect(s.calls).toHaveLength(0)
   })

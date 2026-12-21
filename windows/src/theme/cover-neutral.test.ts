@@ -63,18 +63,22 @@ it('после таймаута старый цвет не возвращает�
   vi.useFakeTimers()
   const requests: HTMLImageElement[] = []
   const vars = new Map<string, string>()
+  const classes = new Set<string>()
   let data = pixels(yellow, 5)
   vi.stubGlobal('Image', class {
     set src(_: string) { requests.push(this as unknown as HTMLImageElement) }
   })
   vi.stubGlobal('document', {
     documentElement: {
-      classList: { toggle() {}, contains: () => false }, dataset: {},
+      classList: {
+        toggle: (name: string, on: boolean) => on ? classes.add(name) : classes.delete(name),
+        contains: (name: string) => classes.has(name),
+      }, dataset: {},
       style: { setProperty: (k: string, v: string) => vars.set(k, v), removeProperty: (k: string) => vars.delete(k) },
     },
     createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => ({ data }) }) }),
   })
-  const load = (url: string, cover = true) => theme['apply']({
+  const load = (url: string | null, cover = true) => theme['apply']({
     cover, url, preset: 'mint', surface: 'classic', light: false, glass: 0.5, strength: 'medium', tint: 'duo',
   })
   try {
@@ -82,6 +86,7 @@ it('после таймаута старый цвет не возвращает�
     const slow = load('slow')
     await vi.advanceTimersByTimeAsync(181)
     expect(requests).toHaveLength(1)
+    expect(classes.has('neutral-cover')).toBe(true)
     const fallback = vars.get('--bg')
     const next = load('replacement')
     requests[0].onload!(new Event('load'))
@@ -89,6 +94,7 @@ it('после таймаута старый цвет не возвращает�
     expect(vars.get('--bg')).toBe(fallback)
     requests[1].onerror!(new Event('error'))
     await next
+    expect(classes.has('neutral-cover')).toBe(false)
     const retry = load('replacement')
     data = olive
     requests[2].onload!(new Event('load'))
@@ -96,10 +102,18 @@ it('после таймаута старый цвет не возвращает�
     expect(vars.get('--bg')).toMatch(/0\.000 0 \/ 0\.5\)/)
     expect(vars.get('--bg')).not.toBe(fallback)
     expect(theme.accent).toBeNull()
+    expect(classes.has('neutral-cover')).toBe(true)
     await load('slow')
     expect(theme.accent).toEqual(yellow)
+    expect(classes.has('neutral-cover')).toBe(false)
+    await load('replacement')
+    expect(classes.has('neutral-cover')).toBe(true)
     await load('replacement', false)
+    expect(classes.has('neutral-cover')).toBe(false)
     expect(vars.get('--accent')).toBe(themeFrom([62, 207, 142], 'classic').vars['--accent'])
+    await load('replacement')
+    await load(null)
+    expect(classes.has('neutral-cover')).toBe(false)
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()

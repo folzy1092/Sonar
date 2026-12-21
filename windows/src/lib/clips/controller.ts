@@ -17,12 +17,18 @@ import { clipChoices, rememberClip, type ClipMemory } from './memory'
 import { lastingFailure, ytFailure, YT_ENDED, YT_PLAYING, type ClipFailure } from './yt-embed'
 
 export interface ClipTrack extends ClipRecording { ref: string }
-export interface ClipOption { id: string; title: string; channel: string; durationSec?: number; score?: number }
+// Гостевой поиск в providers/youtube/parse.rs возвращает только MUSIC_VIDEO_TYPE_OMV.
+// Метка относится к ролику, возможность его встроить по-прежнему проверяет сам плеер.
+function catalogDetails({ id, title, channel, source }: Pick<ServerClip, 'id' | 'title' | 'channel' | 'source'>) {
+  return { id, title, channel, official: source === 'youtube-music' }
+}
+export interface ClipOption { id: string; title: string; channel: string; official: boolean; durationSec?: number; score?: number }
 export interface ClipVideo {
   id: string
   source: 'auto' | 'saved' | 'chosen' | 'manual'
   title?: string
   channel?: string
+  official?: boolean
   /** С какой секунды открыть: возврат на экран продолжает с того же места. */
   startSec: number
   playOnReady?: boolean
@@ -220,7 +226,7 @@ export class ClipController {
     const rec = this.track!
     return items.filter(i => !excluded.has(i.id)).map(i => ({ item: i, s: scoreClip(rec, toCandidate(i, rec)) }))
       .sort((a, b) => b.s.score - a.s.score)
-      .map(({ item, s }) => ({ id: item.id, title: item.title, channel: item.channel, durationSec: item.duration_s, score: Math.round(s.score) }))
+      .map(({ item, s }) => ({ ...catalogDetails(item), durationSec: item.duration_s, score: Math.round(s.score) }))
   }
 
   private decide(ref: string, items: ServerClip[]) {
@@ -233,7 +239,7 @@ export class ClipController {
     const options = this.options(ref, visible, excluded)
     if (decision.kind === 'auto') {
       const c = decision.match.candidate
-      this.start(ref, { id: c.id, source: 'auto', title: c.title, channel: c.channel, startSec: 0 })
+      this.start(ref, { ...catalogDetails(c), source: 'auto', startSec: 0 })
     } else if (decision.kind === 'choose') {
       const ids = new Set(decision.matches.map(m => m.candidate.id))
       this.set({ kind: 'choose', ref, close: true, options: options.filter(o => ids.has(o.id)) })
@@ -473,7 +479,7 @@ export class ClipController {
       if (!this.fresh(id, ref) || this.host.currentRef() !== ref || this.host.offline()) return
       const { excluded } = clipChoices(this.memory(), ref)
       const list = serverClips(result).filter(c => (c.source === 'youtube-music' || (c.embeddable && c.syndicated)) && !excluded.has(c.id))
-      const options = list.map(c => ({ id: c.id, title: c.title, channel: c.channel, durationSec: c.duration_s }))
+      const options = list.map(c => ({ ...catalogDetails(c), durationSec: c.duration_s }))
       this.set({ kind: 'choose', ref, close: false, options })
     }, e => {
       if (this.fresh(id, ref) && this.host.currentRef() === ref)
@@ -491,7 +497,7 @@ export class ClipController {
     if (!option) return
     this.host.writeMemory(rememberClip(this.memory(), v.ref, id, 'choose'))
     this.seq++
-    this.start(v.ref, { id, source: 'chosen', playOnReady: true, title: option.title, channel: option.channel, startSec: 0 })
+    this.start(v.ref, { id, source: 'chosen', playOnReady: true, title: option.title, channel: option.channel, official: option.official, startSec: 0 })
   }
 
   /** Ручная ссылка YouTube (`ManualClipLink`): тот же плеер, выбор запоминается для записи. */

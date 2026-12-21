@@ -81,7 +81,9 @@
   {#if video}
     <p class="src">
       <Icon name="video" size={16} />
-      <span><b>YouTube</b>{video.channel ? ` · ${video.channel}` : ''}</span>
+      <span><b>YouTube</b>{video.channel ? ` · ${video.channel}` : ''}
+        {#if video.official}<small>{windowsClipText('Официальный клип')}</small>{/if}
+      </span>
     </p>
   {/if}
   {#if view.kind === 'video'}
@@ -156,6 +158,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .src small {
+    display: block;
+    color: var(--text-2);
+    white-space: normal;
+    font-size: calc(12px * var(--fs, 1));
   }
   .src b {
     color: var(--text);
