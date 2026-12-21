@@ -67,28 +67,31 @@ export function restoreQueue(
   extra: Partial<QueueExtra> | null | undefined,
   rand = Math.random,
 ): { order: number[]; pos: number; autoRefs: Set<string> } {
-  // индекс текущего трека в `tracks`: по сохранённому номеру, иначе первый с тем же ref
-  const saved = queueIndex === null ? undefined : queue[queueIndex]
-  const byRef = saved === undefined ? -1 : tracks.findIndex((t) => t.ref === saved)
-  const cur = Math.max(0, byRef)
-  const fallback = { order: makeOrder(tracks.length, cur, shuffle, rand), pos: shuffle ? 0 : cur, autoRefs: new Set<string>() }
-  if (!extra || !Array.isArray(extra.order) || extra.order.length !== queue.length || byRef < 0) return fallback
-  // индекс в `queue` → индекс в `tracks`: треки идут в том же порядке, выпавшие пропускаем
+  // Карточки приходят в сохранённом порядке за вычетом отсутствующих ref.
+  // Даже без queue_extra индекс из player_state различает два вхождения одной песни.
   const map = new Map<number, number>()
   let j = 0
   queue.forEach((ref, i) => {
     if (tracks[j]?.ref === ref) map.set(i, j++)
   })
-  if (j !== tracks.length) return fallback
+  const saved = queueIndex === null ? undefined : queue[queueIndex]
+  const byRef = saved === undefined ? -1 : tracks.findIndex((t) => t.ref === saved)
+  const mapped = j === tracks.length && queueIndex !== null ? map.get(queueIndex) : undefined
+  const current = mapped ?? Math.max(0, byRef)
+  const fallback = () => ({
+    order: makeOrder(tracks.length, current, shuffle, rand),
+    pos: shuffle ? 0 : current,
+    autoRefs: new Set<string>(),
+  })
+  if (mapped === undefined || !Array.isArray(extra?.order) || extra.order.length !== queue.length) return fallback()
   const order: number[] = []
   for (const i of extra.order) {
     const k = map.get(i)
     if (k !== undefined) order.push(k) // выпавшие из кэша просто пропадают
   }
-  if (order.length !== tracks.length || new Set(order).size !== order.length) return fallback
-  const current = map.get(queueIndex!) ?? byRef
+  if (order.length !== tracks.length || new Set(order).size !== order.length) return fallback()
   const pos = order.indexOf(current)
-  if (pos < 0) return fallback
+  if (pos < 0) return fallback()
   const have = new Set(tracks.map((t) => t.ref))
   const autoRefs = new Set((Array.isArray(extra.auto) ? extra.auto : []).filter((r) => have.has(r)))
   return { order, pos, autoRefs }

@@ -1,3 +1,4 @@
+import { makeOrder, nextPos } from '../player/queue'
 import { expect, it } from 'vitest'
 import vectors from '../../../shared/playlist-access-v1.json'
 import { playlistAccess, playlistQueue, type CollectionMode } from './playlist-access'
@@ -35,4 +36,24 @@ it('Q4: preserves duplicates by ID, finds the tapped row after filtering and sto
   expect(moved.allows('501')).toBe(true)
   expect(moved.allows('500')).toBe(false)
   expect(gate.allows('501')).toBe(false)
+})
+
+it('Q4/T09: перемешивание и повтор идут только по допущенным вхождениям, даже после сортировки', () => {
+  const order = ids(2000)
+  const access = playlistAccess(order, 'free')
+  const rows = order.map(item_id => ({ item_id }))
+  for (const sorted of [rows, rows.toReversed()]) {
+    const { tracks, index } = playlistQueue(access, sorted, '500')!
+    for (let seed of [19, 821, 2026]) {
+      const rand = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 2 ** 32)
+      const shuffled = makeOrder(tracks.length, index, true, rand)
+      const item = (pos: number) => tracks[shuffled[pos]].item_id
+      expect(item(0)).toBe('500')
+      expect(new Set(shuffled.map((_, i) => item(i)))).toEqual(new Set(order.slice(0, 500)))
+      expect(item(nextPos(0, shuffled.length, 'one', false)!)).toBe('500')
+      expect(nextPos(0, shuffled.length, 'one', true)).toBe(1)
+      expect(item(nextPos(499, shuffled.length, 'all', false)!)).toBe('500')
+      expect(nextPos(499, shuffled.length, 'off', false)).toBeNull()
+    }
+  }
 })
