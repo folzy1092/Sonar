@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import auth, clips, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, onboarding, pay, playlists, public, reports, rooms, services, share, status, sync, telemetry, updates, web, web_account, web_security, web_support, webhooks
+from . import agent_reports, auth, clips, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, onboarding, pay, playlists, public, reports, rooms, services, share, status, sync, telemetry, updates, web, web_account, web_security, web_support, webhooks
 from .. import live
 from .deps import API_PER_IP, AUTH_PER_IP, ORDERS_PER_IP, ORDERS_WINDOW_S, WINDOW_S, Limiter, client_ip
 from .body_limit import BodyLimit
@@ -42,6 +42,7 @@ def install(app: FastAPI) -> None:
     order_limit = Limiter(limit=ORDERS_PER_IP, window_s=ORDERS_WINDOW_S)
     app.state.api_limits = (api_limit, auth_limit)
     app.state.order_limit = order_limit
+    app.state.agent_report_limit = Limiter(limit=10, window_s=60)
     app.state.eq_preset_publish_limit = Limiter(limit=community.EQ_PUBLISH_PER_MIN, window_s=WINDOW_S)
     app.state.support_limits = web_support.make_limits()     # на аккаунт: обращения, сообщения, загрузки
 
@@ -71,7 +72,7 @@ def install(app: FastAPI) -> None:
     app.add_middleware(ApiGZip)
     app.add_middleware(BodyLimit)
 
-    for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router, onboarding.router,
+    for router in (agent_reports.router, misc.router, status.router, auth.router, me.router, sync.router, services.router, onboarding.router,
                    integrations.router, public.router, updates.router, updates.builds_router, diag.router, lyrics.router, share.router, reports.router,
                    eq.router, clips.router, friends.router, groups.router, playlists.router, rooms.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router, web.router, web_security.router, web_account.router, web_support.router, web_support.files_router, telemetry.router):
         app.include_router(router, prefix=PREFIX)

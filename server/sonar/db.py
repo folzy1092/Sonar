@@ -8,6 +8,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
+-- Квитанции отчётов внешних инструментов. Текст и токен здесь не сохраняются.
+CREATE TABLE IF NOT EXISTS agent_report_receipts (
+  target     TEXT NOT NULL,
+  report_id  TEXT NOT NULL,
+  digest     TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  sent       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (target, report_id)
+);
 CREATE TABLE IF NOT EXISTS users (
   id            TEXT PRIMARY KEY,
   number        INTEGER UNIQUE NOT NULL,

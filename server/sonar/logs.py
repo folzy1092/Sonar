@@ -130,6 +130,21 @@ class LogGroup:
         chat, message_id = getattr(getattr(sent, "chat", None), "id", None), getattr(sent, "message_id", None)
         return (chat, message_id) if isinstance(chat, int) and isinstance(message_id, int) else None
 
+    async def agent_report(self, target: str, text: str) -> None:
+        """Адресат задан оператором. При сбое личный отчёт не должен попасть в группу."""
+        thread = None
+        if target == "owner" and self.owner_id and self.owner_id > 0:
+            chat = self.owner_id
+        elif target == "group" and self.chat_id and self.chat_id < 0:
+            chat = self.chat_id
+            thread = await self.thread(REPORT_TOPIC)
+            if not thread:
+                raise RuntimeError("Тема отчётов недоступна")
+        else:
+            raise RuntimeError("Получатель отчёта не настроен")
+        await self.bot.send_message(chat_id=chat, message_thread_id=thread, text=text,
+                                    parse_mode=None, link_preview_options={"is_disabled": True})
+
     # ---- события ----
 
     async def event(self, icon: str, title: str, user: TgUser | None = None, lines: list[str] | None = None,

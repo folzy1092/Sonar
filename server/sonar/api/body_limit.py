@@ -15,7 +15,7 @@ LARGER = (
     (PREFIX + "/sync/", 6 * 1024 * 1024),
     (PREFIX + "/plays/import", 6 * 1024 * 1024),
 )
-SMALLER = {PREFIX + "/community/eq-presets": 1024}
+SMALLER = {PREFIX + "/community/eq-presets": 1024, PREFIX + "/agent-reports": 24 * 1024}
 SKIP_SUFFIX = "/support/uploads"
 
 

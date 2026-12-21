@@ -61,6 +61,7 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_sub_granted = lambda user_id, kind, by=None: sub_notice(ctx, user_id, kind, by)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
+    app.state.on_agent_report = logs.agent_report if logs is not None else None
 
     async def monitor_alert(alert: dict) -> None:
         names = {"disk": "Место на диске", "cpu": "Загрузка CPU", "api_p95": "Задержка API"}

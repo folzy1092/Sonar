@@ -40,6 +40,16 @@ CREATE TABLE sync_rev (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT 
 key `spotify`, в базу не попадает, API.md §2 «Spotify»). Префикс — текст до первого `:`, сравнивается целиком. Не сервисы: `pl_…`, `similar:<ref>`.
 
 ```sql
+-- Квитанции POST /api/agent-reports. Удаляем старше суток при следующем запросе.
+CREATE TABLE agent_report_receipts (
+  target     TEXT NOT NULL,
+  report_id  TEXT NOT NULL,
+  digest     TEXT NOT NULL,        -- SHA-256 сообщения с подписью. Текст и ключ не храним
+  created_at INTEGER NOT NULL,     -- мс
+  sent       INTEGER NOT NULL DEFAULT 0, -- 0 до подтверждения, в том числе при таймауте
+  PRIMARY KEY (target, report_id)
+);
+
 CREATE TABLE users (
   id            TEXT PRIMARY KEY,
   number        INTEGER UNIQUE NOT NULL,        -- #104633, по порядку
