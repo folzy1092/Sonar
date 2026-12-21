@@ -11,6 +11,10 @@
   import { toast } from '../lib/toast.svelte'
   import { player } from '../player/player.svelte'
   import { openRef, router } from './router.svelte'
+  import { lyrics } from '../lyrics/lyrics.svelte'
+  import { can, canEditQueue } from '../lib/rooms/room-core'
+  import { roomLive, shareableTrack } from '../lib/rooms/room-live.svelte'
+  import { windowsRoomText } from '../lib/rooms/windows-copy'
   import { search } from './search.svelte'
   import { byId, serviceOf } from '../lib/services'
   import { isMissingLocal, servicesQuery } from '../lib/local'
@@ -62,6 +66,15 @@
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   const target = $derived(trackMenu.target)
+  const activeRoom = $derived.by(() => {
+    const room = roomLive.room
+    return room && !room.closed && roomLive.usable && can(room, roomLive.me, 'suggest') ? room : null
+  })
+  function openRoom() {
+    if (lyrics.fullscreen) lyrics.close()
+    router.go('social', 'room')
+  }
+
   const liked = $derived(target ? library.isLiked(target.track.ref) : false)
   const added = $derived(
     target?.addedAt ? new Date(target.addedAt).toLocaleDateString(LOCALES[lang()], { day: 'numeric', month: 'long', year: 'numeric' }) : null,
@@ -389,6 +402,12 @@
         {@render item('trash', t('Убрать из очереди'), () => player.removeUpcoming(at))}
       {:else}
         {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
+      {/if}
+      {#if activeRoom && shareableTrack(opened.track)}
+        {@const edit = canEditQueue(activeRoom, roomLive.me)}
+        {@render item('headphones', windowsRoomText(edit ? 'В очередь комнаты' : 'Предложить в комнату'),
+          () => roomLive.op({ type: edit ? 'queue.add' : 'suggest', ref: opened.track.ref }))}
+        {@render item('group', windowsRoomText('Открыть комнату'), openRoom)}
       {/if}
       {#if canWave}
         {@render item('bolt', t('Sonar Mix по треку'), () => wave.start(opened.track))}

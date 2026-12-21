@@ -151,6 +151,99 @@ describe('вход в комнату', () => {
   })
 })
 
+describe('приглашение из личного чата', () => {
+  const first = { ref: 'sc:722', title: 'A', artist: 'B', artists: [], duration_ms: 123000, cover_url: null,
+    album: null, url: null, explicit: false, available: true }
+  const empty = room({ id: 'new', queue: [] })
+
+  it('один POST и одна карточка в исходном чате. Первый трек ждёт room.join и остаётся на паузе', async () => {
+    h.invoke.mockResolvedValueOnce(empty)
+    const send = vi.fn()
+    const invite = () => roomLive.inviteFromChat('d1', 'mira', 'Мира', first, send)
+    const result = invite()
+    expect(await invite()).toBe(false)
+    expect(await result).toBe(true)
+    expect(await invite()).toBe(false)
+    expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'room_api')).toEqual([
+      ['room_api', { method: 'POST', path: 'rooms', body: { invite: ['mira'] } }],
+    ])
+    expect(roomLive.invited).toEqual(['mira'])
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      thread_id: 'd1', from: 'me', text: '', reply_to: null,
+      attachments: [{ kind: 'room', room_id: 'new', host: 'me', title: 'Комната · Я' }],
+    }))
+    expect(sent()).toEqual([{ type: 'room.join', room: 'new' }])
+    live({ type: 'room.state', room: empty })
+    live({ type: 'room.state', room: empty })
+    expect(sent().slice(1)).toEqual([{ type: 'room.op', room: 'new', op: { type: 'queue.add', ref: first.ref }, client_rev: 1 }])
+    expect(roomLive.room?.playing).toBe(false)
+  })
+
+  it.each([{ ...first, ref: 'local:1234' }, { ...first, ref: 'sc:' + 'a'.repeat(198) }, { ...first, available: false }, null])(
+    'не добавляет локальный, недоступный или отсутствующий трек', async (track) => {
+      h.invoke.mockResolvedValueOnce(empty)
+      await roomLive.create(['mira'], track)
+      live({ type: 'room.state', room: empty })
+      expect(sent()).toEqual([{ type: 'room.join', room: 'new' }])
+    },
+  )
+
+  it('существующая комната сохраняет очередь. При отказе и sent=false карточка не отправляется', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    h.invoke.mockClear().mockRejectedValueOnce('room:not_allowed').mockResolvedValueOnce({ sent: false }).mockResolvedValueOnce({ sent: true })
+    const send = vi.fn().mockResolvedValue(false)
+    const invite = () => roomLive.inviteFromChat('d2', 'mira', 'Мира', first, send)
+    expect(await invite()).toBe(false)
+    expect(await invite()).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    const pending = invite()
+    expect(roomLive.inviting).toEqual(['mira'])
+    expect(await invite()).toBe(false)
+    expect(await pending).toBe(true) // ЛС не доставлено, серверное приглашение остаётся
+    expect(roomLive.inviting).toEqual([])
+    expect(roomLive.invited).toEqual(['mira'])
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(h.invoke).toHaveBeenCalledTimes(3)
+    expect(roomLive.room?.queue).toEqual(room().queue)
+    live({ type: 'room.state', room: room({ rev: 2, members: [...room().members, { ...room().members[0], username: 'mira' }] }) })
+    expect(roomLive.invited).toEqual([])
+  })
+
+  it('смена аккаунта или офлайн во время POST отменяет продолжение операции', async () => {
+    const send = vi.fn()
+    for (const state of ['other', 'offline']) {
+      h.invoke.mockResolvedValueOnce(empty)
+      const result = roomLive.inviteFromChat('d3', 'mira', 'Мира', first, send)
+      if (state === 'other') h.session.user.username = 'other'
+      else {
+        h.offline.on = true
+        roomLive.syncUsable()
+        h.offline.on = false
+      }
+      expect(await result).toBe(false)
+      h.session.user.username = 'me'
+    }
+    expect(send).not.toHaveBeenCalled()
+    expect(roomLive.room).toBeNull()
+    expect(sent()).toEqual([])
+  })
+
+  it('вход только по серверному приглашению от собеседника, без выхода из другой комнаты', () => {
+    live({ type: 'room.invite', room_id: 'r1', from: 'mira' })
+    expect(roomLive.openFromChat('r1', 'other')).toBe(false)
+    expect(roomLive.openFromChat('r2', 'mira')).toBe(false)
+    expect(roomLive.openFromChat('r1', 'mira')).toBe(true)
+    expect(roomLive.openFromChat('r1', 'mira')).toBe(false)
+    live({ type: 'room.state', room: room({ host: 'mira' }) })
+    live({ type: 'room.invite', room_id: 'r2', from: 'other' })
+    expect(roomLive.openFromChat('r2', 'other')).toBe(false)
+    expect(roomLive.openFromChat('r1', 'mira')).toBe(true)
+    expect(sent()).toEqual([{ type: 'room.join', room: 'r1' }])
+  })
+})
+
 describe('операции: предсказание и откат', () => {
   beforeEach(async () => {
     await roomLive.accept('r1')
@@ -289,6 +382,41 @@ describe('переподключение, часы, приглашения', () 
     h.invoke.mockImplementation(async () => ({ rooms: [], invites: [{ room_id: 'r7', from: 'mira' }] }))
     await roomLive.load()
     expect(roomLive.invites).toEqual([])
+    expect(roomLive.hasChatInvite('r7', 'mira')).toBe(true)
+    expect(roomLive.openFromChat('r7', 'other')).toBe(false)
+    expect(roomLive.openFromChat('r7', 'mira')).toBe(true)
+    expect(sent()).toEqual([{ type: 'room.join', room: 'r7' }])
+    expect(roomLive.hasChatInvite('r7', 'mira')).toBe(false)
+  })
+
+  it('истёкшее или относящееся к прошлому аккаунту приглашение исчезает и из ЛС', async () => {
+    const later = () => {
+      live({ type: 'room.invite', room_id: 'old', from: 'mira' })
+      roomLive.decline('old')
+      expect(roomLive.hasChatInvite('old', 'mira')).toBe(true)
+    }
+    later()
+    await roomLive.load()
+    expect(roomLive.openFromChat('old', 'mira')).toBe(false)
+    later()
+    h.session.signedIn = false
+    roomLive.syncUsable()
+    h.session.signedIn = true
+    expect(roomLive.openFromChat('old', 'mira')).toBe(false)
+    expect(sent()).toEqual([])
+  })
+
+  it('запоздалый GET не затирает приглашение из сокета и не возвращает принятое', async () => {
+    const old = roomLive.load()
+    live({ type: 'room.invite', room_id: 'r1', from: 'mira' })
+    await old
+    expect(roomLive.invites).toEqual([{ room_id: 'r1', from: 'mira' }])
+    h.invoke.mockResolvedValueOnce({ rooms: [], invites: [{ room_id: 'r1', from: 'mira' }] })
+    const beforeJoin = roomLive.load()
+    expect(roomLive.openFromChat('r1', 'mira')).toBe(true)
+    await beforeJoin
+    expect(roomLive.invites).toEqual([])
+    expect(roomLive.hasChatInvite('r1', 'mira')).toBe(false)
   })
 
   it('в чужую комнату, пока я хост своей, не уходим', async () => {

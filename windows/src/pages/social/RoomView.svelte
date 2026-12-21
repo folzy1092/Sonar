@@ -12,7 +12,8 @@
   import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
   import { canResync } from '../../lib/rooms/room-playback'
-  import type { RoomSuggestion } from '../../lib/rooms/room-live.svelte'
+  import { shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
+  import { windowsRoomText } from '../../lib/rooms/windows-copy'
   import type { Member } from '../../lib/friends-core'
 
   interface Props {
@@ -25,6 +26,8 @@
     capacity: number
     /** Друзья, которых можно позвать (уже сидящих в комнате страница убирает). */
     friends: Member[]
+    inviting: string[]
+    invited: string[]
     suggestions: RoomSuggestion[]
     /** Часы сервера сейчас: позиция и пауза считаются по ним, а не по часам этого компьютера. */
     serverNow: () => number
@@ -32,11 +35,11 @@
     onleave: () => void
     /** «Синхронизировать»: плеер встаёт на якорь комнаты сейчас. */
     onresync: () => void
-    oninvite: (username: string, name: string) => void
+    oninvite: (username: string, name: string) => Promise<boolean>
     onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
     onnew: () => void
   }
-  let { room, viewer, byRef, names, title, capacity, friends, suggestions, serverNow, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
   onMount(() => {
@@ -65,7 +68,7 @@
   // Конец трека у лидера и переход на следующий — в `room-live` (по часам сервера), не здесь.
 
   function addCurrent() {
-    const tr = player.current
+    const tr = shareableTrack(player.current)
     if (!tr) return
     onop(editQueue ? { type: 'queue.add', ref: tr.ref } : { type: 'suggest', ref: tr.ref })
   }
@@ -155,12 +158,25 @@
       {:else if friends.length}
         <ul>
           {#each friends as f (f.username)}
+            {@const name = f.display_name || f.username}
+            {@const sending = inviting.includes(f.username)}
+            {@const sent = invited.includes(f.username)}
             <li>
               <span class="ava">
-                {#if f.avatar_url}<img src={offline.src(f.avatar_url)} alt="" />{:else}{(f.display_name || f.username).slice(0, 1).toUpperCase()}{/if}
+                {#if f.avatar_url}<img src={offline.src(f.avatar_url)} alt="" />{:else}{name.slice(0, 1).toUpperCase()}{/if}
               </span>
-              <span class="who"><b>{f.display_name || f.username}</b></span>
-              <button class="pill press" onclick={() => oninvite(f.username, f.display_name || f.username)}>{t('Позвать')}</button>
+              <span class="who"><b title={name}>{name}</b></span>
+              {#if sent}
+                <span class="sent" role="status" aria-label={t('{name} позван в комнату', { name })}>
+                  <Icon name="check" size={14} />{windowsRoomText('Приглашение отправлено')}
+                </span>
+              {:else}
+                <button class="pill press" disabled={sending} aria-busy={sending}
+                  aria-label={`${sending ? t('Отправляю…') : t('Позвать')} · ${name}`}
+                  onclick={() => oninvite(f.username, name)}>
+                  {sending ? t('Отправляю…') : t('Позвать')}
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -172,7 +188,7 @@
     <section class="queue card">
       <div class="qhead">
         <h3>{t('Очередь комнаты')}</h3>
-        <button class="pill press" disabled={!player.current} onclick={addCurrent}>
+        <button class="pill press" disabled={!shareableTrack(player.current)} onclick={addCurrent}>
           <Icon name="plus" size={14} />{editQueue ? t('Добавить, что играет у меня') : t('Предложить, что играет у меня')}
         </button>
       </div>
@@ -255,6 +271,17 @@
   .invite {
     grid-area: invite;
   }
+  .sent {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    max-width: 60%;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .sent :global(svg) { flex: none; color: var(--accent); }
   .invite ul,
   .suggest {
     list-style: none;

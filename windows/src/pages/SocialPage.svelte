@@ -12,7 +12,7 @@
   import { indicator } from '../lib/indicator'
   import { friends } from '../lib/friends.svelte'
   import { mySubscription } from '../lib/my-subscription.svelte'
-  import { roomLive, roomCapacity } from '../lib/rooms/room-live.svelte'
+  import { roomLive, roomCapacity, roomLabel } from '../lib/rooms/room-live.svelte'
   import { offline } from '../lib/offline.svelte'
   import { router } from '../app/router.svelte'
   import { dmLive } from '../lib/dm/dm-live.svelte'
@@ -23,18 +23,15 @@
   import { POLL_MS } from '../lib/dm/dm-live.svelte'
 
   type Tab = 'room' | 'chat'
-  let tab = $state<Tab>(router.param === 'chat' ? 'chat' : 'room')
+  // Маршрут всегда совпадает с вкладкой. «Открыть комнату» работает и после перехода из неё в чат.
+  const tab = $derived<Tab>(router.param === 'chat' ? 'chat' : 'room')
   /** Любимые — для карточек треков, приложенных к сообщениям. */
   let tracks = $state<ListTrack[]>([])
 
   const byRef = $derived(new Map(tracks.map((tr) => [tr.ref, tr])))
   const room = $derived(roomLive.room)
   const names = $derived(new Map((room?.members ?? []).map((m) => [m.username, m.display_name ?? m.username])))
-  const roomTitle = $derived.by(() => {
-    const host = room?.members.find((m) => m.username === room.host)
-    const name = host?.display_name || host?.username
-    return name ? t('Комната {name}', { name }) : t('Моя комната')
-  })
+  const roomTitle = $derived(room ? roomLabel(room) : t('Моя комната'))
   const capacity = $derived(room ? roomCapacity(roomLive.limit, room.members.length, room.host === roomLive.me && mySubscription().deep) : roomLive.limit.free)
   /** Друзья, которых ещё нет в комнате. */
   const invitable = $derived((friends.list ?? []).filter((f) => !room?.members.some((m) => m.username === f.username)))
@@ -120,7 +117,7 @@
   <div class="head">
     <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
       {#each [['room', 'Комната'], ['chat', 'Сообщения']] as const as [id, label] (id)}
-        <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => (tab = id)}>{t(label)}</button>
+        <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => { if (tab !== id) router.go('social', id) }}>{t(label)}</button>
       {/each}
     </div>
   </div>
@@ -155,6 +152,8 @@
           title={roomTitle}
           {capacity}
           friends={invitable}
+          inviting={roomLive.inviting}
+          invited={roomLive.invited}
           suggestions={roomLive.suggestions}
           serverNow={() => roomLive.now()}
           onop={(op) => roomLive.op(op)}
@@ -190,7 +189,7 @@
       onread={(id) => { if (isGroupThread(id)) void groups.read(chatOf(id) as GroupId) }}
       hasOlder={(id) => !isGroupThread(id) && dmLive.hasOlder(id)}
       onolder={(id) => dmLive.loadThread(id, true)}
-      onopenroom={() => (tab = 'room')}
+      onopenroom={() => router.go('social', 'room')}
     />
     <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>
   {/if}

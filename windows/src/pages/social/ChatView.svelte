@@ -1,7 +1,5 @@
 <script lang="ts">
-  // Сообщения (демо): список чатов слева, лента справа. Вложения — трек (играть / в очередь), приглашение в
-  // комнату («Войти»); ответ, правка и удаление своих, «прочитано». Ссылка `sonar://track/<ref>` в тексте
-  // сама становится карточкой трека, если трек есть в медиатеке. Отправленное живёт только в памяти страницы.
+  // Личные и групповые чаты. Быстрое приглашение в комнату доступно только в личном диалоге.
   import { tick, untrack } from 'svelte'
   import Cover from '../../components/Cover.svelte'
   import Icon from '../../components/Icon.svelte'
@@ -12,6 +10,8 @@
   import { router } from '../../app/router.svelte'
   import { trackMenu } from '../../lib/menu.svelte'
   import { attachmentAction } from '../../lib/attachment-action'
+  import { windowsRoomText } from '../../lib/rooms/windows-copy'
+  import { roomLabel, roomLive, shareableTrack } from '../../lib/rooms/room-live.svelte'
   import type { ListTrack, Track } from '../../lib/api'
   import {
     canDelete, canEdit, checkDraft, deleteMessage, editMessage, groupRuns, parseSonarLinks, replyPreview, seenByPeer, timeline,
@@ -63,6 +63,54 @@
   const lock = $derived(lockOf?.(active) ?? null)
   const lastOf = (id: string) => timeline(chat.messages, id).at(-1)
   const timeOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+  const peer = $derived(thread && !thread.room_id && !isGroup(thread) && !lock ? thread.peer : null)
+  const room = $derived(roomLive.room?.closed ? null : roomLive.room)
+  const incoming = $derived(peer && roomLive.invites.find(i => i.from === peer))
+  const invited = $derived(!!room && !!peer && roomLive.invited.includes(peer))
+  const together = $derived(!!peer && room?.members.some(m => m.username === peer))
+  const disabled = $derived(!roomLive.usable || roomLive.me !== me || roomLive.busy || (!!peer && roomLive.inviting.includes(peer)))
+  let confirm = $state.raw<{ thread: string; peer: string; me: string; roomId?: string; first: Track | null } | null>(null)
+  let opener = $state<HTMLButtonElement>()
+  let submitInvite = $state<HTMLButtonElement>()
+
+  $effect(() => {
+    if (confirm && (confirm.thread !== active || confirm.me !== me || confirm.peer !== peer ||
+        !roomLive.usable || room?.id !== confirm.roomId || incoming || together || invited)) confirm = null
+  })
+
+  function closeInvite() {
+    confirm = null
+    void tick().then(() => opener?.focus({ preventScroll: true }))
+  }
+
+  function roomAction() {
+    if (disabled || !peer) return
+    if (together || invited) return onopenroom()
+    if (incoming) {
+      if (roomLive.openFromChat(incoming.room_id, peer)) onopenroom()
+      return
+    }
+    if (confirm) return closeInvite()
+    confirm = { thread: active, peer, me, roomId: room?.id, first: room ? null : shareableTrack(player.current) }
+    void tick().then(() => submitInvite?.focus({ preventScroll: true }))
+  }
+
+  async function sendInvitation() {
+    const req = confirm
+    if (!req || disabled || req.thread !== active || req.peer !== peer || req.me !== me || req.roomId !== room?.id) return
+    const sent = await roomLive.inviteFromChat(req.thread, req.peer, nameOf(req.peer), req.first, onsend)
+    if (active !== req.thread || me !== req.me || document.activeElement !== document.body) return
+    if (sent && !confirm) opener?.focus({ preventScroll: true })
+    else if (confirm === req) submitInvite?.focus({ preventScroll: true })
+  }
+
+  function escapeInvite(e: KeyboardEvent) {
+    if (!confirm || e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    closeInvite()
+  }
 
   // открыли чат — всё прочитано, лента — к последнему сообщению
   $effect(() => {
@@ -206,7 +254,6 @@
     const act = attachmentAction(a)
     if (act.do === 'play-track') playTrack(act.ref)
     else if (act.do === 'open-shared') router.go('shared', act.code)
-    else if (act.do === 'open-room') onopenroom()
   }
 
   function attKey(e: KeyboardEvent, a: DMAttachment) {
@@ -230,6 +277,8 @@
   }
 </script>
 
+<svelte:window onkeydowncapture={escapeInvite} />
+
 <div class="chat">
   <aside class="threads card">
     <ul use:cascade>
@@ -251,6 +300,37 @@
   </aside>
 
   <section class="feed card">
+    {#if peer}
+      <header class="room-head">
+        <span class="tt">
+          <b>{nameOf(peer)}</b>
+          {#if together}<small>{t('{name} уже в комнате', { name: nameOf(peer) })}</small>
+          {:else if invited}<small role="status">{windowsRoomText('Приглашение отправлено')}</small>
+          {:else if incoming}<small>{t('Приглашение в комнату')}</small>{/if}
+        </span>
+        <button class="listen press" class:on={!!incoming || !!confirm} bind:this={opener}
+          aria-expanded={together || invited || incoming ? undefined : !!confirm}
+          {disabled} onclick={roomAction}>
+          <Icon name="headphones" size={17} />
+          {together || invited ? windowsRoomText('Открыть комнату') : incoming ? t('Войти') : room ? t('Пригласить') : windowsRoomText('Слушать вместе')}
+        </button>
+      </header>
+      {#if confirm}
+        {@const first = confirm.first}
+        <div class="room-confirm" role="group" aria-label={t('Приглашение в комнату')}>
+          {#if first}<Cover url={first.cover_url} size={40} source={first.ref} />
+          {:else}<span class="ava"><Icon name="headphones" size={18} /></span>{/if}
+          <span class="tt">
+            <small>{t('Приглашение в комнату')}</small>
+            <b>{first ? [first.artist, first.title].filter(Boolean).join(' — ') : room ? roomLabel(room) : t('Моя комната')}</b>
+          </span>
+          <button class="join press" bind:this={submitInvite} {disabled} onclick={sendInvitation}>
+            {disabled ? t('Загружаю…') : room ? t('Пригласить') : windowsRoomText('Создать и пригласить')}
+          </button>
+          <button class="mini" aria-label={t('Закрыть')} onclick={closeInvite}><Icon name="x" size={16} /></button>
+        </div>
+      {/if}
+    {/if}
     <div class="scroll" bind:this={feed} style:overflow-anchor="none">
       {#if hasOlder?.(active)}
         <button type="button" disabled={loadingOlder} onclick={loadOlder}>{t('Загрузить предыдущие сообщения')}</button>
@@ -286,11 +366,14 @@
                       <button class="mini press" aria-label={t('В очередь')} title={t('В очередь')} onclick={(e) => (e.stopPropagation(), queueTrack(a.ref))}><Icon name="queue" size={14} /></button>
                     </div>
                   {:else if a.kind === 'room'}
-                    <div class="att link" role="button" tabindex="0" onclick={() => runAttachment(a)} onkeydown={(e) => attKey(e, a)}>
-                      <span class="ava"><Icon name="group" size={16} /></span>
-                      <span class="tt"><b>{a.title}</b><small>{t('Приглашение в комнату')}</small></span>
-                      <button class="join press" onclick={(e) => (e.stopPropagation(), runAttachment(a))}>{t('Войти')}</button>
-                    </div>
+                    {@const current = room?.id === a.room_id}
+                    {@const canJoin = peer && m.from === peer && roomLive.hasChatInvite(a.room_id, peer)}
+                    <button class="att room-card" class:link={current || !!canJoin} disabled={disabled || !(current || canJoin)}
+                      onclick={() => { if (roomLive.openFromChat(a.room_id, peer ?? '')) onopenroom() }}>
+                      <span class="ava"><Icon name="headphones" size={17} /></span>
+                      <span class="tt"><b>{a.title}</b><small>{mine ? windowsRoomText('Приглашение отправлено') : t('Приглашение в комнату')}</small></span>
+                      {#if current || canJoin}<span class="join">{current ? t('Открыть') : t('Войти')}</span>{/if}
+                    </button>
                   {:else}
                     <div class="att link" role="button" tabindex="0" onclick={() => runAttachment(a)} onkeydown={(e) => attKey(e, a)}>
                       <Cover url={a.cover_url} size={44} />
@@ -351,7 +434,6 @@
         <textarea bind:this={field} bind:value={draft} rows="1" placeholder={t('Сообщение…')} onkeydown={onkey}></textarea>
         <button class="send press" aria-label={t('Отправить')} title={t('Отправить')} onclick={submit}><Icon name="send" size={16} /></button>
       </div>
-      <small class="note">{t('Сообщения не шифруются сквозным шифрованием: их увидит сервер Sonar.')}</small>
     </div>
     {/if}
   </section>
@@ -466,7 +548,38 @@
     flex-direction: column;
     min-height: 0;
     max-height: 70vh;
+    min-width: 0;
   }
+  .room-head, .room-confirm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .room-confirm {
+    flex-wrap: wrap;
+    background: var(--plate);
+  }
+  .room-confirm .tt { min-width: 120px; }
+  .room-card { text-align: left; color: inherit; }
+  .room-card:disabled { cursor: default; }
+  .listen, .join {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+  }
+  .listen {
+    padding: 8px 13px;
+    border-radius: 999px;
+    background: var(--plate);
+    color: var(--text);
+    font-weight: 600;
+    font-size: calc(13px * var(--fs, 1));
+  }
+  .listen:hover:not(:disabled), .listen.on { background: var(--hover); }
+  .listen:disabled, .join:disabled { opacity: .55; cursor: default; }
   .scroll {
     flex: 1;
     overflow-y: auto;
@@ -660,9 +773,5 @@
     border-radius: 50%;
     background: var(--accent);
     color: var(--accent-ink);
-  }
-  .note {
-    color: var(--text-3);
-    font-size: 11px;
   }
 </style>
