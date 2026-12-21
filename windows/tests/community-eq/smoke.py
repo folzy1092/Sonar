@@ -1,0 +1,136 @@
+"""Chromium test of the actual Settings panel and EQ with synthetic account_api replies."""
+import os
+from playwright.sync_api import sync_playwright, expect
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'), args=['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'])
+    page = browser.new_page(locale='ru-RU', viewport={'width': 1100, 'height': 765})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.goto(os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5146/tests/community-eq/fixture.html'))
+    page.wait_for_function('!!window.fixture')
+    eq = page.get_by_role('button', name='Эквалайзер', exact=True)
+    plus = page.get_by_role('button', name='Открыть пресеты сообщества')
+    settings = page.get_by_role('complementary', name='Настройки', exact=True)
+    heading = settings.get_by_role('heading', name='Сообщество', exact=True)
+    first = settings.locator('[data-preset-id=first]')
+    next_row = settings.locator('[data-preset-id=next]')
+    own = settings.locator('[data-preset-id=mine]')
+    go = settings.get_by_role('button', name='Опубликовать свой')
+    gain = lambda: page.evaluate('fixture.eq.gains[0]')
+
+    eq.click()
+    page.get_by_role('button', name='Мои', exact=True).click()
+    expect(page.get_by_role('button', name='Сохранить текущий')).to_be_visible()
+    page.evaluate('fixture.eq.setBand(0, 0.5)')
+    plus.focus()
+    page.keyboard.press('Enter')
+    expect(heading).to_be_focused()
+    expect(first).to_be_visible()
+    expect(settings.get_by_role('heading', name='Эквалайзер')).to_be_visible()
+    add = first.get_by_role('button', name='Добавить к себе')
+    add.focus()
+    page.keyboard.press('Enter')
+    added = first.get_by_role('button', name='Добавлено')
+    expect(added).to_be_focused()
+    expect(added).to_have_attribute('aria-disabled', 'true')
+    page.keyboard.press('Enter')
+    assert gain() == .5
+    more = settings.get_by_role('button', name='Показать еще пресеты')
+    more.focus()
+    page.keyboard.press('Enter')
+    expect(next_row.get_by_role('button', name='Добавить к себе')).to_be_focused()
+    expect(first).to_have_count(1)
+    page.keyboard.press('Escape')
+    expect(plus).to_be_focused()
+    assert gain() == .5
+    names = page.get_by_role('button', name='Одинаковое имя', exact=True)
+    expect(names).to_have_count(2)
+    assert page.evaluate('fixture.eq.userPresets[0].gains[0]') == 5
+    # Hold returns to the previous curve; manual click changes it.
+    names.first.hover()
+    page.mouse.down()
+    page.wait_for_function('fixture.eq.gains[0] === 2')
+    page.mouse.up()
+    page.wait_for_function('fixture.eq.gains[0] === 0.5')
+    names.first.click()
+    assert gain() == 2
+
+    # Reload restores private copies; opening EQ without network does not contact the catalog.
+    page.reload()
+    page.wait_for_function('!!window.fixture')
+    eq.click()
+    page.get_by_role('button', name='Мои', exact=True).click()
+    page.evaluate('fixture.offline.on = true')
+    expect(names).to_have_count(2)
+    plus.click()
+    expect(settings.get_by_text('Каталог недоступен офлайн.', exact=False)).to_be_visible()
+    assert page.evaluate('fixture.requests.length') == 0
+    page.evaluate('fixture.offline.on = false')
+    expect(first.get_by_role('button', name='Добавлено')).to_be_visible()
+    page.evaluate('fixture.user("viewer2")')
+    expect(first.get_by_role('button', name='Добавить к себе')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(names).to_have_count(1)
+    page.evaluate('fixture.user("viewer1")')
+    expect(names).to_have_count(2)
+
+    # A slow response from an earlier session cannot replace the catalog after A → B → A.
+    page.evaluate('fixture.hold()')
+    plus.click()
+    page.wait_for_function('fixture.waiting')
+    page.evaluate('fixture.user("viewer2")')
+    expect(first.get_by_role('button', name='Добавить к себе')).to_be_visible()
+    page.evaluate('fixture.user("viewer1")')
+    expect(first.get_by_role('button', name='Добавлено')).to_be_visible()
+    page.evaluate('fixture.release()')
+    expect(settings.get_by_text('Устаревший ответ', exact=True)).to_have_count(0)
+
+    go.click()
+    title = settings.get_by_role('textbox', name='Название')
+    expect(title).to_be_focused()
+    publish = settings.get_by_role('button', name='Опубликовать пресет', exact=True)
+    title.fill('🔥' * 25)
+    expect(publish).to_be_disabled()
+    settings.get_by_role('combobox', name='Кривая').select_option('0')
+    expect(title).to_have_value('Одинаковое имя')
+    title.fill('  e\u0301  ')
+    publish.click()
+    expect(own.get_by_text('é', exact=True)).to_be_visible()
+    expect(go).to_be_focused()
+    assert page.evaluate('fixture.requests.find(x => x.method === "POST").body') == {'name': 'é', 'gains': [5] * 12}
+    own.get_by_role('button', name='Добавить к себе').click()
+    own.get_by_role('button', name='Снять публикацию «é»').click()
+    undo = own.get_by_role('button', name='Снять публикацию', exact=True)
+    expect(undo).to_be_focused()
+    undo.click()
+    expect(own).to_have_count(0)
+    expect(go).to_be_focused()
+    assert page.evaluate('fixture.requests.find(x => x.method === "DELETE").path') == 'community/eq-presets/mine'
+    assert gain() == 0
+
+    settings.get_by_role('button', name='Назад к эквалайзеру').click()
+    expect(plus).to_be_focused()
+    expect(page.get_by_role('button', name='é', exact=True)).to_be_visible()
+    page.get_by_role('button', name='Удалить копию «é»').focus()
+    page.keyboard.press('Enter')
+    expect(plus).to_be_focused()
+    expect(page.get_by_role('button', name='é', exact=True)).to_have_count(0)
+    assert gain() == 0
+    assert page.evaluate('!fixture.settingWrites.length')
+
+    # Retry keeps the route, and the settings sidebar opens the same catalog without involving chat.
+    page.evaluate('fixture.fail()')
+    plus.click()
+    expect(settings.get_by_text('Не получилось загрузить пресеты', exact=True)).to_be_visible()
+    settings.get_by_role('button', name='Повторить', exact=True).click()
+    expect(first).to_be_visible()
+    page.keyboard.press('Escape')
+    page.keyboard.press('Escape')
+    expect(eq).to_be_focused()
+    page.evaluate('fixture.settingsPanel.show()')
+    settings.get_by_role('button', name='Сообщество', exact=True).click()
+    expect(first).to_be_visible()
+    expect(settings.get_by_role('button', name='Назад к эквалайзеру')).to_have_count(0)
+    assert not errors, errors
+    browser.close()

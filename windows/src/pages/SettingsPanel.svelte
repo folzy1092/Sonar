@@ -35,6 +35,7 @@
   import Mini from './settings/Mini.svelte'
   import Overlay from './settings/Overlay.svelte'
   import Taste from './settings/Taste.svelte'
+  import CommunityEq from './settings/CommunityEq.svelte'
   import { NAV, navSub, settingsPanel, type SettingsTab } from './settings-section.svelte'
   import { profileInitial } from '../lib/public-profile'
   import { amDev } from '../lib/my-subscription.svelte'
@@ -66,6 +67,16 @@
 
   let query = $state('')
   const searching = $derived(query.trim().length > 0)
+  let pageTitle = $state<HTMLHeadingElement>()
+
+  $effect(() => {
+    const jump = settingsPanel.eqJump
+    if (!jump) return
+    query = ''
+    void tick().then(() => {
+      if (settingsPanel.open && settingsPanel.sub === 'community-eq' && settingsPanel.eqJump === jump) pageTitle?.focus()
+    })
+  })
 
   $effect(() => {
     settingsPanel.tab
@@ -210,7 +221,7 @@
     {:else}
       {#key `${settingsPanel.tab}:${sub}`}
         <div class="tab-in page">
-          <h1 class="title">{t(navSub(settingsPanel.tab, sub)?.title ?? '')}</h1>
+          <h1 class="title" tabindex="-1" bind:this={pageTitle}>{t(navSub(settingsPanel.tab, sub)?.title ?? '')}</h1>
           {#if SUB_LEADS[sub]}<p class="lead">{t(SUB_LEADS[sub])}</p>{/if}
           <div class="body" class:cols={COLUMN_SUBS.includes(sub)}>
             {#if sub === 'stats'}
@@ -233,6 +244,8 @@
               <Overlay />
             {:else if sub === 'audio'}
               <Audio />
+            {:else if sub === 'community-eq'}
+              <CommunityEq />
             {:else if sub === 'taste'}
               <Taste />
             {:else if sub === 'view'}
