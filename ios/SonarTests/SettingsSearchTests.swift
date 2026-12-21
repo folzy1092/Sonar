@@ -109,6 +109,13 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testCommunityEqualizerGetsItsOwnSearchDestination() {
+        XCTAssertEqual(SettingsPane.communityEQ.parent, .community)
+        XCTAssertEqual(SettingsPane.communityEQ.path, ["Настройки", "Сообщество", "Эквалайзер сообщества"])
+        XCTAssertEqual(search("эквалайзер сообщества").first?.pane, .communityEQ)
+        XCTAssertEqual(search("community equalizer", .en).first?.pane, .communityEQ)
+    }
+
     func testHintWordsFindSomething() {
         // слова из подсказки «ничего не нашлось» должны находить пункты
         for word in ["тема", "эквалайзер", "кэш"] { XCTAssertFalse(search(word).isEmpty, word) }

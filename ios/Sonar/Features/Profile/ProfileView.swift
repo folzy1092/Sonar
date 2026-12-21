@@ -103,7 +103,10 @@ struct ProfileView: View {
             section("Интеграции", 6) {
                 link(.apiKey)
             }
-            section("Система", 7) {
+            section("Сообщество", 7) {
+                link(.community, value: t("Эквалайзер"))
+            }
+            section("Система", 8) {
                 link(.general)
                 divider
                 link(.updates, badge: checker.available != nil)

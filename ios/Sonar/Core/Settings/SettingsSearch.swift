@@ -13,6 +13,7 @@ enum SettingsPane: String, CaseIterable, Sendable {
     case audio, playerView, queue, taste, miniPlayer, gestures
     case soundcloud, yandex, youtube
     case apiKey
+    case community, communityEQ
     case general, updates, storage
 
     /// Название экрана — как строка в Профиле (русский ключ перевода).
@@ -36,6 +37,8 @@ enum SettingsPane: String, CaseIterable, Sendable {
         case .yandex: "Яндекс Музыка"
         case .youtube: "YouTube Music"
         case .apiKey: "Ключ API"
+        case .community: "Сообщество"
+        case .communityEQ: "Эквалайзер сообщества"
         case .general: "Общее"
         case .updates: "Обновления"
         case .storage: "Хранилище"
@@ -50,13 +53,18 @@ enum SettingsPane: String, CaseIterable, Sendable {
         case .audio, .playerView, .queue, .taste, .miniPlayer, .gestures: "Плеер"
         case .soundcloud, .yandex, .youtube: "Сервисы"
         case .apiKey: "Интеграции"
+        case .community, .communityEQ: "Настройки"
         case .general, .updates, .storage: "Система"
         }
     }
 
     /// Экран, из которого открывается этот (не из Профиля напрямую).
     var parent: SettingsPane? {
-        self == .appIcon ? .look : nil
+        switch self {
+        case .appIcon: .look
+        case .communityEQ: .community
+        default: nil
+        }
     }
 
     /// Путь до экрана: раздел, промежуточные экраны и сам экран (русские ключи).
@@ -195,6 +203,8 @@ enum SettingsSearch {
         + items(.yandex, [("Яндекс Музыка", "yandex токен вход y0")])
         + items(.youtube, [("YouTube Music", "ютуб youtube google cookie вход")])
         + items(.apiKey, [("Ключ API", "selfbot токен now playing сейчас играет api key"), ("Вебхуки", "webhook home assistant discord хук post")])
+        + items(.community, [("Сообщество", "community настройки поделиться пресеты")])
+        + items(.communityEQ, [("Эквалайзер сообщества", "equalizer eq пресеты пресет чужие добавить опубликовать")])
         + items(.general, [
             ("Общее", "general"),
             ("Офлайн-режим", "без сети интернет offline"),
