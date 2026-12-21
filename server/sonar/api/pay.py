@@ -356,11 +356,10 @@ async def _platega_callback(request: Request):
         status = _topup_status(status, tx)
         if status == "UNVERIFIED_METHOD":
             raise ApiError(503, "provider_unavailable", "Способ оплаты пока не подтвержден кассой")
-    real_confirmation = not test_topup or (hooked == "CONFIRMED" and platega.authentic(request.headers))
     outcome = payments.apply(st.con, order.id, status,
                              details.get("amount") if test_topup else details.get("amount", data.get("amount")),
                              details.get("currency") if test_topup else details.get("currency", data.get("currency")),
-                             from_callback=real_confirmation, verified_provider=True)
+                             from_callback=True, verified_provider=True)
     await _notify(st, order.id, outcome, str(data.get("refundId") or f"{tid}:{status}"))
     return {"ok": True}
 
