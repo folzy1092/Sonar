@@ -5,10 +5,12 @@
 """
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import bans, payments, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
+from .. import bans, pay_notify, payments, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
 from ..accounts import AccountError
 from ..admin import prefs
 from ..db import now_ms
@@ -19,6 +21,7 @@ from .deps import _reject, banned_error, client_ip
 from .errors import ApiError
 from .integrations import _created_at
 
+log = logging.getLogger(__name__)
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
@@ -243,7 +246,9 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
     try:
         order = payments.create_test_topup(st.con, user.id)
     except payments.PayError as exc:
+        log.warning("payment kind=test_topup stage=checkout outcome=%s", exc.code)
         raise ApiError(exc.status, exc.code, exc.message, headers=_PRIVATE) from None
+    pay_notify.payment_logged(order, "checkout", "created")
     back = st.settings.site_url.rstrip("/") + "/account/"
     try:
         created = await st.platega.create(
@@ -251,10 +256,13 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
             description="Sonar · проверочное пополнение баланса 10 ₽",
             return_url=back, failed_url=back,
             payer=Payer(user.id, user.number, user.username, client_ip(request), user.tg_id))
-    except PlategaError:
+    except PlategaError as err:
         payments.fail(st.con, order.id)
+        pay_notify.payment_logged(order, "checkout", "create_failed")
+        await pay_notify.order_error(st, order, err)
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил", headers=_PRIVATE) from None
     payments.attach(st.con, order.id, created.transaction_id)
+    pay_notify.payment_logged(order, "checkout", "pending")
     return JSONResponse({"url": created.url}, headers=_PRIVATE)
 
 

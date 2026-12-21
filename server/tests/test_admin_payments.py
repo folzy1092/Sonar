@@ -669,3 +669,18 @@ def test_topup_exact_provider_json_not_binary_float(site):
     raw = _STATUS_JSON('{"amount": 9.999999999999999999, "currency": "RUB"}')
     assert payments.apply(site.con, order.id, "CONFIRMED", **raw, verified_provider=True) == "mismatch"
     assert payments.balance(site.con, owner) == 0
+
+
+def test_terminal_topup_mismatch_admin_reconcile_does_not_report_success(site):
+    st = site.app.state
+    owner = add_user(site.con, "owner_reconcile_terminal")
+    order = payments.create_test_topup(site.con, owner)
+    payments.attach(site.con, order.id, "topup-real-id")
+    assert payments.apply(site.con, order.id, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "mismatch"
+    st.platega.states["topup-real-id"] = {"id": "topup-real-id", "payload": order.id, "status": "CONFIRMED",
+                                         "paymentDetails": {"amount": "10.10", "currency": "RUB"},
+                                         "paymentMethod": "SBPQR"}
+    result = act(site.owner, order.id, "check")
+    assert result.headers["location"].endswith("?m=pay_out_topup_mismatch")
+    assert "деньги не зачислены" in site.owner.get(result.headers["location"]).text
+    assert payments.get(site.con, order.id).status == "mismatch" and payments.balance(site.con, owner) == 0

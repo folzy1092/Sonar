@@ -11,7 +11,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 
-from .. import payments
+from .. import pay_notify, payments
 from ..db import kv_get, now_ms, tx
 from ..events import tz
 from ..platega import PlategaError
@@ -163,8 +163,11 @@ def reason_of(row: dict) -> str:
         return "Ждёт оплаты дольше часа"
     if row["status"] == "partial_review":
         return "Сверить возврат пополнения с кассой: остаток не доступен к трате"
-    if row.get("plan") == payments.TEST_TOPUP_PLAN and row["status"] == "chargeback":
-        return "Чарджбек: пополнение отменено"
+    if row.get("plan") == payments.TEST_TOPUP_PLAN:
+        if row["status"] == "chargeback":
+            return "Чарджбек: пополнение отменено"
+        if row["status"] == "mismatch":
+            return "Пополнение не зачислено: сумма, валюта или данные не совпали"
     return {"mismatch": "Сумма не сошлась или аккаунт удалён: подписку не выдавали",
             "disputed": "Спор: деньги заморожены кассой", "chargeback": "Чарджбек: подписка снята"}.get(row["status"], "")
 
@@ -229,8 +232,11 @@ async def reconcile(st, admin: str, order_id: str) -> str:
                 before=order.status, after=after.status if after else None)
     if not answered:
         raise PayAdminError("pay_no_answer")
-    if order.plan == payments.TEST_TOPUP_PLAN and outcome in ("paid", "refunded", "chargeback"):
-        return "pay_out_topup_" + outcome
+    if order.plan == payments.TEST_TOPUP_PLAN:
+        if after and after.status == "mismatch":
+            return "pay_out_topup_mismatch"
+        if outcome in ("paid", "refunded", "chargeback"):
+            return "pay_out_topup_" + outcome
     return f"pay_out_{outcome}"
 
 
@@ -405,22 +411,27 @@ async def refund(st, admin: str, order_id: str, reason_text: str) -> str:
     platega = getattr(st, "platega", None)
     if platega is None:
         raise PayAdminError("pay_off")
+    pay_notify.payment_logged(order, "admin_refund", "requested")
     try:
         sup = await platega.cancel_supported(order.provider_id)
     except PlategaError:
+        await pay_notify.payment_event(st, order, "admin_refund", "refund_check_unavailable")
         raise PayAdminError("pay_no_answer") from None
     if not isinstance(sup, dict) or sup.get("supported") is not True:
         why = str(sup.get("blockReason") or "")[:60] if isinstance(sup, dict) else "unknown_payment"
         users.audit(st.con, admin, "pay_refund_refused", order_id, reason=reason, block_reason=why or None)
+        await pay_notify.payment_event(st, order, "admin_refund", "refund_blocked")
         raise PayAdminError("pay_refund_blocked")
     try:
         res = await platega.cancel(order.provider_id)
     except PlategaError:
         # ответа нет: возврат мог и уйти. Не повторяем сами: «Сверить сейчас» покажет, что у кассы.
         users.audit(st.con, admin, "pay_refund", order_id, reason=reason, outcome="no_answer", amount=order.amount)
+        await pay_notify.payment_event(st, order, "admin_refund", "refund_result_unknown")
         raise PayAdminError("pay_refund_unknown") from None
     accepted = res.get("accepted") is True
     users.audit(st.con, admin, "pay_refund", order_id, reason=reason, outcome="accepted" if accepted else "running",
                 amount=order.amount, refund_id=str(res.get("refundOperationId") or "")[:64] or None,
                 manual=res.get("manualControlRequired") is True)
+    pay_notify.payment_logged(order, "admin_refund", "accepted" if accepted else "running")
     return "pay_refund_sent" if accepted else "pay_refund_running"

@@ -117,9 +117,7 @@ class Platega:
                         return None
                     data = await r.json(content_type=None, loads=_STATUS_JSON if status_json else json.loads)
                     if r.status >= 400 or not isinstance(data, dict):
-                        code = data.get("code") if isinstance(data, dict) else None
-                        trace = data.get("traceId") if isinstance(data, dict) else None   # по нему поддержка найдёт запрос
-                        log.warning("Platega %s %s → %s %s trace=%s", method, path.split("/")[1], r.status, code, trace)
+                        log.warning("Platega %s %s → HTTP %s", method, path.split("/")[1], r.status)
                         raise PlategaError(f"Platega ответила {r.status}")
                     return data
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:

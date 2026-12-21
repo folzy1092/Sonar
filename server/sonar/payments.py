@@ -291,11 +291,12 @@ def _on_confirmed(con: sqlite3.Connection, order: Order, amount, currency, now: 
     except (TypeError, ValueError):
         paid = None
     if paid != order.amount or (currency or "RUB").upper() != "RUB":
-        log.warning("оплата %s: пришло %s %s, ждали %s RUB — подписку не выдаю", order.id, amount, currency, order.amount)
+        log.warning("оплата %s: расхождение суммы или валюты, ждали %s RUB — подписку не выдаю",
+                    order.id[-8:], order.amount)
         _set(con, order.id, "mismatch", now)
         return "mismatch"
     if order.user_id is None:
-        log.warning("оплата %s пришла, а аккаунт уже удалён — подписку выдать некому", order.id)
+        log.warning("оплата %s: аккаунт удалён — подписку выдать некому", order.id[-8:])
         _set(con, order.id, "mismatch", now)
         return "mismatch"
     sub_id = subs.grant(con, order.user_id, order.plan, order.months * subs.MONTH_DAYS, amount=order.amount,

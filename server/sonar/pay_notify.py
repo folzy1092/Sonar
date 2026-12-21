@@ -7,8 +7,8 @@
   (у возвратов `refundId`), для «висит дольше часа» — заказ, для ошибок сверки и кассы — не чаще раза в час.
 * Куда: `app.state.pay_log` (`PayLog`) — группа поддержки `SUPPORT_GROUP_ID`. Своей темы у оплат нет (в группе
   темы заводятся по одной на каждое обращение, `bot/support.py`), поэтому без темы; `thread_id` — для будущей.
-* В тексте: номер заказа (последние 8 знаков, как в чеке), сумма, способ, @username, что случилось, время.
-  Без почты покупателя, ключей и `X-Secret`.
+* В тексте: номер заказа (последние 8 знаков, как в чеке), сумма, способ, что случилось, время.
+  Без аккаунта покупателя, идентификатора кассы, ссылок, ключей или `X-Secret`.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import logging
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 
 from . import payments, subs
 from .db import now_ms
@@ -79,6 +80,7 @@ async def _send(st, key: str, text: str, window_ms: int | None = None) -> bool:
     """Занять ключ и отправить. Не получилось — ключ освобождается, исключение не выходит наружу."""
     pay_log = getattr(st, "pay_log", None)
     if pay_log is None:
+        log.warning("уведомление об оплате не отправлено: группа оплат не настроена")
         return False
     try:
         if not _claim(st.con, key, now_ms(), window_ms):
@@ -96,7 +98,7 @@ async def _send(st, key: str, text: str, window_ms: int | None = None) -> bool:
             pass
         if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise
-        log.warning("уведомление об оплате не ушло в группу поддержки: %s", type(e).__name__)
+        log.warning("уведомление об оплате не ушло в группу оплат: %s", type(e).__name__)
         return False
 
 
@@ -106,35 +108,104 @@ def _when(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=MSK).strftime("%d.%m.%Y %H:%M МСК")
 
 
-def _head(con: sqlite3.Connection, order: payments.Order) -> str:
-    """«Оплата: заказ 1a2b3c4d, 299 ₽, СБП, @user»."""
-    row = con.execute("SELECT username FROM users WHERE id = ?", (order.user_id,)).fetchone() if order.user_id else None
-    who = f"@{row['username']}" if row else "аккаунт удалён"
+def _group_order_text(order: payments.Order, what: str, now: int | None = None) -> str:
+    """Общий журнал: только безопасный идентификатор заказа и фиксированные поля."""
+    test = order.plan == payments.TEST_TOPUP_PLAN
+    label = "Тестовое пополнение" if test else "Оплата"
     method = METHOD_NAMES.get(order.method, "способ не выбран" if order.method is None else "Platega")
-    return f"Оплата: заказ {order.id[-8:]}, {order.amount} ₽, {method}, {who}"
-
-
-def _details(order: payments.Order, now: int) -> str:
-    plan = subs.PLANS[order.plan][0] if order.plan in subs.PLANS else order.plan
-    lines = [f"Тариф: {plan}, {order.months} мес."]
-    if order.provider_id:
-        lines.append(f"Platega: {order.provider_id}")
-    lines.append(f"Время: {_when(now)}")
+    lines = [f"{label}: заказ {order.id[-8:]}, {order.amount} ₽, {method} — {what}"]
+    if order.plan in subs.PLANS:
+        lines.append(f"Тариф: {subs.PLANS[order.plan][0]}, {order.months} мес.")
+    lines.append(f"Время: {_when(now or now_ms())}")
     return "\n".join(lines)
 
 
-def order_text(con: sqlite3.Connection, order: payments.Order, what: str, now: int | None = None) -> str:
-    return f"{_head(con, order)} — {what}\n{_details(order, now or now_ms())}"
-
-
 # ---- события ----
+
+_PROVIDER_STATUS = frozenset({"PENDING", "CONFIRMED", "CANCELED", "FAILED", "EXPIRED", "CHARGEBACKED",
+                              "REFUNDED", "DISPUTED", "PARTIALLY_REFUNDED"})
+_TECHNICAL = {
+    "create_failed": "касса не создала платёж",
+    "provider_unavailable": "не удалось сверить платёж с кассой",
+    "identity_mismatch": "касса не подтвердила привязку транзакции к заказу",
+    "method_unverified": "касса не подтвердила способ оплаты СБП",
+    "status_unverified": "касса пока не подтвердила заявленный статус",
+    "provider_status_unknown": "касса вернула неизвестный статус",
+    "callback_auth": "заголовки кассы не подтвердились",
+    "refund_declined": "касса отклонила возврат",
+    "refund_check_unavailable": "не удалось проверить доступность возврата в кассе",
+    "refund_blocked": "касса не подтвердила возможность возврата",
+    "refund_result_unknown": "касса не ответила на запрос возврата; сначала проверь статус, не повторяй запрос",
+    "mismatch": "расхождение: сумма, валюта или аккаунт не сошлись; зачисления нет",
+    "provider_failed": "касса сообщила о сбое платежа",
+}
+
+
+def _safe_amount(value) -> str:
+    if type(value) not in (str, int, float, Decimal):
+        return "—"
+    text = str(value)
+    if not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,8})?", text):
+        return "—"
+    try:
+        return format(Decimal(text), "f")
+    except InvalidOperation:
+        return "—"
+
+
+def _safe_currency(value) -> str:
+    return value.upper() if type(value) is str and value.upper() in {"RUB", "USD", "EUR", "BYN", "KZT", "USDT"} else "—"
+
+
+def provider_error(err: BaseException) -> str:
+    """Только фиксированные категории и HTTP-код, не тело ответа, URL или текст исключения."""
+    if type(err) in (ValueError, TypeError, RuntimeError, TimeoutError):
+        return type(err).__name__
+    text = str(err) if type(err).__name__ == "PlategaError" else ""
+    if text in ("нет связи", "нет связи с Platega"):
+        return "нет связи"
+    if text == "в ответе нет transactionId или ссылки на оплату":
+        return "ответ без идентификатора или ссылки"
+    http = re.match(r"^(?:Platega ответила )?([45][0-9]{2})(?:\b|$)", text)
+    return f"HTTP {http[1]}" if http else "ошибка кассы"
+
+
+def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None) -> str:
+    details = data.get("paymentDetails") if isinstance(data, dict) else None
+    details = details if isinstance(details, dict) else {}
+    actual = f"{_safe_amount(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+    kind = "test_topup" if order.plan == payments.TEST_TOPUP_PLAN else "subscription"
+    status = data.get("status") if isinstance(data, dict) else None
+    status = status.upper() if type(status) is str and status.upper() in _PROVIDER_STATUS else "—"
+    log.log(logging.WARNING if outcome in _TECHNICAL else logging.INFO,
+            "payment kind=%s order=%s stage=%s outcome=%s provider_status=%s expected=%s RUB actual=%s",
+            kind, order.id[-8:], stage, outcome, status, order.amount, actual)
+    return actual
+
+
+async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, data=None) -> bool:
+    actual = payment_logged(order, stage, outcome, data=data)
+    test = order.plan == payments.TEST_TOPUP_PLAN
+    if outcome in _TECHNICAL:
+        suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
+        return await _send(st, f"technical:{order.id}:{outcome}",
+                           _group_order_text(order, _TECHNICAL[outcome] + suffix),
+                           None if outcome == "mismatch" else ERROR_EVERY_MS)
+    if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):
+        words = {"paid": "подтверждено, баланс пополнен", "refunded": "касса подтвердила возврат",
+                 "chargeback": "касса подтвердила чарджбек", "disputed": "открыт спор",
+                 "partial_review": "частичный возврат, требуется сверка", "canceled": "касса отменила платёж"}
+        return await _send(st, f"technical:{order.id}:{outcome}",
+                           _group_order_text(order, words[outcome]))
+    return False
+
 
 async def announce(st, order_id: str, outcome: str, key: str | None = None) -> bool:
     """Итог `payments.apply` → сообщение в группу (paid, mismatch, disputed, chargeback, refunded). Остальное молчит.
     `key` — `id + status` Platega (у возвратов `refundId`); без него — заказ + итог. У спора к ключу добавляется
     момент, когда заказ перешёл в спор."""
     what = WHAT.get(outcome)
-    if what is None or getattr(st, "pay_log", None) is None:
+    if what is None:
         return False
     try:
         order = payments.get(st.con, order_id)
@@ -145,9 +216,9 @@ async def announce(st, order_id: str, outcome: str, key: str | None = None) -> b
             # спор могли снять и открыть снова: каждый новый спор — своё сообщение (ключ с моментом перехода в спор)
             at = st.con.execute("SELECT updated_at FROM payments WHERE id = ?", (order_id,)).fetchone()[0]
             key += f":{at}"
-        return await _send(st, key, order_text(st.con, order, what))
-    except Exception:  # noqa: BLE001
-        log.warning("уведомление об оплате %s: %s", order_id, outcome, exc_info=True)
+        return await _send(st, key, _group_order_text(order, what))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("уведомление об оплате %s: %s (%s)", order_id[-8:], outcome, type(exc).__name__)
         return False
 
 
@@ -164,22 +235,21 @@ async def stuck_orders(st, now: int | None = None) -> int:
         for row in rows:
             order = payments.Order.of(row)
             what = f"не оплачен уже больше часа (создан {_when(order.created_at)})"
-            if await _send(st, f"{order.id}:stuck", order_text(st.con, order, what, now)):
+            if await _send(st, f"{order.id}:stuck", _group_order_text(order, what, now)):
                 sent += 1
-    except Exception:  # noqa: BLE001
-        log.warning("уведомления о зависших заказах", exc_info=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("уведомления о зависших заказах: %s", type(exc).__name__)
     return sent
 
 
 async def recon_error(st, order: payments.Order, err: BaseException) -> bool:
     """Сверка заказа с Platega не удалась. Не чаще одного сообщения на заказ в час."""
-    if order.plan == payments.TEST_TOPUP_PLAN or getattr(st, "pay_log", None) is None:
-        return False
     try:
         # текст ошибки — только у PlategaError (наши фиксированные строки); у остальных исключений — одно имя класса
-        reason = str(err) if type(err).__name__ == "PlategaError" else type(err).__name__
+        reason = provider_error(err)
         what = f"ошибка сверки с Platega: {clean(reason, st)}"
-        return await _send(st, f"{order.id}:recon-error", order_text(st.con, order, what), ERROR_EVERY_MS)
+        return await _send(st, f"technical:{order.id}:provider_unavailable",
+                           _group_order_text(order, what), ERROR_EVERY_MS)
     except Exception as exc:  # noqa: BLE001
         log.warning("уведомление об ошибке сверки %s: %s", order.id[-8:], type(exc).__name__)
         return False
@@ -188,13 +258,15 @@ async def recon_error(st, order: payments.Order, err: BaseException) -> bool:
 async def order_error(st, order: payments.Order, err: BaseException) -> bool:
     """Касса не создала платёж по новому заказу. Одно сообщение в час на одинаковый текст ошибки (не на заказ:
     когда касса лежит, на каждого покупателя поддержку не заваливаем). Не бросает."""
-    if getattr(st, "pay_log", None) is None:
-        return False
     try:
-        reason = str(err) if type(err).__name__ == "PlategaError" else type(err).__name__
+        reason = provider_error(err)
         reason = clean(reason, st)
         key = "create:" + hashlib.sha1(reason.encode()).hexdigest()[:12]
-        return await _send(st, key, order_text(st.con, order, f"касса не создала платёж: {reason}"), ERROR_EVERY_MS)
+        if order.plan == payments.TEST_TOPUP_PLAN:
+            return await _send(st, f"technical:{order.id}:create_failed",
+                               _group_order_text(order, f"касса не создала платёж ({reason})"),
+                               ERROR_EVERY_MS)
+        return await _send(st, key, _group_order_text(order, f"касса не создала платёж: {reason}"), ERROR_EVERY_MS)
     except Exception as exc:  # noqa: BLE001
         log.warning("уведомление об ошибке создания заказа %s: %s", order.id[-8:], type(exc).__name__)
         return False
@@ -203,8 +275,6 @@ async def order_error(st, order: payments.Order, err: BaseException) -> bool:
 async def notify_kassa_error(st, text: str) -> bool:
     """Ошибка диагностики кассы (пункт D): одно сообщение в час на одинаковый текст. Вызывается как
     `await pay_notify.notify_kassa_error(request.app.state, "…")`; не бросает."""
-    if getattr(st, "pay_log", None) is None:
-        return False
     try:
         text = clean(text, st)
         key = "kassa:" + hashlib.sha1(text.encode()).hexdigest()[:12]
