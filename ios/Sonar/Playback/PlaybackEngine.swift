@@ -39,6 +39,7 @@ final class PlaybackEngine {
     private(set) var order: [Int] = [] {
         didSet {
             // При повторе всей очереди даже добавление в конец меняет следующий трек после последнего.
+            preloadLease.invalidateUnless { preloadTargetMatches($0, ref: $1) }
             if let next = preloaded, !preloadTargetMatches(next.pos, ref: next.ref) { dropPreload() }
         }
     }
@@ -1536,7 +1537,7 @@ final class PlaybackEngine {
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false), target != pos else { return }
         let track = tracks[order[target]]
         let token = loadToken
-        let lease = preloadLease.begin()
+        let lease = preloadLease.begin(position: target, ref: track.ref)
         Task {
             defer { self.preloadLease.finish(lease) }
             @MainActor func currentRequest() -> Bool {

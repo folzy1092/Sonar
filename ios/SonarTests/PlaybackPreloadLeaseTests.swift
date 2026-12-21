@@ -4,9 +4,9 @@ import XCTest
 final class PlaybackPreloadLeaseTests: XCTestCase {
     func testOldCompletionCannotOccupyDeckOrRetireNewRequest() {
         var lease = PlaybackPreloadLease()
-        let old = lease.begin()
+        let old = lease.begin(position: 1, ref: "b")
         lease.invalidate()
-        let replacement = lease.begin()
+        let replacement = lease.begin(position: 1, ref: "c")
         XCTAssertFalse(lease.owns(old))
         lease.finish(old)
         XCTAssertTrue(lease.owns(replacement))
@@ -16,11 +16,29 @@ final class PlaybackPreloadLeaseTests: XCTestCase {
 
     func testRetiredRequestStaysInvalidEvenIfSameTrackBecomesNextAgain() {
         var lease = PlaybackPreloadLease()
-        let original = lease.begin()
+        let original = lease.begin(position: 1, ref: "b")
         lease.invalidate()
         XCTAssertFalse(lease.owns(original))
-        let sameTrack = lease.begin()
+        let sameTrack = lease.begin(position: 1, ref: "b")
         XCTAssertTrue(lease.owns(sameTrack))
         XCTAssertFalse(lease.owns(original))
+    }
+
+    func testAppendingAtRepeatAllTailFreesSlotBeforeOldWrapRequestReturns() {
+        var order = [0, 1]
+        let refs = ["a", "b", "c"], pos = 1
+        var lease = PlaybackPreloadLease()
+        let old = lease.begin(position: 0, ref: "a")
+        func nextMatches(_ index: Int, _ ref: String) -> Bool {
+            QueueMath.nextPos(pos, length: order.count, repeat: .all, manual: false) == index && refs[order[index]] == ref
+        }
+        lease.invalidateUnless(nextMatches)
+        XCTAssertTrue(lease.owns(old))
+        order.append(2)
+        lease.invalidateUnless(nextMatches)
+        XCTAssertFalse(lease.isActive)
+        let replacement = lease.begin(position: 2, ref: "c")
+        lease.finish(old)
+        XCTAssertTrue(lease.owns(replacement))
     }
 }
