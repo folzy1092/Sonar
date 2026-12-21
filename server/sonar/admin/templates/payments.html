@@ -5,20 +5,6 @@
   <div><h1>Оплаты</h1><p>Заказы через Platega. Найдено: {{ total | num }}</p></div>
 </div>
 
-{% if test_user %}
-<div class="panel">
-  <h2>Проверочное пополнение</h2>
-  <p>Баланс @{{ test_user.username }}: <strong>{{ account_balance }} ₽</strong>. После подтверждения СБП сюда поступит 10 ₽ для оплаты Deep. Само пополнение не оформляет подписку.</p>
-  {% if test_order %}
-    <a class="btn" href="{{ BASE }}/payments/{{ test_order.id }}">Открыть проверочный заказ</a>
-  {% else %}
-    <form method="post" target="_blank" rel="noopener noreferrer" action="{{ BASE }}/payments/test-topup">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="btn">Пополнить на 10 ₽ через СБП</button>
-    </form>
-  {% endif %}
-</div>
-{% endif %}
 <div class="panel">
   <h2>Требует внимания{% if att.total %} <span class="tag bad">{{ att.total | num }}</span>{% endif %}</h2>
   <dl class="facts">

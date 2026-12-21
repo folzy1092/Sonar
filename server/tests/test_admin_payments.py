@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from sonar import payments, subs
+from sonar import payments, subs, web_sessions
 from sonar.admin.auth import AdminAuth
 from sonar.api import pay
 from sonar.config import Settings
@@ -438,33 +438,47 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     ref = add_user(site.con, "ref_topup")
     site.con.execute("UPDATE users SET referred_by = ? WHERE id = ?", (ref, owner))
     page = client.get("/admin/payments")
-    path = "/admin/payments/test-topup"
+    path = "/api/web/profile/test-topup"
+    admin_path = "/admin/payments/test-topup"
     assert "Пополнить на 10 ₽" not in page.text
-    def post(**form):
-        return client.post(path, data={"csrf": csrf(page.text), **form}, follow_redirects=False)
-    assert "pay_test_off" in post().headers["location"]
-    st.settings.test_topup_enabled = True
-    page = client.get("/admin/payments")
-    assert "Пополнить на 10 ₽" in page.text
-    assert "csrf" in post(csrf="wrong").headers["location"]
+    assert client.post(admin_path, data={"csrf": csrf(page.text)}).status_code == 405
+    assert client.get(path).status_code == 401  # staff is not a site account
+    cookies = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, owner, None)}"}
+    origin = {"Origin": st.settings.site_url}
     outsider = TestClient(site.app)
-    assert outsider.post(path, follow_redirects=False).status_code in (303, 401, 403)
+    outsider_cookies = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, ref, None)}"}
+    assert outsider.get(path, headers=cookies).status_code == 404
+    assert outsider.post(path, headers={**cookies, **origin}).status_code == 404
+    st.settings.test_topup_enabled = True
+    assert outsider.get(path, headers=outsider_cookies).status_code == 404
+    assert outsider.post(path, headers={**outsider_cookies, **origin}, json={"user_id": owner}).status_code == 404
+    assert outsider.post(path, headers=origin).status_code == 401
+    assert outsider.post(path, headers=cookies).status_code == 403
+    assert outsider.post(path, headers={**cookies, "Origin": "https://other.invalid"}).status_code == 403
+    assert "Пополнить на 10 ₽" not in client.get("/admin/payments").text
     helper = _panel_helper(site)
     assert "Пополнить на 10 ₽" not in helper.get("/admin/payments").text
-    assert helper.post(path, data={"csrf": csrf(helper.get("/admin/").text)}, follow_redirects=False).status_code == 403
     public = outsider.post("/api/pay/orders", json={"username": "owner_topup", "plan": "test_topup",
                                                     "period": "1m", "method": 2, "agree": True})
     assert public.status_code == 400
     assert st.platega.created == []
-    r = post(amount="999", method="13", username="ref_topup")
-    assert r.headers["location"] == "https://pay.example/tx-1"
+    status = outsider.get(path, headers=cookies)
+    assert status.json() == {"enabled": True, "balance": 0, "order_id": None, "status": None}
+    assert status.headers["cache-control"] == "no-store"
+    r = outsider.post(path, headers={**cookies, **origin}, json={"amount": 999, "method": 13, "user_id": ref})
+    assert r.status_code == 200 and r.json() == {"url": "https://pay.example/tx-1"}
+    assert r.headers["cache-control"] == "no-store"
     form = st.platega.created[0]
     assert (form["amount"], form["method"], form["payer"].user_id) == (10, 2, owner)
-    assert not any("/admin" in form[k] for k in ("return_url", "failed_url"))
-    assert "pay_test_exists" in post().headers["location"]
+    assert form["return_url"] == form["failed_url"] == st.settings.site_url + "/account/"
+    duplicate = outsider.post(path, headers={**cookies, **origin})
+    assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "pay_test_exists"
     assert len(st.platega.created) == 1
     oid = form["order_id"]
     assert client.get(f"/api/pay/orders/{oid}").status_code == 404
+    assert outsider.get(path, headers=cookies).json() == {
+        "enabled": True, "balance": 0, "order_id": oid, "status": "pending",
+    }
     assert payments.get(site.con, oid).status == "pending"
     assert payments.balance(site.con, owner) == 0
     assert "pay_not_creditable" in act(client, oid, "credit", reason="Не подтверждено кассой").headers["location"]
@@ -492,7 +506,9 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     assert payments.balance(site.con, owner) == 10
     assert payments.balance(site.con, ref) == 0
     st.settings.test_topup_enabled = True
-    assert "Баланс @owner_topup: <strong>10 ₽</strong>" in client.get("/admin/payments").text
+    assert outsider.get(path, headers=cookies).json() == {
+        "enabled": True, "balance": 10, "order_id": oid, "status": "paid",
+    }
     assert sub_count(site.con, owner) == 0
     assert site.app.state.notices == []
     from sonar.admin.payments import dashboard
@@ -507,6 +523,47 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     assert payments.balance(site.con, owner) == 0
     assert [r["delta"] for r in site.con.execute(
         "SELECT delta FROM balance_ledger WHERE payment_id = ? ORDER BY id", (oid,))] == [10, -10]
+
+
+def test_owner_profile_topup_poll_is_throttled_and_reconciles_verified_pending(site, monkeypatch):
+    from test_payments import FakePlatega as Checkout
+
+    st = site.app.state
+    st.platega = Checkout()
+    st.settings.owner_tg_id = 42
+    st.settings.test_topup_enabled = True
+    uid = add_user(site.con, "owner_check", tg_id=42)
+    client = TestClient(site.app)
+    path = "/api/web/profile/test-topup"
+    cookie = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, uid, None)}"}
+    headers = {**cookie, "Origin": st.settings.site_url}
+    assert client.post(path, headers=headers).status_code == 200
+    calls = []
+    check = st.platega.status
+
+    async def status(tid):
+        calls.append(tid)
+        return await check(tid)
+
+    monkeypatch.setattr(st.platega, "status", status)
+    oid = st.platega.created[0]["order_id"]
+    assert client.get(path, headers=cookie).json()["status"] == "pending"
+    assert calls == []
+    site.con.execute("UPDATE payments SET checked_at = 0 WHERE id = ?", (oid,))
+    for _ in range(2):
+        assert client.get(path, headers=cookie).json()["balance"] == 0
+    assert calls == ["tx-1"]
+    st.platega.states["tx-1"].update(status="CONFIRMED", paymentMethod="SBPQR")
+    site.con.execute("UPDATE payments SET checked_at = 0 WHERE id = ?", (oid,))
+    for _ in range(2):
+        assert client.get(path, headers=cookie).json() == {
+            "enabled": True, "balance": 10, "order_id": oid, "status": "paid",
+        }
+    assert calls == ["tx-1", "tx-1"]
+    assert site.con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id = ?", (oid,)).fetchone()[0] == 1
+    site.con.execute("UPDATE users SET tg_id = NULL WHERE id = ?", (uid,))
+    assert client.get(path, headers=cookie).status_code == 404
+    assert client.post(path, headers=headers).status_code == 404
 
 
 @pytest.mark.parametrize(("amount", "currency"), [(9.99, "RUB"), (10.01, "RUB"), (10, None), (10, "USD")])

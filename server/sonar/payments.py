@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 PERIODS = {"1m": (1, 0.0), "3m": (3, 0.1), "6m": (6, 0.15), "12m": (12, 0.25)}
 TEST_TOPUP_PLAN = "test_topup"
 TEST_TOPUP_RUB = 10
+TEST_TOPUP_METHOD = 2  # СБП
 ROUND_TO = 5
 REFERRAL_PERCENT = 20
 OPEN_ORDERS_PER_HOUR = 5
@@ -145,7 +146,8 @@ def create_test_topup(con: sqlite3.Connection, user_id: str) -> Order:
             raise PayError(409, "pay_test_exists", "Проверочный заказ уже создан")
         oid = "p_" + secrets.token_urlsafe(16)
         con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
-                    " VALUES (?,?,?,1,?,2,'created',?,?)", (oid, user_id, TEST_TOPUP_PLAN, TEST_TOPUP_RUB, now, now))
+                    " VALUES (?,?,?,1,?,?,'created',?,?)",
+                    (oid, user_id, TEST_TOPUP_PLAN, TEST_TOPUP_RUB, TEST_TOPUP_METHOD, now, now))
     return get(con, oid)
 
 

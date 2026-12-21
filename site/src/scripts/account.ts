@@ -27,6 +27,7 @@ import { readWho } from '../lib/header-session'
 import { readPayments } from '../lib/pay-live'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
+import { initOwnerTopup } from './account-owner-topup'
 import { initReferral } from './account-referral'
 import { initSecurity } from './account-security'
 import { initSubscription } from './account-subscription'
@@ -112,6 +113,7 @@ export function initAccount(root: HTMLElement): void {
     clearWhoCookie()
     applyWho(null)
     profile.reset()
+    ownerTopup.reset()
     referral.reset()
     subscription.reset()
     security.reset()
@@ -130,6 +132,7 @@ export function initAccount(root: HTMLElement): void {
   // ---- профиль ----
 
   const profile = initProfile(root, s, () => toLogin())
+  const ownerTopup = initOwnerTopup(root, api)
   const referral = initReferral(root, () => toLogin())
   const subscription = initSubscription(root, () => toLogin())
   const security = initSecurity(root, { onSessionLost: (message) => toLogin(message, 'note') })
@@ -147,6 +150,7 @@ export function initAccount(root: HTMLElement): void {
     void support.load()
     void download.load()
     void referral.load()
+    void ownerTopup.load()
     await profile.load()
   }
 
