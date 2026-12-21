@@ -9,12 +9,13 @@ import sys
 import time
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import backup_jobs, bans, builds, launch_stats, live, log_codes, monitoring, support_store, telemetry
+from . import backup_jobs, bans, builds, launch_stats, live, log_codes, monitoring, startup_environment, support_store, telemetry
 from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
@@ -245,14 +246,54 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
         await asyncio.sleep(every_s)
 
 
+async def _start_backups(con, settings, logs, issues, startup_notice: asyncio.Task[bool] | None) -> None:
+    # A configured scheduler starts immediately. Only the duplicate missing-env
+    # alert waits for the bounded report; HTTP and the bot never wait for it.
+    missing = not settings.backup_remote or not settings.backup_recipients
+    logged = missing and any(item.name in ("SONAR_BACKUP_REMOTE", "SONAR_BACKUP_RECIPIENTS")
+                             and item.state == "не задано" for item in issues)
+    sent = await startup_notice if logged and startup_notice is not None else False
+    await backup_jobs.backup_loop(con, settings, logs.backup_notice,
+                                  startup_missing_logged=logged, startup_missing_sent=sent,
+                                  startup_missing_group_explicit=startup_environment.configured_log_group() is not None)
+
+
 async def main() -> Updater:
     """Возвращает Updater: если из бота или админки запросили перезапуск, `finish()` делает его после выхода из цикла."""
-    settings = config.load()
-    if not settings.bot_token:
-        sys.exit("SONAR_BOT_TOKEN пуст — заполни server/.env (пример: server/env.example)")
-    con = connect(settings.db_path)
+    try:
+        settings = config.load(startup_report=True)
+    except (OSError, ValueError, OverflowError):
+        issues = startup_environment.inspect()
+        startup_environment.console(issues)
+        chat_id, token = startup_environment.configured_log_group(), startup_environment.configured_bot_token()
+        if chat_id and token and issues:
+            try:
+                async with Bot(token) as configured_bot:
+                    await startup_environment.group(configured_bot, chat_id, issues)
+            except Exception:  # noqa: BLE001
+                log.warning("Проверка настроек запуска Sonar: временная сессия Telegram недоступна")
+        raise SystemExit("Sonar не запустился: не удалось загрузить настройки окружения или каталог данных") from None
+    issues = startup_environment.inspect()
+    if not startup_environment.configured_bot_token():
+        if not any(item.name == "SONAR_BOT_TOKEN" for item in issues):
+            issues += (startup_environment.Finding("SONAR_BOT_TOKEN", "не задано или неверный формат",
+                                                   "Бот и сервер не запустятся", True),)
+        startup_environment.console(issues)
+        sys.exit("Sonar не запустился: исправь настройки запуска")
     bot = Bot(settings.bot_token)
-    me = await bot.get_me()
+    try:
+        me = await bot.get_me()
+    except TelegramUnauthorizedError:
+        await bot.session.close()
+        rejected = startup_environment.Finding("SONAR_BOT_TOKEN", "Telegram отклонил токен", "Бот и сервер не запустятся", True)
+        startup_environment.console((*issues, rejected))
+        raise SystemExit("Sonar не запустился: Telegram отклонил авторизацию") from None
+    except Exception:  # noqa: BLE001 — transport errors may contain request details
+        startup_environment.console(issues)
+        await bot.session.close()
+        raise SystemExit("Sonar не запустился: не удалось проверить бота в Telegram") from None
+    startup_environment.console(issues)
+    con = connect(settings.db_path)
     status = Status(con, settings.data_dir, settings, bot)
     logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id)
     ctx = Ctx(bot=bot, settings=settings, accounts=Accounts(con, settings.fernet_key), shower=Shower(bot, con),
@@ -289,17 +330,18 @@ async def main() -> Updater:
         return True
     await bot.set_my_commands([BotCommand(command="start", description="Главное меню"),
                                BotCommand(command="status", description="Состояние Sonar")])
-    log.info("бот @%s запущен, база %s", me.username, settings.db_path)
+    log.info("бот Sonar запущен, база подключена")
     web = asyncio.create_task(serve_web(con, settings, status, ctx))
     checks = asyncio.create_task(status.loop())
-    backups = asyncio.create_task(backup_jobs.backup_loop(con, settings, logs.backup_notice))
+    startup_notice = startup_environment.schedule_group(bot, issues)
+    backups = asyncio.create_task(_start_backups(con, settings, logs, issues, startup_notice))
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))
     deep_chat = asyncio.create_task(deep_chat_loop(ctx))
-    await logs.start_icons()
-    await logs.event("▶️", "Бот запущен", lines=[f"@{me.username} · пользователей: {ctx.accounts.users_count()}"])
-    await announce_update(ctx)
     try:
+        await logs.start_icons()
+        await logs.event("▶️", "Бот запущен", lines=[f"пользователей: {ctx.accounts.users_count()}"])
+        await announce_update(ctx)
         while True:
             await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types(), close_bot_session=False)
             if not ctx.updater.bot_restart:      # обычная остановка или полный перезапуск (`finish()`)
@@ -315,6 +357,9 @@ async def main() -> Updater:
         pruning.cancel()
         deep_chat.cancel()
         web.cancel()
+        if startup_notice is not None:
+            startup_notice.cancel()
+            await asyncio.gather(startup_notice, return_exceptions=True)
         await bot.session.close()
     return ctx.updater
 

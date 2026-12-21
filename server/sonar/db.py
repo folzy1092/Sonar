@@ -321,6 +321,20 @@ CREATE TABLE IF NOT EXISTS status_checks (
 );
 CREATE INDEX IF NOT EXISTS status_checks_item ON status_checks(item, ts);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Очередь безопасных уведомлений об ошибках оплаты, отдельно от статуса заказа.
+CREATE TABLE IF NOT EXISTS pay_notify_outbox (
+  dedup_key     TEXT PRIMARY KEY,
+  message       TEXT NOT NULL,
+  window_ms     INTEGER,
+  target_chat   INTEGER,
+  target_thread INTEGER,
+  next_at       INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL,
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  lease_until   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS pay_notify_outbox_due ON pay_notify_outbox(next_at, expires_at);
+
 -- Устройства (DB.md «sessions»): одна строка = одно устройство; сессия клиента — Bearer в API.
 CREATE TABLE IF NOT EXISTS sessions (
   id            TEXT PRIMARY KEY,

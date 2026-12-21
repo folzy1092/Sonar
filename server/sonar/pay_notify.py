@@ -21,12 +21,17 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from . import payments, subs
-from .db import now_ms
+from .db import now_ms, tx
 
 log = logging.getLogger("sonar.pay_notify")
 
 SEND_TIMEOUT_S = 10                 # колбэк Platega ждёт ответ 60 с: сообщение в Telegram не должно его задерживать
 HOUR_MS = 3_600_000
+OUTBOX_MAX = 2_000
+OUTBOX_BATCH = 5
+OUTBOX_LIFE_MS = 26 * HOUR_MS
+OUTBOX_MAX_ATTEMPTS = 8
+OUTBOX_LEASE_MS = 60_000
 STUCK_AFTER_MS = HOUR_MS            # заказ pending дольше часа
 ERROR_EVERY_MS = HOUR_MS            # одна ошибка сверки на заказ в час
 MSK = timezone(timedelta(hours=3))
@@ -76,9 +81,130 @@ def clean(text: str, st=None) -> str:
     return EMAIL_RE.sub("***", text)[:400]
 
 
-async def _send(st, key: str, text: str, window_ms: int | None = None) -> bool:
+def _delivered(con: sqlite3.Connection, key: str, now: int, window_ms: int | None) -> bool:
+    row = con.execute("SELECT value FROM kv WHERE key = ?", ("paynotify:" + key,)).fetchone()
+    return row is not None and (window_ms is None or int(row[0]) > now - window_ms)
+
+
+def _destination(pay_log) -> tuple[int | None, int | None]:
+    chat = getattr(pay_log, "chat_id", None)
+    thread = getattr(pay_log, "thread_id", None)
+    return (chat if type(chat) is int else None, thread if type(thread) is int else None)
+
+
+def _queue(st, key: str, text: str, window_ms: int | None, now: int) -> bool:
+    """Сохранить только сообщение, уже собранное внутренним безопасным форматтером. Не меняет оплату."""
+    con = st.con
+    if con.in_transaction:
+        # Даже SQLITE_FULL может отменить всю транзакцию: уведомление пишется только после коммита оплаты.
+        log.warning("уведомление об ошибке оплаты не сохранено: активна другая транзакция")
+        return False
+    chat, thread = _destination(getattr(st, "pay_log", None))
+    try:
+        with tx(con):
+            if _delivered(con, key, now, window_ms):
+                return False
+            if con.execute("SELECT 1 FROM pay_notify_outbox WHERE dedup_key = ?", (key,)).fetchone():
+                return True
+            if con.execute("SELECT COUNT(*) FROM pay_notify_outbox").fetchone()[0] >= OUTBOX_MAX:
+                log.warning("уведомление об ошибке оплаты не сохранено: очередь заполнена")
+                return False
+            con.execute("INSERT INTO pay_notify_outbox"
+                        " (dedup_key, message, window_ms, target_chat, target_thread, next_at, expires_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)", (key, text, window_ms, chat, thread, now, now + OUTBOX_LIFE_MS))
+        return True
+    except (sqlite3.Error, ValueError) as exc:
+        log.warning("уведомление об ошибке оплаты не сохранено (%s)", type(exc).__name__)
+        return False
+
+
+def _finish(con: sqlite3.Connection, key: str, lease: int, now: int) -> bool:
+    with tx(con):
+        if con.execute("DELETE FROM pay_notify_outbox WHERE dedup_key = ? AND lease_until = ?", (key, lease)).rowcount != 1:
+            return False
+        con.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    ("paynotify:" + key, str(now)))
+    return True
+
+
+async def _attempt(st, key: str, now: int) -> bool:
+    pay_log = getattr(st, "pay_log", None)
+    if pay_log is None:
+        return False
+    chat, thread = _destination(pay_log)
+    lease = now + OUTBOX_LEASE_MS
+    con = st.con
+    row = con.execute("UPDATE pay_notify_outbox SET lease_until = ?, attempts = attempts + 1,"
+                      " target_thread = CASE WHEN target_chat IS NULL THEN ? ELSE target_thread END,"
+                      " target_chat = COALESCE(target_chat, ?)"
+                      " WHERE dedup_key = ? AND expires_at > ? AND next_at <= ? AND lease_until <= ?"
+                      " AND attempts < ? AND (target_chat IS NULL OR (target_chat = ? AND target_thread IS ?))"
+                      " RETURNING message, attempts, expires_at",
+                      (lease, thread, chat, key, now, now, now, OUTBOX_MAX_ATTEMPTS, chat, thread)).fetchone()
+    if row is None:
+        return False
+    message, tries, expires = row
+    try:
+        await asyncio.wait_for(pay_log.send(message), SEND_TIMEOUT_S)
+    except asyncio.CancelledError:
+        # После перезапуска другой процесс сможет продолжить после истечения аренды.
+        raise
+    except Exception as exc:  # noqa: BLE001
+        attempt_at = max(now, now_ms())
+        delay = min(60_000 * (2 ** (tries - 1)), 4 * HOUR_MS)
+        if tries >= OUTBOX_MAX_ATTEMPTS or attempt_at + delay >= expires:
+            _finish(con, key, lease, attempt_at)
+            log.warning("уведомление об оплате не ушло в группу оплат, повторы исчерпаны (%s)", type(exc).__name__)
+        else:
+            con.execute("UPDATE pay_notify_outbox SET attempts = ?, next_at = ?, lease_until = 0"
+                        " WHERE dedup_key = ? AND lease_until = ?", (tries, attempt_at + delay, key, lease))
+            log.warning("уведомление об оплате не ушло в группу оплат, повтор запланирован (%s)", type(exc).__name__)
+        return False
+    return _finish(con, key, lease, max(now, now_ms()))
+
+
+async def retry_pending(st, *, now: int | None = None) -> int:
+    """Ограниченный проход, не зависит от Platega и не меняет финансовые записи."""
+    fixed_now = now
+    now = now_ms() if now is None else now
+    con = st.con
+    expired = con.execute("SELECT dedup_key, lease_until, expires_at FROM pay_notify_outbox"
+                          " WHERE (expires_at <= ? OR attempts >= ?) AND lease_until <= ? LIMIT ?",
+                          (now, OUTBOX_MAX_ATTEMPTS, now, OUTBOX_BATCH)).fetchall()
+    for key, lease, expires_at in expired:
+        if _finish(con, key, lease, now):
+            cause = "вышел срок повторов" if expires_at <= now else "исчерпан лимит попыток"
+            log.warning("уведомление об ошибке оплаты не доставлено: %s", cause)
+    pay_log = getattr(st, "pay_log", None)
+    if pay_log is None:
+        return 0
+    chat, thread = _destination(pay_log)
+    due = con.execute("SELECT dedup_key FROM pay_notify_outbox WHERE next_at <= ?"
+                      " AND expires_at > ? AND lease_until <= ? AND attempts < ?"
+                      " AND (target_chat IS NULL OR (target_chat = ? AND target_thread IS ?))"
+                      " ORDER BY next_at, dedup_key LIMIT ?",
+                      (now, now, now, OUTBOX_MAX_ATTEMPTS, chat, thread, OUTBOX_BATCH)).fetchall()
+    count = 0
+    for (key,) in due:
+        count += int(await _attempt(st, key, now_ms() if fixed_now is None else fixed_now))
+    return count
+
+
+async def _send(st, key: str, text: str, window_ms: int | None = None, *, durable: bool = False) -> bool:
     """Занять ключ и отправить. Не получилось — ключ освобождается, исключение не выходит наружу."""
     pay_log = getattr(st, "pay_log", None)
+    if durable:
+        now = now_ms()
+        if not _queue(st, key, text, window_ms, now):
+            return False
+        if pay_log is None:
+            log.warning("уведомление об оплате ожидает отправки: группа оплат не настроена")
+            return False
+        try:
+            return await _attempt(st, key, now)
+        except sqlite3.Error as exc:
+            log.warning("уведомление об ошибке оплаты не отправлено (%s)", type(exc).__name__)
+            return False
     if pay_log is None:
         log.warning("уведомление об оплате не отправлено: группа оплат не настроена")
         return False
@@ -183,14 +309,20 @@ def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None
     return actual
 
 
+def _technical_text(order: payments.Order, outcome: str, actual: str) -> str:
+    suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
+    return _group_order_text(order, _TECHNICAL[outcome] + suffix)
+
+
 async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, data=None) -> bool:
     actual = payment_logged(order, stage, outcome, data=data)
     test = order.plan == payments.TEST_TOPUP_PLAN
     if outcome in _TECHNICAL:
-        suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
-        return await _send(st, f"technical:{order.id}:{outcome}",
-                           _group_order_text(order, _TECHNICAL[outcome] + suffix),
-                           None if outcome == "mismatch" else ERROR_EVERY_MS)
+        # Долговечен только факт уже зафиксированного расхождения. Временный сбой не должен
+        # прийти в группу после того, как касса подтвердила платёж.
+        historical = outcome == "mismatch"
+        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual),
+                           None if historical else ERROR_EVERY_MS, durable=historical)
     if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):
         words = {"paid": "подтверждено, баланс пополнен", "refunded": "касса подтвердила возврат",
                  "chargeback": "касса подтвердила чарджбек", "disputed": "открыт спор",
@@ -266,7 +398,8 @@ async def order_error(st, order: payments.Order, err: BaseException) -> bool:
             return await _send(st, f"technical:{order.id}:create_failed",
                                _group_order_text(order, f"касса не создала платёж ({reason})"),
                                ERROR_EVERY_MS)
-        return await _send(st, key, _group_order_text(order, f"касса не создала платёж: {reason}"), ERROR_EVERY_MS)
+        return await _send(st, key, _group_order_text(order, f"касса не создала платёж: {reason}"),
+                           ERROR_EVERY_MS)
     except Exception as exc:  # noqa: BLE001
         log.warning("уведомление об ошибке создания заказа %s: %s", order.id[-8:], type(exc).__name__)
         return False
