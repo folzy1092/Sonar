@@ -108,3 +108,46 @@ def test_two_devices_compete_for_last_slot(tmp_path):
     finally:
         first.close()
         second.close()
+
+
+@pytest.mark.parametrize("deletion_first", [True, False])
+def test_rejected_replacement_preserves_original_and_acknowledges_other_collections(con, deletion_first):
+    seeded(con, 500)
+    trial = Trial(CollectionPolicy("free"))
+    original = sync.snapshot(con, UID)["changes"]
+    remove = sync.Op("remove", "playlist_item", "pl-1", None, 2)
+    batch = [remove, item(500), item(501)]
+    if not deletion_first:
+        batch.reverse()
+    unrelated = sync.Op("like", "like", "sc:501", like_value(501), 2)
+    _, applied = sync.push(con, UID, [*batch, unrelated], trial=trial)
+    assert applied == ["like"]
+    assert trial.rejected == {op.op_id: "playlist_item_limit" for op in batch}
+    assert [row for row in sync.snapshot(con, UID)["changes"] if row["type"] != "like"] == original
+    # Тот же op_id можно повторить в допустимой замене.
+    assert sync.push(con, UID, [remove, item(500)], trial=trial)[1] == ["remove", "add-pl-500"]
+    assert not trial.rejected
+
+
+def test_rejected_new_playlist_preserves_existing_playlist_and_its_children(con):
+    seeded(con, 2)
+    trial = Trial(CollectionPolicy("free"))
+    headers = [sync.Op(f"h{i}", "playlist", f"p{i}", {"name": "Микс"}, 1) for i in range(1, 7)]
+    sync.push(con, UID, headers[:4], trial=trial)
+    original = sync.snapshot(con, UID)
+    remove = sync.Op("remove", "playlist", "pl", None, 2)
+    child = sync.Op("remove-song", "playlist_item", "pl-0", None, 2)
+    batch = [child, remove, *headers[4:], item(0, "p5"), item(0, "p6")]
+    assert not sync.push(con, UID, batch, trial=trial)[1]
+    assert trial.rejected == {o.op_id: "playlist_limit" for o in batch}
+    assert sync.snapshot(con, UID) == original
+
+
+def test_overfull_playlist_still_accepts_removals_and_order_edits(con):
+    seeded(con, 2000)
+    trial = Trial(CollectionPolicy("free"))
+    remove = sync.Op("remove", "playlist_item", "pl-1", None, 2)
+    move = sync.Op("move", "playlist_item", "pl-500", {**item(500).value, "position": 1}, 2)
+    assert sync.push(con, UID, [move, remove], trial=trial)[1] == ["move", "remove"]
+    assert not trial.rejected
+    assert sum(row["type"] == "playlist_item" for row in sync.snapshot(con, UID)["changes"]) == 1999

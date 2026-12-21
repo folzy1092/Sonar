@@ -36,7 +36,7 @@ class Trial:
 
 def partition(con: sqlite3.Connection, uid: str, ops: list[Op], policy: CollectionPolicy,
               protected_likes: set[str]) -> tuple[list[Op], dict[str, str]]:
-    """Расчёт внутри транзакции push. Откладываем целую группу новых записей, не первые N.
+    """Расчёт внутри транзакции push. Замена откладывается вместе с удалением исходных записей.
 
     Поддержаны личные списки. Для совместных договор владельца ещё не определён.
     Возвращаем причину по op_id, чтобы отправитель сохранил исходные правки до решения.
@@ -109,11 +109,15 @@ def partition(con: sqlite3.Connection, uid: str, ops: list[Op], policy: Collecti
         before = existing[group]
         removed = {k for k, active in edits.items() if not active and k in before}
         added = {k for k, active in edits.items() if active and k not in before}
-        if len(before) - len(removed) + len(added) > limits[kind]:
-            for op in grouped[group]:
-                if op.key in added:
-                    rejected[op.op_id] = kind + "_limit"
-                    if kind == "playlist":
-                        for child in grouped["playlist_item", op.key]:
-                            rejected[child.op_id] = "playlist_limit"
+        # Старый сверхлимитный список разрешено сокращать и переупорядочивать.
+        # Если замена не помещается, нельзя применить только её удаляющую часть.
+        if not added or len(before) - len(removed) + len(added) <= limits[kind]:
+            continue
+        for op in grouped[group]:
+            if op.key in added or op.key in removed:
+                rejected[op.op_id] = kind + "_limit"
+        if kind == "playlist":
+            for key in added | removed:
+                for child in grouped.get(("playlist_item", key), ()):
+                    rejected[child.op_id] = "playlist_limit"
     return [o for o in ops if o.op_id not in rejected], rejected
