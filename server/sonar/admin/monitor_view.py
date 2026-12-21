@@ -14,7 +14,7 @@ PERIODS = {"hour": ("Час", 3600), "day": ("Сутки", 86400), "week": ("Н�
 BACKUP_STATES = {
     "ok": "Сохранена", "unconfigured": "Не настроено", "archive_failed": "Сбой создания",
     "upload_failed": "Сбой отправки", "disk_failed": "Сбой записи", "retention_failed": "Сбой очистки",
-    "stale": "Давно нет успешной копии",
+    "stale": "Давно нет успешной копии", "scheduled": "Ожидается следующая копия",
 }
 
 
@@ -63,11 +63,13 @@ def _backup_info(con, now):
         except ValueError:
             return None
 
-    state = kv_get(con, backup_jobs.CURRENT_STATE) or kv_get(con, backup_jobs.STATE)
+    state = (kv_get(con, backup_jobs.CURRENT_STATE) or kv_get(con, backup_jobs.STATE)
+             or kv_get(con, backup_jobs.LEGACY_STATE))
     verified = value(backup_jobs.VERIFIED)
     limit = backup_jobs.VERIFICATION_MAX_AGE_DAYS
     return {
         "state": BACKUP_STATES.get(state, "Нет данных"),
+        "notice_pending": bool(kv_get(con, backup_jobs.PENDING_NOTICE)),
         "last": value(backup_jobs.LAST), "duration": value(backup_jobs.DURATION), "verified": verified,
         "verification_overdue": state != "unconfigured" and verified is not None and 0 < verified < now - limit * 86400,
         "verification_max_age_days": limit,

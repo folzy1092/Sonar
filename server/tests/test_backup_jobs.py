@@ -218,24 +218,150 @@ def test_loop_start_removes_only_stale_backup_workdirs(con, tmp_path, with_symli
     asyncio.run(exercise())
 
 
-def test_failed_notification_is_retried_on_next_cycle(con, tmp_path):
-    async def exercise():
-        attempts = []
+def test_unconfigured_notice_retries_real_operator_path_without_restart(con, tmp_path, monkeypatch):
+    from sonar.logs import ERROR_TOPIC, LogGroup
 
-        async def alert(state, message):
-            attempts.append(state)
-            if len(attempts) == 1:
+    class Bot:
+        def __init__(self):
+            self.sent = []
+            self.retry, self.accept = asyncio.Event(), asyncio.Event()
+
+        async def send_message(self, **kw):
+            self.sent.append(kw)
+            if len(self.sent) == 1:
                 raise ConnectionError("telegram down")
+            self.retry.set()
+            await self.accept.wait()
 
-        settings = Settings(data_dir=tmp_path)
-        await backup_jobs.backup_loop(con, settings, alert)
+    async def exercise():
+        bot = Bot()
+        kv_set(con, f"topic:-100:{ERROR_TOPIC}", "8")
+        kv_set(con, backup_jobs.LEGACY_STATE, "unconfigured")  # прежняя отметка не доказывала доставку
+        monkeypatch.setattr(backup_jobs, "NOTICE_RETRY_S", 0.06)
+        settings = Settings(data_dir=tmp_path, backup_remote="not-to-be-printed:private")
+        notices = LogGroup(bot, con, -100).backup_notice
+        task = asyncio.create_task(backup_jobs.backup_loop(con, settings, notices))
+        await asyncio.wait_for(bot.retry.wait(), 2)
+        assert kv_get(con, backup_jobs.CURRENT_STATE) == "unconfigured"
         assert kv_get(con, backup_jobs.STATE) is None
-        await backup_jobs.backup_loop(con, settings, alert)
-        await backup_jobs.backup_loop(con, settings, alert)
-        assert attempts == ["unconfigured", "unconfigured"]
+        bot.accept.set()
+        await asyncio.wait_for(task, 2)
+        await backup_jobs.backup_loop(con, settings, notices)
         assert kv_get(con, backup_jobs.STATE) == "unconfigured"
+        assert len(bot.sent) == 2
+        for item in bot.sent:
+            assert item["chat_id"] == -100 and item["message_thread_id"] == 8
+            assert "SONAR_BACKUP_RECIPIENTS" in item["text"] and "SONAR_BACKUP_REMOTE" not in item["text"]
+            assert "private" not in item["text"]
 
     asyncio.run(exercise())
+
+
+def test_refused_recovery_retried_after_restart_without_second_archive(con, tmp_path, monkeypatch):
+    attempts, archives = [], []
+    kv_set(con, backup_jobs.STATE, "upload_failed")
+
+    async def alert(state, message):
+        attempts.append(state)
+        if len(attempts) == 1:
+            raise ConnectionError
+
+    def run(settings):
+        archives.append(1)
+        return _ok_result()
+
+    async def exercise():
+        monkeypatch.setattr(backup_jobs, "run_backup", run)
+        settings = _loop_settings(tmp_path)
+        await _run_loop(con, settings, alert, duration=.15)
+        assert kv_get(con, backup_jobs.CURRENT_STATE) == "ok"
+        assert kv_get(con, backup_jobs.STATE) == "upload_failed"
+        assert kv_get(con, backup_jobs.PENDING_NOTICE)
+        assert 590 < float(kv_get(con, backup_jobs.NOTICE_RETRY_AT)) - time.time() <= 600
+        await _run_loop(con, settings, alert, duration=.1)
+        assert attempts == ["ok"]
+        kv_set(con, backup_jobs.NOTICE_RETRY_AT, "0")
+        await _run_loop(con, settings, alert, duration=.15)
+        assert attempts == ["ok", "ok"] and archives == [1]
+        assert kv_get(con, backup_jobs.STATE) == "ok" and not kv_get(con, backup_jobs.PENDING_NOTICE)
+
+    asyncio.run(exercise())
+
+
+def test_changed_missing_setting_updates_pending_text_without_resetting_backoff(con, tmp_path):
+    async def exercise():
+        due = str(time.time() + 600)
+        kv_set(con, backup_jobs.CURRENT_STATE, "unconfigured")
+        kv_set(con, backup_jobs.PENDING_NOTICE, "Предыдущая причина")
+        kv_set(con, backup_jobs.NOTICE_RETRY_AT, due)
+
+        async def alert(*args):
+            pytest.fail("Retry delay must survive restart")
+
+        task = asyncio.create_task(backup_jobs.backup_loop(con, Settings(data_dir=tmp_path, backup_recipients=("x",)), alert))
+        try:
+            async with asyncio.timeout(2):
+                while kv_get(con, backup_jobs.PENDING_NOTICE) == "Предыдущая причина":
+                    await asyncio.sleep(.01)
+            pending = kv_get(con, backup_jobs.PENDING_NOTICE)
+            assert "SONAR_BACKUP_REMOTE" in pending and "SONAR_BACKUP_RECIPIENTS" not in pending
+            assert kv_get(con, backup_jobs.NOTICE_RETRY_AT) == due
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+
+
+def test_upload_result_and_pending_status_commit_together(con, tmp_path, monkeypatch):
+    kv_set(con, backup_jobs.STATE, "upload_failed")
+    kv_set(con, backup_jobs.CURRENT_STATE, "upload_failed")
+    original = backup_jobs.kv_set
+
+    def stop(con, key, value):
+        if key == backup_jobs.PENDING_NOTICE:
+            raise sqlite3.OperationalError("simulated write failure")
+        return original(con, key, value)
+
+    async def no_send(*args):
+        pytest.fail("Uncommitted notification must not be sent")
+
+    monkeypatch.setattr(backup_jobs, "kv_set", stop)
+    monkeypatch.setattr(backup_jobs, "run_backup", lambda _: _ok_result())
+    with pytest.raises(sqlite3.OperationalError, match="simulated write failure"):
+        asyncio.run(backup_jobs.backup_loop(con, _loop_settings(tmp_path), no_send))
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert kv_get(con, backup_jobs.CURRENT_STATE) == "upload_failed"
+
+
+def test_no_stale_failure_notice_if_status_recovers_before_retry(con, tmp_path, monkeypatch):
+    kv_set(con, backup_jobs.STATE, "ok")
+    kv_set(con, backup_jobs.CURRENT_STATE, "archive_failed")
+    kv_set(con, backup_jobs.PENDING_NOTICE, "Старый статус")
+    kv_set(con, backup_jobs.NOTICE_RETRY_AT, "0")
+
+    async def alert(state, message):
+        pytest.fail("A superseded problem must not be announced")
+
+    monkeypatch.setattr(backup_jobs, "run_backup", lambda _: _ok_result())
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), alert, duration=.15))
+    assert kv_get(con, backup_jobs.STATE) == "ok" and not kv_get(con, backup_jobs.PENDING_NOTICE)
+
+
+def test_configuration_restored_before_next_slot_retires_pending_warning(con, tmp_path, monkeypatch):
+    kv_set(con, backup_jobs.LAST, str(time.time()))
+    kv_set(con, backup_jobs.STATE, "ok")
+    kv_set(con, backup_jobs.CURRENT_STATE, "unconfigured")
+    kv_set(con, backup_jobs.PENDING_NOTICE, "Старый статус")
+
+    async def alert(*args):
+        pytest.fail("A corrected configuration is not an incident")
+
+    monkeypatch.setattr(backup_jobs, "run_backup", lambda *_: pytest.fail("Not due"))
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), alert, duration=.15))
+    assert kv_get(con, backup_jobs.CURRENT_STATE) == "scheduled"
+    assert kv_get(con, backup_jobs.STATE) == "ok" and not kv_get(con, backup_jobs.PENDING_NOTICE)
 
 
 def test_stale_status_updates_during_notification_failure_with_retry_and_dedup(con, tmp_path, monkeypatch):
@@ -263,7 +389,7 @@ def test_stale_status_updates_during_notification_failure_with_retry_and_dedup(c
         await _run_loop(con, settings, alert)
         assert reports == ["stale"]  # окно повтора ещё не истекло
 
-        kv_set(con, backup_jobs.RETRY_AT, "0")
+        kv_set(con, backup_jobs.NOTICE_RETRY_AT, "0")
         await _run_loop(con, settings, alert)
         assert reports == ["stale", "stale"]
         assert kv_get(con, backup_jobs.STATE) == "stale"

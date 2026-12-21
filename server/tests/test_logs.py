@@ -100,3 +100,9 @@ def test_report_returns_sent_message_ids(con):
             return None
 
     assert asyncio.run(LogGroup(SilentBot(), con, None, owner_id=7).report("сбой", "sonar.log", b"x")) is None
+
+def test_backup_notice_no_chat_does_not_ack_or_fall_back_to_owner(con):
+    bot = FakeBot()
+    with pytest.raises(RuntimeError):
+        run(LogGroup(bot, con, None, owner_id=7).backup_notice("archive_failed", "сбой"))
+    assert not bot.sent and not bot.docs and not bot.topics
