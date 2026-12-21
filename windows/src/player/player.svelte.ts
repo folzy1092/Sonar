@@ -105,6 +105,14 @@ export interface QueueSnapshot {
   autoRefs: Set<string>
 }
 
+function loadIntent(autoplay: boolean, startMs: number) {
+  let finish!: () => void
+  const done = new Promise<void>(resolve => { finish = resolve })
+  return { autoplay, startMs, issued: false, done, finish }
+}
+type LoadIntent = ReturnType<typeof loadIntent>
+type Fade = { el: HTMLAudioElement; hls: Hls | null; timer: ReturnType<typeof setTimeout> | null }
+
 class Player {
   tracks = $state<Track[]>([])
   /** Порядок воспроизведения: индексы в `tracks` (перемешанный, если shuffle). */
@@ -184,9 +192,15 @@ class Player {
   /** Цепочка звука каждого дека в Web Audio: громкость (кроссфейд меняет их местами), изолятор,
    *  фильтр, эхо и тон трека этого дека (docs/BLEND.md §3). */
   private chains = new Map<HTMLAudioElement, DeckChain>()
-  /** Затухающий дек после перехода: остановится по таймеру. */
-  private fading: { el: HTMLAudioElement; hls: Hls | null; timer: ReturnType<typeof setTimeout> } | null = null
-  private crossing = false
+  /** Старый дек принадлежит переходу уже во время загрузки следующего; таймер появляется после старта. */
+  private fading: Fade | null = null
+  private get crossing() { return this.fading !== null && this.fading.timer === null }
+  private pendingLoad: LoadIntent | null = null
+  private playEpoch = 0 // пауза или новый play лишают старый промис права менять плеер
+  private forgetPendingLoad() {
+    this.pendingLoad?.finish()
+    this.pendingLoad = null
+  }
   /** Для какого следующего трека уже заранее запрошен поток. */
   private warmedFor: string | null = null
   private hls: Hls | null = null
@@ -471,6 +485,9 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    ++this.loadToken
+    this.forgetPendingLoad()
+    this.endFade()
     this.fixedTempo = null
     this.blend.abort()
     this.hls?.destroy()
@@ -481,8 +498,6 @@ class Player {
       d.removeAttribute('src')
       d.load()
     }
-    if (this.fading) clearTimeout(this.fading.timer)
-    this.fading = null
     this.audio = null
     this.rateSource = null
     if (this.heartbeat) clearInterval(this.heartbeat)
@@ -824,12 +839,21 @@ class Player {
     action('play')
     if (!this.audio || !this.current) return
     if (user) this.touch()
-    if (!this.audio.src) return this.load(true, this.positionMs)
+    const pending = this.pendingLoad
+    if (pending) {
+      const joining = !pending.issued || pending.autoplay
+      pending.autoplay = true
+      if (joining) return pending.done
+    }
+    const a = this.audio
+    if (!a.src) return this.load(true, this.positionMs)
+    const epoch = ++this.playEpoch, token = this.loadToken
+    const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked
     try {
-      await playEl(this.audio)
-      if (!this.installedBuildBlocked) this.blend.resume()
+      await playEl(a, owns)
+      if (owns()) this.blend.resume()
     } catch (e) {
-      this.onError(errorText(e))
+      if (owns()) this.onError(errorText(e))
     }
   }
 
@@ -844,15 +868,28 @@ class Player {
     this.commandHook?.('pause')
     this.blend.abort()
     this.pause()
+    if (this.pendingLoad) {
+      this.forgetPendingLoad()
+      this.hls?.destroy()
+      this.hls = null
+      releaseMse(this.audio)
+      this.audio.removeAttribute('src')
+      this.audio.load()
+    }
     for (const deck of this.decks) deck.pause()
   }
 
   pause() {
     action('pause')
+    ++this.playEpoch
+    const pausedBeforeStart = !!this.pendingLoad && this.audio?.paused
+    if (this.pendingLoad) this.pendingLoad.autoplay = false
     this.blend.pause()
     this.endFade()
     this.endGlide(true)
     this.audio?.pause()
+    // B мог еще ни разу не играть: pause-события от него не будет, а playing оставался от A.
+    if (pausedBeforeStart && this.playing) this.setPlaying(false)
   }
 
   toggle() {
@@ -887,6 +924,7 @@ class Player {
     this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
+    if (this.pendingLoad) this.pendingLoad.startMs = t
     this.blend.cancel()
     this.endFade()
     this.endGlide(true)
@@ -1085,6 +1123,8 @@ class Player {
     // до запроса потока: файл трека должен лечь уже в кольцо, а не мимо него
     this.keepRecent(track.ref)
     const token = ++this.loadToken
+    this.forgetPendingLoad()
+    const intent = this.pendingLoad = loadIntent(autoplay, startMs)
     this.rateSource = null
     this.ended = false
     this.error = null
@@ -1099,6 +1139,7 @@ class Player {
     this.hls?.destroy()
     this.hls = null
     this.quality = null
+    releaseMse(a) // старый MSE не должен привязать свой источник, пока ждем новую ссылку
     a.removeAttribute('src')
     this.updateMedia()
     // перенесённый трек без обложки и длительности — спросить сервис первым (NOW_ACCURACY_PROMPT §2)
@@ -1110,8 +1151,9 @@ class Player {
       if (token !== this.loadToken) return action(`cancel ${token}`)
       this.stage(0.35)
       this.announce(s, track.ref)
-      await this.attach(s, track.ref, token, autoplay, startMs)
-      action(`${token !== this.loadToken ? 'cancel' : s.kind === 'hls' ? 'hls' : 'file'} ${token}`)
+      await this.attach(s, track.ref, token, intent)
+      if (token !== this.loadToken || this.pendingLoad !== intent) return action(`cancel ${token}`)
+      action(`${s.kind === 'hls' ? 'hls' : 'file'} ${token}`)
       this.localMisses = 0
       removedTracks.mark(track.ref, false)
       this.saveState()
@@ -1120,22 +1162,26 @@ class Player {
       // play() отклонён из-за ошибки потока — её уже подхватил onMediaError и ищет резервный сервис
       if (token !== this.loadToken || this.fallbackTried === token) return
       if (prepared) return this.onError(errorText(e))
-      if (isFallbackError(track.ref, e) && this.skipFallback(autoplay, fallbackSkips + 1)) return
+      if (isFallbackError(track.ref, e) && this.skipFallback(intent.autoplay, fallbackSkips + 1)) return
       this.fallbackNeeded = isFallbackError(track.ref, e)
       if (isRemovedError(track.ref, rawError(e))) removedTracks.mark(track.ref, true)
       this.onError(errorText(e))
       // файл с компьютера пропал уже в очереди — дальше, а не стоп; круг без живых треков не крутим
-      if (autoplay && isLocalRef(track.ref) && ++this.localMisses < this.order.length) void this.next(false)
+      if (intent.autoplay && isLocalRef(track.ref) && ++this.localMisses < this.order.length) void this.next(false)
+    } finally {
+      if (this.pendingLoad === intent) this.pendingLoad = null
+      intent.finish()
     }
   }
 
   /** Поток в дек: HLS — через hls.js, файл — в <audio>; потом скорость и старт (`autoplay`). */
-  private async attach(s: StreamUrl, ref: string, token: number, autoplay: boolean, startMs: number) {
+  private async attach(s: StreamUrl, ref: string, token: number, intent: LoadIntent) {
     const a = this.audio
     if (!a) return
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
+    const startMs = intent.startMs
     const hls = await mountStream(a, s, startMs / 1000)
-    if (token !== this.loadToken) {
+    if (token !== this.loadToken || this.pendingLoad !== intent) {
       hls?.destroy()
       return
     }
@@ -1150,8 +1196,18 @@ class Player {
     this.listenedMs = 0
     this.startedAt = Date.now()
     this.lastTick = 0
-    if (autoplay) await playEl(a)
-    else {
+    if (intent.startMs !== startMs) a.currentTime = intent.startMs / 1000
+    if (intent.autoplay) {
+      intent.issued = true
+      const epoch = ++this.playEpoch
+      const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent
+      try {
+        await playEl(a, owns)
+      } catch (e) {
+        if (owns()) throw e
+      }
+    }
+    if (!intent.autoplay && token === this.loadToken && this.pendingLoad === intent) {
       this.loading = false
       this.stage(1)
     }
@@ -1199,21 +1255,25 @@ class Player {
     this.fallbackTried = token
     this.fallbackCount = tries + 1
     // на конце потока <audio> уже на паузе (`playing` false), но слушали до этого — продолжаем играть
-    const resume = orNext || this.playing || this.loading
-    const startMs = this.positionMs
+    const resume = this.pendingLoad?.autoplay ?? (orNext || this.playing || this.loading)
+    ++this.playEpoch
+    const intent = this.pendingLoad = loadIntent(resume, this.positionMs)
     this.loading = resume
     try {
       const s = await api.streamFallback(track.ref, track)
-      if (token !== this.loadToken) return
+      if (token !== this.loadToken || this.pendingLoad !== intent) return
       this.hls?.destroy()
       this.hls = null
       this.error = null
       this.announce(s, track.ref)
-      await this.attach(s, track.ref, token, resume, startMs)
+      await this.attach(s, track.ref, token, intent)
     } catch {
-      if (token !== this.loadToken) return
-      if (orNext) void this.next(false)
+      if (token !== this.loadToken || this.pendingLoad !== intent) return
+      if (orNext && intent.autoplay) void this.next(false)
       else this.onError(message)
+    } finally {
+      if (this.pendingLoad === intent) this.pendingLoad = null
+      intent.finish()
     }
   }
 
@@ -1304,7 +1364,6 @@ class Player {
     const old = this.audio
     const neu = this.decks.find((d) => d !== old)
     if (!old || !neu) return
-    this.crossing = true
     this.endFade()
     this.finishPlay(false)
     const oldHls = this.hls
@@ -1312,17 +1371,24 @@ class Player {
     this.freshDeck(neu, 0)
     this.audio = neu
     this.pos = p
+    const fade: Fade = { el: old, hls: oldHls, timer: null }
+    this.fading = fade
     try {
       await this.load(true, 0, true)
-    } finally {
-      this.crossing = false
+      // Ошибка дека передает тот же B резервному источнику. Пока он готовится, A остается доступен.
+      while (this.fading === fade && this.pendingLoad) await this.pendingLoad.done
+    } catch (e) {
+      if (this.fading === fade) this.endFade()
+      throw e
     }
+    if (this.fading !== fade) return // пауза, перемотка или новый источник уже отпустили A
+    if (this.error || neu.paused) { this.endFade(); return }
     const sec = span / 1000
     this.gainTo(neu, 1, sec)
     this.gainTo(old, 0, sec)
     // оба дека звучат — выравниватель стоит, иначе хвост старого трека раздует громкость нового
     this.leveler?.hold(true)
-    this.fading = { el: old, hls: oldHls, timer: setTimeout(() => this.endFade(), span + 250) }
+    fade.timer = setTimeout(() => { if (this.fading === fade) this.endFade() }, span + 250)
   }
 
   /** Остановить затухающий дек (переход закончился или его прервали пауза, перемотка, другой трек). */
@@ -1331,7 +1397,7 @@ class Player {
     if (!f) return
     if (!this.blendHeld) this.leveler?.hold(false)
     this.fading = null
-    clearTimeout(f.timer)
+    if (f.timer !== null) clearTimeout(f.timer)
     f.el.pause()
     f.hls?.destroy()
     releaseMse(f.el)
@@ -1352,6 +1418,7 @@ class Player {
     this.pos = this.posOf(track)
     this.keepRecent(track.ref)
     ++this.loadToken
+    this.forgetPendingLoad()
     this.leveler?.trackChanged()
     this.endGlide(false)
     tempo.trackChanged(track.ref)
@@ -1666,6 +1733,7 @@ class Player {
     this.endFade()
     this.endGlide(false)
     this.loadToken++
+    this.forgetPendingLoad()
     this.rateSource = null
     this.hls?.destroy()
     this.hls = null

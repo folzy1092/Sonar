@@ -2,7 +2,7 @@
 // который отдаёт файл кусками (короткий 206), как `serve_cached` в stream.rs.
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mountFile } from './mse-stream'
+import { mountFile, recoverMse, playEl } from './mse-stream'
 
 const file = new Uint8Array(readFileSync(new URL('./fixtures/tone.flac', import.meta.url)))
 /** столько байт аудио-сервер отдаёт за один ответ (заголовок файла — 8286 байт, он целиком в первом) */
@@ -142,4 +142,21 @@ describe('MSE-поток', () => {
     // первый ответ + переподключения, все с одного и того же байта
     expect(new Set(starts.slice(1))).toEqual(new Set([SERVE_LIMIT]))
   }, 10_000)
+})
+
+it.each([false, true])('при откате MSE повторяет прерванный play только для актуальной команды: %s', async active => {
+  stubServer(from => serve(from))
+  const a = Object.assign(new FakeAudio(), { play: vi.fn<() => Promise<void>>() })
+  const media = a as unknown as HTMLAudioElement
+  const url = `http://127.0.0.1/transport-${active}.flac`
+  await mountFile(media, url, 'FLAC', 0, true)
+  let reject!: (e: Error) => void
+  a.play.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail })).mockResolvedValue(undefined)
+  const playing = playEl(media, () => active)
+  expect(recoverMse(media)).toBe(true)
+  expect(a.src).toBe(url)
+  reject(new DOMException('source changed', 'AbortError'))
+  if (active) await playing
+  else await expect(playing).rejects.toMatchObject({ name: 'AbortError' })
+  expect(a.play).toHaveBeenCalledTimes(active ? 2 : 1)
 })

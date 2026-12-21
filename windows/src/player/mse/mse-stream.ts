@@ -560,13 +560,13 @@ export function recoverMse(el: HTMLMediaElement): boolean {
 }
 
 /** `play()`, который переживает подмену источника на ссылку прямо во время запуска. */
-export async function playEl(el: HTMLMediaElement) {
+export async function playEl(el: HTMLMediaElement, mayRetry: () => boolean = () => true) {
   const src = el.src
   try {
     await el.play()
   } catch (e) {
     const fellBack = el.src !== src && el.src === fallbacks.get(el)
-    if ((e as Error).name !== 'AbortError' || !fellBack) throw e
+    if ((e as Error).name !== 'AbortError' || !fellBack || !mayRetry()) throw e
     await el.play()
   }
 }
