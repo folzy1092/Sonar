@@ -59,6 +59,7 @@ struct PlaylistScreen: View {
     // режим выбора
     @State private var editing = false
     @State private var draft: [Track] = []
+    @State private var editBase: [String] = []
     @State private var selected: Set<String> = []
     @State private var dragRef: String?
     @State private var dragOffset: CGFloat = 0
@@ -754,7 +755,7 @@ struct PlaylistScreen: View {
     private var selectionPanel: some View {
         let none = selected.isEmpty
         let chosen = draft.filter { selected.contains($0.ref) }
-        let allLiked = !chosen.isEmpty && chosen.allSatisfy { library.isLiked($0) }
+        let allLiked = !chosen.isEmpty && (source == .liked || chosen.allSatisfy { library.isLiked($0) })
         return HStack(spacing: 4) {
             Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
                 .font(.system(size: 17, weight: .semibold))
@@ -772,11 +773,13 @@ struct PlaylistScreen: View {
                 router.say("В очереди: " + tracksCount(chosen.count))
             }
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
-                if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) } // явное массовое снятие
-                for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
-                if source == .liked, allLiked {
+                if source == .liked {
+                    // Like the trash button, defer removal from this list until Done; × cancels it.
                     draft.removeAll { selected.contains($0.ref) }
                     selected = []
+                } else {
+                    if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) }
+                    for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
                 }
             }
             panelButton(.trash, label: "Удалить", tint: Theme.danger, enabled: !none) {
@@ -812,6 +815,7 @@ struct PlaylistScreen: View {
         searching = false
         query = ""
         draft = tracks
+        editBase = draft.map(\.ref)
         selected = []
         editing = true
         chrome.barHidden = true
@@ -819,39 +823,26 @@ struct PlaylistScreen: View {
 
     /// ✓ — удалить убранные и сохранить порядок; ✕ — всё как было.
     private func finishEditing(apply: Bool) {
-        if apply {
-            let kept = Set(draft.map(\.ref))
-            let removed = Set(tracks.map(\.ref)).subtracting(kept)
+        let live = tracks
+        if apply, editable, let plan = PlaylistEditPlan.merge(base: editBase, draft: draft.map(\.ref), current: live.map(\.ref)) {
             switch source {
             case .liked:
-                if !removed.isEmpty {
-                    SyncService.shared.allowMassDelete(removing: removed.count) // явное массовое действие
-                    library.removeLiked(removed)
-                }
-                applyOrder(draft.map(\.ref))
+                if !plan.removedRefs.isEmpty { SyncService.shared.allowMassDelete(removing: plan.removedRefs.count) }
+                library.applyEditedLikes(plan.indexes.map { live[$0] }, removedRefs: plan.removedRefs)
             case .downloaded:
-                for ref in removed { downloads.remove(ref) }
+                for ref in plan.removedRefs { downloads.remove(ref) }
             case let .sonar(id):
-                store.setOrder(draft.map(\.ref), in: id)
+                store.applyEditedTracks(plan.indexes.map { live[$0] }, in: id)
             default:
                 break
             }
-            if !removed.isEmpty { router.say("Удалено: " + tracksCount(removed.count)) }
+            if plan.removedCount > 0 { router.say("Удалено: " + tracksCount(plan.removedCount)) }
         }
+        editBase = []
         editing = false
         selected = []
         draft = []
         chrome.barHidden = false
-    }
-
-    /// Привести порядок Любимых к нужному ходами «переставить один».
-    private func applyOrder(_ order: [String]) {
-        var current = library.liked.map(\.ref)
-        for (target, ref) in order.enumerated() {
-            guard let from = current.firstIndex(of: ref), from != target else { continue }
-            library.moveLiked(fromOffsets: IndexSet(integer: from), toOffset: target > from ? target + 1 : target)
-            current.move(fromOffsets: IndexSet(integer: from), toOffset: target > from ? target + 1 : target)
-        }
     }
 
     // MARK: - Действия
