@@ -518,3 +518,32 @@ def test_topup_late_confirmation_after_cancellation(client, app, con, bot):
     assert payments.get(con, order.id).status == "canceled"
     assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
     assert len(bot.sent) == 1
+
+
+@pytest.mark.parametrize(("raw", "shown", "balance"), [
+    ("10.1000000000000000", "10,10", 0),
+    ("10.0000000000000001", "10,0000000000000001", 0),
+    ("10.0000000000000000", "10,00", 10),
+])
+def test_topup_get_exact_amount_in_log_and_ledger(app, con, caplog, raw, shown, balance):
+    from sonar.platega import _STATUS_JSON
+
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    owner = add_user(con, "topup_decimal")
+    order = payments.create_test_topup(con, owner)
+    payments.attach(con, order.id, "decimal-tx")
+    tx = _STATUS_JSON('{"status":"CONFIRMED","paymentMethod":"SBPQR","comission":0.8000000000000000,'
+                      '"comissionType":0,"paymentDetails":{"currency":"RUB","amount":' + raw + '}}')
+    tx.update(id="decimal-tx", payload=order.id)
+    app.state.platega.states["decimal-tx"] = tx
+    assert pay_notify._safe_amount(tx["paymentDetails"]["amount"]) == shown.replace(",", ".")
+    for _ in range(2):
+        asyncio.run(pay.check_order(app.state, payments.get(con, order.id)))
+        assert payments.get(con, order.id).status == ("paid" if balance else "mismatch")
+        assert payments.balance(con, owner) == balance
+        rows = con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0]
+        assert rows == (1 if balance else 0)
+    assert f"actual={shown} ₽" in caplog.text
+    assert "paymentDetails.amount_type=number" in caplog.text
+    if not balance:
+        assert "reason=amount_mismatch" in caplog.text

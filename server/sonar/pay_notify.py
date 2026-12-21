@@ -18,7 +18,7 @@ import logging
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from . import payments, subs, topup_check
 from .db import now_ms, tx
@@ -269,15 +269,8 @@ _TECHNICAL = {
 
 
 def _safe_amount(value) -> str:
-    if type(value) not in (str, int, float, Decimal):
-        return "—"
-    text = str(value)
-    if not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,8})?", text):
-        return "—"
-    try:
-        return format(Decimal(text), "f")
-    except InvalidOperation:
-        return "—"
+    # GET приходит как Decimal. Для float в диагностике сохраняем прежнее текстовое представление.
+    return topup_check.display(str(value) if type(value) is float else value)
 
 
 def _safe_currency(value) -> str:
@@ -300,8 +293,9 @@ def provider_error(err: BaseException) -> str:
 def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None, reason=None) -> str:
     details = data.get("paymentDetails") if isinstance(data, dict) else None
     details = details if isinstance(details, dict) else {}
-    fmt = topup_check.display if order.plan == payments.TEST_TOPUP_PLAN else _safe_amount
-    actual = f"{fmt(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+    amount = _safe_amount(details.get("amount"))
+    currency = _safe_currency(details.get("currency"))
+    actual = f"{amount} {currency}"
     kind = "test_topup" if order.plan == payments.TEST_TOPUP_PLAN else "subscription"
     status = data.get("status") if isinstance(data, dict) else None
     status = status.upper() if type(status) is str and status.upper() in _PROVIDER_STATUS else "—"
@@ -311,9 +305,13 @@ def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None
         field_type = ("absent" if "amount" not in details else "null" if raw is None else
                       "string" if isinstance(raw, str) else "number" if type(raw) in (Decimal, int, float) else "invalid")
         diagnostic = f" paymentDetails.amount_type={field_type}"
+    # В журнале показываем рубли, в уведомлениях оставляем код валюты из ответа кассы.
+    logged = actual
+    if kind == "test_topup" and currency == "RUB" and amount != "—":
+        logged = amount.replace(".", ",") + " ₽"
     log.log(logging.WARNING if outcome in _TECHNICAL else logging.INFO,
             "payment kind=%s order=%s stage=%s outcome=%s provider_status=%s expected=%s RUB actual=%s reason=%s%s",
-            kind, order.id[-8:], stage, outcome, status, order.amount, actual, reason or outcome, diagnostic)
+            kind, order.id[-8:], stage, outcome, status, order.amount, logged, reason or outcome, diagnostic)
     return actual
 
 
