@@ -463,5 +463,9 @@
  "Встроенные": "Built-in",
  "Пресет не найден": "Preset not found",
  "Не получилось сохранить пресет": "Couldn’t save the preset",
- "Уже добавленные копии останутся в эквалайзере.": "Copies already added will stay in the equalizer."
+ "Уже добавленные копии останутся в эквалайзере.": "Copies already added will stay in the equalizer.",
+ "Нажми на значок сервиса в строке поиска, чтобы сменить источник.": "Tap the service icon in the search bar to switch sources.",
+ "Открой текст песни, настрой скорость или посмотри очередь.": "Open the lyrics, adjust the speed or check the queue.",
+ "Здесь можно настроить эквалайзер и переходы между треками.": "Adjust the equalizer and transitions between tracks here.",
+ "Подключи телефон к ПК по Wi-Fi, чтобы управлять музыкой на компьютере.": "Connect your phone to your PC over Wi-Fi to control music on the computer."
 }

@@ -463,5 +463,9 @@
  "Встроенные": "Integrados",
  "Пресет не найден": "No se encontró el preajuste",
  "Не получилось сохранить пресет": "No se pudo guardar el preajuste",
- "Уже добавленные копии останутся в эквалайзере.": "Las copias ya añadidas se quedarán en el ecualizador."
+ "Уже добавленные копии останутся в эквалайзере.": "Las copias ya añadidas se quedarán en el ecualizador.",
+ "Нажми на значок сервиса в строке поиска, чтобы сменить источник.": "Toca el icono del servicio en la barra de búsqueda para cambiar de fuente.",
+ "Открой текст песни, настрой скорость или посмотри очередь.": "Abre la letra, ajusta la velocidad o consulta la cola.",
+ "Здесь можно настроить эквалайзер и переходы между треками.": "Aquí puedes ajustar el ecualizador y las transiciones entre canciones.",
+ "Подключи телефон к ПК по Wi-Fi, чтобы управлять музыкой на компьютере.": "Conecta el teléfono al PC por wifi para controlar la música del ordenador."
 }

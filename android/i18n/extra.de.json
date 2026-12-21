@@ -463,5 +463,9 @@
  "Встроенные": "Integriert",
  "Пресет не найден": "Preset nicht gefunden",
  "Не получилось сохранить пресет": "Preset konnte nicht gespeichert werden",
- "Уже добавленные копии останутся в эквалайзере.": "Bereits hinzugefügte Kopien bleiben im Equalizer."
+ "Уже добавленные копии останутся в эквалайзере.": "Bereits hinzugefügte Kopien bleiben im Equalizer.",
+ "Нажми на значок сервиса в строке поиска, чтобы сменить источник.": "Tippe auf das Dienstsymbol in der Suchleiste, um die Quelle zu wechseln.",
+ "Открой текст песни, настрой скорость или посмотри очередь.": "Öffne den Songtext, ändere das Tempo oder sieh dir die Warteschlange an.",
+ "Здесь можно настроить эквалайзер и переходы между треками.": "Hier kannst du den Equalizer und die Übergänge zwischen Titeln einstellen.",
+ "Подключи телефон к ПК по Wi-Fi, чтобы управлять музыкой на компьютере.": "Verbinde dein Smartphone über WLAN mit dem PC, um die Musik auf dem PC zu steuern."
 }
