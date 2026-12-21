@@ -393,7 +393,7 @@ pub(crate) const UNREADABLE: &str = "Windows не отдал сохранённ�
 
 /// Настоящий `401 unauthorized`: сессию отозвали. 401 HTML от прокси (код не `unauthorized`) и неверный пароль
 /// (`bad_credentials`) — нет. Один предикат и для текста во фронт, и для стирания сессии.
-fn is_unauthorized(status: u16, code: &str) -> bool {
+pub(crate) fn is_unauthorized(status: u16, code: &str) -> bool {
   status == 401 && code == "unauthorized"
 }
 
@@ -564,9 +564,11 @@ pub(crate) async fn call_with(
   request(core, db, method, path, body, auth, timeout).await.map_err(CallError::into_front)
 }
 
-/// Ошибка запроса: ответ сервера с кодом — или сеть, офлайн, кривой ответ (уже текстом для фронта).
+/// Клиентам, у которых есть запасной источник, важно отличать сбой сети от локального запрета.
 pub(crate) enum CallError {
   Api(ApiError),
+  SignedOut,
+  Transport,
   Other(String),
 }
 
@@ -574,6 +576,8 @@ impl CallError {
   pub(crate) fn into_front(self) -> String {
     match self {
       CallError::Api(e) => e.to_front(),
+      CallError::SignedOut => "signed_out".into(),
+      CallError::Transport => "Нет связи с сервером Sonar".into(),
       CallError::Other(s) => s,
     }
   }
@@ -631,6 +635,7 @@ async fn request_at(
         // о сбое keyring уже записано (раз в минуту) — здесь только «нет входа»
         if other == Local::Missing {
           log::warn!("аккаунт: локального входа нет — запрос не отправлен");
+          return Err(CallError::SignedOut);
         }
         return Err(CallError::Other(local_refusal(&other).unwrap_or(UNREADABLE).into()));
       }
@@ -643,11 +648,17 @@ async fn request_at(
     req = req.json(&b);
   }
   let r = req.send().await.map_err(|e| {
+    let transport = e.is_connect() || e.is_timeout() || e.is_request() || e.is_body();
     note_unreachable(path, e);
-    CallError::Other("Нет связи с сервером Sonar".into())
+    if transport { CallError::Transport } else { CallError::Other("Нет связи с сервером Sonar".into()) }
   })?;
   let status = r.status().as_u16();
-  let text = r.text().await.unwrap_or_default();
+  let text = match r.text().await {
+    Ok(text) => text,
+    // При обрыве тела ошибки сохраняем сам статус (например, 403 или 429).
+    Err(_) if !(200..300).contains(&status) => String::new(),
+    Err(_) => return Err(CallError::Transport),
+  };
   if !(200..300).contains(&status) {
     let e = parse_error(status, &text);
     // выходим по тому же условию, по которому окно узнаёт о выходе (`to_front`): 401 от прокси хостера HTML-ом —

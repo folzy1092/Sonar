@@ -94,6 +94,10 @@
   /** Видео — источник: нижние «играть/пауза», время и перемотка управляют им. */
   const driving = $derived(clips.driving)
   const clipVideo = $derived(clips.view.kind === 'video' && clips.view.ref === track?.ref ? clips.view : null)
+  // IFrame API не выдаёт кадры. Во время поиска и показа клипа оставляем неподвижную обложку.
+  // У трека без картинки по-прежнему доступен постер выбранного видео.
+  const clipBackdrop = $derived(track?.cover_url ||
+    (clipVideo && !offline.on ? `https://i.ytimg.com/vi/${clipVideo.video.id}/hqdefault.jpg` : null))
   let clipMenu = $state<HTMLElement | null>(null)
   /** Кнопка видео: при показанном клипе — меню видео, иначе — включить или выключить режим. */
   // Нижняя кнопка относится к тому же источнику, что и таймлайн. Выбор клипа — отдельное действие.
@@ -380,12 +384,12 @@
 
 <div class="fs" data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
   onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
-  {#if !clipStaged}<ArtBackdrop />{/if}
-  {#if clipVideo && !offline.on}
-    <!-- YouTube не предоставляет кадры для подсветки. Постер клипа, без второго плеера или чтения iframe. -->
-    {#key `${clipVideo.ref}|${clipVideo.video.id}`}
-      <img class="clip-poster" src={offline.src('https://i.ytimg.com/vi/' + clipVideo.video.id + '/hqdefault.jpg')}
-        alt="" aria-hidden="true" referrerpolicy="no-referrer" onload={e => e.currentTarget.classList.add('loaded')} onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
+  {#if !clipStaged}
+    <ArtBackdrop />
+  {:else if clipBackdrop}
+    {#key offline.src(clipBackdrop)}
+      <img class="clip-poster" src={offline.src(clipBackdrop)} alt="" aria-hidden="true" referrerpolicy="no-referrer"
+        onload={e => e.currentTarget.classList.add('loaded')} onerror={e => { e.currentTarget.setAttribute('hidden', '') }} />
     {/key}
   {/if}
   {#if track}
@@ -698,10 +702,17 @@
   footer {
     position: relative;
   }
-  .clip-poster:global(.loaded) { opacity:1; }
-  :global(.no-motion) .clip-poster { transition:none; }
-  .clip-poster { opacity:0; transition:opacity .22s ease-out; position: absolute; inset: -5%; width: 110%; height: 110%; object-fit: cover; filter: blur(60px) brightness(.42); pointer-events: none; }
-  @media (prefers-reduced-motion: reduce) { .clip-poster { transition:none; } }
+  .clip-poster:global(.loaded) { opacity: 1; }
+  .clip-poster {
+    opacity: 0;
+    position: absolute;
+    inset: -10%;
+    width: 120%;
+    height: 120%;
+    object-fit: cover;
+    filter: blur(60px) brightness(.42);
+    pointer-events: none;
+  }
   .viz {
     position: absolute;
     left: 0;

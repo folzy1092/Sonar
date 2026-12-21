@@ -210,8 +210,15 @@ def run(pw, mode, reduced):
     page.evaluate('fixture.clips.ctl.disable()')
     page.wait_for_function("fixture.clips.view.kind==='off'")
     expect(full.locator('iframe')).to_have_count(0)
+    # С обложкой трека показываем её, а не постер YouTube. При смене трека фон должен исчезнуть.
+    cover = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="gray"/></svg>'
+    page.evaluate('url=>{const p=fixture.player; p.tracks=[{...p.tracks[0],cover_url:url},p.tracks[1]]}', cover)
     assert page.evaluate('fixture.clip()')
     expect(full.locator('.clip-lines')).to_have_count(1)
+    expect(full.locator('iframe')).to_have_count(1)
+    backdrop = full.locator('.clip-poster.loaded')
+    expect(backdrop).to_have_attribute('src', cover)
+    assert backdrop.evaluate("e=>getComputedStyle(e).filter.includes('blur') && !e.getAnimations().length")
     page.set_viewport_size({'width':1058,'height':609})
     expect(full.locator('.clip-lines')).to_be_visible()
     page.evaluate("fixture.player.pos=1")

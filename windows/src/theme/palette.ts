@@ -95,39 +95,65 @@ export function kmeans(px: Uint8ClampedArray | number[], k = 5, iters = 8): { co
   return centers.map((color, j) => ({ color, share: counts[j] / pts.length })).filter((c) => c.share > 0)
 }
 
-/** Акцент обложки или null (картинка почти серая / чёрно-белая). */
-export function pickAccent(px: Uint8ClampedArray | number[]): RGB | null {
-  let best: RGB | null = null
-  let bestScore = 0
-  for (const { color, share } of kmeans(px)) {
-    const [, s, l] = rgbToHsl(color)
-    if (l < 0.1 || l > 0.92 || s < 0.15) continue
-    const score = s * Math.sqrt(share)
-    if (score > bestScore) {
-      bestScore = score
-      best = color
-    }
-  }
-  return best
+export interface CoverInfo {
+  lightness: number
+  /** Нейтральная обложка сохраняет светлоту, но не задаёт ни акцент, ни основной цвет. */
+  accent: RGB | null
+  base: RGB | null
 }
 
-/**
- * Основной цвет обложки для «Двух цветов» (`appearance.tint = duo`): самый большой цветной кластер,
- * а не самый яркий. Синяя обложка с красной надписью — фон синеватый, акцент красный. Все кластеры
- * серые — null (поверхности тогда берут оттенок акцента).
- */
-export function pickBase(px: Uint8ClampedArray | number[]): RGB | null {
-  let best: RGB | null = null
+/** Цвет занимает не больше 8% площади: отделяем маленькие надписи и логотипы от цветного поля.
+ *  Считаем до кластеризации: смешанные края надписи могут попасть в тот же кластер, что и буквы. */
+const MAX_LOGO_SHARE = 0.08
+
+/** Один проход по пикселям для светлоты и покрытия. Шум в тенях учитываем только в светлоте. */
+function coverage(px: Uint8ClampedArray | number[]) {
+  let sum = 0
+  let count = 0
+  let colored = 0
+  for (let i = 0; i + 3 < px.length; i += 4) {
+    if (px[i + 3] <= 128) continue // как в kmeans
+    const { l, c } = rgbToOklch([px[i], px[i + 1], px[i + 2]])
+    sum += l
+    count++
+    if (l >= 0.15 && c >= 0.025) colored++
+  }
+  return count ? { lightness: sum / count, neutral: colored <= count * MAX_LOGO_SHARE } : null
+}
+
+/** null — нет видимых пикселей. Для серого изображения сохраняем сдвиг светлоты во всех режимах. */
+export function coverPalette(px: Uint8ClampedArray | number[]): CoverInfo | null {
+  const area = coverage(px)
+  if (!area) return null
+  const { lightness } = area
+  if (area.neutral) return { lightness, accent: null, base: null }
+
+  let accent: RGB | null = null
+  let base: RGB | null = null
+  let bestScore = 0
   let bestShare = 0
+  // В «Двух цветах» самый большой цветной кластер даёт фон, а самый выразительный — акцент.
   for (const { color, share } of kmeans(px)) {
     const [, s, l] = rgbToHsl(color)
-    if (l < 0.06 || l > 0.94 || s < 0.12) continue
-    if (share > bestShare) {
+    if (l >= 0.06 && l <= 0.94 && s >= 0.12 && share > bestShare) {
       bestShare = share
-      best = color
+      base = color
+    }
+    const score = s * Math.sqrt(share)
+    if (l >= 0.1 && l <= 0.92 && s >= 0.15 && score > bestScore) {
+      bestScore = score
+      accent = color
     }
   }
-  return best
+  return { lightness, accent, base }
+}
+
+export function pickAccent(px: Uint8ClampedArray | number[]): RGB | null {
+  return coverPalette(px)?.accent ?? null
+}
+
+export function pickBase(px: Uint8ClampedArray | number[]): RGB | null {
+  return coverPalette(px)?.base ?? null
 }
 
 // ---- OKLCH ----
@@ -339,14 +365,7 @@ const GUARD_TRIES = 8
 
 /** Средняя светлота OKLCH непрозрачных пикселей (RGBA подряд); пустая картинка — середина шкалы. */
 export function coverLightness(px: Uint8ClampedArray | number[]): number {
-  let sum = 0
-  let n = 0
-  for (let i = 0; i + 3 < px.length; i += 4) {
-    if (px[i + 3] < 128) continue
-    sum += rgbToOklch([px[i], px[i + 1], px[i + 2]]).l
-    n++
-  }
-  return n ? sum / n : PIVOT_L
+  return coverage(px)?.lightness ?? PIVOT_L
 }
 
 /** Насколько и куда сдвигать (−shift…shift): тёмная обложка — минус, светлая — плюс. */

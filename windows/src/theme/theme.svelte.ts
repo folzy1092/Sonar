@@ -6,7 +6,7 @@ import { api } from '../lib/api'
 import { isTauri } from '../lib/tauri'
 import { offline } from '../lib/offline.svelte'
 import { player } from '../player/player.svelte'
-import { COVER_STRENGTH, coverLightness, DECOR_VARS, oklch, pickAccent, pickBase, themeFrom, TINTS, type CoverStrength, type RGB, type Surface, type Tint } from './palette'
+import { COVER_STRENGTH, coverPalette, DECOR_VARS, oklch, type CoverInfo, themeFrom, TINTS, type CoverStrength, type RGB, type Surface, type Tint } from './palette'
 import { settings } from '../lib/settings.svelte'
 import { cacheAdmissionLimit } from '../lib/access'
 import { mySubscription, testFreeOn } from '../lib/my-subscription.svelte'
@@ -26,20 +26,17 @@ const SURFACE_IDS = { classic: 1, echo: 1, signal: 1, edge: 1, tactile: 1, monol
 export async function proxied(url: string): Promise<string> {
   if (!isTauri) return url
   // один запрос порта на всех: при запуске обложек десятки, и каждая спрашивала бы порт сама
-  portAsk ??= api.streamPort()
+  portAsk ??= api.streamPort().catch((error) => {
+    portAsk = null
+    throw error
+  })
   port ??= await portAsk
   return `http://127.0.0.1:${port}/cover?u=${encodeURIComponent(url)}`
 }
 
-/** Что тема берёт из обложки: акцент (null — серая) и средняя светлота OKLCH (тёмная / светлая). */
-export interface CoverInfo {
-  accent: RGB | null
-  lightness: number
-  /** Основной (самый большой цветной) цвет — фон для «Двух цветов». */
-  base: RGB | null
-}
+export type { CoverInfo } from './palette'
 
-const cache = new Map<string, CoverInfo | null>()
+const cache = new Map<string, CoverInfo>()
 const CACHE_MAX = 300
 const SAMPLE = 64
 
@@ -50,7 +47,8 @@ const SAMPLE = 64
  * уходила в серую. Теперь сначала — та же картинка, что показана (в сети — прямо с CDN, она уже в кэше WebView; CDN
  * сервисов отдают `Access-Control-Allow-Origin: *`), и только если её не прочитать — через `/cover`.
  */
-export function colorSources(shown: string | undefined, proxy: string): string[] {
+export function colorSources(shown: string | undefined, proxy: string | undefined): string[] {
+  if (!proxy) return shown ? [shown] : []
   return shown && shown !== proxy ? [shown, proxy] : [proxy]
 }
 
@@ -67,7 +65,7 @@ function sample(src: string): Promise<CoverInfo | undefined> {
         const g = c.getContext('2d', { willReadFrequently: true })!
         g.drawImage(img, 0, 0, SAMPLE, SAMPLE)
         const px = g.getImageData(0, 0, SAMPLE, SAMPLE).data
-        resolve({ accent: pickAccent(px), lightness: coverLightness(px), base: pickBase(px) })
+        resolve(coverPalette(px) ?? undefined)
       } catch {
         resolve(undefined)
       }
@@ -80,7 +78,7 @@ function sample(src: string): Promise<CoverInfo | undefined> {
 /** Акцент и светлота картинки (кэш в памяти); не загрузилась ни так, ни через `/cover` — null. */
 export async function coverInfo(url: string): Promise<CoverInfo | null> {
   if (cache.has(url)) return cache.get(url)!
-  const proxy = await proxied(url)
+  const proxy = isTauri ? await proxied(url).catch(() => undefined) : undefined
   const shown = offline.src(url)
   let info: CoverInfo | null = null
   for (const src of colorSources(shown, proxy)) {
@@ -92,11 +90,13 @@ export async function coverInfo(url: string): Promise<CoverInfo | null> {
   }
   // запрос через локальный `/cover` кладёт обложку в кэш на диске: в офлайне списки, мини-плеер и тема берут её оттуда.
   // Цвет его больше не ждёт — греем кэш в фоне
-  if (isTauri && shown !== proxy) {
+  if (proxy && shown !== proxy) {
     const warm = new Image()
     warm.src = proxy
   }
-  if (cache.size > CACHE_MAX) cache.clear()
+  // Ошибку загрузки не запоминаем: при следующем обращении сеть или локальный кэш могут появиться.
+  if (!info) return null
+  if (cache.size >= CACHE_MAX) cache.clear()
   cache.set(url, info)
   return info
 }
@@ -168,7 +168,6 @@ class Theme {
   /** Цвет текущей обложки (для образца «Под трек» в настройках). */
   accent = $state<RGB | null>(null)
   private started = false
-  private seq = 0
 
   get enabled() {
     return settings.get('appearance.cover_theme')
@@ -370,21 +369,26 @@ class Theme {
 
   private req = 0
 
-  private async apply(input: ApplyInput, nested = false) {
-    // трек сменился, цвет новой обложки не готов за 180 мс — нейтральная (переходы цветов плавные, tokens.css), а не
-    // застревание на прошлом треке на всё время загрузки картинки; быстрая обложка — без серого «пульса»
-    const ticket = nested ? this.req : ++this.req
-    if (!nested && coverPending(input.cover, input.url)) {
-      const state = await settleCover(input.url!, ticket, () => this.req, coverInfo)
-      if (state === 'stale') return
-      if (state === 'neutral') await this.apply({ ...input, url: null }, true)
+  private async apply(input: ApplyInput) {
+    const ticket = ++this.req
+    const { cover, url } = input
+    if (!cover || !url) return this.paint(input, null)
+    // Один запрос и один номер до конца загрузки. Пока новая обложка ещё ждёт свои 180 мс,
+    // запоздалый ответ прошлой уже не может вернуть её цвет.
+    const pending = coverInfo(url)
+    if (coverPending(cover, url)) {
+      const state = await settleCover(url, ticket, () => this.req, () => pending)
+      if (state === 'stale' || ticket !== this.req) return
+      if (state === 'neutral') this.paint(input, null)
     }
-    const { cover, url, preset, surface, light, glass, strength, tint } = input
-    const my = ++this.seq
+    const info = await pending
+    if (ticket === this.req) this.paint(input, info)
+  }
+
+  private paint(input: ApplyInput, info: CoverInfo | null) {
+    const { cover, preset, surface, light, glass, strength, tint } = input
     const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0]
-    const info = cover && url ? await coverInfo(url) : null
     const c = cover ? (info?.accent ?? null) : p.accent
-    if (my !== this.seq) return
     if (cover) this.accent = c
     const root = document.documentElement
     // AMOLED — чистый чёрный, в светлой теме его нет

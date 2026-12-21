@@ -1075,12 +1075,10 @@ pub async fn clip_search(
   }
   let body = clip_search_body(&title, &artists, duration_ms);
   let wait = std::time::Duration::from_secs(20);
-  let result = crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait)
-    .await
-    .map_err(clip_search_error);
-  match result {
-    Err(ref e) if matches!(e.as_str(), "clip_search_unconfigured" | "clip_search_quota" | "clip_search_unavailable" | "signed_out") => {},
-    _ => return result,
+  match crate::account::request(&core, &db.0, reqwest::Method::POST, "clips/search", Some(body), true, wait).await {
+    Ok(items) => return Ok(items),
+    Err(e) if use_guest_clips(&e) => {}
+    Err(e) => return Err(clip_search_error(e)),
   }
   crate::offline::guard()?;
   let found = tokio::time::timeout(
@@ -1114,8 +1112,25 @@ fn clip_search_body(title: &str, artists: &[String], duration_ms: Option<u64>) -
   serde_json::json!({ "title": cut(title, 200), "artists": artists, "duration_ms": duration })
 }
 
+/// Решение принимаем до преобразования ошибки в текст. Квота сервера (503) и лимит
+/// пользователя (429) — разные случаи, запрет поиска нельзя заменять гостевым запросом.
+fn use_guest_clips(error: &crate::account::CallError) -> bool {
+  use crate::account::{CallError, is_unauthorized};
+  match error {
+    CallError::SignedOut | CallError::Transport => true,
+    CallError::Api(e) => {
+      if matches!(e.code.as_str(), "account_banned" | "clip_search_limit" | "too_many") {
+        return false;
+      }
+      is_unauthorized(e.status, &e.code) || (500..600).contains(&e.status)
+    }
+    CallError::Other(_) => false,
+  }
+}
+
 fn clip_search_error(e: crate::account::CallError) -> String {
   match e {
+    crate::account::CallError::Api(a) if a.status == 429 => "clip_search_limit".into(),
     crate::account::CallError::Api(a) if a.code.starts_with("clip_search_") => a.code,
     other => other.into_front(),
   }
@@ -2358,6 +2373,34 @@ mod tests {
     let many: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
     assert_eq!(clip_search_body("x", &many, Some(0))["artists"].as_array().unwrap().len(), 8);
     assert!(clip_search_body("x", &[], Some(0))["duration_ms"].is_null());
+  }
+
+  #[test]
+  fn clip_search_guest_only_for_missing_sign_in_or_unavailable_service() {
+    use crate::account::{ApiError, CallError};
+    let api = |status, code: &str| CallError::Api(ApiError {
+      status, code: code.into(), message: "signed_out".into(), until: None, reason: None,
+    });
+    assert!(use_guest_clips(&CallError::SignedOut));
+    assert!(use_guest_clips(&CallError::Transport));
+    for (status, code) in [
+      (401, "unauthorized"), (503, "clip_search_unconfigured"), (503, "clip_search_quota"),
+      (502, "clip_search_unavailable"), (500, "error"), (504, "error"),
+    ] {
+      assert!(use_guest_clips(&api(status, code)), "{status} {code}");
+    }
+    for (status, code) in [
+      (403, "account_banned"), (403, "forbidden"), (401, "error"), (401, "bad_credentials"),
+      (429, "clip_search_limit"), (429, "too_many"), (429, "clip_search_quota"), (400, "bad_request"),
+      (503, "clip_search_limit"), (503, "account_banned"),
+    ] {
+      assert!(!use_guest_clips(&api(status, code)), "{status} {code}");
+    }
+    for message in ["offline", "signed_out", "clip_search_quota", crate::account::UNREADABLE] {
+      assert!(!use_guest_clips(&CallError::Other(message.into())));
+    }
+    assert_eq!(clip_search_error(api(429, "too_many")), "clip_search_limit");
+    assert_eq!(clip_search_error(CallError::SignedOut), "signed_out");
   }
 
   #[test]
