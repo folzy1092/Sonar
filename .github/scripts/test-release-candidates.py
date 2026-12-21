@@ -19,12 +19,13 @@ OTHER = 'b' * 40
 def run(platform="windows", **override):
     return {"id": 123, "event": "workflow_dispatch", "head_sha": SHA, "head_branch": "main",
             "path": f".github/workflows/{platform}.yml", "display_title": f"Sonar candidate {SHA}",
+            "repository": {"full_name": r.REPO}, "head_repository": {"full_name": r.REPO},
             "run_number": 10, "run_attempt": 1, "status": "completed", "conclusion": "success", **override}
 
 
-def result(platform, known=(), posts=None, state=None, current=SHA):
+def result(platform, known=(), posts=None, state=None, current=SHA, *, reads=None, verifies=None):
     calls = []
-    state = state or [run(platform)]
+    state = list(state) if state is not None else [run(platform)]
     def api(path, data=None):
         calls.append((path, data))
         if "/runs?" in path:
@@ -38,13 +39,19 @@ def result(platform, known=(), posts=None, state=None, current=SHA):
         if path == "actions/runs/123":
             return state.pop(0)
         raise AssertionError(path)
+    def verify(p, tag, sha, keys):
+        if verifies is not None:
+            verifies.append((p, tag, sha))
+        return tag
     with patch.object(r, "api", side_effect=api), patch.object(r.time, "sleep"), \
-            patch.object(r, "verify_candidate", side_effect=lambda p,t,s,k:t):
+            patch.object(r.time, "monotonic", return_value=0), patch.object(r, "verify_candidate", side_effect=verify):
         try:
             return r.prepare(platform, SHA, [], {}, 32, "1.2.0")
         finally:
             if posts is not None:
                 posts.extend((p,d) for p,d in calls if d is not None)
+            if reads is not None:
+                reads.extend(p for p,d in calls if d is None and p.startswith("actions/runs/"))
 
 
 class Routing(unittest.TestCase):
@@ -79,6 +86,81 @@ class Routing(unittest.TestCase):
             self.assertFalse(r.identity("ios",SHA,run("ios",**{field:"other"})))
         with self.assertRaises(ValueError):
             result("android", [run("android"),run("android")])
+    def test_new_dispatch_rereads_same_id_until_exact_then_verifies_once(self):
+        for p in r.PLATFORMS:
+            with self.subTest(platform=p):
+                posts, reads, verified = [], [], []
+                state = [
+                    {"id": 123, "status": "requested", "head_sha": OTHER},
+                    run(p, status="queued", conclusion=None, head_sha=OTHER, display_title="Provisional"),
+                    run(p, status="in_progress", conclusion=None),
+                    run(p),
+                ]
+                tag = "windows-v1.2.0+10" if p == "windows" else f"{p}-build-32"
+                self.assertEqual(result(p, posts=posts, state=state, reads=reads, verifies=verified), tag)
+                self.assertEqual(reads, ["actions/runs/123"] * len(state))
+                self.assertEqual([path for path, _ in posts], [f"actions/workflows/{p}.yml/dispatches"])
+                self.assertEqual(verified, [(p, tag, SHA)])
+
+    def test_identification_grace_exhausted_does_not_verify_or_redispatch(self):
+        posts, reads, verified = [], [], []
+        stale = run("ios", status="queued", conclusion=None, head_sha=OTHER, display_title="Provisional")
+        state = [stale] * 5 + [run("ios")]
+        with self.assertRaisesRegex(r.PendingRunMetadataError, "ещё не подтверждены"):
+            result("ios", posts=posts, state=state, reads=reads, verifies=verified)
+        self.assertEqual(reads, ["actions/runs/123"] * 5)
+        self.assertEqual([path for path, _ in posts], ["actions/workflows/ios.yml/dispatches"])
+        self.assertEqual(verified, [])
+
+    def test_hard_conflicts_and_completed_wrong_do_not_get_grace(self):
+        for override in (
+            {"id": 124}, {"repository": {"full_name": "other/Sonar"}},
+            {"head_repository": {"full_name": "other/Sonar"}}, {"path": ".github/workflows/preview.yml"},
+            {"event": "push"}, {"head_branch": "dev"}, {"status": "unknown"},
+            {"head_sha": OTHER, "status": "completed"}, {"display_title": "wrong", "status": "completed"},
+            {"run_number": 0, "status": "completed"}, {"status": "completed", "conclusion": None},
+        ):
+            with self.subTest(override=override):
+                posts, reads, verified = [], [], []
+                first = run("ios", **({"status": "queued"} | override))
+                with self.assertRaisesRegex(ValueError, "не соответствуют"):
+                    result("ios", posts=posts, state=[first, run("ios")], reads=reads, verifies=verified)
+                self.assertEqual(reads, ["actions/runs/123"])
+                self.assertEqual(len(posts), 1)
+                self.assertEqual(verified, [])
+
+    def test_no_grace_after_confirmation_or_reusing_existing_run(self):
+        for known, initial in (((), [run("ios", status="queued")]), ([run("ios", status="queued")], [])):
+            with self.subTest(known=known):
+                posts, reads, verified = [], [], []
+                state = initial + [run("ios", status="in_progress", head_sha=OTHER), run("ios")]
+                with self.assertRaisesRegex(ValueError, "не соответствуют"):
+                    result("ios", known, posts, state, reads=reads, verifies=verified)
+                self.assertEqual(len(reads), len(initial) + 1)
+                self.assertEqual(len(posts), 0 if known else 1)
+                self.assertEqual(verified, [])
+
+    def test_no_rerun_with_incomplete_existing_terminal_metadata(self):
+        for existing in (run("ios", conclusion=None), run("ios", run_attempt=0, conclusion="failure")):
+            posts, reads = [], []
+            with self.assertRaisesRegex(ValueError, "не соответствуют"):
+                result("ios", [existing], posts=posts, reads=reads)
+            self.assertEqual(posts, [])
+            self.assertEqual(reads, [])
+
+    def test_uncertain_dispatch_is_not_repeated(self):
+        def api(path, data=None):
+            if "/runs?" in path:
+                return {"total_count": 0, "workflow_runs": []}
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": SHA}}
+            raise TimeoutError("dispatch result unknown")
+        with patch.object(r, "api", side_effect=api) as mock_api:
+            with self.assertRaises(TimeoutError):
+                r.prepare("ios", SHA, [], {}, 32, "1.2.0")
+        self.assertEqual(len([c for c in mock_api.call_args_list if len(c.args) == 2]), 1)
+        self.assertEqual(mock_api.call_count, 3)
+
     def test_existing_exact_tag_no_write(self):
         with patch.object(r,"api",side_effect=AssertionError), patch.object(r,"verify_candidate",return_value="matched") as verify:
             self.assertEqual(r.prepare("ios",SHA,["ios-latest","android-build-32","ios-build-32"],{},32,"1.2.0"),"matched")
@@ -117,6 +199,27 @@ class Entrypoint(unittest.TestCase):
                     self.assertEqual(r.main(), int(broken is not None))
                 self.assertEqual(set(seen),{(p,SHA,32) for p in r.PLATFORMS})
                 self.assertEqual("не подтвержден" in summary.read_text(), broken is not None)
+    def test_summary_distinguishes_unconfirmed_metadata_from_failed_child(self):
+        def prepare(platform, *_):
+            if platform == "ios":
+                raise r.PendingRunMetadataError("https://github.com/" + r.REPO + "/actions/runs/123")
+            if platform == "android":
+                raise ValueError("cancelled")
+            return "windows-ready"
+        with TemporaryDirectory() as tmp:
+            summary = Path(tmp)/"summary"
+            env = {"GITHUB_SHA": SHA, "GITHUB_REPOSITORY": r.REPO, "GITHUB_REF": "refs/heads/main",
+                   "GITHUB_STEP_SUMMARY": str(summary)}
+            with patch.dict(r.os.environ, env), patch.object(r, "command", side_effect=[SHA, "", "32"]), \
+                    patch.object(r.update_keys, "artifact_keys", return_value={"test": 1}), \
+                    patch.object(r, "prepare", side_effect=prepare):
+                self.assertEqual(r.main(), 1)
+            report = summary.read_text()
+            self.assertIn("ios: [запуск](https://github.com/" + r.REPO + "/actions/runs/123)", report)
+            self.assertIn("повторный запрос не отправлялся", report)
+            self.assertIn("android: не подтвержден (ValueError)", report)
+            self.assertIn("windows: [windows-ready]", report)
+
     def test_empty_trust_stops_before_any_dispatch(self):
         with patch.dict(r.os.environ,{"GITHUB_SHA":SHA,"GITHUB_REF":"refs/heads/main","GITHUB_REPOSITORY":r.REPO}), \
                 patch.object(r,"command",return_value=SHA), patch.object(r.update_keys,"artifact_keys",return_value={}), \

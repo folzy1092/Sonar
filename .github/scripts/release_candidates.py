@@ -15,12 +15,24 @@ from sonar import builds, update_keys, update_signing
 
 REPO = "folzy1092/Sonar"
 PLATFORMS = ("windows", "ios", "android")
+ACTIVE_RUN_STATES = ("requested", "queued", "pending", "waiting", "in_progress")
+RUN_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "timed_out", "action_required",
+                   "neutral", "stale", "startup_failure")
+# GitHub уже вернул ID dispatch, а поля /runs/{id} еще могут быть предварительными.
+INITIAL_METADATA_DELAYS = (1, 2, 4, 8)
+INITIAL_METADATA_WINDOW = 20
 
 
 class IncompleteCandidateError(ValueError):
     def __init__(self, tag):
         self.tag = tag
         super().__init__(f"{tag}: уже созданный кандидат не подтверждён; файлы не менялись")
+
+
+class PendingRunMetadataError(ValueError):
+    def __init__(self, link):
+        self.link = link
+        super().__init__(f"{link}: ещё не подтверждены метаданные запуска; новый запрос не отправлялся")
 
 
 def command(*args):
@@ -71,10 +83,43 @@ def verify_candidate(platform, tag, sha, keys):
     return tag
 
 
+def repository_name(run, field):
+    repo = run.get(field)
+    return repo.get("full_name") if isinstance(repo, dict) else None
+
+
 def identity(platform, sha, run):
     return (run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"
             and run.get("head_sha") == sha and run.get("path") == f".github/workflows/{platform}.yml"
-            and run.get("display_title") == f"Sonar candidate {sha}")
+            and run.get("display_title") == f"Sonar candidate {sha}"
+            and repository_name(run, "repository") == REPO and repository_name(run, "head_repository") == REPO)
+
+
+def positive_int(value):
+    return type(value) is int and value > 0
+
+
+def confirmed_run(platform, sha, run_id, run):
+    return (isinstance(run, dict) and run.get("id") == run_id and positive_int(run.get("id"))
+            and identity(platform, sha, run) and run.get("status") in (*ACTIVE_RUN_STATES, "completed")
+            and positive_int(run.get("run_attempt")) and positive_int(run.get("run_number"))
+            and (run["status"] != "completed" or run.get("conclusion") in RUN_CONCLUSIONS))
+
+
+def provisional_run(platform, run_id, run):
+    # Неопределенный SHA/заголовок допустимо только перепроверить, пока запуск новый и еще не закончен.
+    if not isinstance(run, dict) or run.get("status") not in (*ACTIVE_RUN_STATES, None, ""):
+        return False
+    if run.get("id") is not None and (not positive_int(run["id"]) or run["id"] != run_id):
+        return False
+    anchors = {"event": "workflow_dispatch", "head_branch": "main", "path": f".github/workflows/{platform}.yml"}
+    if any(run.get(key) not in (None, "", expected) for key, expected in anchors.items()):
+        return False
+    for field in ("repository", "head_repository"):
+        repo = run.get(field)
+        if repo is not None and (not isinstance(repo, dict) or repo.get("full_name") not in (None, "", REPO)):
+            return False
+    return True
 
 
 def prepare(platform, sha, tags, keys, mobile_build, win_version):
@@ -98,11 +143,15 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version):
     if len(found) > 1:
         raise ValueError(f"{platform}: найдено несколько кандидатов одного коммита")
     attempt = 1
+    metadata_delays = iter(())
+    metadata_until = 0.0
     if found:
         run = found[0]
-        run_id = int(run["id"])
+        run_id = run.get("id")
+        if not confirmed_run(platform, sha, run_id, run):
+            raise ValueError(f"{platform}: метаданные не соответствуют ожидаемому запуску кандидата")
         if run["status"] == "completed" and run["conclusion"] != "success":
-            attempt = int(run["run_attempt"]) + 1
+            attempt = run["run_attempt"] + 1
             api(f"actions/runs/{run_id}/rerun", {})  # тот же SHA и номер Windows
     else:
         if api("git/ref/heads/main")["object"]["sha"] != sha:
@@ -110,18 +159,30 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version):
         # Никогда не повторяем POST автоматически после сетевой ошибки.
         args = {"publish": "true", "announce": "false", "refresh_latest": "false", "expected_sha": sha}
         response = api(f"{base}/dispatches", {"ref": "main", "inputs": args, "return_run_details": True})
-        run_id = int(response["workflow_run_id"])
+        run_id = response.get("workflow_run_id")
+        if not positive_int(run_id):
+            raise ValueError(f"{platform}: GitHub не вернул ID запуска; повторный запрос не отправлялся")
+        metadata_delays = iter(INITIAL_METADATA_DELAYS)
+        metadata_until = time.monotonic() + INITIAL_METADATA_WINDOW
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     print(f"{platform}: {link}", flush=True)
     until = time.monotonic() + 105 * 60
+    waiting_for_metadata = not found
     while time.monotonic() < until:
         run = api(f"actions/runs/{run_id}")
-        if not identity(platform, sha, run):
-            raise ValueError(f"{link}: не подтверждены коммит и режим кандидата")
-        if run["status"] == "completed" and int(run["run_attempt"]) >= attempt:
+        if not confirmed_run(platform, sha, run_id, run):
+            if not waiting_for_metadata or not provisional_run(platform, run_id, run):
+                raise ValueError(f"{link}: метаданные не соответствуют ожидаемому запуску кандидата")
+            delay = next(metadata_delays, None)
+            if delay is None or time.monotonic() + delay >= metadata_until:
+                raise PendingRunMetadataError(link)
+            time.sleep(delay)  # Повторяется только GET того же ID, не dispatch.
+            continue
+        waiting_for_metadata = False
+        if run["status"] == "completed" and run["run_attempt"] >= attempt:
             if run["conclusion"] != "success":
                 raise ValueError(f'{link}: {run["conclusion"]}')
-            tag = (f'windows-v{win_version}+{int(run["run_number"])}' if platform == "windows"
+            tag = (f'windows-v{win_version}+{run["run_number"]}' if platform == "windows"
                    else f"{platform}-build-{mobile_build}")
             return verify_candidate(platform, tag, sha, keys)
         time.sleep(20)
@@ -152,6 +213,11 @@ def main():
                 tag_url = quote(error.tag, safe="")
                 message = (f"[{error.tag}](https://github.com/{REPO}/releases/tag/{tag_url}) уже есть, но не подтвержден. "
                            "Проверь пакет; если он неполный, нужен новый комплект с нового SHA.")
+                print(f"{jobs[job]}: {error}", file=sys.stderr)
+            except PendingRunMetadataError as error:
+                success = False
+                message = (f"[запуск]({error.link}) ещё не подтвержден GitHub. "
+                           "Сборка может продолжаться; повторный запрос не отправлялся.")
                 print(f"{jobs[job]}: {error}", file=sys.stderr)
             except Exception as error:
                 success = False
