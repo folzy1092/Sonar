@@ -5,6 +5,7 @@
 // «Для этого трека» (решение владельца 2026-11-22): скорость, тон, реверб и кривая эквалайзера
 // запоминаются для одного трека (`track_prefs.sound_json`, синк `track_pref`), остальные треки — по общим.
 import { api, type TrackSound } from '../lib/api'
+import { importScopeEpoch } from '../lib/import-scope'
 import { eq } from './eq.svelte'
 import { ownSound } from '../lib/own-sound.svelte'
 import { clampSpace, SPACE_DEFAULT, spaceLabel, withSpaceReverb } from './space'
@@ -116,6 +117,7 @@ class Tempo {
   hasTrack = $state(false)
 
   private lastRef: string | null = null
+  private trackSoundGeneration = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private loaded = false
   /** Общие скорость, тон и реверб, пока звучат трековые. */
@@ -149,6 +151,7 @@ class Tempo {
       eq.useTrack($state.snapshot(eq.saved))
       this.save()
     } else {
+      this.trackSoundGeneration++
       this.leaveTrack()
       ownSound.mark(ref, false)
       void api.setTrackSound(ref, null).catch(() => {})
@@ -289,28 +292,40 @@ class Tempo {
 
   /** Новый трек: свой звук трека — звучит он; иначе общие настройки, а без «Сохранять между
    *  треками» скорость и тон возвращаются к 1×. */
-  trackChanged(ref: string | null) {
+  trackChanged(ref: string | null, savedSound?: TrackSound | null) {
     if (ref === this.lastRef) return
+    const generation = ++this.trackSoundGeneration
+    const account = importScopeEpoch()
     const first = this.lastRef === null
+    if (!this.perTrack && this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+      this.flush()
+    }
     this.leaveTrack()
     this.lastRef = ref
     this.hasTrack = ref !== null
     if (!first && !this.keep && (this.rate !== 1 || this.pitch !== 0)) {
       this.rate = 1
       this.pitch = 0
-      this.save()
+      this.save(false)
     }
     if (!ref) return
+    if (savedSound !== undefined) {
+      if (savedSound) this.enterTrack(savedSound)
+      return
+    }
     void api
       .trackSound(ref)
       .then((s) => {
-        // пока читали, трек сменился — не наш
-        if (s && ref === this.lastRef) this.enterTrack(s)
+        // Пока читали, могли сменить трек (даже A→B→A), профиль или вручную поправить звук.
+        if (s && generation === this.trackSoundGeneration && account === importScopeEpoch()) this.enterTrack(s)
       })
       .catch(() => {})
   }
 
-  private save() {
+  private save(manual = true) {
+    if (manual) this.trackSoundGeneration++
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null

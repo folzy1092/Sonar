@@ -7,7 +7,7 @@ import Hls from 'hls.js'
 import { mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
 import { untrack } from 'svelte'
 import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
-import { api, errorText, rawError, onMediaControl, type PlayerState, type Repeat, type StreamUrl, type Track } from '../lib/api'
+import { api, errorText, rawError, onMediaControl, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
 import { eq } from './eq.svelte'
 import { Leveler } from './leveler'
 import { restDeck } from './blend/automation'
@@ -292,13 +292,14 @@ class Player {
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
     vocals: (ref) => this.blendVocalsOf(ref),
-    promote: (el, hls, s, track, listenedMs) => this.adoptDeck(el, hls, s, track, listenedMs),
+    promote: (el, hls, s, track, listenedMs, savedSound) => this.adoptDeck(el, hls, s, track, listenedMs, savedSound),
+    targetRate: (el) => this.audio === el ? this.speedPlan.rate : undefined,
     hold: (on) => {
       this.blendHeld = on
       this.leveler?.hold(on)
       if (on) this.endGlide(true)
-      // конец сведения: скорость B съезжает к скорости из меню плавно, а не прыжком
-      else this.applySpeed(true)
+      // Контроллер вернул B к своей скорости внутри сведения; здесь нет нового выезда.
+      else this.applySpeed()
     },
     deckError: (el) => {
       if (!this.blend.onDeckError(el) && el === this.audio) void this.onMediaError('HLS')
@@ -1050,7 +1051,7 @@ class Player {
     const { room, fixed: currentTempo, rate } = this.speedPlan
     const inRoom = room !== null
     const el = this.audio
-    // идущий выезд (конец сведения) не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
+    // идущий выезд режима темпа не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
     const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
     // тон и базовая скорость — и при `keep`: связь тона могли переключить, пока выезд ещё идёт
     syncSpeedFlags(el, inRoom || currentTempo !== undefined || !tempo.linked, rate)
@@ -1411,7 +1412,7 @@ class Player {
 
   /** Сведение довело B до «текущего» (§6.5): плеер принимает уже играющий дек без `load()` — без щелчка,
    *  без сброса позиции. Возвращает hls.js прежнего дека — его освободит контроллер вместе с деком. */
-  private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number): Hls | null {
+  private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null): Hls | null {
     this.finishPlay(false)
     const oldHls = this.hls
     this.audio = el
@@ -1423,7 +1424,7 @@ class Player {
     this.forgetPendingLoad()
     this.leveler?.trackChanged()
     this.endGlide(false)
-    tempo.trackChanged(track.ref)
+    tempo.trackChanged(track.ref, savedSound)
     this.ended = false
     this.error = null
     this.fallbackNeeded = false

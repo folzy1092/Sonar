@@ -1,13 +1,10 @@
-// Скорость после сведения (P0, docs/SONAR_PARALLEL_PLAYER_MIX_DEEP.md «C и D»): временный коэффициент перехода
-// (1.05 / 0.97 / 0.93) живёт только в деке, а после передачи дека плавно уходит к цели — скорости из меню, «В темпе
-// трека» или 1×. В меню скорости, настройки и план следующего перехода он не попадает. Сверено с Android
-// (`BlendRateReturn.kt`); на ПК механизм свой — выезд `rate-glide.ts` по таймеру.
+// Проверяем фактическую скорость HTMLAudioElement на границе снятия удержания, без ложного выезда после неё.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
 import { player } from './player.svelte'
 import { tempo } from './tempo.svelte'
-import { GLIDE_MS, GLIDE_STEP_MS } from './rate-glide'
+import { GLIDE_MS } from './rate-glide'
 import type { BlendAnalysis } from './blend/analysis'
 import { makeFixedTempoTarget } from './blend/fixed-tempo'
 
@@ -70,23 +67,11 @@ function blendTo(b: Deck, k: number) {
   p.blendHost.hold(false)
 }
 
-/** Прогнать выезд до конца; вернуть, как ехала скорость. */
-function runGlide(d: Deck): number[] {
-  vi.advanceTimersByTime(GLIDE_MS + GLIDE_STEP_MS * 3)
-  return d.rates.slice()
-}
-
-function expectSmooth(rates: number[], from: number, to: number) {
-  expect(rates.length).toBeGreaterThan(10)
-  expect(rates[rates.length - 1]).toBe(to)
-  let prev = from
-  for (const r of rates) {
-    // ни одного прыжка: шаг 40 мс ease-out за 1,5 с — не больше 8 % разницы на шаг (крутизна в начале 3·40/1500)
-    expect(Math.abs(r - prev)).toBeLessThanOrEqual(Math.abs(to - from) * 0.081)
-    // монотонно к цели
-    expect(Math.sign(to - from) * (r - prev)).toBeGreaterThanOrEqual(-1e-12)
-    prev = r
-  }
+function expectNoLaterWrites(d: Deck) {
+  const count = d.rates.length
+  vi.advanceTimersByTime(GLIDE_MS * 2)
+  expect(d.rates).toHaveLength(count)
+  expect(p.glide).toBeNull()
 }
 
 beforeEach(() => {
@@ -105,6 +90,8 @@ afterEach(() => {
   p.audio = null
   p.ctx = null
   p.fixedTempo = null
+  player.setRoomRate(null)
+  player.context = ''
   tempo.rate = saved.rate
   tempo.linked = saved.linked
   tempo.keep = saved.keep
@@ -114,21 +101,22 @@ afterEach(() => {
 })
 
 describe('ПК: скорость после сведения возвращается к цели и не наследуется', () => {
-  it.each([1.05, 0.97, 0.93])('коэффициент %f → плавно к 1×, меню скорости не трогается', (k) => {
+  it.each([1.05, 0.97, 0.93])('на границе сведения %f уже 1×, меню скорости не трогается', (k) => {
     const b = deck()
     blendTo(b, k)
-    expectSmooth(runGlide(b), k, 1)
     expect(b.playbackRate).toBe(1)
+    expectNoLaterWrites(b)
     expect(tempo.rate).toBe(1)
     expect(p.glide).toBeNull()
   })
 
-  it('своя скорость пользователя 1.2 — цель она, а не 1× и не коэффициент', () => {
-    tempo.rate = 1.2
+  it('пользовательская скорость 2× применяется на границе, а не после неё', () => {
+    tempo.rate = 2
     const b = deck()
-    blendTo(b, 1.05 * 1.2)
-    expectSmooth(runGlide(b), 1.26, 1.2)
-    expect(tempo.rate).toBe(1.2)
+    blendTo(b, 1.94)
+    expect(b.playbackRate).toBe(2)
+    expect(tempo.rate).toBe(2)
+    expectNoLaterWrites(b)
   })
 
   it('«В темпе трека»: цель — скорость трека под общий BPM', () => {
@@ -141,10 +129,21 @@ describe('ПК: скорость после сведения возвращае�
     p.fixedTempo = { scope: 'tempo:t', target: makeFixedTempoTarget(analysis('sc:a', 120), 1)! }
     const b = deck()
     blendTo(b, 1.05)
-    const rates = runGlide(b)
-    // 120 / 125 = 0.96: туда и едет; меню скорости — по-прежнему 1×
-    expect(rates[rates.length - 1]).toBeCloseTo(0.96, 9)
+    // 120 / 125 = 0.96 сразу на границе; меню скорости — по-прежнему 1×
+    expect(b.playbackRate).toBeCloseTo(0.96, 9)
+    expectNoLaterWrites(b)
     expect(tempo.rate).toBe(1)
+  })
+
+  it('в комнате на границе действует скорость ведущего, не 2× из меню', () => {
+    player.context = 'room:fixture'
+    player.setRoomRate(1.02)
+    tempo.rate = 2
+    const b = deck()
+    blendTo(b, 0.97)
+    expect(b.playbackRate).toBe(1.02)
+    expect(tempo.rate).toBe(2)
+    expectNoLaterWrites(b)
   })
 
   it('цепочка A→B→C: план B→C считается от скорости из меню, а не от коэффициента перехода A→B', () => {
@@ -163,32 +162,30 @@ describe('ПК: скорость после сведения возвращае�
     chains.set(b, { setUserPitch: () => {} })
     onTestFinished(() => void chains.delete(b))
     blendTo(b, 1.05)
-    // выезд ещё идёт (дек на ~1.04), а план следующего перехода уже от 1×
-    vi.advanceTimersByTime(GLIDE_STEP_MS)
-    expect(b.playbackRate).toBeGreaterThan(1.01)
+    expect(b.playbackRate).toBe(1)
     p.maybeCrossfade(b, 200_000)
     expect(consider).toHaveBeenCalled()
     expect(consider.mock.calls[0][0]).toMatchObject({ rateA: 1, linkedA: true })
-    runGlide(b)
+    expectNoLaterWrites(b)
     // B→C: тот же механизм, C тоже возвращается к 1×
     player.pos = 2
     const c = deck()
     blendTo(c, 0.93)
-    expectSmooth(runGlide(c), 0.93, 1)
+    expect(c.playbackRate).toBe(1)
+    expectNoLaterWrites(c)
     expect(tempo.rate).toBe(1)
   })
 
-  it('пауза во время возврата: сразу цель, звук не возобновляется', () => {
+  it('пауза после сведения: звук не возобновляется', () => {
     vi.spyOn(player.blend, 'pause').mockImplementation(() => {})
     const b = deck()
     blendTo(b, 1.05)
-    vi.advanceTimersByTime(GLIDE_STEP_MS * 3)
     player.pause()
     expect(b.playbackRate).toBe(1)
     expect(b.paused).toBe(true)
     expect(b.plays).toBe(0)
     const after = b.rates.length
-    runGlide(b)
+    expectNoLaterWrites(b)
     expect(b.rates.length).toBe(after)
   })
 
@@ -200,32 +197,20 @@ describe('ПК: скорость после сведения возвращае�
     expect(b.plays).toBe(0)
   })
 
-  it('перемотка во время возврата: сразу цель, позиция — только та, что просили', () => {
+  it('перемотка после сведения: позиция только та, что просили', () => {
     vi.spyOn(player.blend, 'cancel').mockImplementation(() => {})
     const b = deck()
     ;(b as unknown as { src: string }).src = 'x'
     blendTo(b, 0.93)
-    vi.advanceTimersByTime(GLIDE_STEP_MS * 2)
     player.seek(30_000)
     expect(b.playbackRate).toBe(1)
     expect((b as unknown as { currentTime: number }).currentTime).toBe(30)
     const after = b.rates.length
-    runGlide(b)
+    expectNoLaterWrites(b)
     expect(b.rates.length).toBe(after)
   })
 
-  it('ручная смена скорости во время возврата: дек едет к новому выбору, коэффициент забыт', () => {
-    const b = deck()
-    blendTo(b, 1.05)
-    vi.advanceTimersByTime(GLIDE_STEP_MS * 5)
-    tempo.rate = 1.3
-    p.applySpeed()
-    const rates = runGlide(b)
-    expect(rates[rates.length - 1]).toBe(1.3)
-    expect(tempo.rate).toBe(1.3)
-  })
-
-  it('ручная смена во время перехода: меню не пишет в дек, после передачи — плавно к выбору', () => {
+  it('ручная смена во время перехода: меню не пишет в дек, на границе применяет последнюю цель', () => {
     const b = deck()
     p.blendHost.hold(true)
     b.playbackRate = 0.97
@@ -235,18 +220,18 @@ describe('ПК: скорость после сведения возвращае�
     p.applySpeed()
     expect(b.rates).toEqual([])
     p.blendHost.hold(false)
-    expectSmooth(runGlide(b), 0.97, 1.1)
+    expect(b.playbackRate).toBe(1.1)
+    expectNoLaterWrites(b)
   })
 
-  it('следующий переход начался до конца возврата: возврат дописан к цели, дальше скоростью правит сведение', () => {
+  it('следующий переход не получает отложенных записей скорости предыдущего', () => {
     const b = deck()
     blendTo(b, 1.05)
-    vi.advanceTimersByTime(GLIDE_STEP_MS * 2)
     p.blendHost.hold(true)
     expect(b.playbackRate).toBe(1)
     expect(p.glide).toBeNull()
     const after = b.rates.length
-    runGlide(b)
+    expectNoLaterWrites(b)
     expect(b.rates.length).toBe(after)
   })
 
@@ -258,7 +243,7 @@ describe('ПК: скорость после сведения возвращае�
     const b = deck(1.05)
     a.rates.length = 0
     p.blendHost.hold(false)
-    runGlide(a)
+    expectNoLaterWrites(a)
     expect(a.playbackRate).toBe(1.15)
     expect(a.rates).toEqual([])
     expect(b.rates).toEqual([])
@@ -271,23 +256,21 @@ describe('ПК: скорость после сведения возвращае�
     player.pos = 0
     const b = deck()
     blendTo(b, 1.05)
-    runGlide(b)
+    expectNoLaterWrites(b)
     ;(player as unknown as { updateMedia(): void }).updateMedia()
     expect(update.mock.calls.at(-1)?.[0]).toMatchObject({ rate: 1 })
   })
 })
 
-describe('ПК: «В темпе трека» во время возврата скорости', () => {
-  it('стартовая скорость сида — цель возврата, а не временный коэффициент перехода', async () => {
+describe('ПК: «В темпе трека» в сведении', () => {
+  it('по окончании сведения стартовая скорость сида равна цели', async () => {
     player.tracks = [track('sc:b')]
     player.order = [0]
     player.pos = 0
     const b = deck()
     blendTo(b, 1.05)
-    vi.advanceTimersByTime(GLIDE_STEP_MS)
-    expect(b.playbackRate).toBeGreaterThan(1.01)
-    expect(await player.fixedTempoSeedRate('sc:b')).toBe(1)
-    runGlide(b)
+    expect(b.playbackRate).toBe(1)
+    expectNoLaterWrites(b)
     expect(await player.fixedTempoSeedRate('sc:b')).toBe(1)
   })
 
