@@ -5,7 +5,8 @@
   import { pop, slide } from '../lib/motion'
   import { indicator } from '../lib/indicator'
   import Ruler from '../components/Ruler.svelte'
-  import { t } from '../lib/i18n.svelte'
+  import { lang, t } from '../lib/i18n.svelte'
+  import { isRoomContext } from '../lib/rooms/room-context'
   import { PITCH_MAX, PITCH_MIN, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, badge, tempo } from './tempo.svelte'
   import { player } from './player.svelte'
   import { SPACE_PRESETS } from './space'
@@ -25,7 +26,11 @@
     return () => media?.removeEventListener('ratechange', update)
   })
   const shownRate = $derived(deckRate ?? Math.round(player.speedTarget * 100) / 100)
-  const shownBadge = $derived(badge(shownRate, tempo.linked ? 0 : tempo.pitch, tempo.reverbOn ? tempo.reverb : 0, tempo.space))
+  // Протокол комнаты пока задаёт 1×. Поправка дрейфа меняет только дек.
+  const inRoom = $derived(isRoomContext(player.context))
+  const roomRate = $derived((1).toLocaleString(lang(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '×')
+  const roomLabel = $derived(t('В комнате {rate}', { rate: roomRate }))
+  const shownBadge = $derived(inRoom ? roomRate : badge(shownRate, tempo.linked ? 0 : tempo.pitch, tempo.reverbOn ? tempo.reverb : 0, tempo.space))
 
   let open = $state(false)
   /** Оплата включена, а Sonar Deep нет: реверб и пространство с 3D закрыты (docs/DEEP.md). */
@@ -122,14 +127,14 @@
     class="speed"
     bind:this={trigger}
     class:active={shownBadge !== ''}
-    class:mine={tempo.perTrack}
+    class:mine={!inRoom && tempo.perTrack}
     class:open
-    title={tempo.perTrack && shownRate === tempo.rate
+    title={inRoom ? roomLabel : tempo.perTrack && shownRate === tempo.rate
       ? t('Свой звук трека: {rate}', { rate: fmtRate(shownRate) })
       : shownBadge !== ''
         ? t('Скорость и тональность: {rate}', { rate: fmtRate(shownRate) })
         : t('Скорость и тональность')}
-    aria-label={t('Скорость и тональность')}
+    aria-label={inRoom ? roomLabel : t('Скорость и тональность')}
     aria-haspopup="dialog" aria-expanded={open}
     onclick={toggle}
   >
@@ -143,25 +148,35 @@
   {#if open}
     <div class="pop" class:down bind:this={panel} style:max-height="{room}px" style:width="{wide}px" style:right="{edge}px"
       data-local-menu="speed" role="dialog" aria-label={t('Скорость и тональность')} tabindex="0" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
-      <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
-        {#each SPEED_PRESETS as p (p)}
-          <button class:on={tempo.rate === p} aria-pressed={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
-        {/each}
-      </div>
+      {#if inRoom}
+        <div class="room-speed">
+          <b>{roomLabel}</b>
+          <span>{t('Скорость в комнате общая. Личные скорость и тон вернутся после выхода.')}</span>
+        </div>
+      {:else}
+        <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
+          {#each SPEED_PRESETS as p (p)}
+            <button class:on={tempo.rate === p} aria-pressed={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
+          {/each}
+        </div>
 
-      {@render drum(t('Скорость'), tempo.rate, SPEED_MIN, SPEED_MAX, 0.01, `x${tempo.rate.toFixed(2)}`, (v) => tempo.setRate(v), 1, 10)}
-      {@render drum(t('Питч'), tempo.semitones, PITCH_MIN, PITCH_MAX, 0.1, `${fmtPitch(tempo.semitones)} st`, (v) => tempo.setPitch(v), 0, 10)}
+        {@render drum(t('Скорость'), tempo.rate, SPEED_MIN, SPEED_MAX, 0.01, `x${tempo.rate.toFixed(2)}`, (v) => tempo.setRate(v), 1, 10)}
+        {@render drum(t('Питч'), tempo.semitones, PITCH_MIN, PITCH_MAX, 0.1, `${fmtPitch(tempo.semitones)} st`, (v) => tempo.setPitch(v), 0, 10)}
+
+        <div class="switches">
+          <Switch
+            title={t('Только для этого трека')}
+            hint={t('На всех твоих устройствах')}
+            on={tempo.perTrack}
+            disabled={!tempo.hasTrack}
+            onchange={(v) => tempo.setPerTrack(v)}
+          />
+          <Switch title={t('Менять тон со скоростью')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
+          <Switch title={t('Сохранять скорость и тон')} hint={t('Для следующих треков')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
+        </div>
+      {/if}
 
       <div class="switches">
-        <Switch
-          title={t('Только для этого трека')}
-          hint={t('На всех твоих устройствах')}
-          on={tempo.perTrack}
-          disabled={!tempo.hasTrack}
-          onchange={(v) => tempo.setPerTrack(v)}
-        />
-        <Switch title={t('Менять тон со скоростью')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
-        <Switch title={t('Сохранять скорость и тон')} hint={t('Для следующих треков')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
         <Switch
           title={t('Реверберация ✦')}
           hint={locked ? t('Только с Sonar Deep') : undefined}
@@ -380,6 +395,8 @@
     background: var(--hover);
     color: var(--text);
   }
+  .room-speed { display: grid; gap: 5px; font-size: calc(14px * var(--fs, 1)); }
+  .room-speed span { color: var(--text-2); font-size: calc(13px * var(--fs, 1)); line-height: 1.4; }
   .switches {
     margin-top: 10px;
   }

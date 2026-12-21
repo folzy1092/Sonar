@@ -71,12 +71,12 @@ export class RoomPlayback {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
     this.clearStart()
-    player.setRoomRate(null) // скорость и тон — снова из меню скорости
     if (isRoomContext(player.context)) {
       player.pause()
       player.context = null // это уже не «комната»: автоплей, повтор и волна работают как обычно
       player.contextTitle = null
     }
+    player.setRoomRate(null) // пересчитать звук уже вне контекста комнаты
   }
 
   private clearStart() {

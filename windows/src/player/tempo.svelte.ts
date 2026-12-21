@@ -331,7 +331,7 @@ class Tempo {
 
   /** Новый трек: свой звук трека — звучит он; иначе общие настройки, а без «Сохранять между
    *  треками» скорость и тон возвращаются к 1×. */
-  trackChanged(ref: string | null, savedSound?: TrackSound | null) {
+  trackChanged(ref: string | null, savedSound?: TrackSound | null, inRoom = false) {
     if (ref === this.lastRef) return
     const generation = ++this.trackSoundGeneration
     const account = importScopeEpoch()
@@ -344,7 +344,7 @@ class Tempo {
     this.leaveTrack()
     this.lastRef = ref
     this.hasTrack = ref !== null
-    if (!first && !this.keep && (this.rate !== 1 || this.pitch !== 0)) {
+    if (!inRoom && !first && !this.keep && (this.rate !== 1 || this.pitch !== 0)) {
       this.rate = 1
       this.pitch = 0
       this.save(['rate', 'pitch'], false, false, false)

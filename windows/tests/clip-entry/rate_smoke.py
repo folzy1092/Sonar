@@ -13,7 +13,7 @@ with wave.open(audio, 'wb') as wav:
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'), args=['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-webgl'])
-    page = browser.new_page(viewport={'width': 1280, 'height': 850})
+    page = browser.new_page(locale='en-US', viewport={'width': 1280, 'height': 850})
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5139/tests/clip-entry/smoke.html'))
@@ -54,6 +54,20 @@ with sync_playwright() as pw:
     expect(button).to_have_text('0.95×')
     page.evaluate('rate.audio.playbackRate = 0.97')
     expect(button).to_have_text('0.97×')  # Live fixed-tempo B still reports the actual deck.
+    # A room correction changes the decoder, never the selected tempo or the label.
+    page.evaluate('fixture.player.context = "room:fixture"')
+    for rate in (1.03, 0.97, 1):
+        page.evaluate('(v) => fixture.player.setRoomRate(v)', rate)
+        page.wait_for_function('(v) => Math.abs(rate.audio.playbackRate - v) < 0.0001', arg=rate, timeout=3000)
+        expect(button).to_have_text('1.00×')
+    button.click()
+    panel = page.locator('[data-local-menu=speed]')
+    expect(panel.get_by_text('Room speed 1.00×')).to_be_visible()
+    expect(panel.locator('.presets:not(.space)')).to_have_count(0)
+    page.keyboard.press('Escape')
+    page.evaluate('fixture.player.context = null; fixture.player.setRoomRate(null)')
+    page.evaluate('rate.audio.playbackRate = 1.03')
+    expect(button).to_have_text('1.03×')
     assert not errors, errors
     browser.close()
-    print('PASS: stale A while loading/failed B, fixed-tempo target and working B decoder rate')
+    print('PASS: stale A while loading/failed B, fixed-tempo target, room drift and exit')

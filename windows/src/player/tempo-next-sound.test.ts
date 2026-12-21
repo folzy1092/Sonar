@@ -28,6 +28,17 @@ describe('tempo.nextSound', () => {
     await flush()
   })
 
+  it('смена треков комнаты не сбрасывает личный темп даже без сохранения для следующих треков', () => {
+    tempo.trackChanged('before', null)
+    tempo.setKeep(false)
+    tempo.setRate(0.9)
+    tempo.trackChanged('room-a', null, true)
+    tempo.trackChanged('room-b', null, true)
+    expect(tempo.rate).toBe(0.9)
+    tempo.trackChanged('ordinary', null)
+    expect(tempo.rate).toBe(1)
+  })
+
   it('без своего звука — текущие значения', () => {
     tempo.setRate(1.25)
     expect(tempo.nextSound).toEqual({ rate: 1.25, pitch: 0, linked: true })

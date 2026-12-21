@@ -151,7 +151,7 @@
           </li>
         {/each}
       </ul>
-      <p class="note">{t('Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.')}</p>
+      <p class="note">{t('Эквалайзер и эффекты меняют звук только у тебя.')}</p>
       {#if viewer === room.host}
         <button class="danger press" onclick={() => onop({ type: 'close' })}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
       {:else}

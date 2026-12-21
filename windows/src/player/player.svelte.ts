@@ -350,7 +350,7 @@ class Player {
   }
 
   private get speedPlan() {
-    const room = isRoomContext(this.context) ? this.roomRate : null
+    const room = isRoomContext(this.context) ? (this.roomRate ?? 1) : null
     const fixed = room === null && this.current ? this.tempoRateFor(this.current.ref) : undefined
     return { room, fixed, rate: room ?? fixed ?? tempo.rate }
   }
@@ -1142,7 +1142,9 @@ class Player {
     }
     this.leveler?.trackChanged()
     this.endGlide(false)
-    tempo.trackChanged(this.current?.ref ?? null)
+    const inRoom = isRoomContext(this.context)
+    if (inRoom) this.roomRate = 1 // у нового трека ещё нет измеренного дрейфа
+    tempo.trackChanged(this.current?.ref ?? null, undefined, inRoom)
     const a = this.audio
     const track = this.current
     if (!a || !track) return
@@ -1449,7 +1451,7 @@ class Player {
     this.forgetPendingLoad()
     this.leveler?.trackChanged()
     this.endGlide(false)
-    tempo.trackChanged(track.ref, savedSound)
+    tempo.trackChanged(track.ref, savedSound, isRoomContext(this.context))
     this.ended = false
     this.error = null
     this.fallbackNeeded = false
