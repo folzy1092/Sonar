@@ -24,7 +24,10 @@ for name in names:
 # Test the production AVPlayerItem.status == .failed callback after its existing identity gate.
 failed=s.split('case .failed:',1)[1].split('                    default:',1)[0]
 methods.append('func emitFailure(_ item: Item) { guard currentItem === item else {return}\n'+failed+'\n}')
-for fn in ['    private func finishOfflineStop()']:
+# Run the queued AV time-control observer with controlled delivered vs live statuses.
+sink=s.split('timeControls.append(deck.publisher(', 1)[1].split('.sink { [weak self] status in', 1)[1].split('                })', 1)[0]
+methods.append('func emitControl(_ status: Control, slot index:Int=0) { let handler = { [weak self] in\n'+sink+'\n}; handler() }')
+for fn in ['    private func finishOfflineStop()', '    private func parkLateNaturalEnd()', '    private func resumeParkedNaturalEnd()']:
     if fn in s:
        start=s.index(fn); end=s.index('\n    }',start)+6; methods.append(s[start:end])
 for name in ['    @ObservationIgnored private var offlineStop:', '    private var holdsOfflineStop:']:
@@ -37,7 +40,16 @@ import Foundation
 @MainActor enum OfflineFlag {static var isOn=true}
 @MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){}}
 @MainActor final class InstalledBuildAccess {static let shared=InstalledBuildAccess();var permitsUse=true}
-@MainActor final class Journal {enum A {case next,play};static let shared=Journal();func action(_ a:A){}}
+struct Tag { init(_ s:StaticString,_ n:Int){}; init(_ s:StaticString,fixed:StaticString){} }
+struct Trace { var generation=0 }
+@MainActor final class Journal {
+ enum A {case next,play};static let shared=Journal();func action(_ a:A){}
+ func trace(_ t:Trace,_ action:StaticString,_ fields:[Tag]=[]){}
+}
+enum FallbackGate { static func isNetwork(_ e:Error)->Bool { e is URLError } }
+enum Control:Int {case paused, waiting, playing}
+enum Reason {case evaluatingBufferingRate,toMinimizeStalls,noItemToPlay,other}
+@MainActor final class NowPlaying {var calls=0;func update(){calls+=1}}
 enum APIClient {static func reason(of:Error)->String {""}}
 struct ServiceError:Error {var message=""}
 struct APIError:Error {var detail:String?;var message=""}
@@ -48,7 +60,7 @@ struct Track {let ref:String;var durationMs=1000}
 enum Phase {case idle,prerolling}
 enum Status {case readyToPlay, failed}
 @MainActor final class Item {var status=Status.readyToPlay;var error:Error?}
-@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,defaultRate:Float=1;func pause(){};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 @MainActor final class Blend {
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
@@ -76,6 +88,11 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var pendingStart:(String,Double)?,itemStatus:Int?
  var playbackBlocked=false,pausedOutsideRoom=false,blendHold=false,playingBeforeInterruption=false,rampStart:Date?,rateReturn=RateReturn()
  var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
+ let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
+ var naturalEndGate=PlaybackNaturalEndGate(), currentTrace:Trace?, outputTask:Int?, snapshotCount=0
+ func stopOutgoing() {outgoing=nil}
+ func armOutputWatch(){};func stopOutputWatch(){};func logMarkedAction(_ action:StaticString){}
+ static func traceItem(_ item:Item?) -> [Tag] {[]}
  func touch(){}
  func failed(_ t:Track,_ e:Error){loaded.append("fallback")}
  func callEndedInterruption(){interrupted(.began,resume:false);interrupted(.ended,resume:true)}
@@ -83,7 +100,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  init(){currentItem=player.currentItem}
  static func isLocal(_ ref:String)->Bool {ref != "A"}
  func applyVolumes(){player.volume=1}
- func saveSnapshot(force:Bool=false){}
+ func saveSnapshot(force:Bool=false){snapshotCount+=1}
  func dropPreload(){preloaded=nil}
  func pause(){paused.append(current!.ref);loadIntent = .paused;isPlaying=false}
  func finishPlay(skipped:Bool){}
@@ -91,7 +108,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func seek(to:Double){seeks+=1}
  func needsSingleDeckFallback(to:String)->Bool{false}
  func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
- func activateSession(){}
+ func activateSession()->Bool{!sessionActivation.interrupted}
  func updateFades(){}
  func topUpFixedTempo(){}
  func considerBlend(seconds:Double)->Bool{considers+=1;return false}
@@ -130,10 +147,23 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    do {let e=stream();e.next();e.pause();e.resume();test("local B permits Play while offline",e.pos==1 && e.player.starts==1 && e.loadIntent.autoplay)}
    do {let e=stream(),a=e.currentItem!;e.position=0.8;a.status = .failed;e.emitFailure(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after failed source mode off waits for Play, then reloads A", noStart && e.loaded==["A"] && e.pendingStart?.1==0.8)}
    do {let e=stream(),a=e.currentItem!;e.player.currentItem=nil;e.emitEnded(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after natural end mode off waits for Play, then reloads A from start", noStart && e.loaded==["A"] && e.pendingStart?.1==0)}
+   do {
+     let e=Engine();e.isPlaying=false;e.queueEnded=true;e.player.timeControlStatus = .paused
+     e.emitControl(.playing)
+     test("delayed playing event cannot clear an ended queue or publish Now Playing", !e.isPlaying && e.queueEnded && e.nowPlaying.calls==0)
+   }
+   do { let e=Engine();e.isPlaying=false;e.queueEnded=true;e.emitControl(.playing)
+     test("live playing update still publishes the new active state", e.isPlaying && !e.queueEnded && e.nowPlaying.calls==1) }
+   do { let e=Engine();e.emitControl(.paused)
+     test("delayed pause cannot save a snapshot of the playing primary", e.isPlaying && e.snapshotCount==0 && e.nowPlaying.calls==0) }
+   do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,slot:1)
+     test("an inactive slot cannot publish state", e.isPlaying && e.nowPlaying.calls==0) }
+   do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused)
+     test("live pause still records the user state", !e.isPlaying && e.snapshotCount==1 && e.nowPlaying.calls==1) }
    exit(failures > 0 ? 1:0)
  }
 }
 '''
 (o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods))+'\n'+q)
-subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),'-o',str(o/'sim')],check=True)
+subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),'-o',str(o/'sim')],check=True)
 sys.exit(subprocess.run([str(o/'sim')]).returncode)

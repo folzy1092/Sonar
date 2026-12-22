@@ -680,9 +680,10 @@ final class PlaybackEngine {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] status in
                     MainActor.assumeIsolated {
-                        guard let self, index == self.active else { return }
-                        if let trace = self.currentTrace, trace.generation == self.loadToken,
-                           status == self.player.timeControlStatus {
+                        // receive(on:) can deliver an old pause/play after this slot's state changed.
+                        // Reject it before updating the UI, end-of-queue latch or persisted snapshot.
+                        guard let self, index == self.active, status == self.player.timeControlStatus else { return }
+                        if let trace = self.currentTrace, trace.generation == self.loadToken {
                             let waiting: StaticString
                             switch self.player.reasonForWaitingToPlay {
                             case .evaluatingBufferingRate: waiting = "buffer_rate"

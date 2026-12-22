@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 
 // Цепочка дека сведения внутри `AudioTap` (docs/BLEND.md §3, §13) — то же, что `deck-chain.ts` на ПК:
@@ -44,6 +45,7 @@ struct BlendPCMLayout {
 
 /// Только признаки сигнала до/после DSP и монотонная метка последнего блока. Не измерение динамика.
 struct BlendPCMObservation: Sendable {
+    var began: UInt64 = 0 // monotonic boundary for this tap prepare/unprepare generation
     var block: UInt64 = 0
     var inputSignal: Bool?
     var outputSignal: Bool?
@@ -143,6 +145,9 @@ final class BlendDeckDSP: @unchecked Sendable {
 
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
     private let monitor = OSAllocatedUnfairLock(initialState: Monitor())
+    // An invalid callback must revoke admission even when best-effort diagnostics cannot get the
+    // monitor lock. A monotonic max also handles callbacks observed out of completion order.
+    private let invalidPCMThrough = Atomic<UInt64>(0)
     private let ticksNumer: UInt64
     private let ticksDenom: UInt64
     /// Кольцо дырок: конец (тики) и длина (мс). Пишет звуковой поток, читает главный — оба под замком `monitor`.
@@ -253,12 +258,20 @@ final class BlendDeckDSP: @unchecked Sendable {
     var pcmObservation: BlendPCMObservation {
         monitor.withLock { state in
             var snapshot = state.observation
+            let rejected = invalidPCMThrough.load(ordering: .acquiring)
+            snapshot.lastBad = rejected > snapshot.began ? rejected : 0
             snapshot.prepares = state.prepares
             snapshot.unprepares = state.unprepares
             return snapshot
         }
     }
-    var latestPCMBlock: UInt64 { pcmObservation.block }
+    /// Playback admission (including rate return): never authorize a handoff with the last
+    /// valid block if the same tap has since reported an error/empty buffer. Raw history
+    /// remains in pcmObservation for diagnosis. Amplitude is intentionally not a criterion.
+    var latestPCMBlock: UInt64 {
+        let sample = pcmObservation
+        return sample.block > sample.lastBad ? sample.block : 0
+    }
 
     /// Забрать накопленное монитором рендера (главный поток): дырки по порядку и счётчики графа. Кольцо очищается.
     /// Значения копируются под замком (звуковой поток пишет туда же), массив собирается уже вне замка.
@@ -293,7 +306,7 @@ final class BlendDeckDSP: @unchecked Sendable {
                    inputPeak: Float? = nil, outputPeak: Float? = nil, effectsMask: Int? = nil) {
         let previous = lastBlockTicks
         let speed = monitor.withLockIfAvailable { state in
-            if frames > 0 {
+            if frames > 0, now > state.observation.began {
                 state.observation.block = now
                 state.observation.inputSignal = inputSignal
                 state.observation.outputSignal = outputSignal
@@ -326,16 +339,17 @@ final class BlendDeckDSP: @unchecked Sendable {
     // Geometry/error observation: does not qualify as fresh PCM for the existing handoff gate.
     func noteInvalidBlock() {
         let now = mach_absolute_time()
+        invalidPCMThrough.max(now, ordering: .releasing)
+        // Counters alone are best-effort. The invalidation above never waits on the real-time thread.
         _ = monitor.withLockIfAvailable {
-            $0.observation.badBlocks &+= 1
-            $0.observation.lastBad = now
+            if now > $0.observation.began { $0.observation.badBlocks &+= 1 }
         }
     }
 
     func prepare(sampleRate rate: Double, channels count: Int, maxFrames: Int) {
         monitor.withLock {
             $0.prepares &+= 1
-            $0.observation = BlendPCMObservation()
+            $0.observation = BlendPCMObservation(began: mach_absolute_time())
         }
         lastBlockTicks = 0
         sampleRate = rate > 0 ? rate : 44100
@@ -359,7 +373,7 @@ final class BlendDeckDSP: @unchecked Sendable {
     func unprepare() {
         monitor.withLock {
             $0.unprepares &+= 1
-            $0.observation = BlendPCMObservation()
+            $0.observation = BlendPCMObservation(began: mach_absolute_time())
         }
         lastBlockTicks = 0
         ready = false

@@ -66,15 +66,25 @@ final class BlendDeckDSPTests: XCTestCase {
             XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.outputPeak), -120)
             XCTAssertEqual(dsp.pcmObservation.inputSignal, false)
             XCTAssertEqual(dsp.pcmObservation.outputSignal, false)
+            let lastGood = dsp.latestPCMBlock
+            list.mBuffers.mDataByteSize = 32
+            tap.process(&list, frames: 8, range: range)
+            XCTAssertEqual(dsp.latestPCMBlock, 0, "a newer invalid callback cannot confirm this deck")
+            XCTAssertEqual(dsp.pcmObservation.block, lastGood, "raw evidence must remain available to diagnostics")
+            list.mBuffers.mDataByteSize = 64
             data[1] = 0.3
             tap.process(&list, frames: 8, range: range)
+            XCTAssertGreaterThan(dsp.latestPCMBlock, lastGood)
             XCTAssertEqual(dsp.pcmObservation.validBlocks, 2)
             XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.inputPeak), -10)
             XCTAssertNotNil(dsp.pcmObservation.outputPeak)
             XCTAssertEqual(dsp.pcmObservation.inputSignal, true)
             XCTAssertEqual(dsp.pcmObservation.outputSignal, true)
         }
+        let preReset = dsp.latestPCMBlock
         tap.unprepare()
+        dsp.noteBlock(frames: 8, at: preReset) // in-flight callback captured on the old graph
+        XCTAssertEqual(dsp.latestPCMBlock, 0)
         XCTAssertEqual(dsp.pcmObservation.trace(now: 0), "PCM(нет)")
     }
 
