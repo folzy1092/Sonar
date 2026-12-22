@@ -114,6 +114,13 @@ const NEUTRAL_MEDIAN_CHROMA = 0.04
 // В тёмном поле та же насыщенность даёт меньшую абсолютную цветность.
 // Сохраняем порог площади и отсечение шума в почти чёрных тенях.
 const DARK_FIELD_CHROMA = 0.03
+const DARK_FIELD_MIN_CHROMA = 0.015
+const DARK_FIELD_RELATIVE_CHROMA = 0.08
+
+function medianChromaCutoff(l: number): number {
+  if (l >= 0.45) return NEUTRAL_MEDIAN_CHROMA
+  return Math.min(DARK_FIELD_CHROMA, Math.max(DARK_FIELD_MIN_CHROMA, l * DARK_FIELD_RELATIVE_CHROMA))
+}
 
 /** Один проход для светлоты, исходного правила малой доли и проверки медианы без сортировки. */
 function coverage(px: Uint8ClampedArray | number[]) {
@@ -127,11 +134,14 @@ function coverage(px: Uint8ClampedArray | number[]) {
     sum += l
     count++
     if (l >= 0.15 && c >= 0.025) colored++ // не усиливаем шум в тенях
-    if (l >= 0.15 && c > (l < 0.45 ? DARK_FIELD_CHROMA : NEUTRAL_MEDIAN_CHROMA)) aboveMedianCutoff++
+    if (l >= 0.15 && c > medianChromaCutoff(l)) aboveMedianCutoff++
   }
   if (!count) return null
-  const smallSwatch = colored <= count * MAX_LOGO_SHARE
-  return { lightness: sum / count, smallSwatch, automaticNeutral: smallSwatch || aboveMedianCutoff * 2 <= count }
+  const colorMajority = aboveMedianCutoff * 2 > count
+  // Большое темное поле с относительной цветностью не является маленьким логотипом,
+  // даже если его абсолютная хрома ниже порога 0.025.
+  const smallSwatch = !colorMajority && colored <= count * MAX_LOGO_SHARE
+  return { lightness: sum / count, smallSwatch, automaticNeutral: !colorMajority }
 }
 
 /** null — нет видимых пикселей. Для серого изображения сохраняем сдвиг светлоты во всех режимах. */
@@ -311,7 +321,7 @@ export const SURFACES_LIGHT: Record<Surface, SurfaceFormula> = {
   monolith: { bgL: 0.985, bgC: 0, bgMax: 0, sL: [0.965, 0.94, 0.91], sC: 0, sMax: 0, bdL: 0.88, bdC: 0, bdMax: 0, txL: 0.16, t2L: 0.42, t3L: 0.52, accL: 0.54, accMax: 0.19, softA: 0.14, grayText: true },
 }
 
-/** Ниже этой насыщенности обложка считается монохромной. */
+/** Порог отдельного акцента; для подтвержденного темного поля учитывается его светлота. */
 export const MONO_C = 0.03
 
 export type TokenName = 'bg' | 's0' | 's1' | 's2' | 's3' | 'border' | 'text' | 't2' | 't3' | 'accent' | 'word' | 'ink' | 'track'
@@ -359,6 +369,8 @@ export const MAX_COVER_SHIFT = 0.2
 export interface CoverShift {
   strength: CoverStrength
   lightness: number
+  /** Цветное поле подтверждено анализом всей обложки, а не одного кластера. */
+  confirmedColor?: boolean
 }
 
 /**
@@ -455,7 +467,7 @@ export function themeFrom(
   cover: CoverShift | null = null,
   opts: TintOptions = {},
 ): ThemeTokens {
-  const paint: Paint = { tint: opts.tint ?? 'full', tone: opts.tint === 'duo' ? (opts.tone ?? null) : null }
+  const paint: Paint = { tint: opts.tint ?? 'full', tone: opts.tint === 'duo' ? (opts.tone ?? null) : null, confirmedColor: cover?.confirmedColor === true }
   if (!cover) return build(src, surface, light, NO_SHADE, paint)
   const k = COVER_STRENGTH[cover.strength] ?? COVER_STRENGTH.medium
   const base = build(src, surface, light, { f: 0, chroma: k.chroma, hue: k.hue }, paint)
@@ -471,6 +483,7 @@ export function themeFrom(
 interface Paint {
   tint: Tint
   tone: RGB | null
+  confirmedColor: boolean
 }
 
 /**
@@ -489,12 +502,15 @@ const WASH = { m: 0.5, max: 0.07 }
 function build(src: RGB | null, surface: Surface, light: boolean, shade: Shade, paint: Paint): ThemeTokens {
   const k = (light ? SURFACES_LIGHT : SURFACES)[surface]
   const base = src ? rgbToOklch(src) : { l: 0, c: 0, h: 0 }
-  const mono = base.c < MONO_C
+  // Порог отдельного цвета не должен гасить уже подтвержденное темное поле.
+  // Ручные пресеты и локальные акценты без анализа площади используют прежний порог.
+  const hasColor = (x: Lch) => x.c >= MONO_C || (paint.confirmedColor && x.l >= 0.15 && x.l < 0.45 && x.c > medianChromaCutoff(x.l))
+  const mono = !hasColor(base)
   const c = mono ? 0 : base.c
   const h = base.h
   // «Два цвета»: поверхности и текст — оттенок и насыщенность основного цвета обложки, акцент — свой
   const toneLch = !mono && paint.tone ? rgbToOklch(paint.tone) : null
-  const tone = toneLch && toneLch.c >= MONO_C ? toneLch : null
+  const tone = toneLch && hasColor(toneLch) ? toneLch : null
   const sc0 = tone ? tone.c : c
   const sh0 = tone ? tone.h : h
   const full = paint.tint !== 'calm'

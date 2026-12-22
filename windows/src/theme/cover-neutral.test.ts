@@ -15,6 +15,13 @@ const pale: RGB = [251, 249, 246]
 const ink: RGB = [17, 15, 14]
 const skin: RGB = [199, 144, 117]
 const portrait = [...pixels(pale, 530), ...pixels(ink, 170), ...pixels(skin, 300)]
+// Синтетические поля по пропорциям скриншота: почти черные тени, темно-синий фон,
+// холодные светлые полутона и небольшой красный акцент. Исходная картинка не хранится.
+const coldPortrait = [
+  ...pixels([9, 10, 12], 33), ...pixels([14, 26, 38], 18), ...pixels([24, 45, 63], 12),
+  ...pixels([48, 67, 86], 4), ...pixels([91, 126, 150], 19), ...pixels([140, 176, 200], 12),
+  ...pixels([157, 36, 49], 2),
+]
 
 describe('площадь цвета на обложке', () => {
   it('не выбирает надпись или логотип на сером фоне, даже с шумом в тенях', () => {
@@ -69,6 +76,36 @@ describe('площадь цвета на обложке', () => {
     }
     expect(coverPalette([...pixels(cyan, 400), ...pixels(red, 390), ...pixels(ink, 210)])?.automaticNeutral).toBe(false)
     expect(coverPalette([...pixels(brown, 501), ...pixels(pale, 499)])?.automaticNeutral).toBe(false)
+  })
+
+  it('сохраняет холодное поле с темными синими полутонами, не усиливает шум и не окрашивает светлый портрет', () => {
+    const info = coverPalette(coldPortrait)!
+    expect(info.automaticNeutral).toBe(false)
+    expect(rgbToOklch(info.base!).h).toBeGreaterThan(190)
+    expect(rgbToOklch(info.base!).h).toBeLessThan(285)
+    expect(rgbToOklch(info.accent!).h).toBeGreaterThan(190)
+    expect(rgbToOklch(info.accent!).h).toBeLessThan(285)
+    for (const px of [
+      [...pixels([22, 23, 28], 70), ...pixels([40, 36, 32], 30)],
+      [...pixels([2, 1, 11], 60), ...pixels(gray, 35), ...pixels(yellow, 5)],
+      portrait,
+    ]) expect(coverPalette(px)?.automaticNeutral).toBe(true)
+    // Слабая абсолютная хрома не должна погасить большое, явно цветное темное поле.
+    expect(coverPalette(pixels([15, 26, 34], 100))?.automaticNeutral).toBe(false)
+    // Ручной/локальный цвет без подтверждения площади по-прежнему нейтрален.
+    expect(themeFrom(info.accent, 'classic').mono).toBe(true)
+    for (const surface of Object.keys(SURFACES) as Surface[]) {
+      for (const light of [false, true]) {
+        for (const strength of COVER_STRENGTHS) {
+          for (const tint of TINTS) {
+            const theme = themeFrom(info.accent, surface, light, { strength, lightness: info.lightness, confirmedColor: true }, { tint, tone: info.base })
+            expect(theme.mono).toBe(false)
+            expect(theme.lch.bg.c).toBeGreaterThan(0)
+            expect(keepsContrast(theme, themeFrom(null, surface, light))).toBe(true)
+          }
+        }
+      }
+    }
   })
 
   it('нейтральные панели, акцент, шкалы и состояния сохраняют контраст', () => {
@@ -171,6 +208,13 @@ it('после таймаута старый цвет не возвращает�
     requests[4].onload!(new Event('load'))
     await Promise.all([a, b])
     expect(vars.get('--bg')).toBe(red)
+    const cold = load('cold-portrait')
+    data = coldPortrait
+    requests[7].onload!(new Event('load'))
+    await cold
+    expect(classes.has('neutral-cover')).toBe(false)
+    expect(theme.accent).not.toBeNull()
+    expect(vars.get('--bg')).not.toMatch(/0\.000 0/)
     await load(null)
     expect(classes.has('neutral-cover')).toBe(false)
   } finally {

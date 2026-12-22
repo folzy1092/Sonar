@@ -389,7 +389,7 @@ class Theme {
     const { cover, preset, surface, light, glass, strength, tint } = input
     const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0]
     const neutral = cover && (waiting || !!info?.automaticNeutral)
-    const c = cover ? (neutral ? null : (info?.accent ?? null)) : p.accent
+    const c = cover ? (neutral ? null : (info?.accent ?? info?.base ?? null)) : p.accent
     if (cover) this.accent = c
     const root = document.documentElement
     // AMOLED — чистый чёрный, в светлой теме его нет
@@ -401,7 +401,7 @@ class Theme {
     // все цвета — по формулам OKLCH выбранной поверхности (palette.ts): обложка или готовая тема
     // дают оттенок, серая — монохром
     // под обложку поверхности ещё и уходят за её светлотой (Интерфейс → Тема → Сила)
-    const shift = info ? { strength: strength in COVER_STRENGTH ? strength : 'medium', lightness: info.lightness } : null
+    const shift = info ? { strength: strength in COVER_STRENGTH ? strength : 'medium', lightness: info.lightness, confirmedColor: cover && !neutral && !info.automaticNeutral } : null
     // подкраска: «Спокойно» / «Весь интерфейс» / «Два цвета» (фон — основной цвет обложки)
     const paint = { tint: TINTS.includes(tint) ? tint : 'full', tone: neutral ? null : (info?.base ?? null) }
     const t = themeFrom(c, surface in SURFACE_IDS ? surface : 'classic', light, shift, paint)
