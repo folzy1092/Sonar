@@ -1,5 +1,7 @@
 # Sonar — справочник проекта (перенесён из прежних корневых инструкций 2026-12-05)
 
+2026-12-22 — [TEMPO и сверка 86eeeb1](SONAR_86EEEB1_CHECK.md). На трёх платформах подбор сравнивает нормированные признаки тактов с выбранной и текущей записью, сохраняя личную скорость. На Windows граница PlaylistPage доступна только в режиме разработки с «Тестом Free».
+
 2026-12-22 — [Отчёт о завершении работы](API.md#отчёт-о-завершении-работы). Маршрут в `server/sonar/api/agent_reports.py`, адресат Telegram в `LogGroup.agent_report`, защита от повторов на сутки в `agent_report_receipts`.
 
 2026-12-22 — Windows различает [длину потока и причину замены](BLEND.md) в streamExtent, после отрывка ищет полную версию через after_preview. [Семь местных дат](SONAR_WINDOWS_HOME_CLIPS_FOLLOWUP.md) из releaseDays общие для Home и home_releases.
