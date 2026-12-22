@@ -515,6 +515,36 @@ describe('BlendController', () => {
     expect(s.consider()).toBe(false)
   })
 
+  it('late preroll suppresses retries for this playback, not the next playback of the same pair', async () => {
+    const s = setup({ loadDelaySec: 12 })
+    await s.toPreroll()
+    await s.until(() => s.ctl.phase === 'fallback')
+    expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.consider()).toBe(false)
+    expect(s.log.loads).toBe(1)
+
+    s.ctl.abort() // Player.load before starting a fresh playback of A
+    s.deckA.el.currentTime = 0
+    expect(s.consider()).toBe(true)
+    await s.advance(STEP)
+    expect(s.ctl.phase).toBe('planned')
+    expect(s.ctl.failedFor('a', 'b')).toBe(false)
+  })
+
+  it('changing the queue pair forgets a slow preroll even without reloading A', async () => {
+    const s = setup({ loadDelaySec: 12 })
+    await s.toPreroll()
+    await s.until(() => s.ctl.phase === 'fallback')
+    expect(s.consider()).toBe(false)
+    s.setNext('c')
+    s.consider()
+    s.setNext('b')
+    s.deckA.el.currentTime = 0
+    expect(s.consider()).toBe(true)
+    await s.advance(STEP)
+    expect(s.ctl.phase).toBe('planned')
+  })
+
   it('выключили сведение во время перехода — переход доигрывает', async () => {
     const s = setup()
     await s.toPreroll()
