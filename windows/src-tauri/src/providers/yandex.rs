@@ -192,12 +192,18 @@ impl Yandex<'_> {
   }
 
   /// Новинки Яндекса (`landing3/new-releases` → альбомы по id) — запасной вариант «Релизов».
-  pub async fn new_releases(&self, limit: usize) -> Result<Vec<Album>> {
+  pub async fn new_releases(&self) -> Result<Vec<Album>> {
     let v = self.get(&format!("{API}/landing3/new-releases"), &[]).await?;
-    let ids: Vec<String> = v["newReleases"].as_array().map(|a| a.iter().filter_map(id_str).take(limit).collect()).unwrap_or_default();
-    if ids.is_empty() {
-      return Ok(vec![]);
+    let ids: Vec<String> = v["newReleases"].as_array().into_iter().flatten().filter_map(id_str).collect();
+    let mut out = Vec::new();
+    // Даты доступны только после запроса альбомов. Первый десяток ID может оказаться архивом.
+    for batch in ids.chunks(50) {
+      out.extend(self.release_batch(batch).await?);
     }
+    Ok(out)
+  }
+
+  async fn release_batch(&self, ids: &[String]) -> Result<Vec<Album>> {
     let body = format!("album-ids={}", urlencoding::encode(&ids.join(",")));
     let r = self
       .with_headers(self.http.post(format!("{API}/albums")))

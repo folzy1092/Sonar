@@ -259,7 +259,10 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
         pay_notify.payment_logged(order, "checkout", "create_failed")
         await pay_notify.order_error(st, order, err)
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил", headers=_PRIVATE) from None
-    payments.attach(st.con, order.id, created.transaction_id)
+    if not payments.attach(st.con, order.id, created.transaction_id):
+        await pay_notify.payment_event(st, order, "checkout", "attach_conflict")
+        raise ApiError(409, "pay_test_attach_conflict", "Ссылка не выдана. Проверь существующий заказ.",
+                       headers=_PRIVATE)
     pay_notify.payment_logged(order, "checkout", "pending")
     return JSONResponse({"url": created.url}, headers=_PRIVATE)
 

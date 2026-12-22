@@ -134,6 +134,8 @@ struct CoverQuery {
 
 #[derive(Deserialize)]
 struct RefQuery {
+  #[serde(default)]
+  continuation: bool,
   #[serde(rename = "ref")]
   ref_: String,
   /// Ключ сессии — нужен только локальным файлам.
@@ -621,7 +623,7 @@ async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers:
   }
   let range = headers.get(header::RANGE);
   // трек уже на диске — без сети
-  if let Some((path, mime, total)) = track_cache::lookup(&q.ref_) {
+  if !q.continuation && let Some((path, mime, total)) = track_cache::lookup(&q.ref_) {
     return serve_cached(&path, &mime, total, range);
   }
   let from_start = range.is_none_or(|r| r.as_bytes() == b"bytes=0-");

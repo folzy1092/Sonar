@@ -767,3 +767,57 @@ def test_test_topup_concurrent_creators_leave_one_order(tmp_path):
         ]
     assert con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ?", (owner,)).fetchone()[0] == 1
     con.close()
+
+
+def test_late_confirmed_and_attach_do_not_revive_closed_test_order(con):
+    uid = add_user(con, "closed_wallet")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "tx-a")
+    assert payments.apply(con, order.id, "CANCELED", 10, "RUB", verified_provider=True) == "canceled"
+    assert payments.apply(con, order.id, "CONFIRMED", 10, "RUB", verified_provider=True) == "noop"
+    payments.attach(con, order.id, "tx-b")
+    stored = payments.get(con, order.id)
+    assert (stored.status, stored.provider_id) == ("canceled", "tx-a")
+    assert payments.balance(con, uid) == 0
+
+
+def test_duplicate_attach_does_not_replace_pending_test_transaction(con):
+    uid = add_user(con, "bound_wallet")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "first")
+    payments.attach(con, order.id, "replacement")
+    assert payments.get(con, order.id).provider_id == "first"
+
+
+@pytest.mark.parametrize(("field", "value"), [("amount", 9), ("currency", "USD"), ("method", 13)])
+def test_wrong_local_topup_contract_never_credits(con, field, value):
+    uid = add_user(con, "wrong_wallet_contract")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "tx")
+    con.execute(f"UPDATE payments SET {field}=? WHERE id=?", (value, order.id))
+    assert payments.apply(con, order.id, "CONFIRMED", 10, "RUB", verified_provider=True) == "mismatch"
+    assert payments.balance(con, uid) == 0
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
+
+
+def test_stale_create_response_never_hands_out_checkout_link(site, monkeypatch):
+    from test_payments import FakePlatega as Checkout
+
+    st = site.app.state
+    st.platega = Checkout()
+    st.settings.owner_tg_id, st.settings.test_topup_enabled = 42, True
+    uid = add_user(site.con, "stale_create", tg_id=42)
+    original_create = st.platega.create
+
+    async def delayed_create(**fields):
+        result = await original_create(**fields)
+        payments.fail(site.con, fields["order_id"])  # заказ закрыт во время ожидания Platega
+        return result
+
+    monkeypatch.setattr(st.platega, "create", delayed_create)
+    session = web_sessions.create(site.con, uid, None)
+    headers = {"Cookie": f"{web_sessions.COOKIE}={session}", "Origin": st.settings.site_url}
+    response = TestClient(site.app).post("/api/web/profile/test-topup", headers=headers)
+    assert response.status_code == 409 and "url" not in response.json()
+    stored = payments.get(site.con, st.platega.created[0]["order_id"])
+    assert stored.status == "failed" and stored.provider_id is None and payments.balance(site.con, uid) == 0

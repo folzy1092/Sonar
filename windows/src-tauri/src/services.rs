@@ -795,10 +795,16 @@ impl Core {
     p.artist_albums(id).await
   }
 
+  pub async fn home_artist_albums(&self, artist_ref: &str) -> Result<Vec<Album>> {
+    let Some(id) = artist_ref.strip_prefix("sca:") else { return self.artist_albums(artist_ref).await };
+    let http = self.http();
+    self.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.released_albums(id).await }).await
+  }
+
   /// Новинки Яндекса — когда у любимых исполнителей свежего нет.
-  pub async fn yandex_new_releases(&self, limit: usize) -> Result<Vec<Album>> {
+  pub async fn yandex_new_releases(&self) -> Result<Vec<Album>> {
     let s = self.ym_creds().await?;
-    yandex::Yandex { http: &self.http(), creds: &s.creds }.new_releases(limit).await
+    yandex::Yandex { http: &self.http(), creds: &s.creds }.new_releases().await
   }
 
   /// id своего аккаунта в сервисе: из сохранённого, иначе спросить у сервиса.

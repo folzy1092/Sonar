@@ -252,6 +252,8 @@ _PROVIDER_STATUS = frozenset({"PENDING", "CONFIRMED", "CANCELED", "FAILED", "EXP
                               "REFUNDED", "DISPUTED", "PARTIALLY_REFUNDED"})
 _TECHNICAL = {
     "create_failed": "касса не создала платёж",
+    "late_confirmation": "касса подтвердила оплату закрытого заказа; зачисления нет, проверь вручную",
+    "attach_conflict": "не удалось привязать ответ кассы к ожидающему заказу; ссылка не выдана",
     "provider_unavailable": "не удалось сверить платёж с кассой",
     "identity_mismatch": "касса не подтвердила привязку транзакции к заказу",
     "method_unverified": "касса не подтвердила способ оплаты СБП",
@@ -279,6 +281,22 @@ def _safe_amount(value) -> str:
         return "—"
 
 
+def _safe_topup_amount(value) -> str:
+    """Только отображение: GET может передать копейки с длинным нулевым хвостом."""
+    if type(value) is Decimal:
+        # Не разворачиваем неограниченную экспоненту в строку журнала.
+        if (not value.is_finite() or value.is_signed() or value.adjusted() > 11
+                or value.as_tuple().exponent < -64):
+            return "—"
+        value = format(value, "f")
+    if type(value) is str:
+        if not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,64})?", value):
+            return "—"
+        whole, dot, fraction = value.partition(".")
+        return whole + dot + fraction.rstrip("0").ljust(2, "0") if dot else whole
+    return _safe_amount(value)
+
+
 def _safe_currency(value) -> str:
     return value.upper() if type(value) is str and value.upper() in {"RUB", "USD", "EUR", "BYN", "KZT", "USDT"} else "—"
 
@@ -299,8 +317,10 @@ def provider_error(err: BaseException) -> str:
 def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None) -> str:
     details = data.get("paymentDetails") if isinstance(data, dict) else None
     details = details if isinstance(details, dict) else {}
-    actual = f"{_safe_amount(details.get('amount'))} {_safe_currency(details.get('currency'))}"
-    kind = "test_topup" if order.plan == payments.TEST_TOPUP_PLAN else "subscription"
+    test = order.plan == payments.TEST_TOPUP_PLAN
+    display = _safe_topup_amount if test else _safe_amount
+    actual = f"{display(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+    kind = "test_topup" if test else "subscription"
     status = data.get("status") if isinstance(data, dict) else None
     status = status.upper() if type(status) is str and status.upper() in _PROVIDER_STATUS else "—"
     log.log(logging.WARNING if outcome in _TECHNICAL else logging.INFO,
@@ -320,7 +340,7 @@ async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, 
     if outcome in _TECHNICAL:
         # Долговечен только факт уже зафиксированного расхождения. Временный сбой не должен
         # прийти в группу после того, как касса подтвердила платёж.
-        historical = outcome == "mismatch"
+        historical = outcome in ("mismatch", "late_confirmation")
         return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual),
                            None if historical else ERROR_EVERY_MS, durable=historical)
     if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):

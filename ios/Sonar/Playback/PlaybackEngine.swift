@@ -240,6 +240,12 @@ final class PlaybackEngine {
     /// Кроссфейд идёт: уходящая дека затихает, текущая нарастает.
     @ObservationIgnored private var outgoing: (deck: AVQueuePlayer, start: Date, span: Double, gain: Double)?
     @ObservationIgnored private var fadeIn: (start: Date, span: Double)?
+    @ObservationIgnored private var offlineStop: OfflineQueue.StopOwner?
+    private var holdsOfflineStop: Bool {
+        guard let currentItem else { return false }
+        return offlineStop?.owns(generation: loadToken, item: currentItem) == true
+    }
+    @ObservationIgnored private var offlineFadeTask: Task<Void, Never>?
     @ObservationIgnored private var loadToken = 0
     /// Даже повторный запуск того же ref не принимает жест предыдущей загрузки.
     var timelineGeneration: Int { loadToken }
@@ -683,13 +689,17 @@ final class PlaybackEngine {
 
     func resume() {
         Journal.shared.action(.play)
-        guard current != nil, !playbackBlocked else { return }
+        guard current != nil, !playbackBlocked, !holdsOfflineStop else { return }
         touch()
         pausedOutsideRoom = false
-        loadIntent = .play
-        if currentItem == nil {
+        switch loadIntent.requestPlay(hasItem: currentItem != nil, isLoading: isLoading) {
+        case .waitForLoad:
+            return // запустит уже идущая загрузка, если к тому времени не нажали паузу
+        case .startLoad:
             load(autoplay: true)
             return
+        case .playItem:
+            break
         }
         if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
         activateSession()
@@ -1200,6 +1210,20 @@ final class PlaybackEngine {
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
     /// затихает и встаёт на паузу (следующий сам не стартует).
     func offlineChanged() {
+        if !OfflineFlag.isOn, holdsOfflineStop, let item = currentItem,
+           item.status == .failed || (!loadIntent.autoplay && player.currentItem !== item) {
+            // Отмененный поток и выбывший после ended элемент нельзя запустить playImmediately.
+            // Только явный следующий Play загрузит A заново; сам выход в онлайн музыку не включает.
+            if let current { pendingStart = (current.ref, item.status == .failed ? position : 0) }
+            itemStatus = nil
+            currentItem = nil
+        }
+        offlineStop = nil
+        if let offlineFadeTask {
+            offlineFadeTask.cancel()
+            self.offlineFadeTask = nil
+            applyVolumes()
+        }
         if !OfflineFlag.isOn { BlendAnalysisHub.shared.forgetFailures() }
         guard OfflineFlag.isOn, !order.isEmpty else { return }
         dropPreload()
@@ -1207,16 +1231,28 @@ final class PlaybackEngine {
         order = pruned.order
         pos = pruned.pos
         saveSnapshot(force: true)
-        guard let current, !Self.isLocal(current.ref), isPlaying else { return }
-        Task {
-            let start = player.volume
-            for step in stride(from: OfflineQueue.fadeSteps - 1, through: 0, by: -1) {
-                player.volume = start * Float(step) / Float(OfflineQueue.fadeSteps)
-                try? await Task.sleep(for: .milliseconds(OfflineQueue.fadeStepMs))
-            }
-            pause()
-            applyVolumes()
+        guard let current, !Self.isLocal(current.ref), let item = currentItem else { return }
+        // Сохраняем намерение независимо от таймера: ended может прийти уже после fade или удаления A из AVQueuePlayer.
+        offlineStop = .init(generation: loadToken, item: ObjectIdentifier(item))
+        blend.abort()
+        guard isPlaying, player.currentItem === item else { return }
+        // Ручной Next или повтор той же записи могут произойти в любой из 12 пауз.
+        let token = loadToken, deck = player, start = player.volume
+        offlineFadeTask = Task {
+            defer { if !Task.isCancelled { self.offlineFadeTask = nil } }
+            await OfflineQueue.fade(
+                while: { self.loadToken == token && self.currentItem === item && deck.currentItem === item },
+                setGain: { deck.volume = start * $0 },
+                finish: { self.pause(); self.applyVolumes() }
+            )
         }
+    }
+
+    private func finishOfflineStop() {
+        offlineFadeTask?.cancel()
+        offlineFadeTask = nil
+        if loadIntent.autoplay { pause() }
+        applyVolumes()
     }
 
     /// Трек есть на телефоне — сыграет без сети.
@@ -1377,6 +1413,11 @@ final class PlaybackEngine {
                         }
                         self.nowPlaying.update()
                     case .failed:
+                        if self.holdsOfflineStop {
+                            BackgroundHold.shared.end(&self.loadHold)
+                            self.finishOfflineStop()
+                            return // отмена потока в офлайне не означает, что A дослушан или что надо загрузить B
+                        }
                         if item === self.provisionalItem { self.lastFailedRef = self.current?.ref; return }
                         if let deck = self.blendDecks[ObjectIdentifier(item)], self.blend.onDeckError(deck) { return }
                         guard let track = self.current else { return }
@@ -1494,6 +1535,8 @@ final class PlaybackEngine {
         guard deck == active, seconds.isFinite, currentItem != nil, player.currentItem === currentItem else { return }
         listened(at: seconds)
         position = seconds
+        // Не ставить B в AVQueuePlayer и не запускать новый переход, пока A должен остановиться.
+        guard !holdsOfflineStop else { return }
         // AVPlayer насчитал длину вдвое больше — после настоящего конца тишина; штатный конец даёт
         // `forwardPlaybackEndTime`, а если не сработал (+1 с) — обрываем сами
         if let cap = endCap {
@@ -1680,6 +1723,13 @@ final class PlaybackEngine {
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
         guard InstalledBuildAccess.shared.permitsUse else { pause(); return }
+        if holdsOfflineStop {
+            // Реальный конец A раньше отложенной паузы. Запрет имеет приоритет и над DJ, и над повтором.
+            if sleep?.isEndOfTrack == true { sleep = nil }
+            finishPlay(skipped: false)
+            finishOfflineStop()
+            return
+        }
         let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true)
         // A доиграл посреди сведения — на B, если таймер не попросил остановиться.
         if sleep?.isEndOfTrack != true,
@@ -2121,7 +2171,7 @@ final class PlaybackEngine {
             isPlaying = false
         case .ended?:
             defer { playingBeforeInterruption = false }
-            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked else { return }
+            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop else { return }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
                 return

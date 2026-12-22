@@ -1,6 +1,7 @@
 """Уведомления об оплате в группу поддержки (pay_notify.py, Э6 пункт E): одно сообщение на событие, без повторов
 колбэка, без почты и ключей, сбой отправки заказ не трогает."""
 import asyncio
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -331,7 +332,7 @@ def test_deleted_account_text(con, app, bot):
 
 
 def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client, app, con, bot, caplog):
-    from decimal import Decimal
+    from sonar.platega import _STATUS_JSON
     from sonar.api.pay import check_order
 
     caplog.set_level("INFO", logger="sonar.pay_notify")
@@ -339,7 +340,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     order = payments.create_test_topup(con, owner)
     payments.attach(con, order.id, "topup-tx")
     provider = {"id": "topup-tx", "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
-                "paymentDetails": {"amount": Decimal("10.10"), "currency": "RUB"},
+                "paymentDetails": _STATUS_JSON('{"amount":10.1000000000000000,"currency":"RUB"}'),
                 "secret": "credential_PRIVATE", "checkout": "https://private.test/?token=PRIVATE"}
     app.state.platega.states["topup-tx"] = provider
     called = []
@@ -355,6 +356,7 @@ def test_topup_mismatch_callback_poll_and_replay_are_one_sanitized_alert(client,
     assert stored.status == "mismatch" and payments.balance(con, owner) == 0
     assert asyncio.run(check_order(app.state, stored)) == "noop"
     assert payments.get(con, order.id).status == "mismatch" and payments.balance(con, owner) == 0
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
     assert called == [] and len(bot.sent) == 1
     message = bot.sent[0]["text"]
     assert bot.sent[0]["chat_id"] == GROUP
@@ -423,3 +425,28 @@ def test_unattached_order_with_only_untrusted_callback_payload_does_not_notify(c
     assert client.post(CALLBACK, json=payload).status_code == 503
     assert bot.sent == [] and payments.get(con, order.id).status == "created"
     assert "outcome=identity_mismatch" in caplog.text
+
+
+@pytest.mark.parametrize(("raw", "text"), [
+    (Decimal("10.1000000000000000"), "10.10"), ("10.0000000000000000", "10.00"),
+    (Decimal("9.999999999999999999"), "9.999999999999999999"),
+    (Decimal("1e-16"), "0.0000000000000001"), (Decimal("1e+99999"), "—"),
+    (Decimal("1e-99999"), "—"), (Decimal("NaN"), "—"), (Decimal("-1"), "—"),
+    ("xPRIVATE\n10.10", "—"), ({"amount": 10}, "—"), (True, "—"),
+])
+def test_owner_topup_diagnostic_does_not_round_or_leak_provider_fields(raw, text):
+    assert pay_notify._safe_topup_amount(raw) == text
+
+
+def test_late_confirmed_on_canceled_topup_alerts_once_without_credit(client, app, con, bot):
+    uid = add_user(con, "canceled_test")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "late-test")
+    assert payments.apply(con, order.id, "CANCELED", 10, "RUB", verified_provider=True) == "canceled"
+    app.state.platega.states["late-test"] = {"id": "late-test", "payload": order.id, "status": "CONFIRMED",
+                                            "paymentMethod": "SBPQR", "paymentDetails": {"amount": 10, "currency": "RUB"}}
+    for _ in range(2):
+        assert client.post(CALLBACK, json={"id": "late-test", "status": "CONFIRMED"}).status_code == 200
+        assert asyncio.run(pay.check_order(app.state, payments.get(con, order.id))) == "noop"
+    assert payments.balance(con, uid) == 0 and payments.get(con, order.id).status == "canceled"
+    assert len(bot.sent) == 1 and "закрытого заказа" in bot.sent[0]["text"] and "проверь" in bot.sent[0]["text"]

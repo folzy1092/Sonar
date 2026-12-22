@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Regression: run the production iOS end/next/tick/offline dispatch with controlled media callbacks.
+
+Requires Python 3 and swiftc on PATH; no downloads, device or account. Resolves an AV item by identity,
+models AVQueuePlayer clearing its slot before the notification, and does not simulate acoustic output.
+Usage: python3 ios/scripts/test-offline-end.py [checkout]   (use a baseline checkout for red-to-green)
+"""
+from pathlib import Path
+import shutil, subprocess, sys, tempfile
+
+r = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
+swiftc = shutil.which("swiftc")
+if not swiftc:
+    sys.exit("swiftc not found on PATH")
+scratch = tempfile.TemporaryDirectory(prefix="sonar-offline-end-")
+o = Path(scratch.name)
+s=(r/'ios/Sonar/Playback/PlaybackEngine.swift').read_text()
+q=(r/'ios/Sonar/Core/Offline/OfflineFilter.swift').read_text().split('enum OfflineQueue {',1)[1].split('/// Предложить',1)[0]
+q='enum OfflineQueue {'+q
+names=['    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
+methods=[]
+for name in names:
+    start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
+# Test the production AVPlayerItem.status == .failed callback after its existing identity gate.
+failed=s.split('case .failed:',1)[1].split('                    default:',1)[0]
+methods.append('func emitFailure(_ item: Item) { guard currentItem === item else {return}\n'+failed+'\n}')
+for fn in ['    private func finishOfflineStop()']:
+    if fn in s:
+       start=s.index(fn); end=s.index('\n    }',start)+6; methods.append(s[start:end])
+for name in ['    @ObservationIgnored private var offlineStop:', '    private var holdsOfflineStop:']:
+    if name in s:
+       start=s.index(name)
+       end=s.index('\n',start) if 'Ignored' in name else s.index('\n    }',start)+6
+       methods.append(s[start:end].replace('@ObservationIgnored ',''))
+swift=r'''
+import Foundation
+@MainActor enum OfflineFlag {static var isOn=true}
+@MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){}}
+@MainActor final class InstalledBuildAccess {static let shared=InstalledBuildAccess();var permitsUse=true}
+@MainActor final class Journal {enum A {case next,play};static let shared=Journal();func action(_ a:A){}}
+enum APIClient {static func reason(of:Error)->String {""}}
+struct ServiceError:Error {var message=""}
+struct APIError:Error {var detail:String?;var message=""}
+enum CrashLog {static func warn(_ s:String){}}
+struct CMTime {let seconds:Double}
+struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
+struct Track {let ref:String;var durationMs=1000}
+enum Phase {case idle,prerolling}
+enum Status {case readyToPlay, failed}
+@MainActor final class Item {var status=Status.readyToPlay;var error:Error?}
+@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,defaultRate:Float=1;func pause(){};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+@MainActor final class Blend {
+    var isActive=false,phase=Phase.idle,finishes=0
+    func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
+    func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
+    func abort(){isActive=false;phase = .idle}
+}
+@MainActor struct Pre {var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
+enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
+enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
+struct Lease {var isActive=false}
+struct RateReturn {func settle(){};func cancel(){}}
+enum AVAudioSession {enum InterruptionType {case began,ended}}
+enum InterruptionMode {case pause,duck,none;static func current(_ settings:SettingsStore)->Self{.none}}
+struct SettingsStore {static let shared=Self()}
+struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {counter=0}}
+@MainActor final class Engine {
+ var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
+ var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
+ var offlineFadeTask:Task<Void,Never>?,endCap:Double?,endCapHit=false
+ var isLoading=false,isPlaying=true,loadIntent=PlaybackLoadIntent.play,loopMode=RepeatMode.off,sleep:Sleep?,queueEnded=false
+ static let preloadLead=30.0
+ var position=0.0,duration=1.0,overlapSec=0.0,effectiveRate:Float=1,outgoing:Int?,fadeIn:Int?,gapless=true,blendOn=false,inRoom=false
+ var preloadLease=Lease(),preloadFailure:(ref:String,reason:String)?,preloaded:Pre?,preloadStatus:Int?,topUpRetryAt=Date.distantFuture
+ var startPushPending=false,autoplayLoading=false,waveMoreLoading=false
+ var pendingStart:(String,Double)?,itemStatus:Int?
+ var playbackBlocked=false,pausedOutsideRoom=false,blendHold=false,playingBeforeInterruption=false,rampStart:Date?,rateReturn=RateReturn()
+ var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
+ func touch(){}
+ func failed(_ t:Track,_ e:Error){loaded.append("fallback")}
+ func callEndedInterruption(){interrupted(.began,resume:false);interrupted(.ended,resume:true)}
+ var loaded:[String]=[], paused:[String]=[],preloads=0,considers=0,seeks=0
+ init(){currentItem=player.currentItem}
+ static func isLocal(_ ref:String)->Bool {ref != "A"}
+ func applyVolumes(){player.volume=1}
+ func saveSnapshot(force:Bool=false){}
+ func dropPreload(){preloaded=nil}
+ func pause(){paused.append(current!.ref);loadIntent = .paused;isPlaying=false}
+ func finishPlay(skipped:Bool){}
+ func load(autoplay:Bool,fresh:Bool=false){loadToken+=1;loaded.append(current!.ref);isPlaying=autoplay;loadIntent=PlaybackLoadIntent(autoplay:autoplay);player.currentItem=Item();currentItem=player.currentItem}
+ func seek(to:Double){seeks+=1}
+ func needsSingleDeckFallback(to:String)->Bool{false}
+ func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
+ func activateSession(){}
+ func updateFades(){}
+ func topUpFixedTempo(){}
+ func considerBlend(seconds:Double)->Bool{considers+=1;return false}
+ func topUpAutoplay(){}
+ func preloadNext(){preloads+=1}
+ func listened(at seconds:Double){}
+ func startCrossfade(span:Double){}
+ func suspendForBuildAccess(){}
+ func emitEnded(_ old:Item){itemEnded(ObjectIdentifier(old))}
+ func finalTick(){tick(.init(seconds:0.8),deck:0)}
+ METHODS
+}
+@main struct Report {
+ @MainActor static func main() async {
+   var failures=0
+   func test(_ name:String,_ ok:Bool){print(ok ? "PASS":"FAIL",name);if !ok{failures+=1}}
+   func stream()->Engine{OfflineFlag.isOn=true;let e=Engine();e.offlineChanged();return e}
+   func waitForFade(_ e:Engine) async {
+      let deadline=ContinuousClock.now.advanced(by:.seconds(5))
+      while e.paused.isEmpty, ContinuousClock.now < deadline {try? await Task.sleep(for:.milliseconds(5))}
+      precondition(!e.paused.isEmpty,"no pause within timeout")
+   }
+   do {let e=stream(),a=e.currentItem!;try? await Task.sleep(for:.milliseconds(200));e.player.currentItem=nil;e.emitEnded(a);e.emitEnded(a);test("stream A ended during fade; no B, A stays paused", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
+   do {let e=stream();e.finalTick();test("no blend planning or preloading during forced stop", e.considers==0 && e.preloads==0)}
+   do {let e=stream(),a=e.currentItem!;e.blend.isActive=true;e.emitEnded(a);test("late blend cannot finishNow",e.blend.finishes==0 && !e.isPlaying && e.pos==0)}
+   do {let e=stream(),a=e.currentItem!;e.loopMode = .one;e.emitEnded(a);test("repeat-one does not replay A",e.player.starts==0 && !e.isPlaying)}
+   do {let e=stream(),a=e.currentItem!;await waitForFade(e);e.emitEnded(a);test("ended delivered after final fade cannot advance", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
+   do {let e=stream(),a=e.currentItem!;e.next();e.emitEnded(a);let b=e.currentItem!;e.emitEnded(b);test("manual Next wins; B naturally advances to C",e.loaded==["B","C"])}
+   do {let e=stream(),a=e.currentItem!;OfflineFlag.isOn=false;e.offlineChanged();e.emitEnded(a);test("mode off releases A for natural B",e.loaded==["B"])}
+   do {let e=stream(),a=e.currentItem!;OfflineFlag.isOn=false;e.offlineChanged();OfflineFlag.isOn=true;e.offlineChanged();e.emitEnded(a);test("off then on rearms A",e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
+   do {let e=Engine();e.pos=1;OfflineFlag.isOn=true;e.offlineChanged();e.emitEnded(e.currentItem!);test("already cached current B naturally advances to C",e.loaded==["C"])}
+   do {let e=stream();await waitForFade(e);e.resume();test("Play cannot restart unavailable A after the fade",e.player.starts==0 && !e.loadIntent.autoplay)}
+   do {let e=stream();e.callEndedInterruption();test("Siri interruption cannot restart held A",e.player.starts==0)}
+   do {let e=stream();e.emitFailure(e.currentItem!);test("stream failure cannot start a fresh load or skip to B",!e.retried && e.loaded.isEmpty && !e.loadIntent.autoplay)}
+   do {let e=stream();OfflineFlag.isOn=false;e.offlineChanged();e.resume();test("mode off allows Play",e.player.starts==1 && e.loadIntent.autoplay)}
+   do {let e=stream();e.next();e.pause();e.resume();test("local B permits Play while offline",e.pos==1 && e.player.starts==1 && e.loadIntent.autoplay)}
+   do {let e=stream(),a=e.currentItem!;e.position=0.8;a.status = .failed;e.emitFailure(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after failed source mode off waits for Play, then reloads A", noStart && e.loaded==["A"] && e.pendingStart?.1==0.8)}
+   do {let e=stream(),a=e.currentItem!;e.player.currentItem=nil;e.emitEnded(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after natural end mode off waits for Play, then reloads A from start", noStart && e.loaded==["A"] && e.pendingStart?.1==0)}
+   exit(failures > 0 ? 1:0)
+ }
+}
+'''
+(o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods))+'\n'+q)
+subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),'-o',str(o/'sim')],check=True)
+sys.exit(subprocess.run([str(o/'sim')]).returncode)

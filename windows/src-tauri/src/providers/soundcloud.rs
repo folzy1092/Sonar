@@ -124,8 +124,16 @@ impl SoundCloud<'_> {
   }
 
   pub async fn user_albums(&self, id: &str) -> Result<Vec<Album>> {
+    self.albums_for(id, album_from_json).await
+  }
+
+  pub async fn released_albums(&self, id: &str) -> Result<Vec<Album>> {
+    self.albums_for(id, released_album).await
+  }
+
+  async fn albums_for(&self, id: &str, parse: fn(&Value) -> Option<Album>) -> Result<Vec<Album>> {
     let v = self.get(&format!("{API}/users/{id}/albums"), &[("limit", "30")]).await?;
-    Ok(v["collection"].as_array().map(|a| a.iter().filter_map(album_from_json).collect()).unwrap_or_default())
+    Ok(v["collection"].as_array().map(|a| a.iter().filter_map(parse).collect()).unwrap_or_default())
   }
 
   /// Репосты пользователя (как вкладка «Reposts» в профиле SoundCloud) — сырой JSON треков, новые первыми.
@@ -382,6 +390,12 @@ fn playlist_cover(p: &Value) -> Option<String> {
   p["artwork_url"].as_str().or(p["tracks"][0]["artwork_url"].as_str()).map(big_artwork)
 }
 
+// На Главной нужна именно дата релиза. В каталоге по-прежнему допустима дата публикации.
+fn released_album(p: &Value) -> Option<Album> {
+  p["release_date"].as_str()?.get(..10)?;
+  album_from_json(p)
+}
+
 /// Альбом SoundCloud — это плейлист с `set_type` album/ep; ref `scalb:<id>`.
 pub fn album_from_json(p: &Value) -> Option<Album> {
   let user = &p["user"];
@@ -556,6 +570,15 @@ mod tests {
       assert!(text.starts_with("#EXTM3U"));
       println!("{}", &text[..text.len().min(1500)]);
     }
+  }
+
+  #[test]
+  fn home_release_never_uses_upload_date() {
+    let mut item = json!({"id": 77, "title": "GTA 666 GOLDEN EDITION", "created_at":"2026-12-21", "published_at":"2026-12-20"});
+    assert!(released_album(&item).is_none());
+    assert_eq!(album_from_json(&item).unwrap().released.as_deref(), Some("2026-12-20"));
+    item["release_date"] = json!("2026-11-27T00:00:00Z");
+    assert_eq!(released_album(&item).unwrap().released.as_deref(), Some("2026-11-27"));
   }
 
   #[test]

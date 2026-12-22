@@ -304,6 +304,13 @@ def _topup_status(status: str, tx: dict) -> str:
 def _report_outcome(con, outcome: str, status: str, order: payments.Order) -> str:
     if outcome != "noop":
         return outcome
+    if status.upper() == "CONFIRMED" and order.plan == payments.TEST_TOPUP_PLAN:
+        # order мог устареть, пока мы ждали GET. Отчёт относится к итогу применения.
+        order = payments.get(con, order.id)
+        if order is None:
+            return "noop"
+        if order.status in ("canceled", "failed"):
+            return "late_confirmation"
     if status.upper() == "CONFIRMED" and order.status == "mismatch":
         if order.plan == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(con, order.id):
             return "noop"

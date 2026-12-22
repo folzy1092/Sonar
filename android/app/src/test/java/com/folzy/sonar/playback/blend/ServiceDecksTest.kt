@@ -234,14 +234,17 @@ private class FakeHost : DecksHost {
     /** Шаг часов; таймеры срабатывают по порядку срока. */
     fun advance(sec: Double, each: () -> Unit = {}) {
         repeat((sec / STEP).roundToInt()) {
-            nowValue += STEP
-            val limit = nowValue + 1e-9
-            while (true) {
-                val due = timers.entries.filter { it.value.first <= limit }.minByOrNull { it.value.first } ?: break
-                timers.remove(due.key)
-                due.value.second()
-            }
+            elapse(STEP)
             each()
+        }
+    }
+
+    fun elapse(sec: Double) {
+        nowValue += sec
+        while (true) {
+            val due = timers.entries.filter { it.value.first <= nowValue + 1e-9 }.minByOrNull { it.value.first } ?: break
+            timers.remove(due.key)
+            due.value.second()
         }
     }
 
@@ -435,6 +438,106 @@ class ServiceDecksCrossfadeTest {
         r.run(0.20)
         assertSame(r.second, r.main)
         assertEquals(1, r.host.promotions.size)
+    }
+
+    @Test
+    fun latePreparationDoesNotLeaveIncomingQuietAfterOutgoingEnds() {
+        for (rate in listOf(1.0, 2.0)) {
+            val r = rig(crossfade = 6.0)
+            val gate = CompletableDeferred<Unit>()
+            r.host.pending["b"] = gate
+            r.first.rate = rate
+            r.seekMain(190.0)
+            r.decks.tick(rate, false)
+            // The six-second window has nearly passed when the resolver finally supplies B.
+            r.seekMain(200.0 - rate)
+            gate.complete(Unit)
+            r.run(0.20, rate)
+            assertSame(r.second, r.main)
+            assertTrue(r.first.isPlaying, "don't hard-cut A on a late start")
+            r.run(0.90, rate)
+            assertEquals(1f, r.second.volume, "A ran out after one wall second at ${rate}x")
+            assertEquals(1, r.first.resets)
+        }
+    }
+
+    /** The next source opens 20–40 ms before A ends; READY alone is not fresh output. */
+    private fun lastTick(rate: Double, tailMs: Int): Rig {
+        val r = rig()
+        r.first.rate = rate
+        r.seekMain(200.0 - rate * tailMs / 1000)
+        r.decks.tick(rate, false)
+        return r
+    }
+
+    @Test
+    fun lastTickConfirmedBIsReusedWhenEndedBeatsTheProbeTimer() {
+        for (rate in listOf(1.0, 2.0)) for (tailMs in listOf(20, 40)) {
+            val r = lastTick(rate, tailMs)
+            r.decks.setExternalGain(0.65f)
+            r.second.step(tailMs / 1000.0)
+            r.first.pause() // Media3 no longer reports isPlaying at STATE_ENDED.
+            assertTrue(r.decks.onItemEnded(), "confirmed B: ${tailMs}ms at ${rate}x")
+            assertSame(r.second, r.main)
+            assertEquals(0.65f, r.main.volume)
+            assertEquals(0, r.second.resets)
+            r.host.advance(1.0)
+            assertEquals(1, r.host.promotions.size)
+            assertEquals(1, r.host.prepares.size)
+        }
+    }
+
+    @Test
+    fun lastTickWithoutFreshOutputUsesNormalEndExactlyOnce() {
+        val r = lastTick(rate = 2.0, tailMs = 20)
+        assertFalse(r.decks.onItemEnded())
+        r.second.step(1.0)
+        r.host.advance(1.0)
+        assertSame(r.first, r.main)
+        assertEquals(1, r.second.resets)
+        assertTrue(r.host.promotions.isEmpty())
+    }
+
+    @Test
+    fun lastTickExpiredProbeRejectsEvenAnAdvancedB() {
+        val r = lastTick(rate = 1.0, tailMs = 40)
+        r.second.step(0.040)
+        r.host.nowValue += 1.0 // main-thread delivery of ENDED and timers was delayed
+        assertFalse(r.decks.onItemEnded())
+        r.host.advance(0.10)
+        assertSame(r.first, r.main)
+        assertTrue(r.host.promotions.isEmpty())
+        assertEquals(1, r.second.resets)
+    }
+
+    @Test
+    fun lastTickQueueReplacementCannotPromoteStaleB() {
+        val r = lastTick(rate = 1.0, tailMs = 40)
+        r.second.step(0.020)
+        r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 180_000))
+        r.decks.onQueueChanged()
+        assertFalse(r.decks.onItemEnded())
+        r.host.advance(1.0)
+        assertSame(r.first, r.main)
+        assertTrue(r.host.promotions.isEmpty())
+        assertEquals(1, r.second.resets)
+    }
+
+    @Test
+    fun confirmedBWithThirtyMsOfRealTailDoesNotRestart() {
+        for (rate in listOf(1.0, 2.0)) {
+            val r = lastTick(rate, tailMs = 80)
+            r.first.step(0.050)
+            r.second.step(0.050)
+            r.host.advance(0.050)
+            assertSame(r.second, r.main)
+            r.host.elapse(0.016)
+            assertTrue(r.main.volume > 0f && r.main.volume < 1f)
+            r.host.elapse(0.017)
+            assertEquals(1f, r.main.volume)
+            assertEquals(0, r.second.resets)
+            assertEquals(1, r.host.promotions.size)
+        }
     }
 
     @Test

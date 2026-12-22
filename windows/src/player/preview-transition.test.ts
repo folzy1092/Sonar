@@ -1,0 +1,152 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { api, type StreamUrl, type Track } from '../lib/api'
+import { settings } from '../lib/settings.svelte'
+import { toast } from '../lib/toast.svelte'
+import type { DeckChain } from './blend/deck-chain'
+import { player } from './player.svelte'
+
+const own: StreamUrl = { kind: 'file', url: 'test', quality: 'test', via: null, source: null }
+// reason describes the original service, not the audio playing on the replacement.
+const reserve: StreamUrl = { ...own, via: { ref: 'sc:11', from: 'ym', service: 'sc', reason: 'preview' } }
+
+function start(stream = reserve, expected = 180_000, fallback = true) {
+  vi.useFakeTimers()
+  vi.spyOn(settings, 'get').mockImplementation(key => ({
+    'audio.fallback': fallback, 'audio.blend': true, 'audio.blend_type': 'filter', 'audio.crossfade': 6,
+    'audio.gapless': true,
+  } as Record<string, boolean | number | 'filter'>)[key] ?? false)
+  const notice = vi.spyOn(toast, 'show').mockImplementation(() => {})
+  const find = vi.spyOn(api, 'streamFallback').mockResolvedValue(own)
+  vi.spyOn(api, 'streamUrl').mockResolvedValue(own)
+  const a = Object.assign(new EventTarget(), { duration: NaN, ended: false, currentTime: 0, playbackRate: 1 })
+  const el = a as unknown as HTMLAudioElement
+  player.tracks = [{ ref: 'ym:1', artist: 'G19', title: 'Wormganger', duration_ms: expected },
+    { ref: 'sc:2', title: 'B', duration_ms: 180_000 }] as Track[]
+  player.order = [0, 1]; player.pos = 0
+  player['audio'] = el
+  player['listen'](el)
+  player['ctx'] = {} as AudioContext
+  player['chains'].set(el, {} as DeckChain)
+  player['loadToken']++
+  player.loading = false
+  player.playing = true
+  player.durationMs = expected
+  player['announce'](stream, 'ym:1')
+  notice.mockClear()
+  const plan = vi.spyOn(player.blend, 'consider').mockReturnValue(false)
+  const abort = vi.spyOn(player.blend, 'abort')
+  const transport = player as unknown as {
+    crossfade(pos: number, span: number): Promise<void>
+    load(autoplay: boolean): Promise<void>
+    attach(s: StreamUrl, ref: string, token: number, intent: { startMs: number }): Promise<void>
+  }
+  const fade = vi.spyOn(transport, 'crossfade').mockResolvedValue()
+  const load = vi.spyOn(transport, 'load').mockImplementation(async () => {
+    player['loadToken']++
+    player['audio'] = { ended: false } as HTMLAudioElement
+  })
+  const attach = vi.spyOn(transport, 'attach').mockImplementation(async () => { a.ended = false })
+  const duration = (seconds: number) => {
+    a.duration = seconds
+    a.dispatchEvent(new Event('durationchange'))
+  }
+  const tick = (seconds: number) => {
+    a.currentTime = seconds
+    player['maybeCrossfade'](el, seconds * 1000)
+  }
+  const end = () => {
+    a.currentTime = 30
+    a.ended = true
+    a.dispatchEvent(new Event('ended'))
+  }
+  return { duration, tick, end, plan, abort, fade, load, attach, find, notice }
+}
+
+afterEach(() => {
+  player['audio'] = null; player['ctx'] = null; player['chains'].clear()
+  player['warmedFor'] = null; player['startedAt'] = 0; player['fallbackShown'] = null
+  player.playing = false; player.loading = false; player.via = null
+  vi.restoreAllMocks(); vi.useRealTimers()
+})
+
+it.each([reserve, own])('Wormganger: no Filter or overlap on 30s preview via $via', async stream => {
+  const h = start(stream)
+  h.duration(30)
+  for (const second of [13, 18, 24, 29.9]) h.tick(second)
+  expect(h.plan).not.toHaveBeenCalled()
+  expect(h.fade).not.toHaveBeenCalled()
+  expect(player.pos).toBe(0)
+  expect(h.find).not.toHaveBeenCalled()
+  h.find.mockResolvedValue(stream.via ? own : reserve)
+  h.end(); h.end()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(h.find).toHaveBeenCalledExactlyOnceWith('ym:1', expect.anything(), stream.via?.ref ?? 'ym:1')
+  expect(h.attach).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'ym:1', expect.any(Number), expect.objectContaining({ startMs: 30_000 }))
+  expect(h.load).not.toHaveBeenCalled()
+  expect(player.pos).toBe(0)
+  h.duration(180); player.loading = false; h.tick(175)
+  expect(h.plan).toHaveBeenCalledOnce()
+  expect(h.fade).toHaveBeenCalledOnce()
+})
+
+it.each(['disabled', 'missing', 'same', 'preview'])('explicit preview, %s: advance once at ended', async reason => {
+  const h = start({ ...reserve, preview: true }, 30_000, reason !== 'disabled')
+  if (reason === 'missing') h.find.mockRejectedValue(new Error('missing'))
+  if (reason === 'same') h.find.mockResolvedValue(reserve)
+  if (reason === 'preview') h.find.mockResolvedValue({ ...own, preview: true })
+  h.tick(24); h.duration(30); h.tick(29.9)
+  expect(h.plan).not.toHaveBeenCalled()
+  expect(h.fade).not.toHaveBeenCalled()
+  expect(h.load).not.toHaveBeenCalled()
+  h.end(); h.end()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(h.find).toHaveBeenCalledTimes(reason === 'disabled' ? 0 : 1)
+  expect(h.attach).not.toHaveBeenCalled()
+  expect(h.load).toHaveBeenCalledOnce()
+  expect(h.notice).toHaveBeenCalledWith('Только отрывок')
+  expect(player.pos).toBe(1)
+})
+
+it('waits for duration, cancels an obsolete plan when duration shrinks', () => {
+  const h = start()
+  h.tick(175)
+  expect(h.plan).not.toHaveBeenCalled()
+  h.duration(180); h.tick(13)
+  expect(h.plan).toHaveBeenCalledOnce()
+  h.duration(30); h.tick(24)
+  expect(h.abort).toHaveBeenCalled()
+  expect(h.plan).toHaveBeenCalledOnce()
+  expect(h.fade).not.toHaveBeenCalled()
+})
+
+it.each([30, 180])('full %ss replacement retains normal scheduling and crossfade', seconds => {
+  const h = start(reserve, seconds * 1000)
+  h.duration(seconds); h.tick(seconds - 6)
+  expect(h.plan).toHaveBeenCalledOnce()
+  expect(h.fade).toHaveBeenCalledWith(1, 6000)
+})
+
+it('manual Next wins over late continuation and old ended events', async () => {
+  const h = start()
+  let resolve!: (s: StreamUrl) => void
+  h.find.mockImplementation(() => new Promise(done => { resolve = done }))
+  h.duration(30); h.end()
+  expect(player.pos).toBe(0)
+  await player.next()
+  resolve(own); await vi.advanceTimersByTimeAsync(1)
+  h.end()
+  expect(h.attach).not.toHaveBeenCalled()
+  expect(h.load).toHaveBeenCalledOnce()
+  expect(player.pos).toBe(1)
+})
+
+it('still looks for full A when the second media retry found a preview', async () => {
+  const h = start()
+  player['fallbackTried'] = player['loadToken']
+  player['fallbackCount'] = 2
+  h.duration(30); h.end(); h.end()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(h.find).toHaveBeenCalledExactlyOnceWith('ym:1', expect.anything(), 'sc:11')
+  expect(h.attach).toHaveBeenCalledOnce()
+  expect(h.load).not.toHaveBeenCalled()
+})

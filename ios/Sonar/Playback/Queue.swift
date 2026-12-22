@@ -21,6 +21,15 @@ enum PlaybackLoadIntent {
 
     var autoplay: Bool { self == .play }
 
+    enum ResumeAction { case playItem, waitForLoad, startLoad }
+
+    /// Повторный Play меняет намерение, но не отбирает у текущего запроса право установить трек.
+    mutating func requestPlay(hasItem: Bool, isLoading: Bool) -> ResumeAction {
+        self = .play
+        if hasItem { return .playItem }
+        return isLoading ? .waitForLoad : .startLoad
+    }
+
     func autoplayForReload(isPlaying: Bool, isLoading: Bool) -> Bool {
         autoplay && (isPlaying || isLoading)
     }

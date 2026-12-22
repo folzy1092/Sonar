@@ -292,7 +292,6 @@ const strings = {
     mask-image: linear-gradient(transparent, #000 8%, #000 92%, transparent);
   }
   .lines :global(li) {
-    padding: 6px 0;
     font-size: clamp(18px, 2.4vw, 24px);
     font-weight: 600;
     line-height: 1.3;
@@ -300,8 +299,21 @@ const strings = {
     transform-origin: left center;
     transition: color var(--t) var(--ease), opacity var(--t) var(--ease), transform var(--t) var(--ease);
   }
-  .lines :global(li.is-gap) { min-height: 1.3em; }
-  .lines.is-live :global(li) { opacity: 0.55; cursor: pointer; }
+  .lines :global(li.is-gap) { min-height: 1.3em; padding: 6px 0; }
+  .lines :global(.lyric-line) {
+    display: block;
+    width: 100%;
+    border: 0;
+    padding: 6px 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+  }
+  .lines.is-live :global(li) { opacity: 0.55; }
+  .lines.is-live :global(.lyric-line:not(:disabled)) { cursor: pointer; }
+  .lines.is-live :global(li:focus-within) { opacity: 1; }
+  .lines :global(.lyric-line:focus-visible) { outline: 2px solid currentColor; outline-offset: -2px; }
   .lines.is-live :global(li:hover) { opacity: 0.85; }
   .lines.is-live :global(li.is-past) { opacity: 0.4; }
   .lines.is-live :global(li.is-now) { color: var(--text); opacity: 1; transform: scale(1.02); }

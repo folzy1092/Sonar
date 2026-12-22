@@ -36,16 +36,20 @@
   import OfflineHome from './OfflineHome.svelte'
 
   let listen = $state<HTMLButtonElement>()
-  let hour = $state(new Date().getHours())
+  let clock = $state(new Date())
+  const hour = $derived(clock.getHours())
   const hello = $derived(DAYPART_TEXT[daypart(hour)].hello)
   $effect(() => {
-    if (router.page === 'home' && !offline.on) return watchLocalHour(value => { hour = value })
+    if (router.page !== 'home' || offline.on) return
+    return watchLocalHour(() => untrack(() => {
+      const now = new Date()
+      if (clock.toDateString() !== now.toDateString()) void home.loadReleases()
+      clock = now
+    }))
   })
   const name = $derived(settings.get('profile.name')?.trim() || home.account?.name?.trim() || '')
 
-  // За последнюю неделю пусто — берём самые свежие доступные релизы.
-  const week = $derived(weekReleases(home.releases))
-  const releases = $derived(week.length ? week : home.releases)
+  const releases = $derived(weekReleases(home.releases, clock.getTime()))
 
   /** Значок пустой мозаики подборки. */
   const MIX_ICON: Record<MixId, IconName> = { capsule: 'sparkles', daypart: 'clock', recent: 'history', new: 'disc', fresh: 'trending', like: 'music' }
@@ -183,7 +187,7 @@
   {#if releases.length}
     <Shelf wheel>
       {#each releases as a (a.ref)}
-        <Tile title={a.title} subtitle={a.artist} meta={releaseLabel(a.released) ?? (a.year ? String(a.year) : undefined)} image={a.cover_url} icon="disc" source={a.ref} onclick={() => openAlbum(a)} />
+        <Tile title={a.title} subtitle={a.artist} meta={releaseLabel(a.released, clock)} image={a.cover_url} icon="disc" source={a.ref} onclick={() => openAlbum(a)} />
       {/each}
     </Shelf>
   {:else if home.releasesLoading}

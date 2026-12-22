@@ -1,0 +1,61 @@
+<!doctype html><meta charset="utf-8"><title>Sonar · BLEND-PREVIEW-01</title>
+<script type="module">
+import { player } from '/src/player/player.svelte.ts'
+import { api } from '/src/lib/api.ts'
+import { settings } from '/src/lib/settings.svelte.ts'
+
+// Real media clock and both Web Audio chains. Only the provider and persistence are simulated.
+function tone(seconds, hz) {
+  const n = seconds * 8000, data = new DataView(new ArrayBuffer(44 + n * 2))
+  const label = (offset, text) => [...text].forEach((c,i) => data.setUint8(offset + i, c.charCodeAt(0)))
+  label(0,'RIFF'); data.setUint32(4,36 + 2*n,true); label(8,'WAVEfmt ')
+  data.setUint32(16,16,true); data.setUint16(20,1,true); data.setUint16(22,1,true)
+  data.setUint32(24,8000,true); data.setUint32(28,16000,true)
+  data.setUint16(32,2,true); data.setUint16(34,16,true); label(36,'data'); data.setUint32(40,n*2,true)
+  for (let i=0; i<n; i++) data.setInt16(44+2*i, 700*Math.sin(2*Math.PI*i*hz/8000), true)
+  return URL.createObjectURL(new Blob([data.buffer],{type:'audio/wav'}))
+}
+for (const name of ['cacheTracks','mediaUpdate','savePlayerState','setSetting','recentKeep','obsClock','recordPlay']) {
+  api[name] = async () => {}
+}
+api.fillTracks = async () => ({tracks:[], failed:[]})
+api.trackSound = async () => null
+settings.set('audio.blend', true)
+settings.set('audio.blend_type', 'filter')
+settings.set('audio.fallback', true)
+settings.set('audio.crossfade', 6)
+settings.set('audio.mse', false)
+
+const a = new Audio(), b = new Audio()
+player.decks = [a,b]
+player.audio = a
+for (const el of player.decks) player.listen(el)
+player.connectAnalyser()
+const trace = window.trace = { seconds:[], plans:0, overlap:0, advance:0, retries:0, bStarts:0 }
+const consider = player.blend.consider.bind(player.blend)
+player.blend.consider = c => { if (!trace.end) trace.plans++; return consider(c) }
+b.addEventListener('play', () => trace.bStarts++)
+const fade = player.crossfade.bind(player)
+player.crossfade = (...args) => { trace.overlap++; return fade(...args) }
+a.addEventListener('timeupdate', () => {
+  if (trace.end || a.currentTime < 13 || a.currentTime > 24.5) return
+  trace.seconds.push([a.currentTime, player.pos, b.readyState, b.paused, player.chains.get(b).gain.gain.value])
+})
+a.addEventListener('ended', () => { trace.end = a.currentTime }, true)
+const next = player.next.bind(player)
+player.next = manual => { trace.advance++; trace.reason = manual ? 'manual' : 'ended'; return next(manual) }
+const file = (url, via=null) => ({kind:'file',url,quality:'WAV',via,source:null})
+const sample = file(tone(30,220),{ref:'sc:11',service:'sc',from:'ym',reason:'unavailable'})
+const full = file(tone(180,220)), following = file(tone(90,330))
+api.streamUrl = async ref => ref === 'ym:1' ? sample : following
+api.streamFallback = async (ref, track, ended) => {
+  trace.retries++
+  if (ref !== 'ym:1' || ended !== 'sc:11' || !location.search) throw Error('missing')
+  return full
+}
+const track = {ref:'ym:1',title:'Wormganger',artist:'G19',artists:[],duration_ms:180000,cover_url:null,available:true}
+window.player = player
+await player.ctx.resume()
+await player.playList([track, {...track,ref:'sc:2',title:'B',duration_ms:90000}],0,null)
+trace.started = player.blendOn && settings.get('audio.blend_type') === 'filter'
+</script>

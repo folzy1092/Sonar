@@ -58,13 +58,14 @@ class Order:
     sub_id: int | None
     created_at: int
     checked_at: int | None
+    currency: str
 
     @classmethod
     def of(cls, r: sqlite3.Row | None) -> Order | None:
         if r is None:
             return None
         return cls(r["id"], r["user_id"], r["plan"], r["months"], r["amount"], r["method"], r["provider_id"],
-                   r["status"], r["sub_id"], r["created_at"], r["checked_at"])
+                   r["status"], r["sub_id"], r["created_at"], r["checked_at"], r["currency"])
 
 
 def price(plan: str, period: str) -> int:
@@ -223,9 +224,10 @@ def _apply_topup(con, order, status, amount, currency, now):
         return "canceled"
     # По документации первоначальный CONFIRMED и снятие спора неразличимы, даже с верными заголовками.
     # Запоздавший повтор исходного callback не может раскрыть замороженный остаток.
-    if status != "CONFIRMED" or order.status in ("paid", "disputed"):
+    if status != "CONFIRMED" or order.status != "pending":
         return "noop"
-    if not order.user_id or not _exact_topup(amount, currency):
+    if (not order.user_id or order.amount != TEST_TOPUP_RUB or order.currency != "RUB"
+            or order.method != TEST_TOPUP_METHOD or not _exact_topup(amount, currency)):
         _set(con, order.id, "mismatch", now)
         return "mismatch"
     con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
@@ -235,11 +237,12 @@ def _apply_topup(con, order, status, amount, currency, now):
     return "paid"
 
 
-def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None) -> None:
+def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None) -> bool:
     """Platega приняла заказ: запомнить её номер, ждём оплату."""
     now = now or now_ms()
-    con.execute("UPDATE payments SET provider_id = ?, status = 'pending', updated_at = ?, checked_at = ? WHERE id = ?",
-                (provider_id, now, now, order_id))
+    return con.execute("UPDATE payments SET provider_id = ?, status = 'pending', updated_at = ?, checked_at = ?"
+                       " WHERE id = ? AND (plan != ? OR (provider_id IS NULL AND status = 'created' AND trim(?) != ''))",
+                       (provider_id, now, now, order_id, TEST_TOPUP_PLAN, provider_id)).rowcount == 1
 
 
 def fail(con: sqlite3.Connection, order_id: str, now: int | None = None) -> None:

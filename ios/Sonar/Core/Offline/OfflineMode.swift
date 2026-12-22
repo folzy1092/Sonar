@@ -40,6 +40,7 @@ final class OfflineMode {
         OfflineFlag.set(on)
         settings.set(OfflineFlag.key, on)
         guard on else {
+            PlaybackEngine.shared.offlineChanged() // отменить незавершенное затухание недоступного трека
             // сеть вернули: только синк (свой таймер); проверки обновлений и новинок — по своему расписанию
             SyncService.shared.start()
             DownloadStore.shared.resume()

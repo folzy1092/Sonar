@@ -263,6 +263,8 @@ export interface ServiceState {
 }
 
 export interface StreamUrl {
+  /** Признак звучащего потока. via.reason описывает заменённый источник. */
+  preview?: boolean
   kind: 'file' | 'hls'
   url: string
   /** Что реально играет: «AAC 160», «MP3 320», «FLAC», «Opus 160 · YouTube Music». */
@@ -533,7 +535,8 @@ export const api = {
   /** Свой поток открылся, но не играет — тот же трек из резервного сервиса (или ошибка). */
   /** «Поделиться»: тот же трек в YouTube Music, SoundCloud и Яндексе (services/share.rs, ≤ 4 с). */
   shareTwins: (trackRef: string, track?: Track) => call<ShareTwins>('share_twins', { trackRef, track: track ?? null }),
-  streamFallback: (trackRef: string, track?: Track) => call<StreamUrl>('stream_fallback', { trackRef, track: track ?? null }),
+  streamFallback: (trackRef: string, track?: Track, endedPreview?: string) =>
+    call<StreamUrl>('stream_fallback', { trackRef, track: track ?? null, endedPreview: endedPreview ?? null }),
 
   cacheTracks: (tracks: Track[]) => call<void>('cache_tracks', { tracks }),
   /** «Sonar Mix офлайн»: следующие треки — в кэш треков заранее (фоном; кэш выключен — ничего). */
@@ -706,7 +709,7 @@ export const api = {
   similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit }),
   cachedTracks: (refs: string[]) => call<Track[]>('cached_tracks', { refs }),
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
-  homeReleases: () => call<Album[]>('home_releases'),
+  homeReleases: (days: string[]) => call<Album[]>('home_releases', { days }),
   /** Новинки любимых исполнителей для колокольчика (commands.rs `release_feed`). */
   releaseFeed: (filter?: { allow: string[]; block: string[] }) => call<ReleaseItem[]>('release_feed', filter ?? {}),
   /** Сырьё «Вкуса» за 90 дней (commands.rs `taste_sources`, TASTE_AUTO). */
