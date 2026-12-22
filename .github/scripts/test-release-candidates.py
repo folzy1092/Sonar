@@ -1,6 +1,8 @@
 """Офлайн-контракт точки входа, повторов и пакетов обычных входящих."""
 import copy
 import hashlib
+import json
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Lock
@@ -26,7 +28,7 @@ def run(platform="windows", **override):
 def result(platform, known=(), posts=None, state=None, current=SHA, *, reads=None, verifies=None, enforced=False):
     calls = []
     state = list(state) if state is not None else [run(platform)]
-    def api(path, data=None):
+    def api(path, data=None, **_):
         calls.append((path, data))
         if "/runs?" in path:
             return {"total_count": len(known), "workflow_runs": list(known)}
@@ -339,6 +341,99 @@ class Packages(unittest.TestCase):
         for i in (0,2):
             copied=copy.deepcopy(rel);copied["assets"][i]["digest"]="sha256:"+"0"*64
             with self.assertRaises(ValueError): self.verify("windows",k,tag,sig,copied)
+
+class DispatchedRead(unittest.TestCase):
+    """Real prepare → api → gh argument + stdout/stderr contract; subprocess only is stubbed."""
+
+    def replay(self, platform, replies, calls, checks, *, enforced=True, tracked=None, tick=None):
+        def cli(args, **kw):
+            path = args[-1].removeprefix("repos/" + r.REPO + "/")
+            calls.append((path, "--method" in args))
+            if "/runs?" in path:
+                body = {"total_count": int(tracked is not None), "workflow_runs": [tracked] if tracked else []}
+            elif path == "git/ref/heads/main":
+                body = {"object": {"sha": SHA}}
+            elif path.endswith("/dispatches"):
+                body = {"workflow_run_id": 123}
+            elif path == "actions/runs/123":
+                if tick is not None:
+                    tick.append(kw["timeout"])
+                reply = replies.pop(0)
+                if isinstance(reply, BaseException):
+                    raise reply
+                status, headers, body = reply
+                # gh emits LF between status/headers and CRLF before body; do not infer HTTP from JSON text.
+                head = (f"HTTP/2.0 {status} mock\n" + "".join(k + ": " + v + "\n" for k,v in headers.items()) +
+                        "\r\n").encode() if "--include" in args else b""
+                out = head + json.dumps(body).encode()
+                if status >= 400:
+                    raise subprocess.CalledProcessError(1, args, output=out, stderr=b"gh: message not classified by its text")
+                return subprocess.CompletedProcess(args, 0, stdout=out)
+            else:
+                raise AssertionError(path)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(body).encode())
+        def verify(p, tag, sha, keys):
+            checks.append((p, tag, sha))
+            return tag
+        with patch.object(r.subprocess, "run", side_effect=cli), patch.object(r.time, "sleep") as sleep, \
+                patch.object(r.time, "monotonic", return_value=0), patch.object(r, "verify_candidate", side_effect=verify):
+            return r.prepare(platform, SHA, [], {}, 32, "1.2.0", enforced), sleep.call_args_list
+
+    def test_all_three_survive_transient_exact_get_and_keep_single_access_dispatch(self):
+        for p in r.PLATFORMS:
+            calls, verified, timeouts = [], [], []
+            ok = run(p, display_title=r.candidate_title(SHA, True))
+            tag, sleeps = self.replay(p, [(404, {}, {}), (503, {}, {}), (429, {"Retry-After": "9"}, {}),
+                                          (200, {}, ok)], calls, verified, tick=timeouts)
+            self.assertEqual([u for u, post in calls if post], [f"actions/workflows/{p}.yml/dispatches"])
+            self.assertEqual([u for u, post in calls if u.startswith("actions/runs/")], ["actions/runs/123"] * 4)
+            self.assertEqual(verified, [(p, tag, SHA)])
+            self.assertGreaterEqual(sleeps[-1].args[0], 9)
+            self.assertTrue(all(0 < t <= 20 for t in timeouts))
+
+    def test_transient_transport_on_confirmed_id_retries_without_rerun(self):
+        p = "ios"
+        ok = run(p, display_title=r.candidate_title(SHA, True))
+        calls, checks = [], []
+        self.replay(p, [subprocess.TimeoutExpired("gh", 8),
+                        subprocess.CalledProcessError(1, "gh", stderr=b"error connecting to api.github.com"),
+                        (200, {}, ok)], calls, checks, tracked={**ok, "status": "in_progress", "conclusion": None})
+        self.assertFalse(any(post for _, post in calls))
+        self.assertEqual(len(checks), 1)
+
+    def test_terminal_errors_do_not_retry_or_claim_verified(self):
+        for code, headers in ((401, {}), (403, {}), (422, {}), (429, {"Retry-After": "3600"})):
+            with self.subTest(code=code):
+                calls, checks = [], []
+                with self.assertRaises((ValueError, subprocess.SubprocessError)):
+                    self.replay("ios", [(code, headers, {"message": "connection reset"})], calls, checks)
+                self.assertEqual(checks, [])
+                self.assertEqual(calls.count(("actions/runs/123", False)), 1)
+                self.assertEqual(sum(post for _, post in calls), 1)
+
+    def test_404_after_confirmation_or_unknown_cli_exit_is_terminal(self):
+        for error in ((404, {}, {}), subprocess.CalledProcessError(1, ["gh"], stderr=b"gh auth login required"),
+                      subprocess.CalledProcessError(1, ["gh"], stderr=b"error connecting to api.github.com (HTTP 403)")):
+            calls, verified = [], []
+            known = run("ios", status="in_progress", conclusion=None, display_title=r.candidate_title(SHA, True))
+            with self.assertRaises((ValueError, subprocess.SubprocessError)):
+                self.replay("ios", [error], calls, verified, tracked=known)
+            self.assertEqual(calls.count(("actions/runs/123", False)), 1)
+            self.assertFalse(any(post for _, post in calls))
+            self.assertFalse(verified)
+
+    def test_unavailable_bounded_without_another_dispatch_or_source_change(self):
+        ok = run("ios", display_title=r.candidate_title(SHA, True))
+        for replies, error in (([(404, {}, {})] * 5, r.PendingRunMetadataError),
+                               ([(503, {}, {}), (200, {}, {**ok, "head_sha": OTHER})], ValueError),
+                               ([(503, {}, {}), (200, {}, {**ok, "display_title": r.candidate_title(SHA, False)})], ValueError)):
+            with self.subTest(error=error):
+                size, calls, checks = len(replies), [], []
+                with self.assertRaises(error):
+                    self.replay("ios", replies.copy(), calls, checks)
+                self.assertEqual(calls.count(("actions/runs/123", False)), size)
+                self.assertEqual(sum(post for _, post in calls), 1)
+                self.assertEqual(checks, [])
 
 
 class Workflow(unittest.TestCase):

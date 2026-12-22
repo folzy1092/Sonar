@@ -21,6 +21,8 @@ RUN_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "timed_out", "a
 # GitHub уже вернул ID dispatch, а поля /runs/{id} еще могут быть предварительными.
 INITIAL_METADATA_DELAYS = (1, 2, 4, 8)
 INITIAL_METADATA_WINDOW = 20
+RUN_READ_WINDOW = 90  # позволяет уважить короткий Retry-After, не ждать часами
+RUN_GET_TIMEOUT = 15
 
 
 class IncompleteCandidateError(ValueError):
@@ -30,26 +32,81 @@ class IncompleteCandidateError(ValueError):
 
 
 class PendingRunMetadataError(ValueError):
-    def __init__(self, link):
+    def __init__(self, link, reason="предварительные метаданные"):
         self.link = link
-        super().__init__(f"{link}: ещё не подтверждены метаданные запуска; новый запрос не отправлялся")
+        super().__init__(f"{link}: ещё не подтверждены метаданные запуска ({reason}); новый запрос не отправлялся")
 
 
 def command(*args):
     return subprocess.check_output(args, cwd=ROOT, timeout=90).decode().strip()
 
 
-def api(path, data=None, *, binary=False):
+class RunReadError(ValueError):
+    """Только категория; не помещать в сообщения тело ответа, stderr или заголовки."""
+
+    def __init__(self, status, wait=0):
+        self.status, self.wait = status, wait
+        super().__init__(f"GET запуска: HTTP {status}" if status else "GET запуска: временная ошибка сети")
+
+
+def run_read_reply(raw):
+    parts = re.split(rb"\r?\n\r?\n", raw or b"", maxsplit=1)
+    lines = parts[0].splitlines()
+    m = re.fullmatch(rb"HTTP/[0-9.]+ ([0-9]{3})(?: .*)?", lines[0]) if len(parts) == 2 and lines else None
+    if not m:
+        return None, 0, b""
+    code = int(m[1])
+    headers = {k.strip().lower(): v.strip() for line in lines[1:] for k, sep, v in [line.partition(b":")] if sep}
+    wait = 0
+    if code == 429 or 500 <= code < 600:
+        retry = headers.get(b"retry-after")
+        # Несовместимый или далекий срок означает «остановиться», не ранний повтор.
+        if retry is not None:
+            wait = int(retry) if re.fullmatch(rb"[0-9]{1,9}", retry) else RUN_READ_WINDOW
+        elif code == 429:
+            wait = 60
+        if headers.get(b"x-ratelimit-remaining") == b"0":
+            reset = headers.get(b"x-ratelimit-reset", b"")
+            wait = max(wait, int(reset) - int(time.time()) if re.fullmatch(rb"[0-9]{1,12}", reset) else RUN_READ_WINDOW)
+    return code, wait, parts[1]
+
+
+def api(path, data=None, *, binary=False, timeout=90):
     args = ["gh", "api", "-H", "X-GitHub-Api-Version: 2022-11-28"]
+    run_get = data is None and re.fullmatch(r"actions/runs/[1-9][0-9]*", path) is not None
+    if run_get:
+        args += ["--include"]
     if binary:
         args += ["-H", "Accept: application/octet-stream"]
     if data is not None:
         args += ["--method", "POST", "--input", "-"]
-    result = subprocess.run([*args, f"repos/{REPO}/{path}"], cwd=ROOT, check=True, capture_output=True,
-                            input=json.dumps(data).encode() if data is not None else None, timeout=90)
+    try:
+        result = subprocess.run([*args, f"repos/{REPO}/{path}"], cwd=ROOT, check=True, capture_output=True,
+                                input=json.dumps(data).encode() if data is not None else None, timeout=timeout)
+    except subprocess.CalledProcessError as error:
+        if not run_get:
+            raise
+        code, wait, _ = run_read_reply(error.stdout)
+        if code is not None:
+            raise RunReadError(code, wait) from None
+        # Не приравнивать ошибки авторизации, конфигурации и неизвестные сбои CLI к сетевым.
+        message = (error.stderr or b"").lower()
+        if b"http " in message:
+            raise  # неоднозначный HTTP-ответ без строки статуса — не транспортный сбой
+        if any(fragment in message for fragment in (b"error connecting to api.github.com", b"i/o timeout",
+                b"connection reset by peer", b"temporary failure in name resolution", b"tls handshake timeout")):
+            raise RunReadError(None) from None
+        raise
+    body = result.stdout
+    if run_get:
+        code, wait, body = run_read_reply(body)
+        if code is None:
+            raise ValueError("GET запуска: нет заголовка HTTP")
+        if code != 200:
+            raise RunReadError(code, wait)
     if binary:
-        return result.stdout.decode("ascii").strip()
-    return json.loads(result.stdout) if result.stdout.strip() else {}
+        return body.decode("ascii").strip()
+    return json.loads(body) if body.strip() else {}
 
 
 def verify_candidate(platform, tag, sha, keys):
@@ -126,6 +183,45 @@ def provisional_run(platform, run_id, run):
     return True
 
 
+def read_run(platform, sha, run_id, link, enforced, initial):
+    # Один и тот же ID, только GET. Бюджет общий для ошибок транспорта и предварительных данных.
+    start = time.monotonic()
+    deadline = start + RUN_READ_WINDOW
+    reason = "истекло время чтения"
+    for delay in (*INITIAL_METADATA_DELAYS, None):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        wait, reason = 0, "предварительные метаданные"
+        try:
+            run = api(f"actions/runs/{run_id}", timeout=min(RUN_GET_TIMEOUT, left))
+        except subprocess.TimeoutExpired:
+            reason = "таймаут GET"
+        except RunReadError as error:
+            status = error.status
+            transient = status is None or status == 429 or (status == 404 and initial) or 500 <= status < 600
+            if not transient:
+                raise ValueError(f"{link}: {error}") from None
+            reason, wait = str(error), error.wait
+            if status == 404 and time.monotonic() - start + (delay or 0) >= INITIAL_METADATA_WINDOW:
+                break
+        else:
+            if confirmed_run(platform, sha, run_id, run, enforced):
+                return run
+            if not initial or not provisional_run(platform, run_id, run):
+                raise ValueError(f"{link}: метаданные не соответствуют ожидаемому запуску кандидата")
+            if time.monotonic() - start + (delay or 0) >= INITIAL_METADATA_WINDOW:
+                break
+        if delay is None:
+            break
+        delay = max(wait, delay)
+        if time.monotonic() + delay >= deadline:
+            break
+        print(f"{platform}: {reason}; GET того же запуска {run_id} через {delay} с", flush=True)
+        time.sleep(delay)
+    raise PendingRunMetadataError(link, reason)
+
+
 def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_access=False):
     def package_tag(run):
         return (f'windows-v{win_version}+{run["run_number"]}' if platform == "windows"
@@ -152,8 +248,6 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_
     if len(found) > 1:
         raise ValueError(f"{platform}: найдено несколько кандидатов одного коммита")
     attempt = 1
-    metadata_delays = iter(())
-    metadata_until = 0.0
     enforced_run = require_build_access
     if found:
         run, enforced_run = found[0]
@@ -184,23 +278,13 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_
         run_id = response.get("workflow_run_id")
         if not positive_int(run_id):
             raise ValueError(f"{platform}: GitHub не вернул ID запуска; повторный запрос не отправлялся")
-        metadata_delays = iter(INITIAL_METADATA_DELAYS)
-        metadata_until = time.monotonic() + INITIAL_METADATA_WINDOW
     link = f"https://github.com/{REPO}/actions/runs/{run_id}"
     print(f"{platform}: {link}", flush=True)
     until = time.monotonic() + 105 * 60
     waiting_for_metadata = not found
     run_number = found[0][0]["run_number"] if found else None
     while time.monotonic() < until:
-        run = api(f"actions/runs/{run_id}")
-        if not confirmed_run(platform, sha, run_id, run, enforced_run):
-            if not waiting_for_metadata or not provisional_run(platform, run_id, run):
-                raise ValueError(f"{link}: метаданные не соответствуют ожидаемому запуску кандидата")
-            delay = next(metadata_delays, None)
-            if delay is None or time.monotonic() + delay >= metadata_until:
-                raise PendingRunMetadataError(link)
-            time.sleep(delay)  # Повторяется только GET того же ID, не dispatch.
-            continue
+        run = read_run(platform, sha, run_id, link, enforced_run, waiting_for_metadata)
         waiting_for_metadata = False
         if run_number is None:
             run_number = run["run_number"]
