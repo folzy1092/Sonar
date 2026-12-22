@@ -435,7 +435,7 @@ struct FullPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(.vertical, style == .large ? 0 : 18)
+        .padding(.vertical, CoverColumn.verticalInset(height: coverFrame.height, style: style))
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
         .contentShape(Rectangle())
         .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,

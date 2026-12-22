@@ -82,14 +82,14 @@ final class PlayerMetricsTests: XCTestCase {
         for (height, top, bottom) in screens {
             let room = PlayerMetrics.coverRoom(screenHeight: height, safeTop: top, safeBottom: bottom)
             let side = CoverColumn.coverSide(area: CGSize(width: 390 - 36, height: room), style: .standard) ?? 0
-            if height == 667 {
-                // iPhone SE: честно не влезает — 210 pt при запасе под исполнителем 24; не подгоняем числа (отчёт Э1)
-                XCTAssertEqual(side, 210, accuracy: 0.001, "экран 667")
-            } else {
-                XCTAssertGreaterThanOrEqual(side, 220, "экран \(height): сторона обложки «Обычный» \(side) pt")
-            }
+            XCTAssertGreaterThanOrEqual(side, 220, "экран \(height): сторона обложки «Обычный» \(side) pt")
+            XCTAssertLessThanOrEqual(side + 2 * CoverColumn.verticalInset(height: room, style: .standard), room)
         }
-        // 844: 844 − 34 − 159 − 27 − 136 − 24 = 464; шапка кончается на 47 + 11 + 44 = 102; 362 − 36 = 326
-        XCTAssertEqual(PlayerMetrics.coverRoom(screenHeight: 844, safeTop: 47, safeBottom: 34), 362)
+        XCTAssertEqual(CoverColumn.verticalInset(height: 240, style: .standard), 10)
+        XCTAssertEqual(CoverColumn.verticalInset(height: 240, style: .vinyl), 18)
+        XCTAssertEqual(CoverColumn.verticalInset(height: 356, style: .standard), 18)
+        XCTAssertEqual(CoverColumn.coverSide(area: CGSize(width: 339, height: 190), style: .standard), 190)
+        // Обложка добавляет 2 pt к полосе и 4 pt над транспортом.
+        XCTAssertEqual(PlayerMetrics.coverRoom(screenHeight: 844, safeTop: 47, safeBottom: 34), 356)
     }
 }

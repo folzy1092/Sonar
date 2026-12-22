@@ -299,11 +299,16 @@ enum PlayerMetrics {
             + Title.chipHeight + Title.chipToTitle
     }
 
+    /// При двух строках названия на SE первым сокращается воздух вокруг квадрата, не зона кнопок.
+    static let minimumCoverSide: CGFloat = 220
+    static let coverVerticalMargin: CGFloat = 18
+
     /// Место для обложки вида «Обычный»: между низом шапки (верх +11, высота 44) и верхом блока названия.
     /// Блок растёт вверх от полосы: низ капсулы значков стоит на нижней безопасной зоне.
     static func coverRoom(screenHeight: CGFloat, safeTop: CGFloat, safeBottom: CGFloat) -> CGFloat { // PLAYER_D4 §2
         let headerBottom = safeTop + CoverHeader.topOffset + CoverHeader.contextHeight
-        let bottomBlockTop = screenHeight - safeBottom - Bottom.stackHeight - Title.toBar - titleBlockHeight - belowArtistReserve
+        let controls = Bottom.stackHeight + Bottom.coverBarExtra + Bottom.coverTransportExtra
+        let bottomBlockTop = screenHeight - safeBottom - controls - Title.toBar - titleBlockHeight - belowArtistReserve
         return bottomBlockTop - headerBottom
     }
 }

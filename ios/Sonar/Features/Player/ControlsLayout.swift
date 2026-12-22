@@ -48,12 +48,19 @@ enum PlayerControlsLayout {
 
 /// Колонка под обложкой полного плеера (FIXES Э5б §1.3): название, полоса, время и капсулы — по краю картинки.
 enum CoverColumn {
-    /// Поля обложки в `coverArea`: «Обычный» — 10 по бокам и 18 сверху и снизу, «Пластинка» — 6 и 18.
+    static func verticalInset(height: CGFloat, style: PlayerStyle) -> CGFloat {
+        switch style {
+        case .large: 0
+        case .standard: min(PlayerMetrics.coverVerticalMargin, max(0, (height - PlayerMetrics.minimumCoverSide) / 2))
+        case .vinyl: PlayerMetrics.coverVerticalMargin
+        }
+    }
+
     static func coverSide(area: CGSize, style: PlayerStyle) -> CGFloat? {
         switch style {
         case .large: nil
-        case .standard: max(0, min(area.width - 20, area.height - 36))
-        case .vinyl: max(0, min(area.width - 12, area.height - 36))
+        case .standard: max(0, min(area.width - 20, area.height - 2 * verticalInset(height: area.height, style: style)))
+        case .vinyl: max(0, min(area.width - 12, area.height - 2 * verticalInset(height: area.height, style: style)))
         }
     }
 
