@@ -1,5 +1,7 @@
 // Польский словарь (settings2): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Управлять': 'Zarządzaj',
+  'Нужно обновить вход': 'Zaloguj się ponownie',
   'Аватар обновлён': 'Awatar zaktualizowany',
   'Не получилось открыть картинку': 'Nie udało się otworzyć obrazu',
   'Выбрать аватар': 'Wybierz awatar',

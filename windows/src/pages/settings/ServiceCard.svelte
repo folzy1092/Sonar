@@ -22,7 +22,7 @@
   import { t } from '../../lib/i18n.svelte'
   import { account } from '../../lib/account.svelte'
   import { firstArtists } from '../../lib/first-artists.svelte'
-  import { api, errorText, type ServiceState, type ServiceStatus } from '../../lib/api'
+  import { api, errorText, type ServiceCheck, type ServiceState, type ServiceStatus } from '../../lib/api'
   import { ICONS } from '../../lib/service-icons'
   import { reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
@@ -30,11 +30,19 @@
 
   let {
     info,
+    managed = false,
+    checking = false,
+    offlineMode = false,
+    check,
     state: current,
     onchange,
     lock = $bindable(FREE_LOCK),
   }: {
     info: ServiceInfo
+    managed?: boolean
+    checking?: boolean
+    offlineMode?: boolean
+    check?: ServiceCheck
     state: ServiceState | ServiceStatus | null
     /** Новый статус после входа, ключей или отключения (родитель кладёт его к себе, как раньше). */
     onchange: (next: ServiceStatus) => void
@@ -51,6 +59,32 @@
   let manual = $state(false)
 
   const isConnected = $derived(!!current?.connected)
+  let expanded = $state(false)
+  const compact = $derived(managed && isConnected)
+  const codeHttp = $derived(!check?.ok && !check?.cert ? check?.error?.match(/\bHTTP (\d{3})\b/)?.[1] : undefined)
+  const renew = $derived(!offlineMode && !checking && codeHttp === '401')
+  const report = $derived.by(() => {
+    if (offlineMode) return t('Нет сети')
+    if (!isConnected) return ''
+    if (checking) return t('Проверяю…')
+    if (!check) return ''
+    if (renew) return t('Нужно обновить вход')
+    if (codeHttp === '402') return t('Нужна подписка сервиса (HTTP {code})', { code: 402 })
+    if (check.ok) {
+      const sec = (check.ms / 1000).toFixed(1)
+      return check.stream === true ? t('Работает, поток открывается · {sec} с', { sec })
+        : t('Поиск работает, поток не проверен · {sec} с', { sec })
+    }
+    return check.stream === false ? t('Поиск работает, поток не открылся: {error}', { error: errorText(check.error) })
+      : errorText(check.error)
+  })
+  function toggleManagement() {
+    expanded = !expanded
+    if (!expanded) {
+      manual = false
+      values = blankValues()
+    }
+  }
   const accountName = $derived(current ? ('account_name' in current ? current.account_name : current.name) : null)
   const planLabel = $derived(subscriptionLabel(info.id, current))
   const statusText = $derived(
@@ -177,14 +211,15 @@
   }
 </script>
 
-<section class="svc">
+<section class="svc" class:managed>
   <header>
     <span class="logo {info.id}"><SourceIcon service={info.id} size={iconSize} plain /></span>
     <div>
       <h2>{t(info.name)}</h2>
       <p>{statusText}{#if planLabel} · {t(planLabel)}{/if}</p>
+      {#if report}<p role="status">{report}</p>{/if}
     </div>
-    {#if isConnected}
+    {#if isConnected && !managed}
       {#if canLogin}
         <button class="ghost" disabled={busy || lock.waiting !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
       {/if}
@@ -192,9 +227,23 @@
     {/if}
   </header>
 
-  {#if canLogin || canKey}
+  {#if compact}
     <div class="one">
-      {#if canLogin}
+      {#if renew && canLogin}
+        <button class="primary big" disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={login}>{loginText}</button>
+      {/if}
+      <button class="ghost" aria-expanded={expanded} disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={toggleManagement}>{t('Управлять')}</button>
+    </div>
+  {/if}
+  {#if (!compact || expanded) && (canLogin || canKey || compact)}
+    <div class="one">
+      {#if compact}
+        {#if canLogin}
+          {#if !renew}<button class="ghost" disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={login}>{loginText}</button>{/if}
+          <button class="ghost" disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
+        {/if}
+        <button class="ghost" disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={disconnect}>{t('Отключить')}</button>
+      {:else if canLogin}
         <button class="primary big" disabled={lock.waiting !== null} onclick={login}>{loginText}</button>
       {/if}
       {#if canKey}
@@ -215,7 +264,7 @@
     </div>
   {/if}
   {#if err && !manual}<p class="error">{err}</p>{/if}
-  {#if manual && canKey}
+  {#if manual && canKey && (!compact || expanded)}
     <div transition:reveal={{ duration: 260 }}>
       <form onsubmit={connectKey}>
         {#each info.keyFields as f (f.name)}
@@ -244,13 +293,20 @@
 <style>
   .one {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-top: 16px;
   }
+  .one button {
+    max-width: 100%;
+    min-height: 40px;
+    height: auto;
+    overflow-wrap: anywhere;
+  }
   .primary.big {
-    height: 40px;
-    padding: 0 20px;
+    min-height: 40px;
+    padding: 6px 20px;
   }
   .toggle {
     height: 40px;
@@ -278,6 +334,14 @@
     box-shadow: var(--sheen);
     transition: border-color var(--fast) var(--ease);
   }
+  .managed {
+    display: flex;
+    flex-direction: column;
+  }
+  .managed header {
+    align-items: flex-start;
+    flex: 1;
+  }
   .svc:hover {
     border-color: var(--border);
   }
@@ -291,6 +355,7 @@
     min-width: 0;
   }
   h2 {
+    overflow-wrap: anywhere;
     font-size: calc(17px * var(--fs, 1));
     font-weight: 700;
   }

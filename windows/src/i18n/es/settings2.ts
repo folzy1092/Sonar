@@ -1,5 +1,7 @@
 // Испанский словарь (settings2): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Управлять': 'Gestionar',
+  'Нужно обновить вход': 'Vuelve a iniciar sesión',
   'Аватар обновлён': 'Avatar actualizado',
   'Не получилось открыть картинку': 'No se pudo abrir la imagen',
   'Выбрать аватар': 'Elegir avatar',

@@ -1,5 +1,7 @@
 // Английский словарь (settings2): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Управлять': 'Manage',
+  'Нужно обновить вход': 'Sign in again to reconnect',
   'Аватар обновлён': 'Avatar updated',
   'Не получилось открыть картинку': "Couldn't open the image",
   'Выбрать аватар': 'Choose avatar',

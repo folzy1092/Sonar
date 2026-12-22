@@ -108,7 +108,9 @@
 <!-- офлайн: карточки видны, но не нажимаются — вход и проверка ключей ходят в сеть -->
 <div class="cards" class:off={offline.on} inert={offline.on} use:cascade={ACCOUNT_SERVICES.length}>
   {#each ACCOUNT_SERVICES as s (s.id)}
-    <ServiceCard info={s} state={statusOf(status, s)} onchange={(next) => update(s, next)} bind:lock />
+    <ServiceCard info={s} state={statusOf(status, s)} managed {checking}
+      check={checks?.find(c => c.service === s.key)} offlineMode={offline.on}
+      onchange={(next) => update(s, next)} bind:lock />
   {/each}
 </div>
 
@@ -156,7 +158,7 @@
   .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
-    align-items: start;
+    align-items: stretch;
     gap: 12px;
     margin-bottom: 14px;
     transition: opacity 0.2s ease;

@@ -1,5 +1,7 @@
 // Немецкий словарь (settings2): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Управлять': 'Verwalten',
+  'Нужно обновить вход': 'Erneute Anmeldung nötig',
   'Аватар обновлён': 'Avatar aktualisiert',
   'Не получилось открыть картинку': 'Bild konnte nicht geöffnet werden',
   'Выбрать аватар': 'Avatar auswählen',
