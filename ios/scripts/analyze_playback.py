@@ -24,7 +24,10 @@ PLAYS = {'resolve.begin', 'resolve.ok', 'resolve.failed', 'resolve.retry', 'retr
          'seek.rejected', 'deck.prepared', 'clock.advanced', 'clock.not_observed', 'pcm.observed',
          'pcm.not_observed', 'pcm.unavailable', 'handoff', 'rate.return', 'rate.result', 'item.status', 'item.attached',
          'session.route', 'session.category.failed', 'session.activate.failed', 'player.control',
-         'play.requested', 'play.not_requested'}
+         'play.requested', 'play.not_requested', 'output.monitor', 'output.stale', 'output.dsp_silent', 'output.unknown',
+         'output.recovered', 'output.marker', 'output.outcome', 'output.action', 'output.attached', 'output.unheld', 'output.released'}
+OUTPUT_STATES = {'inactive', 'hls', 'settling', 'seeking', 'noTap', 'invalidBuffer', 'noBlock', 'staleTap', 'quietInput',
+                 'attenuated', 'liveTap', 'unmeasured', 'delayedPoll'}
 
 
 def fields(text):
@@ -97,6 +100,23 @@ def playback_row(ops, counters, match):
     elapsed = int(elapsed)
     p['first_ms'].setdefault(event, elapsed)
     f = fields(tail or '')
+    if event.startswith('output.'):
+        o = p.setdefault('observed_output', {'conditions': Counter(), 'acoustic_measurement': False})
+        if 'condition' in f:
+            o['conditions'][allowed(f['condition'], OUTPUT_STATES)] += 1
+        age = number(f.get('sampleAgeMs'))
+        if age is not None and age >= 0:
+            o['max_pcm_age_ms'] = max(o.get('max_pcm_age_ms', 0), age)
+        if event == 'output.outcome' and f.get('heard') in ('0', '1', '-1'):
+            o['last_user_outcome'] = {'1': 'heard', '0': 'still_silent', '-1': 'unspecified'}[f['heard']]
+        if event == 'output.marker':
+            # Values at the human-reported incident, not an alleged root cause.
+            o['last_mark_ms'] = elapsed
+            o['marker_snapshot'] = {k: v for k in ('slot','sampleAgeMs','inDb','outDb','systemVolumeMilli','deltaMs')
+                                    if (v := number(f.get(k))) is not None}
+            if 'sampleScope' in f:
+                o['marker_snapshot']['sampleScope'] = allowed(f['sampleScope'], {'current', 'preEpoch', 'invalid', 'missing', 'seekPending'})
+        return
     service = allowed(f.get('svc'), SERVICES)
     if event == 'http.response':
         status = number(f.get('status'))

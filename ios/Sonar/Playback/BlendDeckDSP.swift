@@ -47,6 +47,16 @@ struct BlendPCMObservation: Sendable {
     var block: UInt64 = 0
     var inputSignal: Bool?
     var outputSignal: Bool?
+    var inputPeak: Float?
+    var outputPeak: Float?
+    var effectsMask: Int?
+    var appliedDip: Float?
+    var programActive: Bool?
+    var validBlocks = 0
+    var badBlocks = 0
+    var lastBad: UInt64 = 0
+    var prepares = 0
+    var unprepares = 0
 
     /// Фиксированный порог −80 dBFS по пику; не применяется в решениях о переходе.
     static func signal(_ value: Float) -> Bool { value.isFinite && abs(value) > 0.0001 }
@@ -240,7 +250,14 @@ final class BlendDeckDSP: @unchecked Sendable {
     }
 
     /// Nonempty AudioTap block, in the same monotonic clock as BlendClock.
-    var pcmObservation: BlendPCMObservation { monitor.withLock { $0.observation } }
+    var pcmObservation: BlendPCMObservation {
+        monitor.withLock { state in
+            var snapshot = state.observation
+            snapshot.prepares = state.prepares
+            snapshot.unprepares = state.unprepares
+            return snapshot
+        }
+    }
     var latestPCMBlock: UInt64 { pcmObservation.block }
 
     /// Забрать накопленное монитором рендера (главный поток): дырки по порядку и счётчики графа. Кольцо очищается.
@@ -272,10 +289,21 @@ final class BlendDeckDSP: @unchecked Sendable {
     /// Длина блока — frames / sampleRate × max(1, 1/скорость): на замедленном деке блоки идут реже (slowed, синк темпа),
     /// на быстром — не чаще длины блока. Скорость взята меньшая из прошлой и нынешней, чтобы смена скорости не давала
     /// ложной дырки. Без аллокаций и ожидания: замок — только `withLockIfAvailable`. Паузу плеера отличает от дырки главный поток.
-    func noteBlock(frames: Int, at now: UInt64 = mach_absolute_time(), inputSignal: Bool? = nil, outputSignal: Bool? = nil) {
+    func noteBlock(frames: Int, at now: UInt64 = mach_absolute_time(), inputSignal: Bool? = nil, outputSignal: Bool? = nil,
+                   inputPeak: Float? = nil, outputPeak: Float? = nil, effectsMask: Int? = nil) {
         let previous = lastBlockTicks
         let speed = monitor.withLockIfAvailable { state in
-            if frames > 0 { state.observation = BlendPCMObservation(block: now, inputSignal: inputSignal, outputSignal: outputSignal) }
+            if frames > 0 {
+                state.observation.block = now
+                state.observation.inputSignal = inputSignal
+                state.observation.outputSignal = outputSignal
+                state.observation.inputPeak = inputPeak
+                state.observation.effectsMask = effectsMask
+                state.observation.outputPeak = outputPeak
+                state.observation.appliedDip = dipGain
+                state.observation.programActive = !automation.isIdle
+                state.observation.validBlocks &+= 1
+            }
             return state.speed
         } ?? speedSeen
         let slowest = max(0.25, min(speed, speedSeen))
@@ -292,6 +320,15 @@ final class BlendDeckDSP: @unchecked Sendable {
             self.gapMillis[m.next] = gapMs
             m.next = (m.next + 1) % BlendDeckDSP.gapCapacity
             m.count = min(BlendDeckDSP.gapCapacity, m.count + 1)
+        }
+    }
+
+    // Geometry/error observation: does not qualify as fresh PCM for the existing handoff gate.
+    func noteInvalidBlock() {
+        let now = mach_absolute_time()
+        _ = monitor.withLockIfAvailable {
+            $0.observation.badBlocks &+= 1
+            $0.observation.lastBad = now
         }
     }
 

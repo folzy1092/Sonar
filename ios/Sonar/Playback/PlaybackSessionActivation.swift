@@ -6,7 +6,7 @@ final class PlaybackSessionActivation {
     enum Outcome { case cached, ready, invalidated, failed(Stage, any Error) }
 
     private(set) var interrupted = false
-    private var ready = false
+    private(set) var ready = false
     private var generation: UInt = 0
 
     func invalidate() {

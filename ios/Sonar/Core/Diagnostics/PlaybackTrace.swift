@@ -15,6 +15,8 @@ enum PlaybackTrace {
         init(_ key: StaticString, _ value: Int) { text = "\(key)=\(value)" }
         init(_ key: StaticString, _ value: Bool) { text = "\(key)=\(value ? 1 : 0)" }
         init(_ key: StaticString, fixed value: StaticString) { text = "\(key)=\(value)" }
+        init(_ key: StaticString, scope: PlaybackOutputWatch.Scope) { text = "\(key)=\(scope.rawValue)" }
+        init(_ key: StaticString, output value: PlaybackOutputWatch.Condition) { text = "\(key)=\(value.rawValue)" }
         // Dynamic text is accepted only from this closed vocabulary.
         init(_ key: StaticString, tag: String?) {
             let allowed = ["sc","ym","yt","vk","sp","local","unavailable","preview","premium","failed","preferred","pinned",
@@ -105,5 +107,72 @@ enum PlaybackTrace {
             bytes += cost
         }
         var text: String { records[head...].compactMap { $0 }.joined(separator: "\n") }
+    }
+}
+
+/// Diagnostic state only. It never writes to the player. A signal in a tap is not an acoustic measurement.
+struct PlaybackOutputWatch {
+    enum Condition: String {
+        case inactive, hls, settling, seeking, noTap, invalidBuffer, noBlock, staleTap, quietInput, attenuated, liveTap, unmeasured, delayedPoll
+        var event: StaticString {
+            switch self {
+            case .noBlock, .staleTap: return "output.stale"
+            case .attenuated: return "output.dsp_silent"
+            case .noTap, .unmeasured, .delayedPoll, .invalidBuffer, .seeking, .hls: return "output.unknown"
+            default: return "output.monitor"
+            }
+        }
+    }
+
+    // Peak dBFS of this block. -120 is the reporting floor, never "proven silence".
+    static func db(_ peak: Float?) -> Int? {
+        guard let peak, peak.isFinite, peak >= 0 else { return nil }
+        return Int(max(-120, min(24, 20 * log10(Double(max(peak, 0.000001))))).rounded())
+    }
+
+    enum Scope: String { case current, preEpoch, invalid, missing, seekPending }
+
+    // Same monotonic clock for an audio callback and the epoch boundary. Compare before rounding to ms.
+    static func scope(validAt: Double?, invalidAt: Double?, after start: Double, seeking: Bool) -> Scope {
+        if seeking { return .seekPending }
+        if let bad = invalidAt, bad > start, bad >= (validAt ?? 0) { return .invalid }
+        if let good = validAt, good > start { return .current }
+        return validAt != nil || invalidAt != nil ? .preEpoch : .missing
+    }
+
+    static func classify(expected: Bool, hls: Bool, hasTap: Bool, delayed: Bool,
+                         window: Double, ageMs: Int?, scope: Scope, input: Int?, output: Int?) -> Condition {
+        guard expected else { return .inactive }
+        guard !delayed else { return .delayedPoll }
+        guard !hls else { return .hls }
+        guard hasTap else { return .noTap }
+        if scope == .seekPending { return .seeking }
+        if scope == .invalid { return .invalidBuffer } // a newer malformed callback supersedes any saved valid peak
+        guard scope == .current, let ageMs else { return window < 1.5 ? .settling : .noBlock }
+        guard ageMs < 1500 else { return .staleTap }
+        guard let input, let output else { return .unmeasured } // bypass: don't scan an otherwise untouched buffer
+        if input >= -54 && output <= -80 && input - output >= 35 { return .attenuated }
+        if input < -54 && output < -54 { return .quietInput }
+        return .liveTap
+    }
+
+    static func delay(_ elapsed: Double, background: Bool) -> Double {
+        // Absolute milestones; a late wake never replays missed samples.
+        if !background, let next = [0.25, 1, 3, 5, 10, 15].first(where: { $0 > elapsed + 0.02 }) {
+            return max(0.05, next - elapsed)
+        }
+        return background ? 15 : 5
+    }
+    private var last: Condition?
+    private var lastAt: Double?
+    mutating func event(_ condition: Condition, elapsed: Double) -> StaticString? {
+        let changed = condition != last
+        let recovered = last == .staleTap || last == .noBlock || last == .attenuated || last == .invalidBuffer
+        // Sparse stable state once per minute; dense milestones immediately after handoff.
+        guard changed || elapsed <= 15.1 || elapsed - (lastAt ?? 0) >= 60 else { return nil }
+        last = condition
+        lastAt = elapsed
+        if changed && recovered && condition == .liveTap { return "output.recovered" } // tap only
+        return condition.event
     }
 }

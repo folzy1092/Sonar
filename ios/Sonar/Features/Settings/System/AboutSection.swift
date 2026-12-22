@@ -114,6 +114,7 @@ struct AboutSection: View {
             tipsAgainBlock
 
             journalBlock
+            outputMarkerBlock
             Button(t("Сохранить журнал в Файлы")) {
                 journalDocument = PlaybackJournalDocument(CrashLog.sessionText())
                 exportingJournal = true
@@ -179,6 +180,31 @@ struct AboutSection: View {
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
+        }
+    }
+
+    @ViewBuilder
+    private var outputMarkerBlock: some View {
+        let engine = PlaybackEngine.shared
+        if engine.soundMarker != nil {
+            VStack(spacing: 10) {
+                Text(t("Метка сохранена в журнале. Изменился звук?")).sonarFont(.meta)
+                if engine.canRetryMarkedOutput {
+                    Button(t("Повторить с текущего места")) { engine.retryMarkedOutput() }
+                }
+                HStack {
+                    Button(t("Звук вернулся")) { engine.reportMarkedOutput(heard: true) }
+                    Button(t("Все еще тихо")) { engine.reportMarkedOutput(heard: false) }
+                }
+                Button(t("Закрыть")) { engine.reportMarkedOutput(heard: nil) }
+            }
+            .font(.subheadline)
+        } else {
+            Button(t("Нет звука")) {
+                if !engine.markMissingSound() { router.say(t("Сначала выбери трек")) }
+            }
+            .font(.subheadline)
+            .accessibilityHint(t("Отметить момент в журнале, не меняя воспроизведение"))
         }
     }
 

@@ -56,9 +56,9 @@ enum AudioTap {
                 // кусок файла этого блока — по нему дек сведения знает такт перехода
                 var range = CMTimeRange.invalid
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut)
-                guard status == noErr else { return }
-                Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                    .process(buffers, frames: Int(framesOut.pointee), range: range)
+                let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                guard status == noErr else { context.noteInvalidBlock(); return }
+                context.process(buffers, frames: Int(framesOut.pointee), range: range)
             }
         )
         var unmanaged: Unmanaged<MTAudioProcessingTap>?
@@ -247,8 +247,10 @@ final class TapContext: @unchecked Sendable {
         }
     }
 
+    func noteInvalidBlock() { blend?.noteInvalidBlock() }
+
     func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange) {
-        guard ready, frames > 0 else { return }
+        guard ready, frames > 0 else { noteInvalidBlock(); return }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
         // framesOut alone is not evidence that the callback delivered readable PCM for this deck.
         let arrival = mach_absolute_time()
@@ -261,10 +263,13 @@ final class TapContext: @unchecked Sendable {
             }
         }
         var inputSignal: Bool?, outputSignal: Bool?
+        var inputPeak: Float?, outputPeak: Float?
+        var effectsMask = 0
         defer {
             if valid && layout.complete {
-                blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal)
-            }
+                blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal,
+                                 inputPeak: inputPeak, outputPeak: outputPeak, effectsMask: effectsMask)
+            } else { noteInvalidBlock() }
         }
         refresh()
         let blending = blend?.begin(startMs: Self.ms(range.start), durationMs: Self.ms(range.duration) ?? 0,
@@ -272,8 +277,12 @@ final class TapContext: @unchecked Sendable {
         let levelerBusy = normalize || abs(leveler.gain - 1) > 0.001
         let space = spatializer.flatMap { $0.idle ? nil : $0 }
         let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn
+        effectsMask = (eqOn ? 1 : 0) | (pitchOn ? 2 : 0) | (reverbOn ? 4 : 0) | (blending ? 8 : 0)
+        effectsMask |= (space != nil ? 16 : 0) | (hpOn ? 32 : 0) | (levelerBusy ? 64 : 0)
         guard eqOn || effectsOn || levelerBusy else { return }
-        var hasInput = false, hasOutput = false
+        // Peak only, within the two already-existing passes. No new scan, logarithms, heap use or locks per sample.
+        var inMax: Float = 0, outMax: Float = 0
+        var inFinite = true, outFinite = true
         var sum: Double = 0
         var count = 0
 
@@ -297,7 +306,7 @@ final class TapContext: @unchecked Sendable {
                 var i = c
                 for frame in 0 ..< length {
                     var x = data[i]
-                    hasInput = hasInput || BlendPCMObservation.signal(x)
+                    if x.isFinite { inMax = max(inMax, abs(x)) } else { inFinite = false }
                     if let deck { x = deck.process(x, channel: channel, frame: frame) }
                     // 0. коррекция наушников — до своего эквалайзера (PACK_2 §2)
                     if hpN > 0 {
@@ -320,7 +329,8 @@ final class TapContext: @unchecked Sendable {
             channelBase += stride
         }
 
-        inputSignal = hasInput
+        inputPeak = inFinite ? inMax : nil
+        inputSignal = inputPeak.map(BlendPCMObservation.signal)
 
         // 1б. пространство — по кадру сразу на оба канала: один буфер «через один» или два буфера по каналу
         if let space { Self.spatialize(space, buffers, frames: frames) }
@@ -344,13 +354,14 @@ final class TapContext: @unchecked Sendable {
                 for c in 0 ..< stride {
                     let sample = Self.soft(data[i + c] * gain)
                     data[i + c] = sample
-                    hasOutput = hasOutput || BlendPCMObservation.signal(sample)
+                    if sample.isFinite { outMax = max(outMax, abs(sample)) } else { outFinite = false }
                 }
                 gain += step
                 i += stride
             }
         }
-        outputSignal = hasOutput
+        outputPeak = outFinite ? outMax : nil
+        outputSignal = outputPeak.map(BlendPCMObservation.signal)
     }
 
     private static func spatialize(_ space: Spatializer, _ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {

@@ -257,6 +257,179 @@ final class PlaybackEngine {
     @ObservationIgnored private var traceClockAdvanced = false
     @ObservationIgnored private var traceClockCheck: Task<Void, Never>?
 
+    // Independent of AVPlayer's periodic callback. Both it and the tap can stop permanently.
+    @ObservationIgnored private var outputTask: Task<Void, Never>?
+    @ObservationIgnored private var outputEpoch = 0
+    @ObservationIgnored private var outputWindow = 0.0
+    @ObservationIgnored private var outputSeekSequence = 0
+    @ObservationIgnored private var outputSeekPending: Int?
+    @ObservationIgnored private var outputLastPosition: Double?
+    @ObservationIgnored private var outputWatch = PlaybackOutputWatch()
+    @ObservationIgnored private var markerSequence = 0
+    private(set) var soundMarker: Int?
+    @ObservationIgnored private var markerAttempt: PlaybackTrace.Attempt?
+
+    private func stopOutputWatch() {
+        outputTask?.cancel()
+        outputTask = nil
+        outputEpoch &+= 1
+        outputWindow = BlendClock.now()
+        outputLastPosition = nil
+        outputWatch = PlaybackOutputWatch()
+    }
+
+    private func armOutputWatch() {
+        stopOutputWatch()
+        guard let trace = currentTrace, trace.generation == loadToken, let item = currentItem,
+              player.currentItem === item, loadIntent.autoplay, !sessionActivation.interrupted, !queueEnded else { return }
+        let epoch = outputEpoch, slot = active, began = BlendClock.now()
+        outputWindow = began
+        outputLastPosition = item.currentTime().seconds
+        outputTask = Task { [weak self, weak item] in
+            defer { if self?.outputEpoch == epoch { self?.outputTask = nil } }
+            while !Task.isCancelled {
+                let before = BlendClock.now()
+                let delay = PlaybackOutputWatch.delay(before - began, background: UIApplication.shared.applicationState == .background)
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+                guard let self, let item, self.outputEpoch == epoch, self.currentTrace?.id == trace.id,
+                      self.loadToken == trace.generation, self.active == slot, self.currentItem === item,
+                      self.player.currentItem === item, self.loadIntent.autoplay, !self.queueEnded,
+                      !self.sessionActivation.interrupted else { return }
+                let now = BlendClock.now()
+                self.noteOutput(trace, item: item, now: now, delayed: now - before > delay + 2)
+            }
+        }
+    }
+
+    // Observe the existing exact seek; never start playback or introduce a second seek. Route/resume can rearm
+    // while it is outstanding. Keep polling, but suppress every pre-completion block in that interval.
+    private func seekWatchingOutput(to time: CMTime) {
+        guard let item = currentItem, player.currentItem === item else {
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+            return
+        }
+        outputSeekSequence &+= 1
+        let ticket = outputSeekSequence, generation = loadToken, owner = ObjectIdentifier(item)
+        outputSeekPending = ticket
+        armOutputWatch()
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.outputSeekPending == ticket, self.loadToken == generation,
+                      let current = self.currentItem, ObjectIdentifier(current) == owner,
+                      self.player.currentItem === current else { return }
+                self.outputSeekPending = nil
+                // Finished OR cancelled: only evidence captured after this callback can describe current output.
+                self.armOutputWatch()
+            }
+        }
+    }
+
+    private func noteOutput(_ trace: PlaybackTrace.Attempt, item: AVPlayerItem, now: Double,
+                            delayed: Bool = false, explicit: StaticString? = nil, extra: [PlaybackTrace.Field] = []) {
+        guard trace.id == currentTrace?.id, trace.generation == loadToken, item === currentItem else { return }
+        let deck = blendDecks[ObjectIdentifier(item)]
+        let obs = deck?.dsp.pcmObservation
+        let validAt = obs.flatMap { $0.block > 0 ? BlendClock.seconds(ticks: $0.block) : nil }
+        let invalidAt = obs.flatMap { $0.lastBad > 0 ? BlendClock.seconds(ticks: $0.lastBad) : nil }
+        let scope = PlaybackOutputWatch.scope(validAt: validAt, invalidAt: invalidAt, after: outputWindow,
+                                               seeking: outputSeekPending != nil)
+        let age = validAt.map { Int(min(999_999_999, max(0, now - $0) * 1000)) }
+        // Never label levels from the previous epoch, or the last good block before a malformed callback, as current.
+        let measured = scope == .current ? obs : nil
+        let input = PlaybackOutputWatch.db(measured?.inputPeak), output = PlaybackOutputWatch.db(measured?.outputPeak)
+        let system = AVAudioSession.sharedInstance()
+        let owns = player.currentItem === item && deck?.player === player
+        let sleepGain = sleep?.factor(now: Date(), position: currentSeconds(), duration: duration) ?? 1
+        let elapsed = now - outputWindow
+        let expected = player.currentItem === item && loadIntent.autoplay && !queueEnded && !holdsOfflineStop &&
+            !sessionActivation.interrupted && player.timeControlStatus == .playing && !player.isMuted && player.volume > 0 &&
+            sleepGain >= 1 && recapGain >= 1 && !blendHold && !rateReturn.isDucked && fadeIn == nil && rampStart == nil
+        let state = PlaybackOutputWatch.classify(expected: expected, hls: isHLS, hasTap: owns && item.audioMix != nil,
+            delayed: delayed, window: elapsed, ageMs: age, scope: scope,
+            input: input, output: output)
+        let position = item.currentTime().seconds
+        func ms(_ v: Double?) -> Int { v.flatMap { $0.isFinite ? Int(max(-999_999_999, min(999_999_999, $0 * 1000))) : nil } ?? -1 }
+        let delta = outputLastPosition.map { position - $0 }
+        if explicit == nil { outputLastPosition = position }
+        guard let event = explicit ?? outputWatch.event(state, elapsed: elapsed) else { return }
+        // Only fixed route families and anonymous process-local IDs, never UID/name, URLs or PCM samples.
+        let ports = system.currentRoute.outputs.map(\.portType)
+        let route: StaticString
+        if ports.contains(.bluetoothA2DP) { route = "a2dp" }
+        else if ports.contains(.bluetoothHFP) { route = "hfp" }
+        else if ports.contains(.bluetoothLE) { route = "bt_le" }
+        else if ports.contains(.builtInSpeaker) { route = "speaker" }
+        else if ports.contains(.builtInReceiver) { route = "receiver" }
+        else if ports.contains(.headphones) { route = "headphones" }
+        else { route = ports.isEmpty ? "none" : "other" }
+        var fields: [PlaybackTrace.Field] = [.init("condition", output: state), .init("sampleScope", scope: scope), .init("epoch", outputEpoch),
+            .init("slot", active), .init("owner", owns), .init("hasMix", item.audioMix != nil), .init("hls", isHLS),
+            .init("posMs", ms(position)), .init("deltaMs", ms(delta)), .init("state", player.timeControlStatus.rawValue),
+            .init("rateMilli", PlaybackTrace.rateMilli(player.rate)), .init("defaultRateMilli", PlaybackTrace.rateMilli(player.defaultRate)),
+            .init("volumeMilli", PlaybackTrace.rateMilli(player.volume)), .init("muted", player.isMuted), .init("intent", loadIntent.autoplay)]
+        func flag(_ v: Bool?) -> Int { v.map { $0 ? 1 : 0 } ?? -1 }
+        fields.append(.init("sampleAgeMs", age ?? -1))
+        fields.append(.init("validBlocks", obs?.validBlocks ?? 0))
+        fields.append(.init("badBlocks", obs?.badBlocks ?? 0))
+        fields.append(.init("prepares", obs?.prepares ?? 0))
+        fields.append(.init("unprepares", obs?.unprepares ?? 0))
+        fields.append(.init("inDb", input ?? -999))
+        fields.append(.init("outDb", output ?? -999))
+        fields.append(.init("in", flag(measured?.inputSignal)))
+        fields.append(.init("out", flag(measured?.outputSignal)))
+        fields.append(.init("dipMilli", PlaybackTrace.rateMilli(measured?.appliedDip)))
+        fields.append(.init("program", flag(measured?.programActive)))
+        fields.append(.init("fxMask", measured?.effectsMask ?? -1))
+        fields.append(.init("itemOwner", player.currentItem === item))
+        fields += [.init("route", fixed: route), .init("channels", system.outputNumberOfChannels),
+            .init("systemVolumeMilli", PlaybackTrace.rateMilli(system.outputVolume)), .init("sessionPrepared", sessionActivation.ready),
+            .init("interrupted", sessionActivation.interrupted), .init("sleepMilli", ms(sleepGain)), .init("recapMilli", ms(recapGain)),
+            .init("ramp", rampStart != nil || fadeIn != nil), .init("duck", rateReturn.isDucked), .init("hold", blendHold)]
+        Journal.shared.trace(trace, event, fields + Self.traceItem(item) + extra)
+    }
+
+    private func outputSnapshot(_ stage: StaticString, _ fields: [PlaybackTrace.Field] = []) {
+        guard let trace = currentTrace, let item = currentItem else { return }
+        noteOutput(trace, item: item, now: BlendClock.now(), explicit: stage, extra: fields)
+    }
+
+    @discardableResult
+    func markMissingSound() -> Bool {
+        guard let trace = currentTrace, trace.generation == loadToken, let item = currentItem, player.currentItem === item else { return false }
+        markerSequence &+= 1
+        soundMarker = markerSequence
+        markerAttempt = trace
+        outputSnapshot("output.marker", [.init("marker", markerSequence)])
+        return true
+    }
+
+    // Exact-position seek only on a separate, explicit tap; never play/pause/reload on a marker or timeout.
+    func retryMarkedOutput() {
+        guard canRetryMarkedOutput else { return }
+        seek(to: currentSeconds())
+    }
+
+    var canRetryMarkedOutput: Bool {
+        guard let item = currentItem, let trace = markerAttempt else { return false }
+        return trace.id == currentTrace?.id && trace.generation == loadToken && player.currentItem === item &&
+               item.status == .readyToPlay && loadIntent.autoplay && !sessionActivation.interrupted && !inRoom &&
+               !playbackBlocked && !holdsOfflineStop && !queueEnded && duration > 0 && player.timeControlStatus == .playing
+    }
+
+    func reportMarkedOutput(heard: Bool?) {
+        guard let trace = markerAttempt, let mark = soundMarker else { return }
+        Journal.shared.trace(trace, "output.outcome", [.init("marker", mark), .init("markOp", trace.id),
+            .init("nowOp", currentTrace?.id ?? 0), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)])
+        markerAttempt = nil
+        soundMarker = nil
+    }
+
+    private func logMarkedAction(_ action: StaticString) {
+        guard let trace = markerAttempt, let mark = soundMarker else { return }
+        Journal.shared.trace(trace, "output.action", [.init("marker", mark), .init("action", fixed: action),
+            .init("nowOp", currentTrace?.id ?? 0)])
+    }
+
     private func traceAttempt(_ lane: PlaybackTrace.Lane, ref: String) -> PlaybackTrace.Attempt {
         traceSequence += 1
         return .init(id: traceSequence, track: traceIdentity.number(ref), generation: loadToken,
@@ -264,6 +437,8 @@ final class PlaybackEngine {
     }
 
     private func beginClockTrace(_ attempt: PlaybackTrace.Attempt) {
+        outputSeekPending = nil // a completion for the previous item cannot rearm this generation
+        stopOutputWatch()
         traceClockCheck?.cancel()
         currentTrace = attempt
         tracePCMStart = BlendClock.now()
@@ -516,6 +691,7 @@ final class PlaybackEngine {
                             case nil: waiting = "none"
                             default: waiting = "other"
                             }
+                            if status == .playing && self.outputTask == nil { self.armOutputWatch() }
                             Journal.shared.trace(trace, "player.control", [.init("state", status.rawValue),
                                 .init("waiting", fixed: waiting)] + Self.traceItem(self.player.currentItem))
                         }
@@ -570,7 +746,7 @@ final class PlaybackEngine {
                 self?.blend.invalidateHandoff("смена_выхода")
                 self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)")
                 // наушники вынули — пауза, как у всех плееров
-                if reason == .oldDeviceUnavailable { self?.pause() }
+                if reason == .oldDeviceUnavailable { self?.pause() } else { self?.armOutputWatch() }
             }
         })
         // ушли в фон — запомнить, где остановились (iOS может выгрузить приложение)
@@ -840,6 +1016,7 @@ final class PlaybackEngine {
     }
 
     func resume() {
+        logMarkedAction("resume")
         Journal.shared.action(.play)
         guard current != nil, !playbackBlocked, !holdsOfflineStop else { return }
         touch()
@@ -861,10 +1038,13 @@ final class PlaybackEngine {
         if !blendHold, player.rate == 0 { rateReturn.settle() }
         player.playImmediately(atRate: blendHold ? player.defaultRate : effectiveRate)
         blend.resume()
+        armOutputWatch()
     }
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        logMarkedAction("pause")
+        stopOutputWatch()
         Journal.shared.action(.pause)
         loadIntent = .paused
         pausedOutsideRoom = true
@@ -946,6 +1126,7 @@ final class PlaybackEngine {
     }
 
     func seek(to seconds: Double) {
+        logMarkedAction("seek")
         naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
         touch()
         position = max(0, min(seconds, duration))
@@ -959,7 +1140,7 @@ final class PlaybackEngine {
         if blendOn, !inRoom, let item = currentItem, player.currentItem === item, let ref = current?.ref {
             CrashLog.note("Аудио: перемотка slot=\(active) ref=\(ref) from=\(String(format: "%.2f", currentSeconds())) to=\(String(format: "%.2f", position))")
         }
-        player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        seekWatchingOutput(to: CMTime(seconds: position, preferredTimescale: 600))
         nowPlaying.update()
         updateFades()
         // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1);
@@ -1511,6 +1692,7 @@ final class PlaybackEngine {
         let operation = Journal.shared.action(.load)
         let trace = traceAttempt(.current, ref: track.ref)
         beginClockTrace(trace)
+        logMarkedAction("load")
         Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue),
             .init("autoplay", autoplay), .init("fresh", fresh), .init("safe", safe), .init("broken", broken),
             .init("prepared", prepared?.ref == track.ref), .init("offlineMode", OfflineFlag.isOn)])
@@ -1538,7 +1720,7 @@ final class PlaybackEngine {
                 Journal.shared.trace(trace, "item.attached", Self.traceItem(item))
                 if start > 1 {
                     self.position = start
-                    self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                    self.seekWatchingOutput(to: CMTime(seconds: start, preferredTimescale: 600))
                 }
                 self.updateFades()
                 RemovedTracks.shared.mark(track.ref, false)
@@ -1546,6 +1728,7 @@ final class PlaybackEngine {
                 self.saveSnapshot(force: true)
                 if self.loadIntent.autoplay, !self.playbackBlocked, self.activateSession(), self.loadIntent.autoplay {
                     self.expectClock(trace)
+                    self.armOutputWatch()
                     Journal.shared.trace(trace, "play.requested", [.init("muted", self.player.isMuted),
                         .init("zeroVolume", self.player.volume == 0)])
                     self.player.playImmediately(atRate: self.effectiveRate)
@@ -1944,6 +2127,8 @@ final class PlaybackEngine {
             nowPlaying.update(artworkFor: track)
         }
         attach(next.item)
+        armOutputWatch()
+        outputSnapshot("output.attached")
         saveSnapshot(force: true)
         topUpAutoplay()
         refreshWaveCache()
@@ -2444,6 +2629,7 @@ final class PlaybackEngine {
         switch type {
         case .began?:
             sessionActivation.beganInterruption()
+            stopOutputWatch()
             blend.invalidateHandoff("прерывание_аудио")
             playingBeforeInterruption = isPlaying || playingBeforeInterruption
             if isPlaying { pausedOutsideRoom = true }
@@ -2471,6 +2657,7 @@ final class PlaybackEngine {
             // звонок остановил дек посреди возврата после сведения: поедет на цели — возврат закрыть тихо, пока стоит
             if player.rate == 0 { rateReturn.settle() } else { rateReturn.cancel() }
             player.playImmediately(atRate: effectiveRate)
+            armOutputWatch()
             updateFades()
         default:
             break
@@ -2860,6 +3047,9 @@ final class PlaybackEngine {
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
         naturalEndGate.clear()
+        stopOutputWatch()
+        markerAttempt = nil
+        soundMarker = nil
         currentTrace = nil
         traceIdentity = PlaybackTrace.Identity()
         Journal.shared.clearPlaybackTrace(through: traceSequence)
@@ -3329,6 +3519,7 @@ extension PlaybackEngine: BlendHost {
             if deck.isLoaded { deck.player.remove(deck.item) }
             if let index { traceReleased[index] = true }
             blendDecks[ObjectIdentifier(deck.item)] = nil
+            if blend.traceActive, index == traceDeckA { outputSnapshot("output.released") }
             if blend.traceActive, let index, index == traceDeckA {
                 blendEvent("PROMOTE_OLD_DECK_RELEASED", "op=\(Int(((now() - started) * 1000).rounded()))")
             }
@@ -3372,6 +3563,7 @@ extension PlaybackEngine: BlendHost {
         }
         blendPromoted = false
         applyTempo()
+        outputSnapshot("output.unheld")
     }
 }
 

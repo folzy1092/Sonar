@@ -60,10 +60,17 @@ final class BlendDeckDSPTests: XCTestCase {
             list.mBuffers.mDataByteSize = 64
             tap.process(&list, frames: 8, range: range)
             XCTAssertNotEqual(dsp.latestPCMBlock, 0)
+            XCTAssertEqual(dsp.pcmObservation.badBlocks, 2)
+            XCTAssertEqual(dsp.pcmObservation.validBlocks, 1)
+            XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.inputPeak), -120)
+            XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.outputPeak), -120)
             XCTAssertEqual(dsp.pcmObservation.inputSignal, false)
             XCTAssertEqual(dsp.pcmObservation.outputSignal, false)
             data[1] = 0.3
             tap.process(&list, frames: 8, range: range)
+            XCTAssertEqual(dsp.pcmObservation.validBlocks, 2)
+            XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.inputPeak), -10)
+            XCTAssertNotNil(dsp.pcmObservation.outputPeak)
             XCTAssertEqual(dsp.pcmObservation.inputSignal, true)
             XCTAssertEqual(dsp.pcmObservation.outputSignal, true)
         }

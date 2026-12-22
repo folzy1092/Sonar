@@ -27,6 +27,18 @@ def speed(at):
 
 
 class PlaybackAnalysis(unittest.TestCase):
+    def test_later_stale_is_not_erased_by_first_success_or_exposed_payload(self):
+        r = report(play('pcm.observed'), play('clock.advanced'),
+                   play('output.monitor', 'condition=liveTap sampleAgeMs=12 outDb=-18', t=250),
+                   play('output.stale', 'condition=staleTap sampleAgeMs=1750', t=3000),
+                   play('output.marker', 'condition=staleTap URL=SECRET', t=3400),
+                   play('output.outcome', 'heard=1 markOp=1', t=4200))
+        op = r['playback_ops'][0]
+        self.assertEqual(op['observed_output']['conditions'], {'liveTap': 1, 'staleTap': 2})
+        self.assertEqual(op['observed_output']['last_user_outcome'], 'heard')
+        self.assertEqual(op['observed_output']['max_pcm_age_ms'], 1750)
+        self.assertNotIn('SECRET', json.dumps(r))
+
     def test_1980_stall_not_gap_or_proof_of_sound(self):
         deck = '"test" — sample [local] bpm=140 pos=4/20 rate=1.077 vol=0.1 state=playing muted=0 render=PCM(age_ms=62,in=1,out=1)'
         r = report(blend('05:26:50.677', 'TRANSITION_STARTED', 2),

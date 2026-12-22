@@ -2,6 +2,13 @@
 
 extension I18n {
     static let journalEN: [String: String] = [
+        "Нет звука": "No sound",
+        "Метка сохранена в журнале. Изменился звук?": "Marker saved in the log. Has the sound changed?",
+        "Повторить с текущего места": "Retry from this position",
+        "Звук вернулся": "I can hear it again",
+        "Все еще тихо": "Still silent",
+        "Сначала выбери трек": "Select a track first",
+        "Отметить момент в журнале, не меняя воспроизведение": "Mark this moment in the log without changing playback",
         "Сохранить журнал в Файлы": "Save log to Files",
         "Отправить журнал": "Send log",
         "Отправляю…": "Sending…",
@@ -11,6 +18,13 @@ extension I18n {
         "Скопировать ещё раз": "Copy again",
     ]
     static let journalUK: [String: String] = [
+        "Нет звука": "Немає звуку",
+        "Метка сохранена в журнале. Изменился звук?": "Позначку збережено в журналі. Звук змінився?",
+        "Повторить с текущего места": "Повторити з поточної позиції",
+        "Звук вернулся": "Звук повернувся",
+        "Все еще тихо": "Досі тихо",
+        "Сначала выбери трек": "Спочатку вибери трек",
+        "Отметить момент в журнале, не меняя воспроизведение": "Позначити момент у журналі, не змінюючи відтворення",
         "Сохранить журнал в Файлы": "Зберегти журнал у Файли",
         "Отправить журнал": "Надіслати журнал",
         "Отправляю…": "Надсилаю…",
@@ -20,6 +34,13 @@ extension I18n {
         "Скопировать ещё раз": "Скопіювати ще раз",
     ]
     static let journalES: [String: String] = [
+        "Нет звука": "Sin sonido",
+        "Метка сохранена в журнале. Изменился звук?": "Marca guardada en el registro. ¿Ha cambiado el sonido?",
+        "Повторить с текущего места": "Reintentar desde esta posición",
+        "Звук вернулся": "El sonido ha vuelto",
+        "Все еще тихо": "Sigue sin sonido",
+        "Сначала выбери трек": "Selecciona primero una pista",
+        "Отметить момент в журнале, не меняя воспроизведение": "Marcar este momento en el registro sin cambiar la reproducción",
         "Сохранить журнал в Файлы": "Guardar registro en Archivos",
         "Отправить журнал": "Enviar registro",
         "Отправляю…": "Enviando…",
@@ -29,6 +50,13 @@ extension I18n {
         "Скопировать ещё раз": "Copiar otra vez",
     ]
     static let journalDE: [String: String] = [
+        "Нет звука": "Kein Ton",
+        "Метка сохранена в журнале. Изменился звук?": "Markierung im Protokoll gespeichert. Hat sich der Ton geändert?",
+        "Повторить с текущего места": "Ab dieser Stelle erneut versuchen",
+        "Звук вернулся": "Der Ton ist wieder da",
+        "Все еще тихо": "Weiterhin kein Ton",
+        "Сначала выбери трек": "Wähle zuerst einen Titel",
+        "Отметить момент в журнале, не меняя воспроизведение": "Diesen Zeitpunkt protokollieren, ohne die Wiedergabe zu ändern",
         "Сохранить журнал в Файлы": "Protokoll in Dateien sichern",
         "Отправить журнал": "Protokoll senden",
         "Отправляю…": "Sende…",
@@ -38,6 +66,13 @@ extension I18n {
         "Скопировать ещё раз": "Nochmal kopieren",
     ]
     static let journalPL: [String: String] = [
+        "Нет звука": "Brak dźwięku",
+        "Метка сохранена в журнале. Изменился звук?": "Znacznik zapisany w dzienniku. Czy dźwięk się zmienił?",
+        "Повторить с текущего места": "Spróbuj ponownie od tego miejsca",
+        "Звук вернулся": "Dźwięk wrócił",
+        "Все еще тихо": "Nadal brak dźwięku",
+        "Сначала выбери трек": "Najpierw wybierz utwór",
+        "Отметить момент в журнале, не меняя воспроизведение": "Zaznacz ten moment w dzienniku bez zmiany odtwarzania",
         "Сохранить журнал в Файлы": "Zapisz dziennik w Plikach",
         "Отправить журнал": "Wyślij dziennik",
         "Отправляю…": "Wysyłam…",
