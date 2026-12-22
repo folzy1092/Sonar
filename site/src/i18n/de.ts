@@ -651,6 +651,8 @@ const de: Dict = {
   "Показать": "Anzeigen",
   "Скрыть": "Verbergen",
   "Скопировать": "Kopieren",
+  "Скопировать журнал плеера": "Player-Protokoll kopieren",
+  "Журнал плеера": "Player-Protokoll",
   "Скопировано": "Kopiert",
   "Не получилось скопировать. Покажи ключ, выдели его и скопируй вручную": "Kopieren fehlgeschlagen. Zeig den Schlüssel an, markiere ihn und kopiere ihn von Hand",
   "Не получилось сохранить ключ. Попробуй ещё раз": "Der Schlüssel ließ sich nicht speichern. Versuch es noch einmal",

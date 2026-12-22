@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
-SITE = Path(__file__).resolve().parents[1] / "dist"
+SITE = Path(os.getenv("SONAR_TEST_DIST", Path(__file__).resolve().parents[1] / "dist")).resolve()
 ORIGIN = "http://sonar.test"
 CODE = "1234AbC"
 TRACK = {"v": 1, "t": "Synthetic track", "a": "Test artist", "src": "sc", "ids": {"sc": "123"}}
@@ -45,7 +45,15 @@ def preview_handoff(context, service, *, playing):
     # Simulate the real embed's protocol without touching a provider. The YouTube
     # fixture deliberately stays pending: merely sending pause would race its autoplay.
     provider = "https://w.soundcloud.com/player/**" if service == "sc" else "https://www.youtube-nocookie.com/embed/**"
-    body = "<script>parent.postMessage({method:'play'}, '*')</script>" if playing else "<p>Not ready yet</p>"
+    body = ("""<script>
+window.addEventListener('message', e => {
+  const cmd = JSON.parse(e.data);
+  if (e.source === parent && cmd.method === 'addEventListener' && cmd.value === 'play') {
+    parent.postMessage({method:'play'}, '*');
+  }
+});
+parent.postMessage({method:'ready'}, '*');
+</script>""" if playing else "<p>Not ready yet</p>")
     page.route(provider, lambda route: route.fulfill(content_type="text/html", body=body))
     page.goto(f"{ORIGIN}/en/t/#{postcard}", wait_until="domcontentloaded")
     listen, app = page.locator("[data-listen]"), page.locator("[data-open]")

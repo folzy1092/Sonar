@@ -651,6 +651,8 @@ const es: Dict = {
   "Показать": "Mostrar",
   "Скрыть": "Ocultar",
   "Скопировать": "Copiar",
+  "Скопировать журнал плеера": "Copiar el registro del reproductor",
+  "Журнал плеера": "Registro del reproductor",
   "Скопировано": "Copiado",
   "Не получилось скопировать. Покажи ключ, выдели его и скопируй вручную": "No se pudo copiar. Muestra la clave, selecciónala y cópiala a mano",
   "Не получилось сохранить ключ. Попробуй ещё раз": "No se pudo guardar la clave. Inténtalo de nuevo",

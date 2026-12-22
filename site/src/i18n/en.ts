@@ -651,6 +651,8 @@ const en: Dict = {
   "Показать": "Show",
   "Скрыть": "Hide",
   "Скопировать": "Copy",
+  "Скопировать журнал плеера": "Copy player log",
+  "Журнал плеера": "Player log",
   "Скопировано": "Copied",
   "Не получилось скопировать. Покажи ключ, выдели его и скопируй вручную": "Couldn’t copy. Show the key, select it and copy it by hand",
   "Не получилось сохранить ключ. Попробуй ещё раз": "Couldn’t save the key. Try again",
