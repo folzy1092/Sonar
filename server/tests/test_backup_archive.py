@@ -336,3 +336,35 @@ def test_verify_restore_failed_attempt_leaves_no_new_workdir(tmp_path, monkeypat
         verify_restore(tmp_path / "copy", tmp_path / "identity", destination)
     assert not destination.exists()
     assert not list(tmp_path.glob(".restore-*"))
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="rclone required for local storage smoke")
+def test_job_to_offsite_to_operator_cli_restore(source, tmp_path, age_keys, capsys):
+    """Full supported path; throwaway keys, real age/rclone, synthetic SQLite, no network."""
+    from sonar import backup_cli, backup_jobs
+    from sonar.config import Settings
+
+    root, _, _ = source
+    attachment = _add_attachment(source)
+    identities, recipients = age_keys
+    destination = tmp_path / "fake-offsite"
+    config = tmp_path / "fixture-rclone"
+    config.write_text("[fixture]\ntype = local\n")
+    remote = f"fixture:{destination}"
+    settings = Settings(data_dir=root, backup_remote=remote, backup_rclone_config=str(config),
+                        backup_recipients=recipients[:1])
+    job = backup_jobs.run_backup(settings)
+    assert job.retention_ok and job.verified_at is None
+    archive, = destination.glob("*.zip.age")
+    restored = tmp_path / "restored-offsite"
+    args = [str(archive), "--identity", str(identities[0])]
+    assert backup_cli.main(["verify", *args, "--output", str(restored)]) == 0
+    assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
+    with sqlite3.connect(restored / "sonar.db") as con:
+        assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+        assert set(con.execute("SELECT type, key FROM sync_rows WHERE value_json IS NOT NULL")) == {
+            ("playlist", "album"), ("playlist_item", "entry"), ("like", "sc:1")}
+    assert backup_cli.main(["mark-verified", *args, "--remote", remote, "--rclone-config", str(config)]) == 0
+    assert (destination / (archive.name + ".verified")).is_file()
+    assert not list(root.glob(".sonar-backup-*"))
+    assert str(identities[0]) not in capsys.readouterr().out

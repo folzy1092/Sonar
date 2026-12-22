@@ -399,3 +399,33 @@ def test_stale_status_updates_during_notification_failure_with_retry_and_dedup(c
         assert reports == ["stale", "stale"]  # доставленный статус больше не шлём
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("listing", ["absent", "unavailable", "unreadable"])
+def test_successful_copy_missing_from_remote_listing_is_not_reported_saved(con, tmp_path, monkeypatch, listing):
+    from sonar.backup_store import BackupStore
+    events, notices = [], []
+
+    def store_run(self, *args, error):
+        events.append(args[0])
+        if args[0] == "copyto":
+            return b""
+        assert args[0] == "lsf"
+        if listing == "unavailable":
+            raise BackupStoreError("simulated list failure")
+        return b"" if listing == "absent" else b"\xff"
+
+    def fake_archive(db_path, data_dir, output, recipients):
+        output.write_bytes(b"fixture only")
+        return _ok_result().metadata
+
+    async def notify(state, message):
+        notices.append(state)
+
+    monkeypatch.setattr(BackupStore, "_run", store_run)
+    monkeypatch.setattr(backup_jobs, "create_archive", fake_archive)
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), notify, duration=.15))
+    assert notices == ["upload_failed"]
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert float(kv_get(con, backup_jobs.RETRY_AT)) > time.time()
+    assert events == ["copyto", "lsf"]

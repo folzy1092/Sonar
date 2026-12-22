@@ -18,10 +18,10 @@ export interface StatusPeople {
 }
 
 export interface StatusReport {
-  readonly state: LiveState
+  readonly state: State
   readonly uptime30d: number | null
   readonly people: StatusPeople
-  readonly checkedAt: number
+  readonly checkedAt: number | null
   readonly items: ReadonlyMap<string, StatusItem>
 }
 
@@ -47,7 +47,6 @@ export interface StatusGroup {
 export const SONAR_ROWS: readonly StatusRow[] = [
   { id: 'api', name: 'Основной', icon: 'mc:server-line' },
   { id: 'bot', name: 'Бот', icon: 'mc:robot-line' },
-  { id: 'storage', name: 'Хранилище', icon: 'mc:storage-line' },
   { id: 'site', name: 'Сайт', icon: 'mc:globe-line' },
 ]
 
@@ -103,9 +102,9 @@ function parseItem(v: unknown): StatusItem | null {
 
 /** Ответ `GET /status` → отчёт; чужой или битый ответ → null (страница остаётся на «Нет данных»). */
 export function parseStatus(json: unknown): StatusReport | null {
-  if (!isRecord(json) || !isLiveState(json.state)) return null
+  if (!isRecord(json) || (!isLiveState(json.state) && json.state !== 'unknown')) return null
   const checkedAt = finiteOrNull(json.checked_at)
-  if (checkedAt === null) return null
+  if (checkedAt === null && !(json.state === 'unknown' && json.checked_at === null)) return null
   const list = [json.infra, json.platforms].flatMap((part) => (Array.isArray(part) ? part : []))
   const items = new Map(
     list
@@ -118,14 +117,26 @@ export function parseStatus(json: unknown): StatusReport | null {
     day: finiteOrNull(json.listeners_24h),
     users: finiteOrNull(json.users),
   }
-  return { state: json.state, uptime30d: finiteOrNull(json.uptime_30d), people, checkedAt, items }
+  return { state: json.state === 'unknown' ? 'none' : json.state, uptime30d: finiteOrNull(json.uptime_30d), people, checkedAt, items }
+}
+
+/** Older servers or intermediary caches can still send a green but empty/expired report. */
+export function currentSample(report: StatusReport | null, now: number): StatusReport | null {
+  if (!report) return null
+  if (report.checkedAt === null || now - report.checkedAt > 15 * MINUTE_MS)
+    return { ...report, state: 'none', items: new Map() }
+  if (report.state === 'ok' && (!report.items.has('api') || !report.items.has('bot')))
+    return { ...report, state: 'none' }
+  return report
 }
 
 /** Ответ `GET /status/history` → дни с процентами; битые дни и значения отбрасываются. */
 export function parseHistory(json: unknown): readonly HistoryDay[] {
   if (!isRecord(json) || !Array.isArray(json.days)) return []
   return json.days.flatMap((day): HistoryDay[] => {
-    if (!isRecord(day) || typeof day.date !== 'string' || !isRecord(day.items)) return []
+    if (!isRecord(day) || typeof day.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day.date) || !isRecord(day.items)) return []
+    const time = Date.parse(`${day.date}T00:00:00Z`)
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day.date) return []
     const items = Object.fromEntries(
       Object.entries(day.items).filter(([, pct]) => finiteOrNull(pct) !== null && (pct as number) >= 0 && (pct as number) <= 100),
     ) as Record<string, number>
@@ -150,7 +161,7 @@ export function parseIncidents(json: unknown): readonly Incident[] | null {
     const from = finiteOrNull(inc.from)
     const to = finiteOrNull(inc.to)
     const minutes = finiteOrNull(inc.minutes)
-    if (from === null || to === null || minutes === null || minutes < 0) return []
+    if (from === null || to === null || !Number.isFinite(new Date(from).getTime()) || !Number.isFinite(new Date(to).getTime()) || to < from || minutes === null || minutes < 0) return []
     return [{ id: inc.id, from, to, minutes, ongoing: inc.ongoing === true }]
   })
 }

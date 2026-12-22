@@ -182,12 +182,29 @@ def test_status_states(app, con):
     site = next(i for i in s["infra"] if i["id"] == "site")
     assert site == {"id": "site", "name": "Сайт", "icon": "🌐", "state": "unset", "ms": None}  # ни разу не работал
     assert s["state"] == "ok"
+    st.sampled_at_ms = now_ms()
     st.last = {"main": Item("main", OK, 5), "storage": Item("storage", OK), "bot": Item("bot", OK),
                "site": Item("site", OK), "soundcloud": Item("soundcloud", OK), "yandex": Item("yandex", PARTIAL)}
     assert api_status.summary(st, con)["state"] == "degraded"
     st.last["bot"] = Item("bot", DOWN)
     s = api_status.summary(st, con)
     assert s["state"] == "down" and s["title"] == "Сбой: Бот"
+
+
+def test_status_restores_only_the_last_public_cycle_and_its_smoothed_states(client, con):
+    # The monitor commits one timestamp per cycle; device-based Yandex can disappear.
+    now = now_ms()
+    ago = api_status.CHECK_EVERY_MS
+    for ts, samples in ((now - 2*ago, {"main": OK, "bot": DOWN, "yandex": DOWN}),
+                        (now - ago, {"main": OK, "bot": DOWN, "yandex": DOWN}),
+                        (now, {"main": DOWN, "bot": DOWN})):
+        con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                        [(ts, key, state) for key, state in samples.items()])
+    body = client.get("/api/status").json()
+    assert body["checked_at"] == now
+    assert {row["id"]: row["state"] for row in body["infra"]} == {
+        "api": "degraded", "bot": "down", "site": "unknown"}
+    assert next(row for row in body["platforms"] if row["id"] == "yandex")["state"] == "unknown"
 
 
 def test_status_is_cached(client, monkeypatch):

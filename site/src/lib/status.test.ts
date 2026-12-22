@@ -3,6 +3,7 @@ import {
   SERVICE_GROUPS,
   SONAR_ROWS,
   averageUptime,
+  currentSample,
   formatDuration,
   formatUptime,
   lastDays,
@@ -43,10 +44,26 @@ describe('parseStatus', () => {
     expect(parseStatus({ state: 'ok', checked_at: 1 })?.people).toEqual({ online: null, day: null, users: null })
   })
 
+  it('represents no observations separately from a network failure', () => {
+    expect(parseStatus({ state: 'unknown', checked_at: null })?.state).toBe('none')
+    expect(parseStatus({ state: 'unknown', checked_at: 1700000000000 })?.checkedAt).toBe(1700000000000)
+    expect(parseStatus({ state: 'unknown' })).toBe(null)
+  })
+
   it('returns null for a foreign or broken response', () => {
     expect(parseStatus(null)).toBeNull()
     expect(parseStatus({ state: 'great', checked_at: 1 })).toBeNull()
     expect(parseStatus({ state: 'ok' })).toBeNull()
+  })
+
+  it('never promotes an empty or expired cached report to live green', () => {
+    const green = parseStatus({ ...API_EXAMPLE, state: 'ok' })!
+    expect(currentSample(green, API_EXAMPLE.checked_at)?.state).toBe('ok')
+    const stale = currentSample(green, API_EXAMPLE.checked_at + 15 * 60_000 + 1)
+    expect(stale?.state).toBe('none')
+    expect(stale?.items.size).toBe(0)
+    expect(stale?.checkedAt).toBe(API_EXAMPLE.checked_at)
+    expect(currentSample({ ...green, items: new Map() }, API_EXAMPLE.checked_at)?.state).toBe('none')
   })
 
   it('drops items with unknown states instead of failing', () => {
@@ -61,7 +78,7 @@ describe('parseHistory', () => {
     const days = parseHistory({
       days: [
         { date: '2026-11-17', items: { api: 100, bot: 101, site: 'x' } },
-        { date: 7, items: {} },
+        { date: 7, items: {} }, { date: 'not-a-date', items: { api: 10 } }, { date: '2026-02-31', items: { api: 10 } },
       ],
     })
     expect(days).toEqual([{ date: '2026-11-17', items: { api: 100 } }])
@@ -97,7 +114,7 @@ describe('parseIncidents', () => {
         null,
         { ...valid, id: 7 },
         { ...valid, from: 'x' },
-        { ...valid, to: Number.NaN },
+        { ...valid, to: Number.NaN }, { ...valid, from: -1e90 }, { ...valid, to: 0 },
         { ...valid, minutes: -1 },
         { ...valid, minutes: undefined },
       ],
@@ -177,8 +194,8 @@ describe('formatting', () => {
 })
 
 describe('rows', () => {
-  it('lists the four Sonar parts and every service group from SITE.md, with unique ids', () => {
-    expect(SONAR_ROWS.map((r) => r.id)).toEqual(['api', 'bot', 'storage', 'site'])
+  it('lists the public Sonar parts and every service group from SITE.md, with unique ids', () => {
+    expect(SONAR_ROWS.map((r) => r.id)).toEqual(['api', 'bot', 'site'])
     expect(SERVICE_GROUPS.map((g) => g.title)).toEqual(['Поиск и звук', 'Тексты', 'Другое', 'Только импорт'])
     const ids = [...SONAR_ROWS, ...SERVICE_GROUPS.flatMap((g) => g.rows)].map((r) => r.id)
     expect(new Set(ids).size).toBe(ids.length)

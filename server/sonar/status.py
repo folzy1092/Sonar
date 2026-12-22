@@ -122,6 +122,7 @@ class Status:
         self.bad_since: dict[str, float] = {}   # когда пункт перестал быть ✅ (time.time())
         self.last_issue: dict[str, str] = {}    # причина последней неудачной проверки
         self.checked_at = 0.0
+        self.sampled_at_ms: int | None = None  # UTC, тот же замер, что сохранен в status_checks
         self._disk: tuple[float, int] = (0.0, 0)  # (когда считали, байт занято)
 
     # ---- проверки ----
@@ -230,7 +231,7 @@ class Status:
         self.con.executemany("INSERT INTO status_checks (ts, item, state, ms) VALUES (?,?,?,?)",
                              [(ts, i.key, i.state, i.ms) for i in items])
         self.con.execute("DELETE FROM status_checks WHERE ts < ?", (ts - 30 * 86400_000,))
-        new = {i.key: self._smooth(i) for i in items}
+        new = {i.key: self.smooth_at(i, ts) for i in items}
         changes = self._changes({i.key: i for i in items}, new, time.time())
         if self.on_change:
             for c in changes:
@@ -239,16 +240,17 @@ class Status:
                 except Exception:  # noqa: BLE001
                     pass
         self.last = new
+        self.sampled_at_ms = ts
         self.checked_at = time.monotonic()
         return self.last
 
-    def _recent(self, key: str) -> tuple[str, ...]:
-        rows = self.con.execute("SELECT state FROM status_checks WHERE item = ? ORDER BY ts DESC LIMIT 3", (key,)).fetchall()
+    def _recent(self, key: str, at: int) -> tuple[str, ...]:
+        rows = self.con.execute("SELECT state FROM status_checks WHERE item = ? AND ts <= ? ORDER BY ts DESC LIMIT 3", (key, at)).fetchall()
         return tuple(r["state"] for r in rows)
 
-    def _smooth(self, item: Item) -> Item:
+    def smooth_at(self, item: Item, at: int) -> Item:
         """⚠️ — если упала 1–2 из последних 3, ❌ — если 3 подряд (SPEC §3.11)."""
-        downs = sum(s == DOWN for s in self._recent(item.key))  # текущая проверка уже записана
+        downs = sum(s == DOWN for s in self._recent(item.key, at))  # текущая проверка уже записана
         state = DOWN if downs >= 3 else PARTIAL if downs else item.state
         return Item(item.key, state, item.ms, item.note, item.target)
 
@@ -262,7 +264,7 @@ class Status:
             if old is None or old.state == i.state:
                 continue
             since = self.bad_since.get(k)
-            out.append(Change(k, old.state, i.state, raw.get(k, i), self._recent(k),
+            out.append(Change(k, old.state, i.state, raw.get(k, i), self._recent(k, now_ms()),
                               now - since if since is not None else None, self.last_issue.get(k, "")))
             if old.state == OK:
                 self.bad_since = {**self.bad_since, k: now}

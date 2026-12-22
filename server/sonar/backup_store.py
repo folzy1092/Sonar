@@ -22,6 +22,10 @@ class BackupStoreError(RuntimeError):
     """Короткая причина, пригодная для журнала и уведомления владельцу."""
 
 
+class BackupNotVisible(BackupStoreError):
+    """Отправка не подтверждена: хранилище не перечислило только что записанный объект."""
+
+
 def backup_name(instant: datetime | None = None) -> str:
     if instant is not None and instant.tzinfo is None:
         raise ValueError("Для даты копии нужен часовой пояс")
@@ -107,15 +111,17 @@ class BackupStore:
         """Удаляет старые архивы только после подтверждённой отправки и проверки хотя бы одной копии."""
         if self._uploaded != uploaded_name:
             raise BackupStoreError("Чистка доступна только после успешной отправки копии")
-        raw = self._run("lsf", "--files-only", "--max-depth", "1", self.remote, error="Не удалось перечислить копии")
         try:
+            raw = self._run("lsf", "--files-only", "--max-depth", "1", self.remote, error="Не удалось перечислить копии")
             names = set(raw.decode("utf-8").splitlines())
-        except UnicodeDecodeError:
-            raise BackupStoreError("Хранилище вернуло неверный список копий") from None
+        except (BackupStoreError, UnicodeDecodeError):
+            raise BackupNotVisible("Не удалось проверить наличие новой копии в хранилище") from None
         archives = {name: date for name in names if (date := _archive_time(name)) is not None}
         verified = {name for name in archives if name + VERIFIED in names}
         self.last_verified_at = max((archives[name].timestamp() for name in verified), default=None)
-        if uploaded_name not in archives or not verified:
+        if uploaded_name not in archives:
+            raise BackupNotVisible("Хранилище не подтвердило наличие новой копии")
+        if not verified:
             return []
         keep = _retained(archives, verified, uploaded_name)
         deleted = []

@@ -35,7 +35,7 @@ const strings = {
   },
   rowUptime: t('Аптайм {pct}'),
   barsLabel: t('{name}: аптайм за 30 дней — {pct}'),
-  noIncidents: t('За 30 дней сбоев не было.'),
+  noIncidents: t('В доступных проверках сбоев не зафиксировано.'),
   incidentOngoing: t('идёт сейчас'),
 }
 
@@ -64,7 +64,7 @@ const legend = [
     </div>
   </section>
 
-  <ul class="legend" data-reveal aria-label={t('Цвета полосок')}>
+  <ul class="legend" data-status-legend hidden data-reveal aria-label={t('Цвета полосок')}>
     {legend.map((l) => <li><i class={`swatch swatch--${l.state}`} aria-hidden="true"></i>{l.label}</li>)}
   </ul>
 
@@ -75,12 +75,12 @@ const legend = [
     </ul>
   </section>
 
-  <section class="block" data-reveal aria-labelledby="status-services">
+  <section class="block" data-reveal aria-labelledby="status-services" data-status-services>
     <h2 class="eyebrow block__title" id="status-services">{t('Сервисы')}</h2>
     <div class="card groups">
       {
         SERVICE_GROUPS.map((group) => (
-          <div class="group">
+          <div class="group" data-status-group>
             <h3 class="group__title">{t(group.title)}</h3>
             <ul class="list">
               {group.rows.map((row) => <StatusRow lang={lang} row={row} days={days} />)}

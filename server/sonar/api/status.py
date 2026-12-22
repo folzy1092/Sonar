@@ -18,7 +18,7 @@ CACHE_S = 30
 HISTORY_CACHE_S = 300
 DAY_MS = 86400_000
 CHECK_EVERY_MS = 300_000            # проверки идут раз в 5 минут (`Status.loop`)
-INCIDENT_MIN_CHECKS = 3             # столько `down` подряд — сбой (как `Status._smooth` ставит ❌)
+INCIDENT_MIN_CHECKS = 3             # столько `down` подряд — сбой (как `Status.smooth_at` ставит ❌)
 RUN_GAP_MS = 20 * 60_000            # пауза между проверками больше этой рвёт серию: сервер стоял
 ONGOING_MS = 10 * 60_000            # серия дошла до свежей проверки не старше этого — сбой ещё идёт
 INCIDENTS_MAX = 50
@@ -57,15 +57,26 @@ PLATFORMS = [("soundcloud", "SoundCloud", "🌐"), ("yandex", "Яндекс Му
 # С чем Sonar работает сейчас: их сбой портит шапку, остальные платформы — нет (как в боте).
 CORE = {"soundcloud", "yandex"}
 _STATE = {OK: "ok", PARTIAL: "degraded", DOWN: "down"}
-TITLES = {"ok": "Все системы работают штатно", "degraded": "Некоторые сервисы работают с перебоями"}
+TITLES = {"ok": "Все системы работают штатно", "degraded": "Некоторые сервисы работают с перебоями",
+          "unknown": "Нет свежих данных"}
+FRESH_MS = 3 * CHECK_EVERY_MS
+_PUBLIC_KEYS = tuple(k for k, *_ in [*INFRA, *PLATFORMS])
 
 
-def _from_db(con) -> dict[str, Item]:
-    """Последняя проверка каждого пункта из базы — пока цикл проверок процесса ещё не отработал (или без бота)."""
-    rows = con.execute("SELECT c.item, c.state, c.ms FROM status_checks c JOIN"
-                       " (SELECT item, MAX(ts) AS ts FROM status_checks GROUP BY item) m"
-                       " ON m.item = c.item AND m.ts = c.ts").fetchall()
-    return {r["item"]: Item(r["item"], r["state"], r["ms"]) for r in rows}
+def _public_sample(status: Status, con, now: int) -> tuple[dict[str, Item], int | None]:
+    """Время измерения, не GET. После рестарта отдельные старые результаты не оживают."""
+    if status.last and status.sampled_at_ms is not None and 0 <= now - status.sampled_at_ms <= FRESH_MS:
+        return status.last, status.sampled_at_ms
+    marks = ",".join("?" for _ in _PUBLIC_KEYS)
+    # Все пункты одного прохода Status.check имеют общий ts. Не оживлять
+    # старый результат Яндекса, если в свежем проходе не было данных устройств.
+    at = con.execute(f"SELECT MAX(ts) FROM status_checks WHERE item IN ({marks}) AND ts <= ?",
+                     (*_PUBLIC_KEYS, now)).fetchone()[0]
+    if at is None or now - at > FRESH_MS:
+        return {}, at
+    rows = con.execute(f"SELECT item, state, ms FROM status_checks WHERE item IN ({marks}) AND ts = ?",
+                       (*_PUBLIC_KEYS, at)).fetchall()
+    return ({r["item"]: status.smooth_at(Item(r["item"], r["state"], r["ms"]), at) for r in rows}, at)
 
 
 def avatars(con, limit: int = 5) -> list[str]:
@@ -83,22 +94,26 @@ def avatars(con, limit: int = 5) -> list[str]:
 
 
 def summary(status: Status, con) -> dict:
-    items = status.last or _from_db(con)
+    items, checked_at = _public_sample(status, con, now_ms())
     unset = status.never_ok()
 
     def row(key: str, id_: str, name: str, icon: str, infra: bool = False) -> dict:
         i = items.get(key)
         # «unset» — наш пункт ещё ни разу не работал (сайт до переезда): не настроен, шапку не портит.
         # Чужие платформы так не прячем: Spotify, вечно отвечающий 429, честно «с перебоями».
-        state = "unset" if infra and key in unset else (_STATE.get(i.state, "down") if i else "unknown")
+        state = "unset" if infra and key == "site" and i and key in unset else (_STATE.get(i.state, "down") if i else "unknown")
         return {"id": id_, "name": name, "icon": icon, "state": state, "ms": i.ms if i and state != "unset" else None}
 
     infra = [row(k, id_, n, ic, infra=True) for k, id_, n, ic in INFRA]
-    platforms = [row(k, k, n, ic) for k, n, ic in PLATFORMS if k in CORE or k in items]
+    # Отказ серверной пробы Genius (нет замера и никогда не было OK) не говорит о работе текстов у людей.
+    unproven_genius = "genius" in unset and "genius" in items and items["genius"].ms is None
+    platforms = [row(k, k, n, ic) for k, n, ic in PLATFORMS
+                 if k in CORE or (k in items and not (k == "genius" and unproven_genius))]
     down = [r["name"] for r in infra if r["state"] == "down" and r["id"] in ("api", "bot")]
     shaky = any(r["state"] in ("degraded", "down") for r in infra) or \
         any(r["state"] in ("degraded", "down") for r in platforms if r["id"] in CORE)
-    state = "down" if down else "degraded" if shaky else "ok"
+    core_observed = all(k in items for k in ("main", "bot"))
+    state = "down" if down else "degraded" if shaky else "ok" if core_observed else "unknown"
     up = status.uptime()
     return {
         "state": state,
@@ -108,7 +123,7 @@ def summary(status: Status, con) -> dict:
         "listeners_24h": accounts.listeners_24h(con),
         "users": accounts.users_count(con),
         "avatars": avatars(con),
-        "checked_at": now_ms(),
+        "checked_at": checked_at,
         "infra": infra,
         "platforms": platforms,
     }

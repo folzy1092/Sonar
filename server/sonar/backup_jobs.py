@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .backup_archive import RUN_PREFIX, BackupError, BackupMetadata, create_archive, remove_stale_workdirs
-from .backup_store import BackupStore, BackupStoreError, backup_name
+from .backup_store import BackupNotVisible, BackupStore, BackupStoreError, backup_name
 from .config import Settings
 from .db import kv_get, kv_set, tx
 
@@ -73,6 +73,8 @@ def run_backup(settings: Settings) -> BackupResult:
         store.upload(output)
         try:
             store.prune(uploaded_name=output.name)
+        except BackupNotVisible:
+            raise  # Не обновлять LAST и не считать это только сбоем очистки.
         except BackupStoreError:
             return BackupResult(metadata, retention_ok=False)
     return BackupResult(metadata, retention_ok=True, verified_at=store.last_verified_at)
@@ -170,6 +172,8 @@ async def backup_loop(
                 result = await asyncio.to_thread(run_backup, settings)
             except BackupError as error:
                 failed("archive_failed", f"Не удалось создать зашифрованную копию ({error.code}).", last)
+            except BackupNotVisible:
+                failed("upload_failed", "Хранилище не подтвердило наличие новой копии. Проверь доступ к списку файлов.", last)
             except BackupStoreError:
                 failed("upload_failed", "Внешнее хранилище не приняло зашифрованную копию.", last)
             except OSError:

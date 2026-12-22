@@ -9,9 +9,9 @@ def test_three_downs_in_a_row(con, tmp_path):
     st = Status(con, tmp_path, Settings())
     for n in range(3):
         con.execute("INSERT INTO status_checks (ts, item, state) VALUES (?, 'yandex', 'down')", (n,))
-        assert st._smooth(Item("yandex", DOWN)).state == (DOWN if n == 2 else PARTIAL)
+        assert st.smooth_at(Item("yandex", DOWN), n).state == (DOWN if n == 2 else PARTIAL)
     con.execute("INSERT INTO status_checks (ts, item, state) VALUES (9, 'yandex', 'ok')")
-    assert st._smooth(Item("yandex", OK)).state == PARTIAL  # недавние сбои ещё видны
+    assert st.smooth_at(Item("yandex", OK), 9).state == PARTIAL  # недавние сбои ещё видны
 
 
 def test_uptime(con, tmp_path):
@@ -307,3 +307,35 @@ def test_history_incidents_newest_first_and_days_without_checks_absent(con, tmp_
     assert [i["from"] for i in h["incidents"]] == [b, a]
     dates = [d["date"] for d in h["days"]]
     assert dates == sorted(dates) and len(dates) == 2           # 19-го проверок нет, и дня в ответе нет (20-й — «сейчас»)
+
+
+def test_public_summary_empty_or_stale_is_not_fresh_green(con, tmp_path):
+    from sonar.api.status import CHECK_EVERY_MS, summary
+    monitor = Status(con, tmp_path, Settings())
+    empty = summary(monitor, con)
+    assert empty["state"] == "unknown" and empty["checked_at"] is None
+    t = now_ms()
+    old = t - 3 * CHECK_EVERY_MS - 1000
+    con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                    [(old, "main", OK), (old, "bot", OK), (t, "storage", OK)])
+    cached = summary(monitor, con)
+    assert cached["state"] == "unknown" and cached["checked_at"] == old
+    assert all(row["state"] in ("unknown", "unset") for row in cached["infra"])
+    con.execute("INSERT INTO status_checks(ts,item,state) VALUES (?, 'main', ?)", (t, OK))
+    fresh = summary(monitor, con)
+    assert fresh["checked_at"] == t
+    assert next(row for row in fresh["infra"] if row["id"] == "bot")["state"] == "unknown"
+    assert fresh["state"] == "unknown"  # partial sample cannot claim everything is healthy
+
+
+def test_public_summary_first_failed_core_is_not_optional_and_unproven_probe_hidden(con, tmp_path):
+    from sonar.api.status import summary
+    monitor = Status(con, tmp_path, Settings())
+    t = now_ms()
+    con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                    [(t, "main", OK), (t, "bot", DOWN), (t, "genius", PARTIAL)])
+    snap = summary(monitor, con)
+    assert snap["state"] == "degraded"  # первый отказ: 1/3, пункт не считается не настроенным
+    assert not any(row["id"] == "genius" for row in snap["platforms"])
+    con.execute("INSERT INTO status_checks(ts,item,state) VALUES (?, 'genius', ?)", (t - 500, OK))
+    assert next(row for row in summary(monitor, con)["platforms"] if row["id"] == "genius")["state"] == "degraded"
