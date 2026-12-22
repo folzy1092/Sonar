@@ -61,11 +61,20 @@ enum AudioTap {
                     .process(buffers, frames: Int(framesOut.pointee), range: range)
             }
         )
-        var unmanaged: Unmanaged<MTAudioProcessingTap>?
+        // В SDK Xcode 27 Swift сам забирает +1 от Create. В Xcode 16 это делает вызывающий код.
+        #if compiler(>=6.4)
+        var result: MTAudioProcessingTap?
+        #else
+        var result: Unmanaged<MTAudioProcessingTap>?
+        #endif
         let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
-                                                MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PostEffects), &unmanaged)
-        // Create отдаёт +1 (правило Create) — забираем владение
-        guard status == noErr, let tap = unmanaged?.takeRetainedValue() else {
+                                                MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PostEffects), &result)
+        #if compiler(>=6.4)
+        let created = result
+        #else
+        let created = result?.takeRetainedValue()
+        #endif
+        guard status == noErr, let tap = created else {
             // init не позвали — удержание снимаем сами
             Unmanaged<TapContext>.fromOpaque(info).release()
             return nil
