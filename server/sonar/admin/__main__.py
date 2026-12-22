@@ -1,4 +1,4 @@
-"""python -m sonar.admin passwd [логин] — задать пароль админа из консоли (забыл пароль, сессии закрываются).
+"""python -m sonar.admin passwd [логин] [--demo] — задать пароль админа из консоли (забыл пароль, сессии закрываются).
 
 Пароль спрашивается скрыто (getpass): не попадает ни в историю команд, ни в код. Приём из TG Store.
 """
@@ -16,8 +16,10 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0] != "passwd":
         print(__doc__.strip())
         return 1
-    login = argv[1] if len(argv) > 1 else FACTORY_LOGIN
-    auth = AdminAuth(connect(config.load().db_path))
+    args = [arg for arg in argv[1:] if arg != "--demo"]
+    login = args[0] if args else FACTORY_LOGIN
+    settings = config.load()
+    auth = AdminAuth(connect(settings.data_dir / "demo.db" if "--demo" in argv[1:] else settings.db_path))
     auth.ensure_factory()
     new = getpass.getpass("Новый пароль: ")
     if len(new) < PASSWORD_MIN:

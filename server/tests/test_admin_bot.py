@@ -40,7 +40,7 @@ def ctx(con, monkeypatch):
 
 
 def message(uid):
-    return SimpleNamespace(chat=SimpleNamespace(id=uid), from_user=SimpleNamespace(id=uid))
+    return SimpleNamespace(chat=SimpleNamespace(id=uid, type="private"), from_user=SimpleNamespace(id=uid))
 
 
 def query(data, uid):
@@ -49,7 +49,7 @@ def query(data, uid):
     async def answer(text=None, **kw):
         answers.append(text)
     return SimpleNamespace(data=data, from_user=SimpleNamespace(id=uid), answers=answers, answer=answer,
-                           message=SimpleNamespace(chat=SimpleNamespace(id=uid), message_id=42))
+                           message=SimpleNamespace(chat=SimpleNamespace(id=uid, type="private"), message_id=42))
 
 
 def buttons(screen):
@@ -140,3 +140,35 @@ def test_stranger_cannot_reset(ctx, con):
 def test_message_with_password_is_deleted_later(ctx):
     asyncio.run(H._delete_later(ctx, 100, 7, 0))
     assert ctx.deleted == [(100, 7)]
+
+@pytest.mark.parametrize("data", ["adm:pw", "adm:pw_yes"])
+@pytest.mark.parametrize("place", ["group", "supergroup", "other_private", "no_chat"])
+def test_owner_password_reset_requires_own_private_chat(ctx, data, place, monkeypatch):
+    # Synthetic bot fixture. A reset is never performed outside the owner's DM.
+    q = query(data, OWNER)
+    if place == "no_chat":
+        q.message = None
+    elif place == "other_private":
+        q.message.chat.id = STRANGER
+    else:
+        q.message.chat = SimpleNamespace(type=place, id=-10)
+    calls = []
+    monkeypatch.setattr(AdminAuth, "reset_password", lambda *args: calls.append("reset") or "placeholder")
+    asyncio.run(H.admin_button(q, ctx))
+    assert not calls and not ctx.shower.shown and not ctx.scheduled
+    assert len(q.answers) == 1 and "личном чате" in q.answers[0]
+
+@pytest.mark.parametrize("source", ["command", "back"])
+def test_group_admin_menu_preserves_controls_but_not_private_login(ctx, source):
+    group = SimpleNamespace(type="supergroup", id=-100)
+    if source == "command":
+        msg = message(OWNER)
+        msg.chat = group
+        asyncio.run(H.cmd_admin(msg, ctx))
+    else:
+        q = query("adm:menu", OWNER)
+        q.message.chat = group
+        asyncio.run(H.admin_button(q, ctx))
+    screen = ctx.shower.shown[-1]
+    assert ADMIN_URL not in str(screen) and "adm:pw" not in buttons(screen)
+    assert "bld:list" in buttons(screen) and "upd:chk" in buttons(screen) and "status" in buttons(screen)

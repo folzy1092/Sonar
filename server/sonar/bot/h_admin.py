@@ -132,16 +132,22 @@ def _admin_url(ctx: Ctx) -> str:
     return f"https://{st.admin_host}/{st.admin_path}/" if st.admin_host and st.admin_path else ""
 
 
-def _admin_menu(ctx: Ctx) -> Screen:
+def _owner_dm(msg: Message | None, uid: int) -> bool:
+    # Called after ctx.is_owner(uid). Never put private admin controls in a group/forwarded menu.
+    chat = getattr(msg, "chat", None)
+    return getattr(chat, "type", None) == "private" and chat.id == uid
+
+
+def _admin_menu(ctx: Ctx, private: bool) -> Screen:
     base = _https_base(ctx)
-    return S.admin_menu(_admin_url(ctx), f"{base}/diag" if base else "")
+    return S.admin_menu(_admin_url(ctx) if private else "", f"{base}/diag" if base else "", allow_reset=private)
 
 
 @router.message(Command("admin"))
 async def cmd_admin(msg: Message, ctx: Ctx):
     if not ctx.is_owner(msg.from_user.id):
         return
-    await ctx.shower.send(msg.chat.id, _admin_menu(ctx))
+    await ctx.shower.send(msg.chat.id, _admin_menu(ctx, _owner_dm(msg, msg.from_user.id)))
 
 
 async def _delete_later(ctx: Ctx, chat_id: int, message_id: int, seconds: int) -> None:
@@ -155,11 +161,17 @@ async def _delete_later(ctx: Ctx, chat_id: int, message_id: int, seconds: int) -
 async def admin_button(q: CallbackQuery, ctx: Ctx) -> None:
     if not ctx.is_owner(q.from_user.id):
         return await q.answer("Только для владельца", show_alert=True)
-    await q.answer()
     action = (q.data or "").partition(":")[2]
+    private = _owner_dm(q.message, q.from_user.id)
+    if action in {"pw", "pw_yes"}:
+        # The new password is shown by editing the very same message. Owner identity
+        # alone does not make that message private; check before rotating any credentials.
+        if not private:
+            return await q.answer("Сброс доступен только в личном чате с ботом. Открой там /admin.", show_alert=True)
+    await q.answer()
     edit = lambda s: ctx.shower.edit(q.message, s)  # noqa: E731
     if action == "menu":
-        return await edit(_admin_menu(ctx))
+        return await edit(_admin_menu(ctx, private))
     if action == "help":
         from .moderation import HELP
         return await edit(Screen(html=HELP, kb=[[Btn("Назад", "back", "adm:menu")]]))
@@ -171,7 +183,7 @@ async def admin_button(q: CallbackQuery, ctx: Ctx) -> None:
     try:
         password = AdminAuth(con).reset_password(FACTORY_LOGIN)   # argon2 ~0,1 с — раз в жизни, поток не нужен
     except AuthError:
-        return await edit(_admin_menu(ctx))
+        return await edit(_admin_menu(ctx, private))
     admin_users.audit(con, f"telegram:{q.from_user.id}", "reset_admin_password", FACTORY_LOGIN)
     shown = await edit(S.admin_reset_done(FACTORY_LOGIN, password, _admin_url(ctx), PASSWORD_SHOWN_S // 60))
     chat_id = q.message.chat.id

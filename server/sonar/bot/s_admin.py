@@ -213,16 +213,17 @@ def update_done(r: dict) -> Screen:
 
 # ---- /admin: команды владельца (скрытая, только владелец) ----
 
-def admin_menu(admin_url: str = "", diag_url: str = "") -> Screen:
+def admin_menu(admin_url: str = "", diag_url: str = "", *, allow_reset: bool = True) -> Screen:
     kb = [[Btn("Открыть админку", "web", url=admin_url)]] if admin_url else []
     if diag_url:     # страница проверки связи — её же можно скинуть другу, у кого «ничего не открывается»
         kb.append([Btn("Диагностика", "stats", url=diag_url)])
     # В Telegram у кнопки в паре места на ~12 знаков с иконкой: рядом только короткие подписи, длинные — по одной в строку.
     kb += [[Btn("Блокировки", "cancel", "mod:list"), Btn("Как банить", "info", "adm:help")],
            [Btn("Выпустить сборку", "download", "bld:list")],
-           [Btn("Пост в канал", "sent", "post:new")],
-           [Btn("Сбросить пароль админки", "key", "adm:pw")],
-           [Btn("Обновление", "refresh", "upd:chk"), Btn("Статус", "status_ok", "status")]]
+           [Btn("Пост в канал", "sent", "post:new")]]
+    if allow_reset:
+        kb.append([Btn("Сбросить пароль админки", "key", "adm:pw")])
+    kb.append([Btn("Обновление", "refresh", "upd:chk"), Btn("Статус", "status_ok", "status")])
     return Screen(html=f"{e('warning')} <b>Админ</b>\n"
                        + quote("Команды только для владельца. Обновление и перезапуск сервера — по частям, "
                                "сброс пароля — если забыл вход в админку."), kb=kb)

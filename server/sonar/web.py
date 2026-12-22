@@ -18,6 +18,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
@@ -30,7 +31,7 @@ from . import monitoring
 from .accounts import Accounts
 from .admin import prefs
 from .admin.access import AccessVerifier
-from .admin.auth import FACTORY_LOGIN, AdminAuth
+from .admin.auth import AdminAuth
 from .admin.web import HERE, _ip, router as admin_router, templates, warm_site_addresses
 from .config import Settings
 from .db import kv_set
@@ -49,7 +50,10 @@ QUIET = {"/health", "/api/health", "/api/player/state", "/api/status/report", "/
          "/api/telemetry/daily", "/api/telemetry/daily/blend-diagnostics", "/api/telemetry/launches"}   # сводки: IP и User-Agent рядом с временем приёма не пишем
 UA_MAX = 40
 # Код входа в пути опроса — ключ к чужому входу: в журнал доступа он не пишется (маска вместо кода).
-SECRET_POLL_PATH = re.compile(r"^((?:/api)?/(?:auth|web)/telegram/(?:link/)?poll/)[^/]+")
+SECRET_PATH = re.compile(
+    r"^((?:/api)?/(?:(?:auth|web)/telegram/(?:link/)?poll|auth/link|(?:web/)?support/files)/"
+    r"|/auth/(?=[^/]+/?$))[^/]+"
+)
 POLL_CODE_MASK = "[код]"
 # Заголовки против встраивания сайта во фрейм (clickjacking) и угадывания типа файла.
 FRAME_HEADERS = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}
@@ -145,8 +149,8 @@ def _profile_page(request: Request, directory: Path, lang: str, username: str) -
 
 
 def mask_poll_path(path: str) -> str:
-    """Путь опроса входа без кода: `/api/web/telegram/poll/abc` → `/api/web/telegram/poll/[код]`."""
-    return SECRET_POLL_PATH.sub(lambda m: m.group(1) + POLL_CODE_MASK, path)
+    """Пути привязки устройства, опроса Telegram и вложений поддержки без кода: `/api/web/telegram/poll/abc` → `/api/web/telegram/poll/[код]`."""
+    return SECRET_PATH.sub(lambda m: m.group(1) + POLL_CODE_MASK, path)
 
 
 def harden_headers(path: str, headers) -> None:
@@ -171,12 +175,62 @@ def install_security_headers(app: FastAPI) -> None:
         return response
 
 
+# The release should contain public site files only. A packaging mistake must not publish
+# server state or credentials through the static fallback. Leave public well-known descriptors alone.
+_PRIVATE_SITE_NAMES = {"rclone.conf", "credentials.json", "service-account.json", "id_rsa", "id_ed25519"}
+_PRIVATE_SITE_ENDINGS = (".env", ".key", ".pem", ".p12", ".pfx", ".mobileprovision", ".keystore",
+                         ".jks", ".db", ".sqlite", ".sqlite3", ".sql", ".bak", ".log", "~")
+
+
+def _private_site_path(path: str) -> bool:
+    for i, part in enumerate(Path(path).parts):
+        name = part.lower()
+        if name.startswith(".") and not (i == 0 and name == ".well-known"):
+            return True
+        stem = name.removesuffix("-wal").removesuffix("-shm").removesuffix("-journal")
+        if name in _PRIVATE_SITE_NAMES or stem.endswith(_PRIVATE_SITE_ENDINGS):
+            return True
+    return False
+
+
+class PublicSiteFiles(StaticFiles):
+    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
+        if _private_site_path(path):
+            return "", None
+        full, info = super().lookup_path(path)
+        # Starlette resolves symlinks and rejects targets outside the root. Apply the same
+        # naming policy to an alias of a private file *inside* the root, before FileResponse.
+        if info and full != os.path.abspath(os.path.join(self.directory, path)):
+            rel = os.path.relpath(full, os.path.realpath(self.directory))
+            if _private_site_path(rel):
+                return "", None
+        return full, info
+
+
+def _www_redirects(settings: Settings) -> dict[str, str]:
+    # Only configured authorities supply Location. Client Host is an exact lookup key.
+    targets = {}
+    for value in (settings.site_url, settings.public_url, "https://" + settings.admin_host):
+        try:
+            url = urlsplit(value)
+            host, port = (url.hostname or "").removeprefix("www."), url.port
+        except ValueError:
+            continue
+        if not host or url.scheme not in {"http", "https"} or url.username is not None:
+            continue
+        authority = f"{host}:{port}" if port and port != 443 else host
+        targets["www." + authority] = authority
+        if port in (None, 443):
+            targets["www." + host + ":443"] = host
+    return targets
+
+
 def install_site(app: FastAPI, directory: Path) -> None:
     """Сайт из корня: www → без www, неизвестный приложению GET — файл сайта (или его 404.html).
 
     Наличие сайта проверяется на каждый запрос, а не при старте: «Сервер → Обновить сайт» подменяет папку на
     лету (`updater.update_site`), и первая установка тоже не требует перезапуска."""
-    files = StaticFiles(directory=str(directory), html=True, check_dir=False)
+    files = PublicSiteFiles(directory=str(directory), html=True, check_dir=False)
 
     @app.middleware("http")
     async def site(request: Request, call_next):
@@ -185,12 +239,12 @@ def install_site(app: FastAPI, directory: Path) -> None:
         path = request.url.path
         reading = request.method in ("GET", "HEAD")
         mine = reading and not is_api(path) and not under_admin(request.app, path)
-        host = request.headers.get("host", "")
-        if mine and host.startswith("www."):
+        host = request.headers.get("host", "").lower()
+        if mine and host.startswith("www.") and (target := _www_redirects(app.state.settings).get(host)):
             query = f"?{request.url.query}" if request.url.query else ""
             # AdminGuard подменил путь на MISSING_PATH — редирект идёт по исходному, иначе `.missing` выдал бы разницу
             shown = request.scope.get("state", {}).get(ORIG_PATH_KEY, path)
-            return RedirectResponse(f"https://{host.removeprefix('www.')}{shown}{query}", status_code=301)
+            return RedirectResponse(f"https://{target}{shown}{query}", status_code=301)
         item = LIST_TRACK_PATH.match(path) if mine else None
         if item:
             return _short_page(request, directory, item[1] or "ru", item[2], item[3])
@@ -342,11 +396,10 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.updater = updater or Updater(settings.data_dir)       # «Сервер» в админке; без бота перезапуска нет
     # после «Обновить сайт» (админка, бот) — пинг IndexNow в фоне
     app.state.updater.on_site_updated = lambda: indexnow.ping(site or site_dir(settings), con)
-    factory_password = app.state.admin_auth.ensure_factory()
-    if factory_password:
-        # Единственный раз, когда пароль виден: в базе только хэш. Потерял — python -m sonar.admin passwd.
-        log.warning("создан заводской админ %s, пароль: %s — войди и смени его (показывается один раз)",
-                    FACTORY_LOGIN, factory_password)
+    if app.state.admin_auth.ensure_factory():
+        # Hosting logs may be forwarded. Give the operator a recovery command, not the credential.
+        log.warning("Создан первый администратор. Задай пароль в консоли: python -m sonar.admin passwd "
+                    "или выполни /admin в личном чате владельца с ботом, если он настроен")
     prefs.apply(con, settings)
     _mount_admin(app, settings)
 
@@ -471,8 +524,9 @@ def main() -> None:
     if args.demo:
         from .admin.demo import seed
         seed(con)
-        # Демо всегда с заводским входом: пароль, сменённый при прошлом просмотре, не мешает зайти снова.
-        con.execute("DELETE FROM admins")
+        # Настройка демо не должна менять пароль основной базы; повторный запуск оставляет демо-пароль.
+        if AdminAuth(con).ensure_factory():
+            log.warning("Демо: задай пароль в консоли: python -m sonar.admin passwd --demo")
     port = args.port or s.port
     print(f"Админка: http://127.0.0.1:{port}/{s.admin_path}/  (база {path})")
     uvicorn.run(create_app(con, s), host="127.0.0.1", port=port, log_level="warning")

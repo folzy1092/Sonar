@@ -76,3 +76,23 @@ def test_access_log_hides_poll_code(client, caplog):
         client.get("/api/auth/telegram/poll/SECRET2")
     assert "SECRET1" not in caplog.text and "SECRET2" not in caplog.text
     assert "/api/web/telegram/link/poll/[код]" in caplog.text
+
+
+@pytest.mark.parametrize(("path", "masked"), [
+    ("/auth/{}", "/auth/[код]"),
+    ("/api/auth/link/{}/poll", "/api/auth/link/[код]/poll"),
+    ("/api/auth/link/{}", "/api/auth/link/[код]"),
+    ("/api/auth/link/{}/approve", "/api/auth/link/[код]/approve"),
+    ("/api/auth/link/{}/reject", "/api/auth/link/[код]/reject"),
+    ("/api/support/files/{}", "/api/support/files/[код]"),
+    ("/api/web/support/files/{}", "/api/web/support/files/[код]"),
+    ("/api/web/telegram/poll/{}", "/api/web/telegram/poll/[код]"),
+])
+def test_access_log_keeps_operation_but_not_capability(client, caplog, path, masked):
+    marker = "test-placeholder"
+    method = "POST" if path.endswith(("/approve", "/reject")) or "/web/telegram/" in path else "GET"
+    with caplog.at_level(logging.INFO, logger="sonar.web"):
+        client.request(method, path.format(marker), params={"q": "query-placeholder"})
+    records = [r.getMessage() for r in caplog.records if r.name == "sonar.web"]
+    assert len(records) == 1 and f" {method} {masked} -> " in records[0]
+    assert marker not in records[0] and "query-placeholder" not in records[0]
