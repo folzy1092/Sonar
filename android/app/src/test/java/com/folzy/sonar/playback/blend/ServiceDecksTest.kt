@@ -72,20 +72,23 @@ private class FakeDeck(val name: String) : DeckPlayer {
         isPaused = false
     }
 
+    // Like BlendPlayerDeck: a volume write updates the requested gain, it never opens the PCM probe's mute.
+    private var probeMuted = false
+    val outputVolume: Float get() = if (probeMuted) 0f else volume
     private var overlapAt = Double.POSITIVE_INFINITY
 
     override fun playForOverlap(ref: String, startSec: Double?) {
         if (ref != this.ref) return
         startSec?.let { currentTime = it }
         overlapAt = currentTime
-        volume = 0f
+        probeMuted = true
         play()
     }
 
     override fun overlapOutputReady(ref: String): Boolean =
         this.ref == ref && isPlaying && !frozen && currentTime - overlapAt >= 0.012
 
-    override fun unmuteOverlap() = Unit
+    override fun unmuteOverlap() { probeMuted = false }
 
     override fun pause() {
         isPaused = true
@@ -117,6 +120,7 @@ private class FakeDeck(val name: String) : DeckPlayer {
 
     override fun reset() {
         calls.add("reset")
+        probeMuted = false
         resets += 1
         isPaused = true
         ref = null
@@ -127,6 +131,7 @@ private class FakeDeck(val name: String) : DeckPlayer {
     }
 
     fun load(track: Track, startMs: Long) {
+        probeMuted = false
         ref = track.ref
         isReady = true
         durationMs = track.durationMs.toLong()
@@ -433,7 +438,7 @@ class ServiceDecksCrossfadeTest {
         r.run(0.20)
         assertSame(r.first, r.main)
         assertEquals(1f, r.first.volume)
-        assertEquals(0f, r.second.volume)
+        assertEquals(0f, r.second.outputVolume)
         r.second.frozen = false
         r.run(0.20)
         assertSame(r.second, r.main)
@@ -791,6 +796,22 @@ class ServiceDecksCancelTest {
     }
 
     @Test
+    fun immediateResumeAfterInterruptedCrossfadeUsesTheWholeExternalGain() {
+        val r = midFade()
+        r.decks.setExternalGain(0.65f)
+        assertTrue(r.main.volume < 0.65f)
+        r.main.pause()
+        r.decks.onPause()
+        assertTrue(r.main.isPaused, "restoring gain must not issue play")
+        assertNull(r.standby.ref)
+        r.main.play()
+        r.decks.onResume()
+        assertEquals(0.65f, r.main.volume, "the only remaining deck must not fade up from near-silence")
+        r.host.advance(1.0)
+        assertEquals(0.65f, r.main.volume)
+    }
+
+    @Test
     fun loadCurrentResetsEverythingSecond() {
         val r = midFade()
         val outgoing = r.standby
@@ -953,6 +974,110 @@ class ServiceDecksBlendTest {
             r.main.timeSec += 0.5
             r.run(0.5)
         }
+    }
+
+    @Test
+    fun djStandbyInheritsExistingSleepGainEvenIfLoadingFinishesLater() {
+        val r = rig()
+        val gate = CompletableDeferred<Unit>()
+        r.host.pending["b"] = gate
+        loadedForBlend(r)
+        r.decks.setExternalGain(0f)
+        gate.complete(Unit)
+        assertEquals("b", r.standby.ref)
+        assertEquals(0f, r.main.volume)
+        assertEquals(0f, r.standby.volume, "loading B must not bring a muted mix back to full volume")
+        var steps = 0
+        while (r.decks.blend.phase != BlendPhase.RUNNING && steps++ < 250) r.run(0.05)
+        assertEquals(BlendPhase.RUNNING, r.decks.blend.phase)
+        assertTrue(r.standby.isPlaying)
+        assertEquals(0f, r.standby.outputVolume, "a valid PCM probe must not override external mute")
+    }
+
+    @Test
+    fun changingExternalGainDuringDjControlsBothDecks() {
+        val r = rig()
+        loadedForBlend(r)
+        assertEquals("b", r.standby.ref)
+        var steps = 0
+        while (!r.standby.isPlaying && steps++ < 250) r.run(0.05)
+        assertTrue(r.standby.isPlaying)
+        assertEquals(0f, r.standby.outputVolume)
+        r.decks.setExternalGain(0.25f)
+        assertEquals(0.25f, r.main.volume)
+        assertEquals(0.25f, r.standby.volume)
+        assertEquals(0f, r.standby.outputVolume, "gain changes do not bypass the fresh-output gate")
+        r.run(0.30)
+        assertEquals(0.25f, r.standby.outputVolume)
+    }
+
+    @Test
+    fun noRemainingMomentStartsNormalCrossfadeWithoutAnotherServiceTick() {
+        val r = rig()
+        r.main.durationMs = 122_000
+        r.seekMain(121.5)
+        r.decks.tick(1.0, false)
+        assertEquals(1, r.host.prepares.size, "with only 500 ms left the fallback must start in this tick")
+        r.run(0.16)
+        assertSame(r.second, r.main)
+        assertEquals(1, r.host.promotions.size)
+    }
+
+    @Test
+    fun planningPublishesTheActualQueuePairBeforePreroll() {
+        val r = rig()
+        r.main.durationMs = 122_000
+        r.seekMain(20.0)
+        r.decks.tick(1.0, false)
+        assertEquals("b", r.host.states.lastOrNull()?.next?.to)
+        assertEquals(BlendPhase.PLANNED, r.host.states.last().phase)
+        assertTrue(r.host.prepares.isEmpty())
+        val publications = r.host.states.size
+        repeat(5) { r.decks.tick(1.0, false) }
+        assertEquals(publications, r.host.states.size, "an unchanged plan needs no new UI event")
+    }
+
+    @Test
+    fun pausedPlannedPreviewRequiresTheSameUpcomingPair() {
+        for (repeatCurrent in listOf(false, true)) {
+            val r = rig()
+            r.main.durationMs = 122_000
+            r.seekMain(20.0)
+            r.decks.tick(1.0, false)
+            val initial = r.decks.previewAtMs()
+            assertNotNull(initial)
+            r.main.pause()
+            r.decks.onPause()
+            val c = FakeHost.track("c", 122_000)
+            r.host.tracks += c // append behind B: preserve the valid preview without starting anything
+            r.decks.onQueueChanged()
+            assertEquals(initial, r.decks.previewAtMs())
+            assertEquals("b", r.decks.snapshot().next?.to)
+            if (repeatCurrent) r.host.repeatOne = true else r.host.tracks = listOf(r.host.tracks[0], c)
+            // Even a callback racing the re-publication must not send PlaybackService a seek target.
+            assertNull(r.decks.previewAtMs())
+            assertFalse(r.decks.another())
+            r.decks.onQueueChanged()
+            assertNull(r.host.states.last().next)
+            assertEquals(BlendPhase.IDLE, r.decks.snapshot().phase)
+            assertNull(r.decks.previewAtMs())
+            assertTrue(r.main.isPaused)
+            assertTrue(r.standby.isPaused)
+            assertEquals(20_000L, r.main.positionMs)
+            assertTrue(r.host.prepares.isEmpty() && r.host.promotions.isEmpty())
+        }
+    }
+
+    @Test
+    fun missedMomentIsVisibleForThisPairAndNeverCarriedToAnotherPair() {
+        val r = rig()
+        r.main.durationMs = 122_000
+        r.seekMain(121.5)
+        r.decks.tick(1.0, false)
+        assertTrue(r.host.states.lastOrNull()?.failed == true)
+        r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 122_000))
+        r.decks.onQueueChanged()
+        assertFalse(r.host.states.last().failed, "the previous pair's failure must disappear even with no ticker")
     }
 
     @Test
