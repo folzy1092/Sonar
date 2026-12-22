@@ -23,17 +23,17 @@ pub fn take_settings_profile(window:tauri::WebviewWindow,state:tauri::State<'_,I
   state.0.lock().unwrap_or_else(|e|e.into_inner()).take()
 }
 #[tauri::command]
-pub fn apply_settings_profile(window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,raw:String)->Result<(),String>{
+pub fn apply_settings_profile(window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,raw:String,scope_token:String)->Result<Pairs,String>{
   if window.label()!="main"{return Err("invalid window".into())}
   let pairs=parse(&raw).ok_or("invalid settings profile")?.into_iter().map(|(k,v)|
     (k,if k=="appearance.animations"{serde_json::Value::Bool(v=="on")}else{serde_json::Value::String(v.to_string())})).collect::<Vec<_>>();
-  PROFILE_REVIEWS.with_owner(|scope|{
+  PROFILE_REVIEWS.with_expected_owner(&scope_token,|scope|{
     let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
     let v2=overlay::read(store.settings_profile_database()?,scope)?;
     if pairs.iter().any(|(k,_)|v2.contains_key(*k)) { return Ok(false) }
     store.set_settings_profile(&pairs).map_err(|_|ProfileError::Unavailable)?;
     Ok(true)
-  }).map_err(ipc_error).and_then(|done|if done {Ok(())}else{Err("profile_conflict".into())})
+  }).map_err(ipc_error).and_then(|done|if done {Ok(pairs.into_iter().map(|(key,value)|(key.to_owned(),value)).collect())}else{Err("profile_conflict".into())})
 }
 #[tauri::command]
 pub async fn save_settings_profile(window:tauri::WebviewWindow,raw:String,title:String)->Result<Option<String>,String>{
@@ -137,7 +137,7 @@ fn v1_snapshot(overrides:&Pairs,mut base:impl FnMut(&str)->Option<Value>)->Pairs
 
 #[tauri::command]
 pub fn settings_profile_v1_snapshot(
-  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,
+  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,scope_token:Option<String>,
 )->Result<Pairs,String>{
   in_main(&window)?;
   let read=|scope:Option<&str>|{
@@ -145,8 +145,13 @@ pub fn settings_profile_v1_snapshot(
     let overrides=if let Some(scope)=scope {overlay::read(store.settings_profile_database()?,scope)?}else{Pairs::new()};
     Ok(v1_snapshot(&overrides,|key|store.setting(key).ok().flatten()))
   };
+  // The bundled Copy action pins the renderer-observed native generation at the read.
+  // Never fall back to another owner if that stamp is stale or no longer known.
+  if let Some(expected)=scope_token {
+    return PROFILE_REVIEWS.with_expected_owner(&expected,|scope|read(Some(scope))).map_err(ipc_error)
+  }
   match PROFILE_REVIEWS.with_owner(|scope|read(Some(scope))) {
-    // Старый короткий профиль по-прежнему можно прочитать без распознанной учетной записи.
+    // Legacy read-only callers without a stamp still use the original unscoped fallback.
     Err(ProfileError::Unavailable)=>read(None).map_err(ipc_error),
     result=>result.map_err(ipc_error),
   }

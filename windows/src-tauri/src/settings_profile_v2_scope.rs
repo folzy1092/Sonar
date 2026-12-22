@@ -132,6 +132,11 @@ impl Reviews {
     read(&guard.owner.store_key()?,&token)
   }
 
+  /// Keep the reviewed generation and the actual commit under the same lock.
+  pub(crate) fn with_expected_owner<T>(&self, expected: &str, run: impl FnOnce(&str)->Result<T,ProfileError>) -> Result<T,ProfileError> {
+    self.with_scoped_owner(|scope,current| if expected == current {run(scope)} else {Err(ProfileError::Stale)})
+  }
+
   pub(crate) fn prepare<T>(
     &self, token: String, language: Option<String>, view: impl FnOnce(&str)->Result<(Action,T),ProfileError>,
   ) -> Result<T,ProfileError> {
@@ -216,6 +221,17 @@ mod tests {
     reviews.preview("again".into(),Action::Apply { values:Pairs::new(), before:Pairs::new() },None,|_,_|Ok(())).unwrap();
     reviews.change(owner("A")).unwrap();
     assert_eq!(reviews.confirm("again",|_,_,_|Ok(())),Err(ProfileError::Stale));
+  }
+
+  #[test]
+  fn old_short_preset_stamp_cannot_commit_after_aba() {
+    let reviews=Reviews::default();
+    reviews.change(owner("A")).unwrap();
+    let original=reviews.with_scoped_owner(|_,token|Ok(token.to_owned())).unwrap();
+    assert_eq!(reviews.with_expected_owner(&original,|_|Ok(())),Ok(()));
+    reviews.change(owner("B")).unwrap();
+    reviews.change(owner("A")).unwrap();
+    assert_eq!(reviews.with_expected_owner(&original,|_|panic!("stale write")), Err::<(),_>(ProfileError::Stale));
   }
 
   #[test]

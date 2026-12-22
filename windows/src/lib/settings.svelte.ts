@@ -462,6 +462,16 @@ class Settings {
     return this.profileOverrides[key] !== undefined && Object.hasOwn(this.profileOverrides, key)
   }
 
+  /** A non-secret native generation, invalidated on every account boundary including same-id relogin. */
+  verifiedProfileStamp(): string | undefined { return this.profileScopeToken }
+
+  /** Only the native legacy importer calls this, with its committed allowlisted keys. No global
+   * preferences reload can come back late and repaint an unrelated session. */
+  projectCommittedPreset(values: Record<string, string | boolean>) {
+    this.values = { ...this.values, ...values }
+    this.observeWaveSettings()
+  }
+
   hasVerifiedProfileScope(): boolean { return !!this.profileScopeToken }
 
   private bumpProfileValue(key: string) { this.profileKeyRevisions.set(key, this.profileValueRevision(key) + 1) }

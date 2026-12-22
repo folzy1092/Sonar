@@ -40,11 +40,17 @@
   }
 
   async function copyPreset() {
+    const epoch = importScopeEpoch()
     try {
       const preset = await exportProfile()
+      if (epoch !== importScopeEpoch()) return
       await navigator.clipboard.writeText(shareURL(preset))
-      toast.show(t('Ссылка скопирована'))
-    } catch { toast.show(t('Не удалось сохранить настройки')) }
+      if (epoch === importScopeEpoch()) toast.show(t('Ссылка скопирована'))
+    } catch (error) {
+      if (epoch !== importScopeEpoch()) return
+      if (error === 'profile_unavailable') readError(error)
+      else toast.show(t('Не удалось сохранить настройки'))
+    }
   }
 
   async function saveFull() {

@@ -45,7 +45,6 @@ struct RootView: View {
         }
         .onChange(of: UpdateChecker.currentChannel) { _, _ in SelfUpdater.shared.invalidateRestrictedPayload() }
         .onChange(of: UpdateChecker.reviewedAccountID) { _, _ in SelfUpdater.shared.invalidateRestrictedPayload() }
-        .onChange(of: account.user?.id) { _, _ in SettingsProfileInbox.shared.clear() }
         .onChange(of: offline.isOn) { _, on in
             buildAccess.refresh()
             SelfUpdater.shared.invalidateRestrictedPayload()

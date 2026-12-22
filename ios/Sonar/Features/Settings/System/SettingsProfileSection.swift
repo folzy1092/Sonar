@@ -2,68 +2,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-@MainActor
-@Observable
-final class SettingsProfileInbox {
-    struct Review: Identifiable {
-        let id = UUID()
-        let profile: SettingsProfile
-        let owner: String?
-    }
-
-    static let shared = SettingsProfileInbox()
-    var review: Review?
-    private var generation = UUID()
-
-    private var owner: String? { AccountStore.shared.user?.id }
-
-    func clear() {
-        generation = UUID()
-        review = nil
-    }
-
-    /// Only the settings route is consumed here; other Sonar intents keep their own routing.
-    func handle(_ url: URL, router: Router) -> Bool {
-        if url.isFileURL, url.pathExtension.lowercased() == SettingsProfile.fileExtension {
-            read(url, router: router)
-            return true
-        }
-        guard url.scheme?.lowercased() == "sonar", url.host()?.lowercased() == "settings" else { return false }
-        clear()
-        if let profile = SettingsProfile(appURL: url) {
-            review = Review(profile: profile, owner: owner)
-        } else {
-            router.say(t("Профиль повреждён или предназначен для другой платформы"))
-        }
-        return true
-    }
-
-    func read(_ url: URL, router: Router) {
-        clear()
-        let id = generation, account = owner
-        Task {
-            let profile = await Task.detached(priority: .userInitiated) {
-                try? SettingsProfile.readLocal(from: url)
-            }.value
-            guard id == generation, owner == account else { return }
-            if let profile {
-                review = Review(profile: profile, owner: account)
-            } else {
-                router.say(t("Профиль повреждён или предназначен для другой платформы"))
-            }
-        }
-    }
-
-    func apply(_ request: Review, to settings: SettingsStore) -> Bool {
-        guard review?.id == request.id, request.owner == owner else { return false }
-        settings.apply(request.profile)
-        // The player keeps its own current mood; use the normal mood change path after saving all filters.
-        if let raw = request.profile.values[.mode] { PlaybackEngine.shared.setWaveMode(WaveMode.stored(raw)) }
-        clear()
-        return true
-    }
-}
-
 private struct SettingsProfileDocument: FileDocument {
     static let type = UTType(exportedAs: SettingsProfile.typeIdentifier, conformingTo: .plainText)
     static var readableContentTypes: [UTType] { [type] }
@@ -90,6 +28,7 @@ struct SettingsProfileSection: View {
     @Environment(Router.self) private var router
     @State private var importing = false
     @State private var pickedFile: URL?
+    @State private var fileIntent: SettingsProfileInbox.Intent?
     @State private var exporting = false
     @State private var document: SettingsProfileDocument?
 
@@ -105,7 +44,11 @@ struct SettingsProfileSection: View {
                 exporting = true
             }
             RowDivider()
-            SystemButtonRow(icon: .arrowDown, title: t("Открыть файл настроек")) { importing = true }
+            SystemButtonRow(icon: .arrowDown, title: t("Открыть файл настроек")) {
+                fileIntent = SettingsProfileInbox.shared.begin()
+                pickedFile = nil
+                importing = true
+            }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: SettingsProfileDocument.type,
                       defaultFilename: "Sonar-iPhone") { result in
@@ -121,9 +64,9 @@ struct SettingsProfileSection: View {
     }
 
     private func readPickedFile() {
-        guard let url = pickedFile else { return }
-        pickedFile = nil
-        SettingsProfileInbox.shared.read(url, router: router)
+        defer { pickedFile = nil; fileIntent = nil }
+        guard let url = pickedFile, let fileIntent else { return }
+        SettingsProfileInbox.shared.read(url, for: fileIntent, router: router)
     }
 }
 
@@ -216,13 +159,14 @@ private struct SettingsProfileReview: ViewModifier {
     @State private var inbox = SettingsProfileInbox.shared
 
     func body(content: Content) -> some View {
-        let pending = enabled ? inbox.review : nil
+        let pending = enabled ? inbox.review.flatMap { inbox.current($0.intent) ? $0 : nil } : nil
         return content.sheet(item: Binding(get: { pending }, set: { request in
             // A delayed dismissal must not discard a newer link.
             if let pending, inbox.review?.id == pending.id { inbox.review = request }
         })) { request in
             SettingsProfileReviewSheet(request: request)
         }
+        .onChange(of: inbox.owner) { _, _ in inbox.clearIfStale() }
     }
 }
 

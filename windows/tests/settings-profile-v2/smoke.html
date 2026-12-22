@@ -14,10 +14,14 @@ import { theme } from '/src/theme/theme.svelte.ts'
 import SettingsProfile from '/src/pages/settings/SettingsProfile.svelte'
 import Player from '/src/pages/Player.svelte'
 import ConfirmDialog from '/src/app/ConfirmDialog.svelte'
+// Use the shipped fonts, also on headless hosts without system fonts.
+import '@fontsource-variable/inter/opsz.css'
+import '@fontsource-variable/roboto-flex/full.css'
+import '/src/theme/fonts.css'
 import '/src/app.css'
 const base = {'general.language':'ru','appearance.mode':'dark','appearance.surface':'classic','appearance.style':'classic','appearance.classic_switched':true,'tabs.sonar_switched':true,'tabs.titlebar_switched':true,'player.style':'standard','queue.show':false}
 const overlay = new Map(), pending = new Map(), calls = []
-let owner = 'A', epoch = 0, seq = 0, release, clipboard = ''
+let owner = 'A', epoch = 0, seq = 0, release, releaseCopy, clipboard = ''
 const effective = () => ({values: overlay.get(owner) ?? [], available:true, scopeToken:'scope-'+epoch})
 const row = ([key, after]) => ({key, group:key.startsWith('appearance.') ? 'appearance':'player', label:({'appearance.mode':'Тема','appearance.surface':'Поверхности','appearance.style':'Готовые стили','player.style':'Стиль плеера'})[key]??key,before:new Map(effective().values).get(key)??base[key]??null,after})
 function prepare(values,reset=false) {
@@ -27,7 +31,14 @@ function prepare(values,reset=false) {
   return {token,rows}
 }
 mockIPC((cmd,args) => {
-  if (cmd==='all_settings' || cmd==='settings_profile_v1_snapshot') return {...base}
+  if (cmd==='all_settings') return {...base}
+  if (cmd==='settings_profile_v1_snapshot') {
+    // Native reads and session notifications travel on separate queues.
+    if(args?.scopeToken !== undefined && args.scopeToken !== effective().scopeToken) throw 'profile_stale'
+    const snapshot={...base}
+    if(window.fixture.delayCopy) return new Promise(resolve=>{ releaseCopy=()=>resolve(snapshot) })
+    return snapshot
+  }
   if (cmd==='get_setting') return base[args.key] ?? null
   if (cmd==='settings_profile_v2_effective') return effective()
   if (cmd==='save_settings_profile_v2') { calls.push('save'); return 'fixture.sonarprefs' }
@@ -61,12 +72,17 @@ mockIPC((cmd,args) => {
     }
     return {...effective(),accepted:{key:args.key,value:args.value,localOnly}}
   }
-  if (cmd==='apply_settings_profile') { calls.push('legacy-apply'); return null }
+  if (cmd==='apply_settings_profile') {
+    if(args.scopeToken!==effective().scopeToken) throw 'profile_stale'
+    calls.push('legacy-apply')
+    return {'lyrics.mode':'lines'}
+  }
   if (cmd==='set_setting') { calls.push(['base-write',args.key]); return null }
   return null
 }, {shouldMockEvents:true})
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{clipboard=text}}})
-window.fixture = {calls, delay:false, get clipboard(){return clipboard}, get canRelease(){return !!release}, release:()=>release?.(),
+window.fixture = {calls, delay:false, delayCopy:false, get canReleaseCopy(){return !!releaseCopy}, releaseCopy:()=>releaseCopy?.(), get clipboard(){return clipboard}, get canRelease(){return !!release}, release:()=>release?.(),
+  switchNativeOnly(next){owner=next; epoch++}, notifyRenderer(){invalidateImportScope()},
   switchOwner(next){owner=next; epoch++; invalidateImportScope()}, playing:()=>player.playing, style:()=>theme.activeStyle,
   async localCollections(){
     const normalEq=[{name:'Account curve',gains:Array(12).fill(0)}]

@@ -226,7 +226,7 @@
     downloads.init()
     player.init(profileReady)
     if (isTauri) void accountReady.catch(() => {}).then(watchSharedTracks).catch(() => {})
-    if (isTauri) void accountReady.catch(() => {}).then(watchSettingsProfiles).catch(() => {})
+    if (isTauri) void accountReady.catch(() => {}).then(() => watchSettingsProfiles(profileReady)).catch(() => {})
     wave.init()
     autoplay.init()
     initTrackFx()
