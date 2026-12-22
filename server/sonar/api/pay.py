@@ -19,6 +19,7 @@ from ..db import kv_set, now_ms
 from ..friends import FriendError
 from ..payments import PayError
 from ..platega import Payer, PlategaError
+from ..platega_observation import ReceiptFields, loads_receipt
 from ..sessions import Session
 from .auth import body
 from .deps import client_ip, session
@@ -187,6 +188,7 @@ async def check_order(st, order: payments.Order) -> str:
         return "noop"
     status = str(tx.get("status", ""))
     if order.plan == payments.TEST_TOPUP_PLAN:
+        pay_notify.receipt_logged(order, "get", ReceiptFields.from_data(tx, "get"))
         status = _topup_status(status, tx)
         if status == "UNVERIFIED_METHOD":
             await pay_notify.payment_event(st, order, "poll", "method_unverified", data=tx)
@@ -378,6 +380,18 @@ async def _platega_callback(request: Request):
         else:
             pay_notify.payment_logged(order, "callback", "identity_mismatch")
         raise ApiError(503, "provider_unavailable", "Пополнение пока не подтверждено кассой")
+    if test_topup:
+        pay_notify.receipt_logged(order, "get", ReceiptFields.from_data(tx, "get"))
+        if authentic and stored_id and payload == order.id:
+            # Финансовая обработка прежняя. Для точных дробей в журнале перечитываем уже
+            # полученные байты только у подлинного колбэка с полным совпадением заказа.
+            raw = await request.body()
+            if len(raw) <= 64 * 1024:
+                try:
+                    exact = loads_receipt(raw)
+                except (ValueError, ArithmeticError, RecursionError):
+                    exact = {}
+                pay_notify.receipt_logged(order, "callback", ReceiptFields.from_data(exact, "callback"))
     status = _verified_status(data, tx)
     # GET не обязан содержать refundStatus. Подлинный callback + подтверждение исходного заказа
     # достаточны, чтобы ЗАМОРОЗИТЬ спорный остаток (не чтобы зачислить его или списать 10 ₽).

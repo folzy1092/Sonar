@@ -252,7 +252,7 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
         created = await st.platega.create(
             order_id=order.id, amount=order.amount, method=order.method,
             description="Sonar · проверочное пополнение баланса 10 ₽",
-            return_url=back, failed_url=back,
+            return_url=back, failed_url=back, observe_receipt=True,
             payer=Payer(user.id, user.number, user.username, client_ip(request), user.tg_id))
     except PlategaError as err:
         payments.fail(st.con, order.id)
@@ -263,6 +263,7 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
         await pay_notify.payment_event(st, order, "checkout", "attach_conflict")
         raise ApiError(409, "pay_test_attach_conflict", "Ссылка не выдана. Проверь существующий заказ.",
                        headers=_PRIVATE)
+    pay_notify.receipt_logged(order, "create", created.receipt)
     pay_notify.payment_logged(order, "checkout", "pending")
     return JSONResponse({"url": created.url}, headers=_PRIVATE)
 

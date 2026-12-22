@@ -206,11 +206,12 @@ private final class Player: BlendHost {
     }
     func analysis(_ ref: String) -> BlendAnalysis? { analyses[ref] }
     func sound(_ ref: String) -> BlendSound { sounds[ref] ?? .none }
-    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
+    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
         let d = Deck(ref, clock: { [unowned self] in self.now() })
         d.currentTime = startSec
         decks.append(d)
-        _ = after(0) { done(d) }
+        let timer = after(0) { done(d) }
+        return { timer.cancel() }
     }
     func promote(_ deckB: any BlendDeckControl, listenedMs: Double) {
         let b = deckB as! Deck
@@ -416,6 +417,124 @@ private final class Bench {
 
 @MainActor
 final class BlendRateReturnTests: XCTestCase {
+    func testFreshFileLargeReturnUsesTwoSmallerWritesWithoutMutingPlayback() throws {
+        for goal: Float in [1, 0.85, 2] {
+            let from = goal * 1.077
+            let s = Bench(heard: from, goal: goal)
+            s.deck.writeStallSec = 0.04
+            s.ended()
+            s.advance(1.7)
+            let writes = s.deck.log.compactMap { entry -> (Double, Float)? in
+                if case .back(let value, _) = entry.cmd { return (entry.at, value) }
+                return nil
+            }
+            XCTAssertEqual(writes.count, 2)
+            guard writes.count == 2 else { continue }
+            XCTAssertEqual(writes[0].1, sqrt(from * goal), accuracy: 0.001)
+            XCTAssertGreaterThan(writes[1].0 - writes[0].0, 0.2)
+            XCTAssertEqual(writes[1].1, goal)
+            XCTAssertFalse(s.deck.cmds(after: 0.5).contains(.duck(true)))
+            XCTAssertEqual(s.back.heard, goal)
+            XCTAssertEqual(s.back.phase, .idle)
+        }
+    }
+
+    func testSplitRateReportsFreshPCMFromSilentIntroAndActualWriteTimes() throws {
+        // The mock has no amplitude interface: a valid block of silence is still evidence.
+        let s = Bench(heard: 1.077)
+        s.deck.writeStallSec = 0.04
+        var samples: [BlendRateReturn.Measurement] = []
+        s.back.onMeasurement = { samples.append($0) }
+        s.ended()
+        s.advance(1.7)
+        XCTAssertEqual(samples.map(\.phase), ["pcm_fresh", "pcm_fresh"])
+        XCTAssertEqual(samples.map(\.step), [1, 2])
+        XCTAssertTrue(samples.allSatisfy { !$0.protectedMute && $0.actual == $0.requested })
+        let first = try XCTUnwrap(samples.first), last = try XCTUnwrap(samples.last)
+        XCTAssertGreaterThanOrEqual(first.writeMs, 400)
+        XCTAssertGreaterThanOrEqual(last.writeMs - first.writeMs, 400)
+        XCTAssertGreaterThan(first.from, first.requested)
+        XCTAssertEqual(last.from, first.requested)
+        XCTAssertEqual(last.requested, 1)
+    }
+
+    func testLosingPCMBeforeFirstStepKeepsProtectedHandoffDelay() {
+        let s = Bench(heard: 1.077)
+        s.ended()
+        s.deck.pcmLost = true
+        s.advance(1.7)
+        XCTAssertTrue(s.deck.returnWrites.isEmpty)
+        s.advance(1.4)
+        XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: true)])
+        XCTAssertFalse(s.back.isDucked)
+    }
+
+    func testMissingPCMOrHLSNeverOptsIntoUnmutedSteps() {
+        for hls in [false, true] {
+            let s = Bench(heard: 1.077)
+            s.deck.tap = !hls
+            s.deck.pcmLost = !hls
+            s.advance(0.3)
+            var samples: [BlendRateReturn.Measurement] = []
+            s.back.onMeasurement = { samples.append($0) }
+            s.ended()
+            s.advance(1.5)
+            XCTAssertTrue(s.deck.returnWrites.isEmpty)
+            s.advance(2)
+            XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: true)])
+            XCTAssertEqual(samples.count, 1)
+            XCTAssertEqual(samples.first?.phase, hls ? "hls_transport" : "timeout")
+            XCTAssertEqual(samples.first?.protectedMute, true)
+            XCTAssertFalse(s.back.isDucked)
+        }
+    }
+
+    func testSlowIntermediateUsesProtectedFinalThenAvoidsMoreSplits() {
+        let s = Bench(heard: 1.077)
+        s.deck.writeStallSec = 0.35
+        var samples: [BlendRateReturn.Measurement] = []
+        s.back.onMeasurement = { samples.append($0) }
+        s.ended()
+        s.advance(2.5)
+        XCTAssertEqual(samples.map(\.protectedMute), [false, true])
+        XCTAssertEqual(samples.last?.requested, 1)
+        XCTAssertFalse(s.deck.ducked)
+        s.deck.playerWrite(1.077)
+        s.ended()
+        s.advance(4)
+        XCTAssertEqual(samples.map(\.protectedMute), [false, true, true])
+        XCTAssertEqual(s.deck.returnWrites.count, 3)
+    }
+
+    func testSplitCannotOverwriteManualSpeedNewSlotOrPause() {
+        for interruption in 0 ..< 4 {
+            let s = Bench(heard: 1.077)
+            s.deck.writeStallSec = 0.04
+            s.ended()
+            s.advance(0.6)
+            XCTAssertEqual(s.deck.returnWrites.count, 1)
+            switch interruption {
+            case 0:
+                s.back.cancel()
+                s.deck.playerWrite(0.85)
+            case 1:
+                s.deck.current = false
+            case 2:
+                s.deck.pause()
+                s.back.settle()
+            default:
+                s.back.transitionStarting()
+            }
+            s.advance(3)
+            XCTAssertFalse(s.back.isDucked)
+            XCTAssertEqual(s.back.phase, .idle)
+            if interruption < 2 { XCTAssertEqual(s.deck.returnWrites.count, 1) }
+            if interruption == 0 { XCTAssertEqual(s.deck.playingRate, 0.85) }
+            if interruption == 2 { XCTAssertTrue(s.deck.isPaused) }
+            if interruption >= 2 { XCTAssertEqual(s.deck.returnWrites.count, 2); XCTAssertEqual(s.deck.playingRate, 1) }
+        }
+    }
+
     /// A→B→C→D: коэффициенты 1.05, 0.97, 0.93. Каждый следующий план — от цели (1×), а не от скорости, на которой
     /// дек остался после сведения; каждый B через `delaySec` после конца перехода одним шагом под провалом
     /// громкости возвращается к 1×, в момент передачи дека скорость не пишется.
@@ -647,7 +766,7 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(released - wrote, BlendRateReturn.hlsMaxDuckSec - 1e-9)
         XCTAssertFalse(s.deck.ducked)
         XCTAssertEqual(s.back.phase, .idle)
-        XCTAssertTrue(s.notes.last?.contains("звук не дождались") == true)
+        XCTAssertTrue(s.notes.last?.contains("timeout") == true)
     }
 
     /// Файл: блок PCM, пришедший не после записи скорости, громкость не возвращает — ждём блок новее базы (перестройка

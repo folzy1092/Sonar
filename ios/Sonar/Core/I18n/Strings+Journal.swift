@@ -2,6 +2,7 @@
 
 extension I18n {
     static let journalEN: [String: String] = [
+        "Сохранить журнал в Файлы": "Save log to Files",
         "Отправить журнал": "Send log",
         "Отправляю…": "Sending…",
         "Код {code} скопирован — вставь его в обращение": "Code {code} copied — paste it into your request",
@@ -10,6 +11,7 @@ extension I18n {
         "Скопировать ещё раз": "Copy again",
     ]
     static let journalUK: [String: String] = [
+        "Сохранить журнал в Файлы": "Зберегти журнал у Файли",
         "Отправить журнал": "Надіслати журнал",
         "Отправляю…": "Надсилаю…",
         "Код {code} скопирован — вставь его в обращение": "Код {code} скопійовано — встав його в звернення",
@@ -18,6 +20,7 @@ extension I18n {
         "Скопировать ещё раз": "Скопіювати ще раз",
     ]
     static let journalES: [String: String] = [
+        "Сохранить журнал в Файлы": "Guardar registro en Archivos",
         "Отправить журнал": "Enviar registro",
         "Отправляю…": "Enviando…",
         "Код {code} скопирован — вставь его в обращение": "Código {code} copiado: pégalo en tu solicitud",
@@ -26,6 +29,7 @@ extension I18n {
         "Скопировать ещё раз": "Copiar otra vez",
     ]
     static let journalDE: [String: String] = [
+        "Сохранить журнал в Файлы": "Protokoll in Dateien sichern",
         "Отправить журнал": "Protokoll senden",
         "Отправляю…": "Sende…",
         "Код {code} скопирован — вставь его в обращение": "Code {code} kopiert – füge ihn in deine Anfrage ein",
@@ -34,6 +38,7 @@ extension I18n {
         "Скопировать ещё раз": "Nochmal kopieren",
     ]
     static let journalPL: [String: String] = [
+        "Сохранить журнал в Файлы": "Zapisz dziennik w Plikach",
         "Отправить журнал": "Wyślij dziennik",
         "Отправляю…": "Wysyłam…",
         "Код {code} скопирован — вставь его в обращение": "Kod {code} skopiowany — wklej go do zgłoszenia",

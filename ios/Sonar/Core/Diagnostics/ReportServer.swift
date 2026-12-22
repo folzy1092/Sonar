@@ -11,8 +11,8 @@ import FoundationNetworking // тесты логики на Linux
 struct ReportServer: Sendable {
     var client: APIClient
 
-    /// Сервер принимает 512 КБ журнала; шлём конец — он ближе к сбою.
-    static let logMax = 480 * 1024
+    /// Сервер принимает 2 МиБ журнала; шлём конец — он ближе к сбою.
+    static let logMax = PlaybackTrace.exportBytes
     /// Дольше не ждём — уходим на бота отчётов (сервер сам сдаётся через 10 с, чтобы отчёт не пришёл дважды).
     static let timeout: TimeInterval = 15
 
@@ -57,7 +57,11 @@ struct ReportServer: Sendable {
 
     func request(caption: String, fileName: String, text: String,
                  version: String = DeviceInfo.appVersion, deviceId: String? = nil) throws -> URLRequest {
-        let body = Body(caption: caption, name: fileName, log: Self.tail(text, max: Self.logMax),
+        // A control character can cost six bytes when escaped as JSON. Text diagnostics need
+        // only tabs and line breaks. This bounds the JSON log field at 2× its UTF-8 length.
+        let safe = Self.tail(text, max: Self.logMax).replacingOccurrences(
+            of: #"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]"#, with: "?", options: .regularExpression)
+        let body = Body(caption: caption, name: fileName, log: safe,
                         platform: "ios", version: version, deviceId: deviceId)
         var request = try client.request("POST", "reports", body: body)
         request.timeoutInterval = Self.timeout

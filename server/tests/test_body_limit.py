@@ -14,6 +14,8 @@ def client(con, tmp_path):
 
 def test_limit_table():
     assert body_limit.limit_for("/api/auth/login") == body_limit.DEFAULT_MAX
+    assert body_limit.limit_for("/api/reports") == body_limit.REPORT_BODY_MAX
+    assert body_limit.limit_for("/api/reports-neighbor") == body_limit.DEFAULT_MAX
     assert body_limit.limit_for("/api/sync/push") > body_limit.DEFAULT_MAX
     assert body_limit.limit_for("/api/web/support/uploads") is None
 

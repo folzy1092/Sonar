@@ -15,7 +15,11 @@ LARGER = (
     (PREFIX + "/sync/", 6 * 1024 * 1024),
     (PREFIX + "/plays/import", 6 * 1024 * 1024),
 )
-SMALLER = {PREFIX + "/community/eq-presets": 1024}
+# Reports have independent UTF-8 and wire limits; normal log text escapes up to twofold
+# in JSON (quotes, slashes, newlines), plus bounded envelope metadata.
+REPORT_LOG_MAX = 2 * 1024 * 1024
+REPORT_BODY_MAX = 2 * REPORT_LOG_MAX + 16 * 1024
+EXACT = {PREFIX + "/community/eq-presets": 1024, PREFIX + "/reports": REPORT_BODY_MAX}
 SKIP_SUFFIX = "/support/uploads"
 
 
@@ -26,7 +30,7 @@ def limit_for(path: str) -> int | None:
     for prefix, cap in LARGER:
         if path.startswith(prefix):
             return cap
-    return SMALLER.get(path, DEFAULT_MAX)
+    return EXACT.get(path, DEFAULT_MAX)
 
 
 BODY = json.dumps({"error": {"code": "too_large", "message": "Тело запроса слишком большое"}}, ensure_ascii=False).encode()

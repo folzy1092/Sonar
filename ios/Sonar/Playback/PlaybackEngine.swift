@@ -246,7 +246,101 @@ final class PlaybackEngine {
         return offlineStop?.owns(generation: loadToken, item: currentItem) == true
     }
     @ObservationIgnored private var offlineFadeTask: Task<Void, Never>?
+    @ObservationIgnored private var naturalEndGate = PlaybackNaturalEndGate()
     @ObservationIgnored private var loadToken = 0
+    @ObservationIgnored private var traceIdentity = PlaybackTrace.Identity()
+    @ObservationIgnored private var traceSequence = 0
+    @ObservationIgnored private var currentTrace: PlaybackTrace.Attempt?
+    @ObservationIgnored private var traceClockSample: Double?
+    @ObservationIgnored private var tracePCMStart: Double = 0
+    @ObservationIgnored private var tracePCMDone = false
+    @ObservationIgnored private var traceClockAdvanced = false
+    @ObservationIgnored private var traceClockCheck: Task<Void, Never>?
+
+    private func traceAttempt(_ lane: PlaybackTrace.Lane, ref: String) -> PlaybackTrace.Attempt {
+        traceSequence += 1
+        return .init(id: traceSequence, track: traceIdentity.number(ref), generation: loadToken,
+                     lane: lane, start: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func beginClockTrace(_ attempt: PlaybackTrace.Attempt) {
+        traceClockCheck?.cancel()
+        currentTrace = attempt
+        tracePCMStart = BlendClock.now()
+        tracePCMDone = false
+        traceClockSample = nil
+        traceClockAdvanced = false
+    }
+
+    /// One diagnostic sample, never restarts audio or treats clock movement as proof of audibility.
+    private func expectClock(_ trace: PlaybackTrace.Attempt) {
+        traceClockCheck?.cancel()
+        traceClockCheck = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            guard let self, self.currentTrace?.id == trace.id, self.loadToken == trace.generation,
+                  self.loadIntent.autoplay else { return }
+            let state: [PlaybackTrace.Field] = [.init("state", self.player.timeControlStatus.rawValue),
+                .init("muted", self.player.isMuted), .init("zeroVolume", self.player.volume == 0)]
+            if !self.traceClockAdvanced {
+                Journal.shared.trace(trace, "clock.not_observed", state + Self.traceItem(self.player.currentItem))
+            }
+            if !self.tracePCMDone && !self.isHLS {
+                Journal.shared.trace(trace, "pcm.not_observed", state + Self.traceItem(self.player.currentItem))
+            }
+        }
+    }
+
+    private func traceProgress(_ time: CMTime, on deck: Int) {
+        guard !traceClockAdvanced || !tracePCMDone, let trace = currentTrace, trace.generation == loadToken, deck == active,
+              let item = currentItem, player.currentItem === item else { return }
+        if !tracePCMDone {
+            let at = BlendClock.now()
+            if isHLS {
+                tracePCMDone = true
+                Journal.shared.trace(trace, "pcm.unavailable", [.init("source", fixed: "hls")])
+            } else if let stamp = blendDecks[ObjectIdentifier(item)]?.dsp.latestPCMBlock, stamp > 0 {
+                // Latest actual rendered block, observed on the existing periodic callback. Not a speaker/mic measurement.
+                let blockAt = BlendClock.seconds(ticks: stamp)
+                if blockAt >= tracePCMStart, (0...0.25).contains(at - blockAt) {
+                    tracePCMDone = true
+                    Journal.shared.trace(trace, "pcm.observed", [.init("deck", deck), .init("sampleAgeMs", Int((at - blockAt) * 1000)),
+                        .init("rateMilli", PlaybackTrace.rateMilli(player.rate)), .init("zeroVolume", player.volume == 0)])
+                }
+            }
+        }
+        guard !traceClockAdvanced, player.timeControlStatus == .playing, time.seconds.isFinite else { return }
+        if let previous = traceClockSample, time.seconds > previous, time.seconds - previous < 1 {
+            traceClockAdvanced = true
+            Journal.shared.trace(trace, "clock.advanced", Self.traceItem(item))
+        }
+        traceClockSample = time.seconds
+    }
+
+    private static func traceItem(_ item: AVPlayerItem?) -> [PlaybackTrace.Field] {
+        guard let item else { return [.init("item", fixed: "none")] }
+        let current = item.currentTime()
+        let ahead = item.loadedTimeRanges.lazy.map { $0.timeRangeValue }.first(where: { CMTimeRangeContainsTime($0, time: current) })
+            .map { CMTimeSubtract(CMTimeRangeGetEnd($0), current).seconds }
+        return [.init("bufferAheadMs", ahead.flatMap { $0.isFinite ? Int(max(0, min(86_400, $0)) * 1000) : nil } ?? -1),
+                .init("itemStatus", item.status.rawValue), .init("empty", item.isPlaybackBufferEmpty),
+                .init("keepUp", item.isPlaybackLikelyToKeepUp), .init("ranges", item.loadedTimeRanges.count)]
+    }
+
+    private static func traceError(_ error: Error?) -> [PlaybackTrace.Field] {
+        let status = (error as? APIError)?.status ?? (error as? ServiceError)?.httpStatus
+        return PlaybackTrace.failure(error, http: status)
+    }
+
+    private static func traceSource(_ playable: MusicCore.Playable) -> [PlaybackTrace.Field] {
+        let kind: StaticString
+        switch playable.source {
+        case .file(let url, _): kind = url.isFileURL ? "local" : "file"
+        case .hls: kind = "hls"
+        }
+        return [.init("source", fixed: kind), .init("via", tag: playable.via?.service.rawValue),
+                .init("why", tag: playable.via?.reason.rawValue)]
+    }
+
     /// Даже повторный запуск того же ref не принимает жест предыдущей загрузки.
     var timelineGeneration: Int { loadToken }
     @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused
@@ -264,7 +358,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var timeControls: [AnyCancellable] = []
     @ObservationIgnored private var timeObservers: [Any] = []
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var sessionActive = false
+    private let sessionActivation = PlaybackSessionActivation()
     @ObservationIgnored private lazy var nowPlaying = NowPlaying(engine: self)
     /// Номер очереди: «Авто похожие» не дописывают в очередь, которую уже заменили.
     @ObservationIgnored private var queueId = 0 {
@@ -351,8 +445,24 @@ final class PlaybackEngine {
             target: { [weak self] in self?.effectiveRate ?? 1 })
         r.onChange = { [weak self] in
             guard let self else { return }
+            let previous = self.blendRate
             self.blendRate = self.rateReturn.temporary
+            if let trace = self.currentTrace, trace.generation == self.loadToken,
+               let item = self.currentItem, self.player.currentItem === item {
+                Journal.shared.trace(trace, "rate.return", [.init("deck", self.active),
+                    .init("previousMilli", PlaybackTrace.rateMilli(previous ?? self.player.defaultRate)),
+                    .init("goalMilli", PlaybackTrace.rateMilli(self.effectiveRate)), .init("actualMilli", PlaybackTrace.rateMilli(self.player.rate)),
+                    .init("temporaryMilli", PlaybackTrace.rateMilli(self.blendRate))])
+            }
             self.nowPlaying.update()
+        }
+        r.onMeasurement = { [weak self] m in
+            guard let self, let attempt = self.currentTrace, attempt.generation == self.loadToken,
+                  let item = self.currentItem, self.player.currentItem === item else { return }
+            Journal.shared.trace(attempt, "rate.result", [.init("deck", self.active), .init("phase", tag: m.phase),
+                .init("waitedMs", m.waitedMs), .init("writeMs", m.writeMs), .init("protectedMute", m.protectedMute),
+                .init("step", m.step), .init("fromMilli", PlaybackTrace.rateMilli(m.from)),
+                .init("requestedMilli", PlaybackTrace.rateMilli(m.requested)), .init("actualMilli", PlaybackTrace.rateMilli(m.actual))])
         }
         r.onNote = { CrashLog.note($0) }
         return r
@@ -385,7 +495,10 @@ final class PlaybackEngine {
         for (index, deck) in decks.enumerated() {
             deck.automaticallyWaitsToMinimizeStalling = true
             timeObservers.append(deck.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
-                MainActor.assumeIsolated { self?.tick(time, deck: index) }
+                MainActor.assumeIsolated {
+                    self?.traceProgress(time, on: index)
+                    self?.tick(time, deck: index)
+                }
             })
             // состояние «играет» — только у текущей деки (уходящая на паузе ничего не значит)
             timeControls.append(deck.publisher(for: \.timeControlStatus)
@@ -393,6 +506,19 @@ final class PlaybackEngine {
                 .sink { [weak self] status in
                     MainActor.assumeIsolated {
                         guard let self, index == self.active else { return }
+                        if let trace = self.currentTrace, trace.generation == self.loadToken,
+                           status == self.player.timeControlStatus {
+                            let waiting: StaticString
+                            switch self.player.reasonForWaitingToPlay {
+                            case .evaluatingBufferingRate: waiting = "buffer_rate"
+                            case .toMinimizeStalls: waiting = "minimize_stalls"
+                            case .noItemToPlay: waiting = "no_item"
+                            case nil: waiting = "none"
+                            default: waiting = "other"
+                            }
+                            Journal.shared.trace(trace, "player.control", [.init("state", status.rawValue),
+                                .init("waiting", fixed: waiting)] + Self.traceItem(self.player.currentItem))
+                        }
                         self.isPlaying = status != .paused
                         if status != .paused { self.queueEnded = false }
                         self.nowPlaying.update()
@@ -407,10 +533,36 @@ final class PlaybackEngine {
             let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
             MainActor.assumeIsolated { self?.itemEnded(id) }
         })
+        // A terminal stream error can arrive as a notification rather than an item status change.
+        // Ordinary playbackStalled is not terminal: leave AVPlayer's own rebuffering intact.
+        observers.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                            object: nil, queue: .main) { [weak self] note in
+            let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
+            let reason = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            MainActor.assumeIsolated {
+                guard let self, let item = self.currentItem, id == ObjectIdentifier(item),
+                      !self.holdsOfflineStop, item !== self.provisionalItem,
+                      let reason, FallbackGate.isNetwork(reason), let track = self.current else { return }
+                BackgroundHold.shared.end(&self.loadHold)
+                self.failed(track, reason)
+            }
+        })
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init)
             MainActor.assumeIsolated { self?.interrupted(type, resume: options?.contains(.shouldResume) == true) }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.sessionActivation.invalidate()
+                self.sessionActivation.endedInterruption()
+                self.playingBeforeInterruption = false
+                self.pause() // reset is not permission to play, even if a pending resolve later finishes
+                self.isPlaying = false
+                if let trace = self.currentTrace { Journal.shared.trace(trace, "session.media_reset") }
+            }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
@@ -691,7 +843,9 @@ final class PlaybackEngine {
         Journal.shared.action(.play)
         guard current != nil, !playbackBlocked, !holdsOfflineStop else { return }
         touch()
+        sessionActivation.endedInterruption() // explicit Play can retry even if iOS omitted .ended
         pausedOutsideRoom = false
+        if resumeParkedNaturalEnd() { return }
         switch loadIntent.requestPlay(hasItem: currentItem != nil, isLoading: isLoading) {
         case .waitForLoad:
             return // запустит уже идущая загрузка, если к тому времени не нажали паузу
@@ -702,7 +856,7 @@ final class PlaybackEngine {
             break
         }
         if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
-        activateSession()
+        guard activateSession() else { return }
         // возврат после сведения на паузе уже сделан (`pause` → `settle`); если дек остановил не человек — «по умолчанию» на цель
         if !blendHold, player.rate == 0 { rateReturn.settle() }
         player.playImmediately(atRate: blendHold ? player.defaultRate : effectiveRate)
@@ -792,6 +946,7 @@ final class PlaybackEngine {
     }
 
     func seek(to seconds: Double) {
+        naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
         touch()
         position = max(0, min(seconds, duration))
         // восстановленный трек ещё не загружен — начнётся с этой секунды
@@ -1143,18 +1298,35 @@ final class PlaybackEngine {
 
     // MARK: - Загрузка
 
-    private func activateSession() {
-        guard !sessionActive else { return }
+    private func activateSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
-        try? session.setActive(true)
-        sessionActive = true
-        noteAudioOutput(reason: "старт сессии")
+        switch sessionActivation.prepare(category: { try session.setCategory(.playback, mode: .default) },
+                                         activate: { try session.setActive(true) }) {
+        case .cached: return true
+        case .ready:
+            noteAudioOutput(reason: "старт сессии")
+            return true
+        case .invalidated: return false
+        case let .failed(stage, error):
+            let event: StaticString = stage == .category ? "session.category.failed" : "session.activate.failed"
+            if let trace = currentTrace { Journal.shared.trace(trace, event, Self.traceError(error)) }
+            // No timer, queue advance or provider fallback. The item stays available for explicit Play.
+            pause()
+            isPlaying = false
+            message = t("Не удалось включить звук. Попробуй нажать «Играть» еще раз")
+            return false
+        }
     }
 
     /// Только локальный журнал: без названий, идентификаторов устройств и анализа звукового потока.
     private func noteAudioOutput(reason: String) {
         let session = AVAudioSession.sharedInstance()
+        if let trace = currentTrace {
+            let ports = session.currentRoute.outputs.map(\.portType)
+            Journal.shared.trace(trace, "session.route", [.init("outputs", ports.count),
+                .init("bluetooth", ports.contains(.bluetoothA2DP) || ports.contains(.bluetoothHFP) || ports.contains(.bluetoothLE)),
+                .init("speaker", ports.contains(.builtInSpeaker)), .init("channels", session.outputNumberOfChannels)])
+        }
         let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
         CrashLog.note("Аудиовыход: \(reason); тип: \(outputs.isEmpty ? "нет" : outputs); каналов: \(session.outputNumberOfChannels)")
     }
@@ -1180,7 +1352,7 @@ final class PlaybackEngine {
     /// blend — сведение включено: для SoundCloud вместо HLS берётся склеенный файл, если он уже есть
     /// (`BlendStitchCache`, BLEND §13) — тогда звук идёт через `AudioTap` и в переходе слышны фильтры и эхо.
     private static func source(for track: Track, fresh: Bool, safe: Bool = false, broken: Bool = false,
-                               blend: Bool = false) async throws -> MusicCore.Playable {
+                               blend: Bool = false, trace: PlaybackTrace.Attempt? = nil) async throws -> MusicCore.Playable {
         // офлайн: AVPlayer ходит в сеть мимо сторожа — поэтому только файл, остальное не играет (OFFLINE.md §5)
         let offline = OfflineFlag.isOn
         if offline || (!fresh && !safe), let local = DownloadStore.shared.localURL(track.ref) {
@@ -1203,8 +1375,20 @@ final class PlaybackEngine {
             return .init(source: file, via: nil)
         }
         if offline { throw ServiceError(message: t("Нет в офлайне — скачай трек, пока есть сеть")) }
-        return try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken,
-                                                   pin: LibraryStore.shared.source(for: track.ref))
+        let observer: (@Sendable (HTTP.PlaybackObservation) -> Void)?
+        if let trace {
+            observer = { event in
+                var fields: [PlaybackTrace.Field] = [.init("endpoint", fixed: event.endpoint),
+                    .init("svc", fixed: event.service), .init("requestMs", event.elapsedMs)]
+                if let status = event.status { fields.append(.init("status", status)) }
+                if let code = event.urlCode { fields += PlaybackTrace.failure(NSError(domain: NSURLErrorDomain, code: code)) }
+                Journal.shared.trace(trace, event.stage, fields)
+            }
+        } else { observer = nil }
+        return try await HTTP.$playbackObserver.withValue(observer) {
+            try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken,
+                                                pin: LibraryStore.shared.source(for: track.ref))
+        }
     }
 
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
@@ -1273,6 +1457,7 @@ final class PlaybackEngine {
 
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
     private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil) {
+        naturalEndGate.clear()
         if autoplay { restoredUntouched = false }
         queueEnded = false
         guard let wanted = current else { return }
@@ -1324,16 +1509,23 @@ final class PlaybackEngine {
         if !fresh { applyTrackSound(for: track.ref) }
         nowPlaying.update()
         let operation = Journal.shared.action(.load)
+        let trace = traceAttempt(.current, ref: track.ref)
+        beginClockTrace(trace)
+        Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue),
+            .init("autoplay", autoplay), .init("fresh", fresh), .init("safe", safe), .init("broken", broken),
+            .init("prepared", prepared?.ref == track.ref), .init("offlineMode", OfflineFlag.isOn)])
         Task {
             do {
                 let incoming = prepared.flatMap { $0.ref == track.ref ? $0 : nil }
                 let playable: MusicCore.Playable
                 if let incoming { playable = incoming.playable }
-                else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn) }
+                else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn, trace: trace) }
                 guard token == self.loadToken else {
+                    Journal.shared.trace(trace, "resolve.stale")
                     Journal.shared.action(.cancel, op: operation)
                     return
                 }
+                Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
                 let source = playable.source
                 Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
                 self.announce(playable.via, ref: track.ref)
@@ -1343,6 +1535,7 @@ final class PlaybackEngine {
                 self.player.removeAllItems()
                 self.attach(item)
                 self.player.insert(item, after: nil)
+                Journal.shared.trace(trace, "item.attached", Self.traceItem(item))
                 if start > 1 {
                     self.position = start
                     self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
@@ -1351,9 +1544,14 @@ final class PlaybackEngine {
                 RemovedTracks.shared.mark(track.ref, false)
                 self.startPushPending = self.loadIntent.autoplay
                 self.saveSnapshot(force: true)
-                if self.loadIntent.autoplay, !self.playbackBlocked {
-                    self.activateSession()
+                if self.loadIntent.autoplay, !self.playbackBlocked, self.activateSession(), self.loadIntent.autoplay {
+                    self.expectClock(trace)
+                    Journal.shared.trace(trace, "play.requested", [.init("muted", self.player.isMuted),
+                        .init("zeroVolume", self.player.volume == 0)])
                     self.player.playImmediately(atRate: self.effectiveRate)
+                } else {
+                    Journal.shared.trace(trace, "play.not_requested", [.init("autoplay", self.loadIntent.autoplay),
+                        .init("blocked", self.playbackBlocked)])
                 }
                 self.isLoading = false
                 self.nowPlaying.update(artworkFor: track)
@@ -1361,12 +1559,13 @@ final class PlaybackEngine {
                 self.topUpAutoplay()
                 self.refreshWaveCache()
             } catch {
+                Journal.shared.trace(trace, token == self.loadToken ? "resolve.failed" : "resolve.stale_error", Self.traceError(error))
                 Journal.shared.action(token == self.loadToken && !(error is CancellationError) ? .error : .cancel, op: operation)
                 guard token == self.loadToken else { return }
                 self.isLoading = false
                 self.player.removeAllItems()
                 BackgroundHold.shared.end(&self.loadHold)
-                self.failed(track, error)
+                self.failed(track, error, retryPosition: start)
             }
         }
     }
@@ -1399,6 +1598,9 @@ final class PlaybackEngine {
             .sink { [weak self, weak item] status in
                 MainActor.assumeIsolated {
                     guard let self, let item, item === self.currentItem else { return }
+                    if let trace = self.currentTrace, trace.generation == self.loadToken {
+                        Journal.shared.trace(trace, "item.status", Self.traceItem(item) + (status == .failed ? Self.traceError(item.error) : []))
+                    }
                     switch status {
                     case .readyToPlay:
                         self.failStreak = 0
@@ -1421,6 +1623,12 @@ final class PlaybackEngine {
                         if item === self.provisionalItem { self.lastFailedRef = self.current?.ref; return }
                         if let deck = self.blendDecks[ObjectIdentifier(item)], self.blend.onDeckError(deck) { return }
                         guard let track = self.current else { return }
+                        if let reason = item.error, FallbackGate.isNetwork(reason) {
+                            // Transport never proves this provider or track is broken. Preserve the actual error.
+                            BackgroundHold.shared.end(&self.loadHold)
+                            self.failed(track, reason)
+                            return
+                        }
                         if !self.retried {
                             self.retried = true
                             self.load(autoplay: self.loadIntent.autoplay, fresh: true)
@@ -1476,9 +1684,28 @@ final class PlaybackEngine {
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
-    private func failed(_ track: Track, _ error: Error) {
+    private func failed(_ track: Track, _ error: Error, retryPosition: Double? = nil) {
         lastFailedRef = track.ref
         if provisionalItem != nil { return }
+        if FallbackGate.keepsCurrent(error) {
+            // Keep the row/position. Clear the unusable item so the next explicit Play resolves this track
+            // again instead of calling playImmediately on a failed item. No automatic queue walk/retry loop.
+            let seconds = retryPosition ?? position
+            pause()
+            blend.abort()
+            dropPreload()
+            itemStatus = nil
+            currentItem = nil
+            player.removeAllItems()
+            isLoading = false
+            isPlaying = false
+            position = seconds
+            pendingStart = (track.ref, seconds)
+            failStreak = 0
+            if !ServiceErrorText.isCancellation(error) && !isRecapQueue { message = ServiceErrorText.text(error) }
+            nowPlaying.update()
+            return
+        }
         if RemovedTracks.isRemoved(ref: track.ref, error: error) { RemovedTracks.shared.mark(track.ref, true) }
         // в итогах молча: неоткрывшийся трек топа заменяет следующий
         if !isRecapQueue {
@@ -1596,6 +1823,8 @@ final class PlaybackEngine {
         guard gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
         let token = loadToken
         let lease = preloadLease.begin(position: target, ref: track.ref)
+        let trace = traceAttempt(.preload, ref: track.ref)
+        Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue)])
         Task {
             defer { self.preloadLease.finish(lease) }
             @MainActor func stillOwnsRequest() -> Bool {
@@ -1605,8 +1834,9 @@ final class PlaybackEngine {
             }
             let playable: MusicCore.Playable
             do {
-                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn)
+                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, trace: trace)
             } catch {
+                Journal.shared.trace(trace, stillOwnsRequest() ? "resolve.retry" : "resolve.stale_error", Self.traceError(error))
                 guard stillOwnsRequest() else { return }
                 // Строка в журнал без ссылок и повтор со свежим источником, только для текущего запроса.
                 let reason = PreloadMiss.describe(error)
@@ -1614,13 +1844,16 @@ final class PlaybackEngine {
                     CrashLog.warn("подгрузка следующего не удалась: \(reason), пробую со свежей ссылкой")
                 }
                 self.preloadFailure = (track.ref, reason)
-                guard let again = try? await Self.source(for: track, fresh: true, blend: self.blendOn) else {
+                do {
+                    playable = try await Self.source(for: track, fresh: true, blend: self.blendOn, trace: trace)
+                } catch {
+                    Journal.shared.trace(trace, stillOwnsRequest() ? "retry.failed" : "retry.stale_error", Self.traceError(error))
                     if stillOwnsRequest() { self.preloadRetryAt = Date().addingTimeInterval(5) }
                     return
                 }
-                playable = again
             }
-            guard stillOwnsRequest() else { return }
+            guard stillOwnsRequest() else { Journal.shared.trace(trace, "resolve.stale"); return }
+            Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
             // После неудачного сведения не переиспользуем вторую деку для обычного кроссфейда.
             let overlap = self.overlapSec > 0 && !self.needsSingleDeckFallback(to: track.ref)
             guard self.gapless || overlap else { return }
@@ -1668,6 +1901,7 @@ final class PlaybackEngine {
             dropPreload()
             return
         }
+        guard activateSession(), loadIntent.autoplay else { return }
         let old = player
         let oldGain = trackGain()
         finishPlay(skipped: false)
@@ -1678,7 +1912,6 @@ final class PlaybackEngine {
         fadeIn = (Date(), span)
         advance(to: next)
         player.volume = 0
-        activateSession()
         player.playImmediately(atRate: effectiveRate)
         isPlaying = true
         updateFades()
@@ -1689,6 +1922,11 @@ final class PlaybackEngine {
     private func advance(to next: Preloaded) {
         pos = next.pos
         loadToken += 1
+        let trace = traceAttempt(.promoted, ref: next.ref)
+        beginClockTrace(trace)
+        expectClock(trace)
+        Journal.shared.trace(trace, "handoff", [.init("standby", next.onStandby), .init("hls", next.hls),
+            .init("via", tag: next.via?.service.rawValue)] + Self.traceItem(next.item))
         loadIntent = .play
         retried = false
         safeRetried = false
@@ -1720,10 +1958,50 @@ final class PlaybackEngine {
         self.outgoing = nil
     }
 
+    /// Native AVQueuePlayer may already hold B when the delayed end of A arrives. Park both physical
+    /// decks without advancing the visible A or counting it twice. Only explicit play or an authorized
+    /// interruption resume consumes the deferred end. A manual seek reloads A at its selected position.
+    private func parkLateNaturalEnd() {
+        let savedPosition = position
+        player.pause()
+        blend.abort()
+        stopOutgoing()
+        dropPreload()
+        fadeIn = nil
+        itemStatus = nil
+        currentItem = nil // ignore repeated end/KVO belonging to either old item
+        player.removeAllItems()
+        startPushPending = false
+        isPlaying = false
+        isLoading = false
+        position = savedPosition
+        if let track = current { pendingStart = (track.ref, savedPosition) }
+        if sleep?.isEndOfTrack == true { sleep = nil; loadIntent = .paused }
+        if let trace = currentTrace { Journal.shared.trace(trace, "end.parked") }
+        nowPlaying.update()
+    }
+
+    private func resumeParkedNaturalEnd() -> Bool {
+        guard naturalEndGate.take(loadToken), current != nil else { return false }
+        finishPlay(skipped: false)
+        // No physical B is trusted after the park. Pick the current queue's real successor; repeat
+        // one repeats A and explicit Play at the very end starts the selected final track again.
+        let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) ?? pos
+        pendingStart = nil
+        pos = target
+        load(autoplay: true)
+        return true
+    }
+
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
         guard InstalledBuildAccess.shared.permitsUse else { pause(); return }
-        if holdsOfflineStop {
+        switch naturalEndGate.receive(generation: loadToken, autoplay: loadIntent.autoplay,
+                                      interrupted: sessionActivation.interrupted, offline: holdsOfflineStop) {
+        case .park, .parkAtSeek: parkLateNaturalEnd(); return
+        case .duplicate: return
+        case .proceed: break
+        case .offline:
             // Реальный конец A раньше отложенной паузы. Запрет имеет приоритет и над DJ, и над повтором.
             if sleep?.isEndOfTrack == true { sleep = nil }
             finishPlay(skipped: false)
@@ -1773,7 +2051,7 @@ final class PlaybackEngine {
                 active = 1 - active
                 fadeIn = nil
                 advance(to: next)
-                activateSession()
+                guard activateSession(), loadIntent.autoplay else { return }
                 player.playImmediately(atRate: effectiveRate)
                 isPlaying = true
             } else {
@@ -2165,23 +2443,30 @@ final class PlaybackEngine {
     private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool) {
         switch type {
         case .began?:
+            sessionActivation.beganInterruption()
             blend.invalidateHandoff("прерывание_аудио")
             playingBeforeInterruption = isPlaying || playingBeforeInterruption
             if isPlaying { pausedOutsideRoom = true }
             isPlaying = false
         case .ended?:
+            sessionActivation.endedInterruption()
             defer { playingBeforeInterruption = false }
-            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop else { return }
+            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop else {
+                if isLoading { loadIntent = .paused } // a late resolver must honor the same decision
+                return
+            }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
+                if isLoading { loadIntent = .paused }
                 return
             case .duck:
                 rampStart = Date()
             case .none:
                 rampStart = nil
             }
+            if resumeParkedNaturalEnd() { return }
             // трек сменили во время звонка и он ещё грузится — в деке прежний элемент; запустит сама загрузка
-            guard currentItem != nil else { return }
+            guard currentItem != nil, activateSession(), loadIntent.autoplay else { return }
             pausedOutsideRoom = false
             // звонок остановил дек посреди возврата после сведения: поедет на цели — возврат закрыть тихо, пока стоит
             if player.rate == 0 { rateReturn.settle() } else { rateReturn.cancel() }
@@ -2574,6 +2859,10 @@ final class PlaybackEngine {
 
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
+        naturalEndGate.clear()
+        currentTrace = nil
+        traceIdentity = PlaybackTrace.Identity()
+        Journal.shared.clearPlaybackTrace(through: traceSequence)
         // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
         cancelWaveStart()
         cancelFixedTempo()
@@ -2883,31 +3172,43 @@ extension PlaybackEngine: BlendHost {
         return BlendSound(rate: 1, pitch: settings.double("player.pitch"), linked: settings.bool("player.pitch_linked"))
     }
 
-    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
+    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
         guard let currentItem, player.currentItem === currentItem, sleep?.isEndOfTrack != true,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: ref) else {
             done(nil)
-            return
+            return nil
         }
         let track = tracks[order[target]]
         dropPreload()
         stopOutgoing()
         let token = loadToken
         let blendToken = blend.generation
+        let trace = traceAttempt(.blendB, ref: track.ref)
+        Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue), .init("blendGen", blendToken)])
         let lease = preloadLease.begin(position: target, ref: ref)
-        Task {
+        var pendingDeck: BlendPlayerDeck?
+        let task = Task { @MainActor in
             defer { self.preloadLease.finish(lease) }
             @MainActor func stillOwnsRequest() -> Bool {
                 self.preloadLease.owns(lease) && token == self.loadToken && blendToken == self.blend.generation &&
                     self.currentItem === currentItem && self.player.currentItem === currentItem &&
                     self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: ref)
             }
-            guard let playable = try? await Self.source(for: track, fresh: false, blend: self.blendOn),
-                  stillOwnsRequest(), self.preloaded == nil else {
+            let playable: MusicCore.Playable
+            do {
+                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn, trace: trace)
+            } catch {
+                Journal.shared.trace(trace, stillOwnsRequest() ? "resolve.failed" : "resolve.stale_error", Self.traceError(error))
                 done(nil)
                 return
             }
+            guard stillOwnsRequest(), self.preloaded == nil else {
+                Journal.shared.trace(trace, "resolve.discarded", [.init("owns", stillOwnsRequest()), .init("occupied", self.preloaded != nil)])
+                done(nil)
+                return
+            }
+            Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
             let source = playable.source
             let item = self.makeItem(source)
             let hls = Self.streamsHLS(source)
@@ -2921,28 +3222,47 @@ extension PlaybackEngine: BlendHost {
             // Native HLS has no AudioTap evidence. Do not start a parallel
             // beatmix with a guessed position; keep this item for natural end.
             if hls {
+                Journal.shared.trace(trace, "blend.hls_natural_end")
                 self.blend.invalidateHandoff("нет_PCM_HLS")
                 done(nil)
                 return
             }
             let deck = self.blendDeck(for: item, on: standby, hls: false)
-            guard await Self.blendReady(item), stillOwnsRequest(), self.preloaded?.item === item,
-                  standby.currentItem === item else {
+            pendingDeck = deck
+            Journal.shared.trace(trace, "ready.wait", Self.traceItem(item))
+            let ready = await Self.blendReady(item)
+            guard ready, stillOwnsRequest(), self.preloaded?.item === item, standby.currentItem === item else {
+                Journal.shared.trace(trace, "ready.rejected", [.init("ready", ready), .init("owns", stillOwnsRequest())]
+                    + Self.traceItem(item) + (item.error.map { Self.traceError($0) } ?? []))
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
             }
             AudioTap.attach(to: item, leveler: track.loudness == nil, blend: deck.dsp)
+            Journal.shared.trace(trace, "seek.begin", Self.traceItem(item))
             let positioned = await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
                                              toleranceBefore: .zero, toleranceAfter: .zero)
             guard positioned, stillOwnsRequest(), self.preloaded?.item === item, standby.currentItem === item else {
+                Journal.shared.trace(trace, "seek.rejected", [.init("positioned", positioned), .init("owns", stillOwnsRequest())])
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
             }
             deck.baseGain = Loudness.gain(lufs: track.loudness, enabled: self.normalize)
             standby.volume = Float(deck.baseGain)
+            Journal.shared.trace(trace, "deck.prepared", Self.traceItem(item))
             done(deck)
+        }
+        return { [weak self] in
+            task.cancel()
+            Journal.shared.trace(trace, "blend.cancelled")
+            guard let self else { return }
+            self.preloadLease.finish(lease) // cannot clear a newer owner
+            // The allocator may have installed a standby item before its first ready/seek.
+            // Retire that specific item, never a new occupant or the HLS plain-next preload.
+            if let deck = pendingDeck, self.preloaded?.item === deck.item, self.currentItem !== deck.item {
+                self.release(deck)
+            }
         }
     }
 
@@ -2952,7 +3272,7 @@ extension PlaybackEngine: BlendHost {
 
     private static func blendReady(_ item: AVPlayerItem) async -> Bool {
         let deadline = Date().addingTimeInterval(blendReadySec)
-        while Date() < deadline {
+        while !Task.isCancelled, Date() < deadline {
             switch item.status {
             case .readyToPlay: return true
             case .failed: return false

@@ -821,3 +821,54 @@ def test_stale_create_response_never_hands_out_checkout_link(site, monkeypatch):
     assert response.status_code == 409 and "url" not in response.json()
     stored = payments.get(site.con, st.platega.created[0]["order_id"])
     assert stored.status == "failed" and stored.provider_id is None and payments.balance(site.con, uid) == 0
+
+
+def test_owner_create_receipt_is_observed_only_after_attach(site, caplog):
+    from sonar.platega import Platega
+
+    st = site.app.state
+    st.settings.owner_tg_id, st.settings.test_topup_enabled = 42, True
+    owner = add_user(site.con, "receipt_owner", tg_id=42)
+    client = TestClient(site.app)
+    cookie = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, owner, None)}"}
+    create_client = Platega("fixture-merchant", "fixture-key", "https://cashier.invalid")
+
+    async def create_stub(method, path, body, *, observe_json=False):
+        assert observe_json is True
+        assert body["paymentDetails"] == {"amount": 10, "currency": "RUB"}
+        return {"transactionId":"fake-private-id", "redirect":"https://cashier.invalid/private-link",
+                "paymentDetails":"10.10 RUB", "comission":"0.80", "comissionType":0,
+                "customer":"secret-customer-name"}
+
+    st.platega = create_client
+    create_client._call = create_stub
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    response = client.post("/api/web/profile/test-topup", headers={**cookie, "Origin": st.settings.site_url})
+    assert response.status_code == 200 and response.json() == {"url":"https://cashier.invalid/private-link"}
+    log = next(r.message for r in caplog.records if "receipt_source=create" in r.message)
+    assert "observed_at_ms=" in log and "nominal=10 RUB" in log
+    assert "amount=10.10 amount_type=string currency=RUB commission=0.80 commission_type=0" in log
+    for private in ("secret-customer-name", "fake-private-id", "private-link", "fixture-key", "fixture-merchant"):
+        assert private not in log
+    assert payments.balance(site.con, owner) == 0
+
+
+@pytest.mark.parametrize("data", [
+    {"paymentDetails": "10.10 RUB\nprivate", "comission": ["secret"], "comissionType": "ROOM private"},
+    {"paymentDetails": {"amount":{"x":"secret"}, "currency":"SECRET"}},
+    {"paymentDetails": {"amount": True, "currency":["secret"]}, "comission": float("inf")},
+    {"paymentDetails": {"amount":"1e99999", "currency":"RUB"}, "comissionType": True},
+])
+def test_malformed_receipt_does_not_log_untrusted_strings(data):
+    from sonar.platega_observation import ReceiptFields
+
+    receipt = ReceiptFields.from_data(data, "create")
+    assert receipt.amount == "—" and receipt.commission == "—" and receipt.commission_type == "—"
+    assert "secret" not in repr(receipt).lower() and "private" not in repr(receipt).lower()
+
+
+def test_receipt_decimal_parser_is_bounded_and_precise():
+    from sonar.platega_observation import loads_receipt
+    from decimal import Decimal
+    observed = loads_receipt('{"amount":10.000000000000000001,"commission":1e999999999999999999999999,"unused":1e' + '9'*200 + '}')
+    assert observed == {"amount": Decimal("10.000000000000000001"), "commission": None, "unused": None}

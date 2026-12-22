@@ -214,6 +214,8 @@ private final class Rig: BlendHost {
     private(set) var loaded: [FakeDeck] = []
     private(set) var held: [Bool] = []
     private(set) var loads = 0
+    private(set) var loadCancellations = 0
+    private(set) var lastLoadReply: (() -> Void)?
     /// Сколько раз контроллер позвал журнал перехода (по разу за тик).
     private(set) var traces = 0
     /// Строки журнала контроллера (перемотки, остановки).
@@ -289,7 +291,7 @@ private final class Rig: BlendHost {
     }
     func sound(_ ref: String) -> BlendSound { .none }
 
-    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
+    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
         loads += 1
         let deck = FakeDeck()
         deck.seekLatencySec = setup.seekLatencySec
@@ -299,7 +301,12 @@ private final class Rig: BlendHost {
         deck.cueFails = setup.cueFails
         deck.currentTime = startSec
         loaded.append(deck)
-        _ = after(setup.loadDelaySec) { done(deck) }
+        lastLoadReply = { done(deck) }
+        let timer = after(setup.loadDelaySec) { done(deck) }
+        return { [weak self] in
+            self?.loadCancellations += 1
+            timer.cancel()
+        }
     }
 
     func promote(_ deck: any BlendDeckControl, listenedMs: Double) {
@@ -567,6 +574,23 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(b.rateWrites, written)
     }
 
+    func testStartupTransientDoesNotAdjustTempoBeforeDeckBSettles() throws {
+        let p = Rig(.init(type: .bass, bpmA: 150, bpmB: 140))
+        try p.toPreroll()
+        try p.until { p.bPlaying }
+        let b = try XCTUnwrap(p.deckB)
+        try p.untilRolling(b)
+        let count = b.rateWrites
+        let events = p.events.filter { $0.name == "TRANSITION_RATE_WRITE" }
+        XCTAssertEqual(Rig.fields(try XCTUnwrap(events.last).extra)["deck"], "B")
+        b.nudge(-0.070)
+        p.advance(0.20)
+        XCTAssertGreaterThan(abs(p.ctl.phaseErrMs), 40)
+        XCTAssertEqual(b.rateWrites, count)
+        XCTAssertEqual(p.events.filter { $0.name == "TRANSITION_RATE_WRITE" }.count, events.count)
+        XCTAssertEqual(b.rate, 150.0 / 140, accuracy: 0.001)
+    }
+
     /// Дрейф 60 мс при слышимом B: скорость не трогаем совсем, перемотки тоже нет. Любая смена `AVPlayer.rate`
     /// на играющем деке — дыра в звуке (журнал сборки 1352), а чуть не в бит лучше провала.
     func testDriftOfAudibleBIsNotChased() throws {
@@ -785,6 +809,94 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertFalse(s.deckA.isPaused)
     }
 
+    /// Build 1958: the resolver did not supply B for ~20 s while A passed the planned start.
+    func testMissingDeckExpiresAtMusicalStartAndLateReplyCannotChangeQueue() throws {
+        let s = Rig(.init(loadDelaySec: 20))
+        try s.toPreroll()
+        let oldGeneration = s.ctl.generation
+        s.advance(BlendController.prerollSec + 0.1)
+        XCTAssertEqual(s.ctl.phase, .fallback)
+        XCTAssertNotEqual(s.ctl.generation, oldGeneration)
+        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b", on: s.deckA))
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+        XCTAssertEqual(s.deckA.gain, 1)
+        XCTAssertFalse(s.deckA.isPaused)
+        let progress = s.events.filter { $0.name == "TRANSITION_CROSSFADE_PROGRESS" }
+        XCTAssertFalse(progress.isEmpty)
+        XCTAssertTrue(progress.allSatisfy {
+            let fields = Rig.fields($0.extra)
+            return fields["bStage"] == "loading" && fields["aProgram"] == "rest"
+                && fields["plannedGainA"] != nil && fields["gainA"] == nil
+        })
+        XCTAssertFalse(s.timeline.contains("TRANSITION_CROSSFADE_STARTED"))
+        XCTAssertEqual(s.timeline.filter { $0 == "TRANSITION_FAILED" }.count, 1)
+        XCTAssertFalse(s.ctl.finishNow(naturalEnd: true)) // the host's normal queue owns the end
+        s.advance(21)
+        XCTAssertEqual(s.held, [true, false])
+        XCTAssertEqual(s.loads, 1)
+        XCTAssertEqual(s.loadCancellations, 1)
+        s.lastLoadReply?() // an already-enqueued reply arrives after cancellation
+        XCTAssertEqual(s.released.count, 1)
+        XCTAssertTrue(s.released.first === s.deckB)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertFalse(s.released.contains { $0 === s.deckA })
+        XCTAssertEqual(s.timeline.filter { $0 == "TRANSITION_FAILED" }.count, 1)
+    }
+
+    func testMissingDeckDuringStallHasBoundedWaitExcludingUserPause() throws {
+        let s = Rig(.init(loadDelaySec: 90))
+        try s.toPreroll()
+        s.deckA.stall(90)
+        s.advance(7)
+        s.ctl.pause()
+        s.deckA.pause()
+        s.advance(30)
+        XCTAssertEqual(s.ctl.phase, .prerolling)
+        XCTAssertEqual(s.loadCancellations, 0)
+        s.deckA.play()
+        s.ctl.resume()
+        s.advance(7)
+        XCTAssertEqual(s.ctl.phase, .prerolling)
+        try s.until(maxSec: 2.5) { s.ctl.phase == .fallback }
+        XCTAssertEqual(s.loadCancellations, 1)
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+        XCTAssertEqual(s.held, [true, false])
+    }
+
+    func testManualNextDuringResolverLeavesNewGenerationAlone() throws {
+        let s = Rig(.init(loadDelaySec: 30))
+        try s.toPreroll()
+        let oldReply = try XCTUnwrap(s.lastLoadReply)
+        XCTAssertFalse(s.ctl.finishNow()) // manual Next should go through normal load, not promote B
+        XCTAssertEqual(s.ctl.phase, .idle)
+        XCTAssertEqual(s.loadCancellations, 1)
+        XCTAssertFalse(s.ctl.needsSingleDeckFallback("a", "b", on: s.deckA))
+        try s.toPreroll()
+        let replacementGeneration = s.ctl.generation
+        oldReply()
+        XCTAssertEqual(s.ctl.phase, .prerolling)
+        XCTAssertEqual(s.ctl.generation, replacementGeneration)
+        XCTAssertEqual(s.loads, 2)
+        XCTAssertEqual(s.loadCancellations, 1)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertTrue(s.released.first === s.loaded.first)
+        XCTAssertFalse(s.released.contains { $0 === s.loaded.last })
+    }
+
+    /// A fast clock without post-play output must not advertise an active mix.
+    func testStartingDeckWithoutOutputIsNotRunning() throws {
+        let s = Rig(.init(startDelaySec: 0))
+        try s.toPreroll()
+        let b = try XCTUnwrap(s.deckB)
+        b.suppressOutput = true
+        try s.until { s.bPlaying }
+        s.advance(0.65)
+        XCTAssertFalse(s.ctl.isActive)
+        XCTAssertEqual(s.ctl.phase, .prerolling)
+        XCTAssertFalse(s.timeline.contains("TRANSITION_CROSSFADE_STARTED"))
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+    }
+
     func testFreshOutputArmsAOnceAfterAClockOnlyStart() throws {
         let s = Rig()
         try s.toPreroll()
@@ -947,13 +1059,14 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertFalse(s.consider())
     }
 
-    func testLateLoadFallsBackToCrossfade() throws {
+    func testLateLoadReservesPlainHandoff() throws {
         let s = Rig(.init(loadDelaySec: 12))
         try s.toPreroll()
         try s.until { s.ctl.phase == .fallback }
         XCTAssertTrue(s.promoted.isEmpty)
         XCTAssertEqual(s.held, [true, false])
-        XCTAssertEqual(s.released.count, 1)
+        XCTAssertTrue(s.released.isEmpty)
+        XCTAssertEqual(s.loadCancellations, 1)
         XCTAssertFalse(s.consider())
     }
 
@@ -1506,9 +1619,9 @@ final class BlendControllerTests: XCTestCase {
         try s.until { s.ctl.phase == .fallback }
         let ok = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_PREROLL_COMPLETED" })
         XCTAssertEqual(Rig.fields(ok.extra)["ok"], "0")
-        XCTAssertEqual(Rig.fields(ok.extra)["reason"], "поздняя_загрузка")
+        XCTAssertEqual(Rig.fields(ok.extra)["reason"], "таймаут_загрузки_B")
         let failed = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_FAILED" })
-        XCTAssertEqual(Rig.fields(failed.extra)["reason"], "поздняя_загрузка")
+        XCTAssertEqual(Rig.fields(failed.extra)["reason"], "таймаут_загрузки_B")
     }
 
     /// Строки журнала: формат снимка дека, разбор `op=`, строка события (docs/BLEND_DIAG.md).

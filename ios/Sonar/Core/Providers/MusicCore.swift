@@ -63,6 +63,23 @@ actor MusicCore {
     private var soundCloudStrikes = SoundCloudRepair.Strikes()
     /// Починить не вышло — до нового входа плашку не повторяем и тихий вход не зовём.
     private var soundCloudStale = false
+    private enum RepairDecision: Sendable {
+        case retry(SoundCloudCreds), profileValid, failure(any Error)
+    }
+    private var soundCloudEpoch = UUID()
+    private var repairFlight = SoundCloudRepair.Flight<RepairDecision>()
+    private var repairBackoff: (at: ContinuousClock.Instant, foreground: Bool, decision: RepairDecision)?
+
+    private func resetSoundCloudSession() {
+        soundCloudEpoch = UUID()
+        repairFlight = .init()
+        repairBackoff = nil
+        soundCloudReloginTask?.cancel()
+        soundCloudReloginTask = nil
+        lastSilent = nil
+        soundCloudStrikes = .init()
+        soundCloudStale = false
+    }
     /// Сырой JSON треков SoundCloud — в нём варианты потока.
     var soundCloudRaw: [String: JSONValue] = [:]
     var streams: [String: (source: StreamSource, at: Date)] = [:]
@@ -139,9 +156,7 @@ actor MusicCore {
         let stored = StoredService(creds: creds, account: account)
         ServiceVault.save("soundcloud", stored)
         soundCloud = stored
-        soundCloudStale = false
-        soundCloudStrikes = SoundCloudRepair.Strikes()
-        lastSilent = nil
+        resetSoundCloudSession()
         streams.removeAll()
         return account
     }
@@ -149,14 +164,20 @@ actor MusicCore {
     /// Живой ли вход SoundCloud: профиль с починкой ключей (свежий client_id, тихий вход). false — только
     /// когда SoundCloud отверг вход; без токена, без сети и при прочих ошибках — true (не пугаем зря).
     func soundCloudSignedIn() async -> Bool {
-        guard soundCloud?.creds.oauthToken?.isEmpty == false else { return true }
+        guard let stored = soundCloud, stored.creds.oauthToken?.isEmpty == false else { return true }
+        let epoch = soundCloudEpoch
         do {
-            _ = try await withSoundCloud { try await $0.account() }
+            let profile = try await HTTP.$fresh.withValue(true) { try await self.withSoundCloud { try await $0.account() } }
+            guard epoch == soundCloudEpoch, let uid = profile.uid, !uid.isEmpty,
+                  stored.account.uid == nil || stored.account.uid == uid else { return !soundCloudStale }
+            soundCloudStale = false
+            soundCloudStrikes = .init()
+            repairBackoff = nil
             return true
-        } catch {
-            return !(Self.isAuthError(error) || soundCloudStale)
-        }
+        } catch { return !soundCloudStale }
     }
+
+    func soundCloudNeedsLogin() -> Bool { soundCloudStale }
 
     func setSoundCloudRelogin(_ hook: @escaping @Sendable (String?) async -> SoundCloudRepair.Silent,
                               ready: @escaping @Sendable () async -> Bool) {
@@ -191,7 +212,9 @@ actor MusicCore {
 
     func disconnect(_ service: Service) {
         switch service {
-        case .soundcloud: soundCloud = nil
+        case .soundcloud:
+            soundCloud = nil
+            resetSoundCloudSession()
         case .yandex: yandex = nil
         case .youtube: youtube = nil
         }
@@ -219,75 +242,137 @@ actor MusicCore {
     /// Вызов SoundCloud с починкой ключей при 401/403: публичный client_id — берём свежий; свои ключи —
     /// свежий client_id, тихий вход, иначе плашка «Войди заново» (`SoundCloudRepair`).
     func withSoundCloud<T: Sendable>(_ call: @Sendable (SoundCloud) async throws -> T) async throws -> T {
-        let stored = soundCloud?.creds
+        let epoch = soundCloudEpoch, stored = soundCloud?.creds
+        func run(_ client: SoundCloud) async throws -> T {
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            let value = try await call(client)
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            return value
+        }
+        func replayAfterAccountCheck(_ client: SoundCloud) async throws -> T {
+            HTTP.playbackObserver?(.init(stage: "sc.auth.retry"))
+            do {
+                return try await HTTP.$fresh.withValue(true) { try await run(client) }
+            } catch let scoped where Self.isAuthError(scoped) {
+                guard epoch == soundCloudEpoch else { throw CancellationError() }
+                HTTP.playbackObserver?(.init(stage: "sc.auth.resource_denied"))
+                throw SoundCloudRepair.ResourceDenied(status: (scoped as? ServiceError)?.httpStatus ?? 403)
+            }
+        }
         let (client, isPublic) = try await soundCloudClient()
         do {
-            let value = try await call(client)
-            if !isPublic { soundCloudStrikes = SoundCloudRepair.Strikes() }
-            return value
+            return try await run(client)
         } catch let error where Self.isAuthError(error) {
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
             guard !isPublic, let stored else {
-                return try await call(try await soundCloudClient(renew: true).client)
+                return try await run(try await soundCloudClient(renew: true).client)
             }
-            return try await repairSoundCloud(stored, error: error, call)
+            guard stored.oauthToken?.isEmpty == false else {
+                // A public client ID, not an account: never ask the user to sign in again.
+                let id = try await SoundCloud.publicClientId()
+                guard epoch == soundCloudEpoch else { throw CancellationError() }
+                return try await run(SoundCloud(clientId: id, oauthToken: nil))
+            }
+            if let current = soundCloud?.creds, current != stored {
+                return try await replayAfterAccountCheck(SoundCloud(clientId: current.clientId, oauthToken: current.oauthToken))
+            }
+            // Only the account check is shared. Each waiter retries its own original operation.
+            let entry = repairFlight.join { await self.recoverSoundCloud(stored, epoch: epoch) }
+            let decision = await entry.task.value
+            repairFlight.finish(entry.id)
+            try Task.checkCancellation()
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            switch decision {
+            case .retry(let creds):
+                return try await replayAfterAccountCheck(SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken))
+            case .profileValid:
+                // A one-off denial is not proof the track is private either. Replay this request exactly
+                // once, outside withSoundCloud, with cache bypass. Tag it as scoped only if it rejects again.
+                return try await replayAfterAccountCheck(client)
+            case .failure(let reason):
+                HTTP.playbackObserver?(.init(stage: "sc.auth.failed"))
+                throw reason
+            }
         }
     }
 
-    private func repairSoundCloud<T: Sendable>(_ failed: SoundCloudCreds, error: any Error,
-                                               _ call: @Sendable (SoundCloud) async throws -> T) async throws -> T {
-        // пока ждали, ключи уже починил другой запрос
-        if let current = soundCloud?.creds, current != failed {
-            return try await call(SoundCloud(clientId: current.clientId, oauthToken: current.oauthToken))
-        }
-        if soundCloudStale { throw ServiceError(message: SoundCloudRepair.reloginMessage) }
-        // остальные запросы той же страницы после отказа — не чиним заново и вторым отказом не считаем
-        if soundCloudStrikes.inBurst(Date()) { throw ServiceError(message: SoundCloudRepair.retryMessage) }
+    private func recoverSoundCloud(_ failed: SoundCloudCreds, epoch: UUID) async -> RepairDecision {
         let ready = await soundCloudReloginReady?() ?? true
+        guard soundCloudEpoch == epoch, let stored = soundCloud, stored.creds == failed else {
+            return .failure(CancellationError())
+        }
+        // Real original requests always run first. Throttle only the separate repair, including when
+        // the login window cannot run. A foreground transition can retry immediately.
+        if let hold = repairBackoff, hold.foreground == ready, hold.at.duration(to: .now) < .seconds(30) {
+            return hold.decision
+        }
+        func hold(_ decision: RepairDecision) -> RepairDecision {
+            repairBackoff = (.now, ready, decision)
+            return decision
+        }
+        if soundCloudStale { return .failure(ServiceError(message: SoundCloudRepair.reloginMessage)) }
+        let verify: @Sendable (SoundCloudCreds) async throws -> Void = { creds in
+            let account = try await HTTP.$fresh.withValue(true) {
+                try await SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken).account()
+            }
+            guard let uid = account.uid, !uid.isEmpty, stored.account.uid == nil || uid == stored.account.uid else {
+                throw SoundCloudRepair.VerificationPending()
+            }
+        }
+        // A private/blocked track or expired CDN URL does not establish an expired account.
+        let refusal: any Error
+        do {
+            try await verify(failed)
+            guard soundCloudEpoch == epoch, soundCloud?.creds == failed else { return .failure(CancellationError()) }
+            soundCloudStrikes = .init()
+            return hold(.profileValid)
+        } catch {
+            guard soundCloudEpoch == epoch, soundCloud?.creds == failed else { return .failure(CancellationError()) }
+            guard Self.isAuthError(error) else { return hold(.failure(SoundCloudRepair.inconclusive(error))) }
+            refusal = error
+        }
+        if soundCloudStrikes.inBurst(Date()) { return hold(.failure(SoundCloudRepair.VerificationPending())) }
         let out = await SoundCloudRepair.repair(
-            old: failed, error: error,
-            call: { try await call(SoundCloud(clientId: $0.clientId, oauthToken: $0.oauthToken)) },
-            freshId: { try await SoundCloud.publicClientId() },
-            relogin: { await self.silentSoundCloudLogin($0) },
-            server: { await Self.soundCloudFromServer() })
+            old: failed, error: refusal, call: verify, freshId: { try await SoundCloud.publicClientId() },
+            relogin: { ready ? await self.silentSoundCloudLogin($0) : .windowFailed },
+            server: { try await Self.soundCloudFromServer() })
+        let stillReady = await soundCloudReloginReady?() ?? true
+        guard soundCloudEpoch == epoch, soundCloud?.creds == failed else { return .failure(CancellationError()) }
         for note in out.notes { CrashLog.note(note) }
-        if let save = out.save, let account = soundCloud?.account {
-            CrashLog.note(save.fix.journal)
-            let stored = StoredService(creds: save.creds, account: account)
-            ServiceVault.save("soundcloud", stored)
-            soundCloud = stored
-            soundCloudStrikes = SoundCloudRepair.Strikes()
+        if let save = out.save {
+            let updated = StoredService(creds: save.creds, account: stored.account)
+            ServiceVault.save("soundcloud", updated)
+            soundCloud = updated
+            soundCloudStrikes = .init()
+            repairBackoff = nil
             streams.removeAll()
+            CrashLog.note(save.fix.journal)
+            return .retry(save.creds)
         }
-        guard out.relogin else { return try out.result.get() }
-        if !ready {
-            // в фоне тихий вход не пробовали — вход не «устарел», повторим, когда Sonar откроют
-            CrashLog.note(SoundCloudRepair.journalDeferred)
-            throw error
+        if !out.relogin || !ready || !stillReady {
+            if !ready || !stillReady { CrashLog.note(SoundCloudRepair.journalDeferred) }
+            if !out.relogin, case .failure(let reason) = out.result { return hold(.failure(reason)) }
+            return hold(.failure(SoundCloudRepair.VerificationPending()))
         }
-        let now = Date()
-        // актор реентерабельный: пока шла починка, отказ уже мог засчитать параллельный запрос той же пачки
-        if soundCloudStale { throw ServiceError(message: SoundCloudRepair.reloginMessage) }
-        if soundCloudStrikes.inBurst(now) { throw ServiceError(message: SoundCloudRepair.retryMessage) }
-        soundCloudStrikes = soundCloudStrikes.refused(now)
-        guard soundCloudStrikes.plaqueDue else {
-            // один отказ бывает случайным — плашку покажем, если откажет и следующий запрос
+        soundCloudStrikes = soundCloudStrikes.refused(Date())
+        if !soundCloudStrikes.plaqueDue {
             CrashLog.note(SoundCloudRepair.journalFirstStrike)
-            throw ServiceError(message: SoundCloudRepair.retryMessage)
+            return hold(.failure(SoundCloudRepair.VerificationPending()))
         }
         CrashLog.warn(SoundCloudRepair.journalRelogin)
         soundCloudStale = true
         NotificationCenter.default.post(name: SoundCloudRepair.reloginNeeded, object: nil)
-        return try out.result.get()
+        return .failure(ServiceError(message: SoundCloudRepair.reloginMessage))
     }
 
-    /// Вход SoundCloud с сервера Sonar (`GET /services/credentials`) — шаг починки перед плашкой (Э9). Нет входа в аккаунт,
-    /// сервера, сети или там пусто — nil.
-    static func soundCloudFromServer() async -> SoundCloudCreds? {
+    /// nil: no configured server/saved alternative. A failed request is unknown, not "none".
+    static func soundCloudFromServer() async throws -> SoundCloudCreds? {
         let (base, token) = await MainActor.run { (AccountStore.shared.apiBaseURL, AccountStore.shared.sessionToken) }
-        guard !OfflineFlag.isOn, let base, let token else { return nil }
+        guard !OfflineFlag.isOn else { throw URLError(.notConnectedToInternet) }
+        guard let base, let token else { return nil }
         let client = APIClient(base: base, token: token)
-        guard let all = try? await client.send("GET", "services/credentials", as: [String: CredentialSync.Fields].self),
-              let fields = all["soundcloud"], let oauth = fields["oauth_token"], !oauth.isEmpty else { return nil }
+        let all = try await client.send("GET", "services/credentials", as: [String: CredentialSync.Fields].self)
+        guard let fields = all["soundcloud"], let oauth = fields["oauth_token"], !oauth.isEmpty else { return nil }
         return SoundCloudCreds(clientId: fields["client_id"] ?? "", oauthToken: oauth)
     }
 
@@ -299,6 +384,7 @@ actor MusicCore {
     /// ничего не меняем. Ошибки молча: это профилактика, не починка.
     func refreshSoundCloudIfOld(maxAge: TimeInterval = 6 * 3600) async {
         guard let stored = soundCloud, let old = stored.creds.oauthToken, !old.isEmpty, !soundCloudStale else { return }
+        let epoch = soundCloudEpoch
         let last = UserDefaults.standard.double(forKey: Self.refreshedKey)
         guard Date().timeIntervalSince1970 - last > maxAge else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.refreshedKey)
@@ -306,7 +392,10 @@ actor MusicCore {
               soundCloud?.creds.oauthToken == old else { return }
         let creds = SoundCloudCreds(clientId: stored.creds.clientId, oauthToken: token)
         // новый токен сохраняем, только если он рабочий
-        guard (try? await SoundCloud(clientId: creds.clientId, oauthToken: token).account()) != nil else { return }
+        guard let verified = try? await HTTP.$fresh.withValue(true, operation: {
+            try await SoundCloud(clientId: creds.clientId, oauthToken: token).account()
+        }), let uid = verified.uid, !uid.isEmpty, stored.account.uid == nil || stored.account.uid == uid,
+            epoch == soundCloudEpoch, soundCloud?.creds == stored.creds else { return }
         ServiceVault.save("soundcloud", StoredService(creds: creds, account: stored.account))
         soundCloud = StoredService(creds: creds, account: stored.account)
         streams.removeAll()
@@ -317,9 +406,11 @@ actor MusicCore {
         if let running = soundCloudReloginTask { return await running.value }
         if let last = lastSilent, last.old == old, Date().timeIntervalSince(last.at) < Self.silentReuse { return last.outcome }
         guard let hook = soundCloudRelogin else { return .windowFailed }
+        let epoch = soundCloudEpoch
         let task = Task { await hook(old) }
         soundCloudReloginTask = task
         let outcome = await task.value
+        guard epoch == soundCloudEpoch else { return .windowFailed }
         soundCloudReloginTask = nil
         lastSilent = (Date(), old, outcome)
         return outcome
@@ -337,8 +428,8 @@ actor MusicCore {
 
     /// 401/403 — ключ не подошёл (публичный client_id SoundCloud время от времени меняется).
     static func isAuthError(_ error: Error) -> Bool {
-        let text = (error as? ServiceError)?.message ?? error.localizedDescription
-        return text.contains("HTTP 401") || text.contains("HTTP 403")
+        guard let provider = error as? ServiceError, provider.httpService == "SoundCloud" else { return false }
+        return provider.httpStatus == 401 || provider.httpStatus == 403
     }
 
     /// `audio.quality` → потолок битрейта Яндекса. По умолчанию — максимум (FLAC, если есть).
@@ -772,10 +863,10 @@ actor MusicCore {
         let played: (json: JSONValue, source: StreamSource)
         do {
             played = try await withSoundCloud { client in
-                let json = if let cached { cached } else { try await client.trackJSON(id) }
+                let json = if let cached, !HTTP.fresh { cached } else { try await client.trackJSON(id) }
                 return (json, try await client.stream(json))
             }
-        } catch _ where cached != nil {
+        } catch where cached != nil && FallbackGate.mayRetryOwn(error) {
             // в сохранённом JSON могла протухнуть track_authorization — берём трек заново
             let json = try await withSoundCloud { try await $0.trackJSON(id) }
             played = (json, try await withSoundCloud { try await $0.stream(json) })

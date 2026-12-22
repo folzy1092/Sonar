@@ -13,6 +13,11 @@ import Foundation
 ///    только когда токен отклонён так на двух разных запросах подряд (PACK_3 §2.4): один отказ бывает случайным.
 /// Каждый шаг — строка в журнале сбоев, без значений ключей.
 enum SoundCloudRepair {
+    struct ResourceDenied: LocalizedError, Sendable {
+        let status: Int
+        var errorDescription: String? { "Нет доступа (HTTP \(status))" }
+    }
+
     /// Что обновили — для строки журнала.
     enum Fix: Equatable, Sendable {
         case clientId
@@ -21,9 +26,9 @@ enum SoundCloudRepair {
 
         var journal: String {
             switch self {
-            case .clientId: "SoundCloud: 401 — взял новый публичный client_id, запрос прошёл"
-            case .token: "SoundCloud: 401 — вход обновлён тихо (новый oauth_token), запрос прошёл"
-            case .server: "SoundCloud: 401 — взял вход с сервера, запрос прошёл"
+            case .clientId: "SoundCloud: 401 — взял новый публичный client_id, профиль подтверждён"
+            case .token: "SoundCloud: 401 — вход обновлён тихо (новый oauth_token), профиль подтверждён"
+            case .server: "SoundCloud: 401 — взял вход с сервера, профиль подтверждён"
             }
         }
     }
@@ -95,8 +100,19 @@ enum SoundCloudRepair {
     static let journalFirstStrike = "SoundCloud: 401 — токен отклонён, плашку покажу, если откажет и следующий запрос"
     static let journalServerNone = "SoundCloud: на сервере другого входа нет"
     static let journalServerStill401 = "SoundCloud: вход с сервера тоже отвечает 401"
-    static let journalDeferred = "SoundCloud: 401 в фоне — новый client_id не помог, тихий вход отложен до открытия Sonar"
+    static let journalDeferred = "SoundCloud: 401 в фоне — плашка входа отложена до открытия Sonar"
     static let journalRelogin = "SoundCloud: 401 — ни новый client_id, ни тихий вход, ни вход с сервера не помогли, нужен вход заново"
+
+    struct VerificationPending: LocalizedError, Sendable {
+        var errorDescription: String? { "Не удалось проверить" }
+    }
+
+    /// The failing operation was an account check, not the track. Only known transport/cancellation
+    /// keeps its original type; an HTTP error or invalid profile cannot classify the requested resource.
+    static func inconclusive(_ error: any Error) -> any Error {
+        if ServiceErrorText.networkLine(error) != nil || ServiceErrorText.isCancellation(error) { return error }
+        return VerificationPending()
+    }
 
     /// Текст ошибки, когда починить не вышло.
     static let reloginMessage = "SoundCloud: вход устарел — войди в SoundCloud заново"
@@ -116,30 +132,55 @@ enum SoundCloudRepair {
         var notes: [String] = []
     }
 
-    /// Ключи сработали, если ответ — не 401/403 (404 и прочее — уже не про ключи).
-    static func passed<T>(_ result: Result<T, any Error>) -> Bool {
-        if case .failure(let error) = result { return !MusicCore.isAuthError(error) }
-        return true
+    /// One shared check per credential generation. The result is a credential decision, never another
+    /// request's track/playlist. The caller owns this value inside its actor and clears only its own flight.
+    struct Flight<Value: Sendable> {
+        private var active: (id: UUID, task: Task<Value, Never>)?
+        mutating func join(_ work: @escaping @Sendable () async -> Value) -> (id: UUID, task: Task<Value, Never>) {
+            if let active { return active }
+            let entry = (id: UUID(), task: Task { await work() })
+            active = entry
+            return entry
+        }
+
+        mutating func finish(_ id: UUID) {
+            if active?.id == id { active = nil }
+        }
     }
 
-    /// Починка после 401/403 на ключах `old`. `call` — сам запрос; `freshId` — публичный client_id с
+    /// The caller validates the authenticated account, not the public track or a cached response.
+    /// No response, malformed data, 404, 429 and 5xx are NOT evidence that credentials worked or expired.
+    private static func candidate<T: Sendable>(_ result: Result<T, any Error>, _ creds: SoundCloudCreds,
+                                                fix: Fix, notes: [String]) -> Outcome<T>? {
+        switch result {
+        case .success: return Outcome(result: result, save: (creds, fix), relogin: false, notes: notes)
+        case .failure(let e) where MusicCore.isAuthError(e): return nil
+        case .failure(let e): return Outcome(result: .failure(inconclusive(e)), save: nil, relogin: false, notes: notes)
+        }
+    }
+
+    /// Починка после 401/403 на ключах `old`. `call` — проверка того же профиля; `freshId` — публичный client_id с
     /// сайта; `relogin` — тихий вход (прежний токен → `Silent`); `server` — вход SoundCloud с сервера Sonar
     /// (нет сервера, входа или сети — nil).
-    static func repair<T: Sendable>(old: SoundCloudCreds, error: any Error,
+    static func repair<T: Sendable>(old: SoundCloudCreds, error originalError: any Error,
                           call: @Sendable (SoundCloudCreds) async throws -> T,
                           freshId: @Sendable () async throws -> String,
                           relogin: @Sendable (String?) async -> Silent,
-                          server: @Sendable () async -> SoundCloudCreds? = { nil }) async -> Outcome<T> {
+                          server: @Sendable () async throws -> SoundCloudCreds? = { nil }) async -> Outcome<T> {
         var notes: [String] = []
-        let id = (try? await freshId()) ?? old.clientId
+        let id: String
+        do { id = try await freshId() } catch {
+            return Outcome(result: .failure(old.oauthToken == nil ? originalError : inconclusive(error)), save: nil, relogin: false,
+                           notes: ["SoundCloud: проверка входа отложена — не удалось проверить client_id"])
+        }
         if id != old.clientId {
             let creds = SoundCloudCreds(clientId: id, oauthToken: old.oauthToken)
             let result = await attempt(call, creds)
-            if passed(result) { return Outcome(result: result, save: (creds, .clientId), relogin: false) }
+            if let out = candidate(result, creds, fix: .clientId, notes: notes) { return out }
         }
         guard let oldToken = old.oauthToken else {
             // без токена входить нечем — ошибка как есть
-            return Outcome(result: .failure(error), save: nil, relogin: false)
+            return Outcome(result: .failure(originalError), save: nil, relogin: false)
         }
         var tried: Set<String> = [oldToken]
         var silent = await relogin(oldToken)
@@ -150,20 +191,30 @@ enum SoundCloudRepair {
             tried.insert(token)
             let creds = SoundCloudCreds(clientId: id, oauthToken: token)
             let result = await attempt(call, creds)
-            if passed(result) { return Outcome(result: result, save: (creds, .token), relogin: false) }
+            if let out = candidate(result, creds, fix: .token, notes: notes) { return out }
             notes.append(SilentNote.newCookieStill401.rawValue)
         } else if let note = silent.note {
             notes.append(note.rawValue)
         }
-        if let remote = await server(), let token = remote.oauthToken, !token.isEmpty, !tried.contains(token) {
+        let remote: SoundCloudCreds?
+        do { remote = try await server() } catch {
+            notes.append("SoundCloud: проверка входа на сервере Sonar недоступна")
+            // An error from Sonar (even HTTP 401) is not an authentication verdict from SoundCloud.
+            return Outcome(result: .failure(inconclusive(error)),
+                           save: nil, relogin: false, notes: notes)
+        }
+        if let remote, let token = remote.oauthToken, !token.isEmpty, !tried.contains(token) {
             // client_id — свежий, если он у нас есть; иначе тот, что пришёл с сервера
             let creds = SoundCloudCreds(clientId: id != old.clientId ? id : (remote.clientId.isEmpty ? id : remote.clientId),
                                         oauthToken: token)
             let result = await attempt(call, creds)
-            if passed(result) { return Outcome(result: result, save: (creds, .server), relogin: false, notes: notes) }
+            if let out = candidate(result, creds, fix: .server, notes: notes) { return out }
             notes.append(journalServerStill401)
         } else {
             notes.append(journalServerNone)
+        }
+        if silent == .windowFailed {
+            return Outcome(result: .failure(VerificationPending()), save: nil, relogin: false, notes: notes)
         }
         return Outcome(result: .failure(ServiceError(message: reloginMessage)), save: nil, relogin: true, notes: notes)
     }

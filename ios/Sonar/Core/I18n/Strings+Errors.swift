@@ -4,8 +4,12 @@
 
 extension I18n {
     static let errorsEN: [String: String] = [
+        "Не удалось включить звук. Попробуй нажать «Играть» еще раз": "Could not start audio. Try pressing Play again.",
         "Нет сети": "No connection",
         "Сервис не ответил вовремя": "The service didn’t respond in time",
+        "Время ожидания соединения истекло": "Connection timed out",
+        "Не удалось установить соединение": "Couldn’t establish a connection",
+        "Показываю сохранённые треки": "Showing saved tracks",
         "Не найдено: удалено или закрыто": "Not found: removed or closed",
         "удалено — возможно, по жалобе правообладателя (HTTP 404)": "removed, possibly after a rights holder complaint (HTTP 404)",
         "токен не подошёл или устарел (HTTP 401)": "the token is invalid or expired (HTTP 401)",
@@ -17,8 +21,12 @@ extension I18n {
         "Ошибка: {reason}": "Error: {reason}",
     ]
     static let errorsUK: [String: String] = [
+        "Не удалось включить звук. Попробуй нажать «Играть» еще раз": "Не вдалося увімкнути звук. Спробуй ще раз натиснути «Грати».",
         "Нет сети": "Немає мережі",
         "Сервис не ответил вовремя": "Сервіс не відповів вчасно",
+        "Время ожидания соединения истекло": "Час очікування з’єднання вичерпано",
+        "Не удалось установить соединение": "Не вдалося встановити з’єднання",
+        "Показываю сохранённые треки": "Показую збережені треки",
         "Не найдено: удалено или закрыто": "Не знайдено: видалено або закрито",
         "удалено — возможно, по жалобе правообладателя (HTTP 404)": "видалено, можливо, за скаргою правовласника (HTTP 404)",
         "токен не подошёл или устарел (HTTP 401)": "токен не підійшов або застарів (HTTP 401)",
@@ -30,8 +38,12 @@ extension I18n {
         "Ошибка: {reason}": "Помилка: {reason}",
     ]
     static let errorsES: [String: String] = [
+        "Не удалось включить звук. Попробуй нажать «Играть» еще раз": "No se pudo iniciar el audio. Vuelve a pulsar Reproducir.",
         "Нет сети": "Sin conexión",
         "Сервис не ответил вовремя": "El servicio no respondió a tiempo",
+        "Время ожидания соединения истекло": "La conexión ha tardado demasiado",
+        "Не удалось установить соединение": "No se pudo establecer la conexión",
+        "Показываю сохранённые треки": "Mostrando pistas guardadas",
         "Не найдено: удалено или закрыто": "No encontrado: eliminado o cerrado",
         "удалено — возможно, по жалобе правообладателя (HTTP 404)": "eliminado, quizá por una queja del titular de los derechos (HTTP 404)",
         "токен не подошёл или устарел (HTTP 401)": "el token no es válido o caducó (HTTP 401)",
@@ -43,8 +55,12 @@ extension I18n {
         "Ошибка: {reason}": "Error: {reason}",
     ]
     static let errorsDE: [String: String] = [
+        "Не удалось включить звук. Попробуй нажать «Играть» еще раз": "Audio konnte nicht gestartet werden. Drücke erneut auf Wiedergabe.",
         "Нет сети": "Kein Netz",
         "Сервис не ответил вовремя": "Der Dienst hat nicht rechtzeitig geantwortet",
+        "Время ожидания соединения истекло": "Zeitüberschreitung beim Verbindungsaufbau",
+        "Не удалось установить соединение": "Verbindung konnte nicht hergestellt werden",
+        "Показываю сохранённые треки": "Gespeicherte Titel werden angezeigt",
         "Не найдено: удалено или закрыто": "Nicht gefunden: gelöscht oder gesperrt",
         "удалено — возможно, по жалобе правообладателя (HTTP 404)": "gelöscht, möglicherweise wegen einer Beschwerde des Rechteinhabers (HTTP 404)",
         "токен не подошёл или устарел (HTTP 401)": "der Token ist ungültig oder abgelaufen (HTTP 401)",
@@ -56,8 +72,12 @@ extension I18n {
         "Ошибка: {reason}": "Fehler: {reason}",
     ]
     static let errorsPL: [String: String] = [
+        "Не удалось включить звук. Попробуй нажать «Играть» еще раз": "Nie udało się włączyć dźwięku. Spróbuj ponownie nacisnąć Odtwórz.",
         "Нет сети": "Brak sieci",
         "Сервис не ответил вовремя": "Usługa nie odpowiedziała na czas",
+        "Время ожидания соединения истекло": "Upłynął limit czasu połączenia",
+        "Не удалось установить соединение": "Nie udało się nawiązać połączenia",
+        "Показываю сохранённые треки": "Wyświetlam zapisane utwory",
         "Не найдено: удалено или закрыто": "Nie znaleziono: usunięto lub zamknięto",
         "удалено — возможно, по жалобе правообладателя (HTTP 404)": "usunięto, możliwe że po skardze właściciela praw (HTTP 404)",
         "токен не подошёл или устарел (HTTP 401)": "token jest nieprawidłowy lub wygasł (HTTP 401)",

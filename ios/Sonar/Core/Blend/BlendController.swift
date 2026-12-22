@@ -82,7 +82,8 @@ protocol BlendHost: AnyObject {
     func analysis(_ ref: String) -> BlendAnalysis?
     func sound(_ ref: String) -> BlendSound
     /// Загрузить трек во второй дек на паузе с позиции `startSec`; nil — не вышло.
-    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void)
+    /// Пока done не пришел, отмена принадлежит только этой подготовке, не текущей деке.
+    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)?
     /// B стал текущим; он играет уже `listenedMs`.
     func promote(_ deck: any BlendDeckControl, listenedMs: Double)
     /// Дек больше не нужен: остановить (хвост эха уже отзвучал или срезан рампой).
@@ -166,6 +167,7 @@ final class BlendController {
     static let outputWaitSec = 0.9
     /// Ignore one missed observation; a sustained loss must restore A before handoff.
     static let outputLossGraceSec = 0.45
+    static let rateStartupGuardSec = 0.45
     static let minTrackMs = 60_000.0
     static let phaseSeekMs = 120.0
     /// После перемотки B столько секунд фазу перемоткой не трогаем: в AVPlayer перемотка асинхронная и глушит звук,
@@ -281,6 +283,7 @@ final class BlendController {
         var seeking = false
         /// B реально поехал (время файла пошло) — до этого фазу не меряем: после `play()` время ещё стоит.
         var bRolling = false
+        var rollingAt = 0.0
         var outgoingProgramStarted = false
         var missingOutputSince: Double?
         var measuring = false
@@ -295,6 +298,8 @@ final class BlendController {
         var bClockStall: Bool?
         /// Журнал перехода (docs/BLEND_DIAG.md): когда начали грузить B, началось ли наложение, когда писали прогресс.
         var prerollAt = 0.0
+        var cancelPendingLoad: (@MainActor () -> Void)?
+        var loadDeadline = 0.0
         var crossfadeStarted = false
         var lastProgressAt = -Double.infinity
         /// Сведение дошло до конца (settle), но A ещё не отпущен: `TRANSITION_COMPLETED` — после его отпускания.
@@ -416,6 +421,7 @@ final class BlendController {
         guard let l = live, l.paused else { return }
         l.paused = false
         l.lastNow = host.now()
+        l.loadDeadline += max(0, l.lastNow - l.pausedAt)
         // часы стояли: замер задержки старта и окна остановок начинаем заново
         l.measuring = false
         l.watchA = Watch()
@@ -651,6 +657,8 @@ final class BlendController {
         current = BlendCurrent(from: pair.a, to: pair.b, plan: pair.plan)
         let l = Live(bar: barOfA(pair), lastNow: host.now())
         l.prerollAt = host.now()
+        // A may also stall. Bound an unanswered resolver even when media time stands still.
+        l.loadDeadline = l.prerollAt + 2 * Self.prerollSec
         live = l
         traceId = BlendTrace.newId()
         traceStartedAt = host.now()
@@ -660,9 +668,11 @@ final class BlendController {
         let token = token
         let startSec = BlendTimeline.expectedB(pair.plan, pair.anB, bar: pair.bStartBar) / 1000
         event("TRANSITION_PREROLL_STARTED", "startSec=\(String(format: "%.2f", max(0, startSec)))")
-        host.load(pair.b, startSec: max(0, startSec)) { [weak self] deck in
+        let cancel = host.load(pair.b, startSec: max(0, startSec)) { [weak self] deck in
             self?.loaded(token, deck)
         }
+        guard live === l else { return } // a synchronous load rejection already reset this plan
+        if l.deckB == nil { l.cancelPendingLoad = cancel }
         loop()
     }
 
@@ -671,8 +681,9 @@ final class BlendController {
             if let deck { host.release(deck) }
             return
         }
+        l.cancelPendingLoad = nil
         // не загрузился или загрузился, когда старт B уже прошёл, — обычная смена трека
-        guard let deck, l.bar <= pair.bStartBar else {
+        guard let deck, barOfA(pair) <= pair.bStartBar, l.paused || host.now() < l.loadDeadline else {
             let late = deck != nil
             event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=0 reason=\(late ? "поздняя_загрузка" : "загрузка_B_не_вышла")")
             if let deck { host.release(deck) }
@@ -725,7 +736,16 @@ final class BlendController {
         if !l.paused { progress(pair, l, now: now) }
         if l.outgoingProgramStarted && !l.promoted { syncA(pair, bar: l.bar) }
         if !l.paused && !l.promoted { watchStall(&l.watchA, "A", pair.deckA, l, now: now) }
-        guard let deckB = l.deckB else { return }
+        guard let deckB = l.deckB else {
+            // No second deck, so there is no overlap. Do not spend the rest of A waiting for
+            // a source that missed its cue; let ordinary queue preloading use its own lease.
+            if l.bar >= pair.bStartBar || now >= l.loadDeadline {
+                let reason = "таймаут_загрузки_B"
+                event("TRANSITION_PREROLL_COMPLETED", op: now - l.prerollAt, "ok=0 reason=\(reason)")
+                fallBackToPlainNext(reason)
+            }
+            return
+        }
         if !l.bPlaying {
             let untilStart = (pair.bStartBar - l.bar) * secPerBar
             // тик грубый (50 мс): стартуем на тик раньше, если до срока меньше полтика, — иначе опоздание до 50 мс
@@ -776,7 +796,7 @@ final class BlendController {
             after.crossfadeStarted = true
             event("TRANSITION_CROSSFADE_STARTED", "bar=\(String(format: "%.2f", after.bar))")
         }
-        if after.bPlaying && phase == .prerolling && after.bar >= min(0, pair.bStartBar) { phase = .running }
+        if after.outgoingProgramStarted && phase == .prerolling && after.bar >= min(0, pair.bStartBar) { phase = .running }
         if after.outgoingProgramStarted && !after.promoted && after.bRolling {
             syncB(pair, deckB, bar: after.bar, secPerBar: secPerBar)
             if let l = live {
@@ -822,9 +842,12 @@ final class BlendController {
         let x = BlendMath.clamp(l.bar / max(1e-6, pair.curves.endBar), 0, 1)
         let gainA = BlendTimeline.deckValue(pair.curves, side: .a, .gain, bar: l.bar, gainMul: pair.gainMul)
         let gain = gainB(pair, bar: l.bar)
+        let bStage = l.deckB == nil ? "loading" : !l.bPlaying ? "preparing" :
+            !l.outgoingProgramStarted ? "waitingOutput" : "outputSeen"
         event("TRANSITION_CROSSFADE_PROGRESS", """
         phase=\(phase.rawValue) bar=\(String(format: "%.2f", l.bar)) progress=\(String(format: "%.2f", x)) \
-        gainA=\(String(format: "%.2f", gainA)) gainB=\(String(format: "%.2f", gain)) \
+        aProgram=\(l.outgoingProgramStarted ? "curve" : "rest") bStage=\(bStage) \
+        plannedGainA=\(String(format: "%.2f", gainA)) plannedGainB=\(String(format: "%.2f", gain)) \
         phase_ms=\(Int(phaseErrMs.rounded())) seeks=\(l.seeks)
         """)
     }
@@ -853,8 +876,8 @@ final class BlendController {
     /// на каждой ступеньке, это и есть «лесенка»), а плавный ход давал по шесть ступенек на дек. Поэтому оба дека
     /// идут на темпе A: A не трогаем вовсе, B с самого начала ставится на темп A (пока он тихий) и держит его до
     /// конца перехода. Скорость B контроллер после перехода не пишет: это временный коэффициент, к цели B (скорость
-    /// трека / сессии, свой звук, «В темпе трека», иначе 1×) его возвращает плеер — одним мягким шагом через пару
-    /// секунд после `hold(false)` (`BlendRateReturn`), а не в момент передачи дека: прежняя ступенька там и была
+    /// трека / сессии, свой звук, «В темпе трека», иначе 1×) его возвращает плеер после
+    /// `hold(false)` (`BlendRateReturn`), а не в момент передачи дека: прежняя ступенька там и была
     /// обрывом ~100 мс. В `rate` плеера и `rateA` следующего плана коэффициент не попадает (P0 2026-12-18).
     /// Менять в обоих местах (Android `BlendController.kt`).
     /// Менять только вместе с `docs/BLEND.md` §6 (на ПК плавный ход остаётся: `<audio>` дыр не даёт).
@@ -923,6 +946,7 @@ final class BlendController {
         let waited = now - l.playAt
         if deck.currentTime > l.cuePos + 0.003 {
             l.bRolling = true
+            l.rollingAt = now
             if l.measuring {
                 // рост видим на тике, а не в момент старта: в среднем с запозданием в пол-тика
                 let measured = max(0, waited - Self.tickSec / 2)
@@ -980,6 +1004,9 @@ final class BlendController {
             setRate(deck, base * (1 - l.corr))
             return
         }
+        // The first moving timestamp after AVPlayer started is often a startup transient
+        // (1958/1980). Keep reporting phase error, but don't immediately retune the renderer.
+        guard now - l.rollingAt >= Self.rateStartupGuardSec else { return }
         regulate(l, deck, base: base, errMs: errMs, now: now)
     }
 
@@ -1175,6 +1202,8 @@ final class BlendController {
         if let l = live { flushStalls(l) }
         let held = live != nil && live?.settleFrom == nil
         token += 1
+        ended?.cancelPendingLoad?()
+        ended?.cancelPendingLoad = nil
         stopTimer()
         setPair(nil)
         live = nil
@@ -1203,7 +1232,13 @@ final class BlendController {
         let now = host.now()
         if !immediate, diff < rate * Self.rateJump, let memo = rateMemo[id],
            abs(memo.value - deck.rate) < 1e-4, now - memo.at < Self.rateHoldSec { return }
+        let previous = deck.rate
         deck.rate = rate
+        if traceActive, let pair, let l = live {
+            let side = deck === pair.deckA ? "A" : "B"
+            let rollingMs = side == "B" && l.bRolling ? Int((max(0, now - l.rollingAt) * 1000).rounded()) : -1
+            event("TRANSITION_RATE_WRITE", "deck=\(side) from=\(String(format: "%.3f", previous)) to=\(String(format: "%.3f", rate)) rolling_ms=\(rollingMs)")
+        }
         rateMemo[id] = (value: rate, at: now)
     }
 }

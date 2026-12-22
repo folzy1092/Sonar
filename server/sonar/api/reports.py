@@ -17,15 +17,13 @@ from fastapi import APIRouter, Request
 from .. import log_codes
 from ..db import now_ms
 from ..sessions import by_token
+from .body_limit import REPORT_BODY_MAX as BODY_MAX, REPORT_LOG_MAX as LOG_MAX
 from .deps import Limiter, bearer, client_ip
 from .errors import ApiError
 
 router = APIRouter()
 log = logging.getLogger("sonar.reports")
 
-LOG_MAX = 512 * 1024          # текст журнала, байт
-# тело — JSON: «\» и кавычки журнала удваиваются, управляющие знаки идут как \uXXXX — запас в размер журнала
-BODY_MAX = LOG_MAX * 2
 CAPTION_MAX = 1000
 NAME_MAX = 80
 PLATFORM_MAX = 32
@@ -52,12 +50,12 @@ def _name(raw) -> str:
 async def _body(request: Request) -> bytes:
     """Тело не длиннее `BODY_MAX`: заголовка длины может не быть (chunked), поэтому считаем сами и бросаем читать."""
     if int(request.headers.get("content-length") or 0) > BODY_MAX:
-        raise ApiError(413, "too_large", "Журнал больше 512 КБ")
+        raise ApiError(413, "too_large", "Превышен размер отчёта (до 2 МиБ текста)")
     raw = bytearray()
     async for chunk in request.stream():
+        if len(raw) + len(chunk) > BODY_MAX:
+            raise ApiError(413, "too_large", "Превышен размер отчёта (до 2 МиБ текста)")
         raw += chunk
-        if len(raw) > BODY_MAX:
-            raise ApiError(413, "too_large", "Журнал больше 512 КБ")
     return bytes(raw)
 
 
@@ -94,7 +92,7 @@ def _caption(code: str, user, device: str | None, platform: str | None, version:
 @router.post("/reports")
 async def post_report(request: Request):
     ip = client_ip(request)
-    if _limit.blocked(ip):          # дешёвый отсев до чтения тела; считаем — ниже
+    if _limit.blocked(ip) or _total.blocked("all"):  # дешёвый отсев до чтения тела; считаем — ниже
         raise _too_many()
     try:
         body = json.loads(await _body(request))
@@ -105,7 +103,7 @@ async def post_report(request: Request):
         raise ApiError(400, "bad_log", "Нужно поле log — текст журнала")
     data = text.encode("utf-8", "replace")
     if len(data) > LOG_MAX:
-        raise ApiError(413, "too_large", "Журнал больше 512 КБ")
+        raise ApiError(413, "too_large", "Превышен размер отчёта (до 2 МиБ текста)")
     send = getattr(request.app.state, "on_report", None)
     if send is None:
         raise ApiError(503, "no_bot", "Бот сейчас не работает — отчёт не переслать")

@@ -450,3 +450,45 @@ def test_late_confirmed_on_canceled_topup_alerts_once_without_credit(client, app
         assert asyncio.run(pay.check_order(app.state, payments.get(con, order.id))) == "noop"
     assert payments.balance(con, uid) == 0 and payments.get(con, order.id).status == "canceled"
     assert len(bot.sent) == 1 and "закрытого заказа" in bot.sent[0]["text"] and "проверь" in bot.sent[0]["text"]
+
+
+@pytest.mark.parametrize("poll_first", [False, True])
+@pytest.mark.parametrize(("charged", "balance"), [("10.1000000000000000", 0), ("9.99", 0), ("10.00", 10)])
+def test_receipt_observations_are_separate_and_never_grant_credit(client, app, con, caplog, poll_first, charged, balance):
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    owner = add_user(con, "owner_receipt")
+    order = payments.create_test_topup(con, owner)
+    tid = "external-test-value"
+    payments.attach(con, order.id, tid)
+    app.state.platega.states[tid] = {
+        "id": tid, "payload": order.id, "status": "CONFIRMED", "paymentMethod": "SBPQR",
+        "paymentDetails": {"amount": Decimal(charged), "currency": "RUB"},
+        "comission": Decimal("0.8000000000000000"), "comissionType": 0,
+    }
+    def poll():
+        asyncio.run(pay.check_order(app.state, payments.get(con, order.id)))
+    def hook():
+        raw = ('{"id":"%s","payload":"%s","status":"CONFIRMED","amount":10.000000000000000001,'
+               '"currency":"RUB","unused":"private-value"}') % (tid, order.id)
+        assert client.post(CALLBACK, content=raw, headers=HOOK).status_code == 200
+    for action in (poll, hook, hook, poll) if poll_first else (hook, poll, poll, hook):
+        action()
+    assert payments.balance(con, owner) == balance
+    assert [r[0] for r in con.execute("SELECT delta FROM balance_ledger WHERE payment_id=?", (order.id,))] == ([10] if balance else [])
+    observations = "\n".join(r.getMessage() for r in caplog.records if "receipt_source=" in r.getMessage())
+    assert "receipt_source=callback" in observations and "amount=10.000000000000000001 amount_type=number currency=RUB" in observations
+    assert "receipt_source=get" in observations and "commission=0.80 commission_type=0" in observations
+    for private in (tid, order.id, "private-value", SECRET, MERCHANT):
+        assert private not in observations
+
+
+@pytest.mark.parametrize("auth,match", [(False, True), (True, False)])
+def test_unbound_or_unauthenticated_callback_is_not_receipt_evidence(client, app, con, caplog, auth, match):
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    owner = add_user(con, "owner_noreceipt")
+    order = payments.create_test_topup(con, owner)
+    payments.attach(con, order.id, "test-receipt")
+    app.state.platega.states["test-receipt"] = {"id":"test-receipt", "payload":order.id, "status":"PENDING"}
+    body = {"id":"test-receipt", "payload":order.id if match else "wrong", "status":"PENDING", "currency":"RUB", "amount":300}
+    assert client.post(CALLBACK, json=body, headers=HOOK if auth else {}).status_code == 200
+    assert "receipt_source=callback" not in caplog.text

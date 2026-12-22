@@ -35,12 +35,20 @@ enum FallbackGate {
         retry || reason != .failed
     }
 
+    /// Не подменять отсутствие доказательств отказом конкретного трека/сервиса.
+    static func keepsCurrent(_ error: Error) -> Bool {
+        isNetwork(error) || error is SoundCloudRepair.VerificationPending || ServiceErrorText.isCancellation(error)
+    }
+
+    /// ResourceDenied already includes the original request and a fresh replay. It may fall back
+    /// to another service, but neither a stale-metadata retry nor ownStream should replay it again.
+    static func mayRetryOwn(_ error: Error) -> Bool {
+        !keepsCurrent(error) && !(error is SoundCloudRepair.ResourceDenied)
+    }
+
     /// Таймаут или нет связи — это «повторить», а не другой сервис.
     static func isNetwork(_ error: Error) -> Bool {
-        guard let e = error as? URLError else { return false }
-        let codes: [URLError.Code] = [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-                                      .cannotFindHost, .dnsLookupFailed]
-        return codes.contains(e.code)
+        ServiceErrorText.networkLine(error) != nil
     }
 }
 

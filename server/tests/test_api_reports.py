@@ -42,6 +42,17 @@ def test_report_is_forwarded_with_login(site):
     assert sent[-1][0].split("\n")[1] == "Аккаунт: @mira · mira" and "\nАккаунт: folzy" in sent[-1][0] and len(sent[-1][0]) == reports.CAPTION_MAX
 
 
+def test_two_mib_playback_journal_boundary(site):
+    c, sent, _ = site
+    # Maximum UTF-8 bytes, not Python/Swift character count. Exercise JSON escaping and the ASGI limit.
+    text = ('я"\n' * (2 * 1024 * 1024 // 4))
+    assert len(text.encode()) == 2 * 1024 * 1024
+    assert c.post("/api/reports", json={"log": text}).status_code == 200
+    assert sent[-1][2] == text.encode()
+    assert c.post("/api/reports", json={"log": text + "x"}).status_code == 413
+    assert len(sent) == 1
+
+
 def test_report_limits_and_bad_bodies(site):
     c, sent, _ = site
     assert c.post("/api/reports", json={"log": "  "}).status_code == 400
@@ -95,11 +106,11 @@ def test_body_without_length_is_cut_at_the_limit(site):
     read = []
 
     async def huge():
-        for _ in range(64):
+        for _ in range(16 + reports.BODY_MAX // (64 * 1024)):
             read.append(1)
             yield b"x" * (64 * 1024)
     assert _many(app, 1, huge) == [413] and sent == []
-    assert len(read) < 30, "после предела остаток тела не читаем"
+    assert len(read) <= 1 + reports.BODY_MAX // (64 * 1024), "после предела остаток тела не читаем"
 
 
 def test_slow_telegram_gives_up_before_the_app_does(site, monkeypatch):

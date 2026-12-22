@@ -93,6 +93,21 @@ final class Journal: @unchecked Sendable {
     private let lock = NSLock()
     // поля ниже — только на `queue`
     private var ring: LogRing
+    private var playback = PlaybackTrace.Ring()
+    private var ignoreAttemptsThrough = 0
+    func trace(_ attempt: PlaybackTrace.Attempt, _ stage: StaticString, _ fields: [PlaybackTrace.Field] = []) {
+        let line = attempt.line(stage, fields: fields)
+        queue.async {
+            guard attempt.id > self.ignoreAttemptsThrough else { return }
+            self.playback.add(line)
+        }
+    }
+    func clearPlaybackTrace(through last: Int) {
+        queue.async {
+            self.ignoreAttemptsThrough = max(self.ignoreAttemptsThrough, last)
+            self.playback = PlaybackTrace.Ring()
+        }
+    }
     // At most one waiting write, even if the disk stalls.
     private var actions = ActionHistory()
     private var writePending = false
@@ -247,8 +262,13 @@ final class Journal: @unchecked Sendable {
             lock.lock()
             let snapshot = actions.text
             lock.unlock()
-            return [device?.line, ring.text, snapshot.isEmpty ? nil : "ACTIONS\n" + snapshot]
-                .compactMap { $0 }.joined(separator: "\n")
+            let header = device?.line ?? "Sonar"
+            let trace = playback.text
+            let sections = [trace.isEmpty ? nil : "PLAYBACK (UTC)\n" + trace, snapshot.isEmpty ? nil : "ACTIONS\n" + snapshot].compactMap { $0 }
+            let trailer = sections.isEmpty ? "" : "\n" + sections.joined(separator: "\n")
+            let budget = max(0, PlaybackTrace.exportBytes - header.utf8.count - trailer.utf8.count - 1)
+            let legacy = ReportServer.tail(LogMask.forExport(ring.text), max: budget)
+            return header + "\n" + legacy + trailer
         }
     }
 

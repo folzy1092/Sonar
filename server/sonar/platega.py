@@ -14,6 +14,8 @@ from functools import partial
 
 import aiohttp
 
+from .platega_observation import ReceiptFields, loads_receipt
+
 log = logging.getLogger(__name__)
 TIMEOUT_S = 20
 # Не округлять сумму ответа кассы к 10.00 ещё на этапе декодирования JSON.
@@ -28,6 +30,7 @@ class PlategaError(Exception):
 class Created:
     transaction_id: str
     url: str
+    receipt: ReceiptFields = ReceiptFields()
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,7 @@ class Platega:
                 and hmac.compare_digest(secret.encode(), self.secret.encode()))
 
     async def create(self, *, order_id: str, amount: int, method: int | None, description: str,
-                     return_url: str, failed_url: str, payer: Payer) -> Created:
+                     return_url: str, failed_url: str, payer: Payer, observe_receipt: bool = False) -> Created:
         body = {"paymentDetails": {"amount": amount, "currency": "RUB"}, "description": description,
                 "return": return_url, "failedUrl": failed_url, "payload": order_id,
                 "metadata": {"user_email": user_email(payer.number, payer.tg_id), "userId": payer.user_id,
@@ -75,11 +78,14 @@ class Platega:
         if method is not None:
             body["paymentMethod"] = method
             path = "/transaction/process"
-        data = await self._call("POST", path, body)
+        if observe_receipt:  # Только у диагностического пополнения владельца.
+            data = await self._call("POST", path, body, observe_json=True)
+        else:
+            data = await self._call("POST", path, body)
         tid, url = data.get("transactionId"), data.get("redirect") or data.get("url")
         if not isinstance(tid, str) or not isinstance(url, str) or not url.startswith("https://"):
             raise PlategaError("в ответе нет transactionId или ссылки на оплату")
-        return Created(tid, url)
+        return Created(tid, url, ReceiptFields.from_data(data, "create")) if observe_receipt else Created(tid, url)
 
     async def status(self, transaction_id: str) -> dict | None:
         """`{id, status, paymentDetails: {amount, currency}, payload, …}`; None — Platega такого платежа не знает."""
@@ -109,13 +115,14 @@ class Platega:
             raise PlategaError("нет связи с Platega") from None
 
     async def _call(self, method: str, path: str, body: dict | None, missing_ok: bool = False, *,
-                    status_json: bool = False) -> dict | None:
+                    status_json: bool = False, observe_json: bool = False) -> dict | None:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as http:
                 async with http.request(method, self.base_url + path, json=body, headers=self._headers()) as r:
                     if r.status == 404 and missing_ok:
                         return None
-                    data = await r.json(content_type=None, loads=_STATUS_JSON if status_json else json.loads)
+                    loads = _STATUS_JSON if status_json else loads_receipt if observe_json else json.loads
+                    data = await r.json(content_type=None, loads=loads)
                     if r.status >= 400 or not isinstance(data, dict):
                         log.warning("Platega %s %s → HTTP %s", method, path.split("/")[1], r.status)
                         raise PlategaError(f"Platega ответила {r.status}")

@@ -18,9 +18,9 @@ import logging
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 
 from . import payments, subs
+from .platega_observation import ReceiptFields, _safe_amount, _safe_currency, _safe_topup_amount
 from .db import now_ms, tx
 
 log = logging.getLogger("sonar.pay_notify")
@@ -269,38 +269,6 @@ _TECHNICAL = {
 }
 
 
-def _safe_amount(value) -> str:
-    if type(value) not in (str, int, float, Decimal):
-        return "—"
-    text = str(value)
-    if not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,8})?", text):
-        return "—"
-    try:
-        return format(Decimal(text), "f")
-    except InvalidOperation:
-        return "—"
-
-
-def _safe_topup_amount(value) -> str:
-    """Только отображение: GET может передать копейки с длинным нулевым хвостом."""
-    if type(value) is Decimal:
-        # Не разворачиваем неограниченную экспоненту в строку журнала.
-        if (not value.is_finite() or value.is_signed() or value.adjusted() > 11
-                or value.as_tuple().exponent < -64):
-            return "—"
-        value = format(value, "f")
-    if type(value) is str:
-        if not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,64})?", value):
-            return "—"
-        whole, dot, fraction = value.partition(".")
-        return whole + dot + fraction.rstrip("0").ljust(2, "0") if dot else whole
-    return _safe_amount(value)
-
-
-def _safe_currency(value) -> str:
-    return value.upper() if type(value) is str and value.upper() in {"RUB", "USD", "EUR", "BYN", "KZT", "USDT"} else "—"
-
-
 def provider_error(err: BaseException) -> str:
     """Только фиксированные категории и HTTP-код, не тело ответа, URL или текст исключения."""
     if type(err) in (ValueError, TypeError, RuntimeError, TimeoutError):
@@ -327,6 +295,14 @@ def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None
             "payment kind=%s order=%s stage=%s outcome=%s provider_status=%s expected=%s RUB actual=%s",
             kind, order.id[-8:], stage, outcome, status, order.amount, actual)
     return actual
+
+
+def receipt_logged(order: payments.Order, source: str, receipt: ReceiptFields) -> None:
+    """Наблюдение источника, не решение о деньгах. Только после установления привязки."""
+    log.info("payment kind=test_topup order=%s receipt_source=%s observed_at_ms=%s nominal=%s %s "
+             "amount=%s amount_type=%s currency=%s commission=%s commission_type=%s",
+             order.id[-8:], source, now_ms(), _safe_topup_amount(order.amount), _safe_currency(order.currency),
+             receipt.amount, receipt.amount_type, receipt.currency, receipt.commission, receipt.commission_type)
 
 
 def _technical_text(order: payments.Order, outcome: str, actual: str) -> str:

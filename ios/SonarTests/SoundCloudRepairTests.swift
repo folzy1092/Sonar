@@ -11,7 +11,7 @@ final class SoundCloudRepairTests: XCTestCase {
 
     private struct NoToken: Error {}
 
-    private static let unauthorized = ServiceError(message: "SoundCloud: HTTP 401")
+    private static let unauthorized = ServiceError.http("SoundCloud", 401)
 
     private func creds(_ id: String, _ token: String?) -> SoundCloudCreds {
         SoundCloudCreds(clientId: id, oauthToken: token)
@@ -90,15 +90,79 @@ final class SoundCloudRepairTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
-    func testOtherErrorWithNewIdStillSavesIt() async {
-        // 404 на новом id: ключ подошёл, просто трека нет — id сохраняем, ошибку отдаём
+    func testAnUnconfirmedProbeNeverSavesCredentialsOrAsksForLogin() async {
+        let failures: [any Error] = [URLError(.timedOut), URLError(.notConnectedToInternet), URLError(.secureConnectionFailed),
+                                     ServiceError.http("SoundCloud", 503), ServiceError.http("SoundCloud", 404),
+                                     ServiceError.http("SoundCloud", 429),
+                                     DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "synthetic")),
+                                     CancellationError()]
+        for failure in failures {
+            for stage in 0..<3 {
+                let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
+                    call: { _ -> Int in throw failure }, freshId: { stage == 0 ? "new" : "old" },
+                    relogin: { _ in stage == 1 ? .fresh("fresh") : .same },
+                    server: { SoundCloudCreds(clientId: "old", oauthToken: "remote") })
+                XCTAssertNil(out.save)
+                XCTAssertFalse(out.relogin)
+                guard let returned = out.result.failure else { XCTFail("missing error"); continue }
+                XCTAssertTrue(FallbackGate.keepsCurrent(returned))
+                if failure is URLError || failure is CancellationError {
+                    XCTAssertEqual(returned.localizedDescription, failure.localizedDescription)
+                    XCTAssertFalse(returned is SoundCloudRepair.VerificationPending)
+                } else {
+                    XCTAssertTrue(returned is SoundCloudRepair.VerificationPending)
+                }
+            }
+        }
+    }
+
+    func testTransportFailureFetchingPublicIDIsNotARefusal() async {
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
-                                                call: { creds -> Int in
-                                                    throw creds.clientId == "new" ? ServiceError(message: "SoundCloud: HTTP 404") : Self.unauthorized
-                                                },
-                                                freshId: { "new" }, relogin: { _ in .noCookie })
-        XCTAssertEqual((out.result.failure as? ServiceError)?.message, "SoundCloud: HTTP 404")
-        XCTAssertEqual(out.save?.fix, .clientId)
+            call: { _ -> Int in XCTFail(); return 0 }, freshId: { throw URLError(.timedOut) },
+            relogin: { _ in XCTFail(); return .windowFailed })
+        XCTAssertFalse(out.relogin)
+        XCTAssertNil(out.save)
+        XCTAssertEqual((out.result.failure as? URLError)?.code, .timedOut)
+    }
+
+    func testFailedSonarCheckIsNotAMissingLoginOrSoundCloudRefusal() async {
+        let failures: [any Error] = [URLError(.timedOut), ServiceError.http("Sonar", 401), ServiceError.http("Sonar", 503)]
+        for cause in failures {
+            let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
+                call: { _ -> Int in throw Self.unauthorized }, freshId: { "old" }, relogin: { _ in .same },
+                server: { throw cause })
+            XCTAssertFalse(out.relogin)
+            XCTAssertNil(out.save)
+            XCTAssertFalse(out.notes.contains(SoundCloudRepair.journalServerNone))
+            XCTAssertFalse(MusicCore.isAuthError(out.result.failure ?? NoToken()))
+        }
+    }
+
+    func testOnlyExplicitSoundCloudDenialStartsAuthRepair() {
+        for code in [401, 403] {
+            XCTAssertTrue(MusicCore.isAuthError(ServiceError.http("SoundCloud", code)))
+            XCTAssertFalse(MusicCore.isAuthError(ServiceError.http("Sonar", code)))
+            XCTAssertFalse(MusicCore.isAuthError(ServiceError(message: "offline (HTTP \(code))")))
+        }
+        XCTAssertFalse(MusicCore.isAuthError(ServiceError.http("SoundCloud", 503)))
+        XCTAssertFalse(MusicCore.isAuthError(URLError(.networkConnectionLost)))
+    }
+
+    func testConcurrentRefusalsJoinOneFlightAndOldFinisherCannotClearNewFlight() async {
+        let seen = Seen()
+        var flight = SoundCloudRepair.Flight<Int>()
+        let group = (0..<12).map { _ in flight.join { await seen.add("profile"); return 42 } }
+        XCTAssertEqual(Set(group.map(\.id)).count, 1)
+        for e in group {
+            let value = await e.task.value
+            XCTAssertEqual(value, 42)
+        }
+        let calls = await seen.calls
+        XCTAssertEqual(calls, ["profile"])
+        flight.finish(group[0].id)
+        let next = flight.join { 13 }
+        flight.finish(group[1].id)
+        XCTAssertEqual(flight.join { 0 }.id, next.id)
     }
 
     func testJournalLinesCarryNoValues() {
@@ -161,7 +225,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("x", "never", seen),
                                                 freshId: { "old" }, relogin: { _ in silent })
-        XCTAssertTrue(out.relogin)
+        XCTAssertEqual(out.relogin, silent != .windowFailed)
         return out.notes
     }
 
