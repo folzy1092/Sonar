@@ -1,5 +1,6 @@
 // Польский словарь (app): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Все результаты по «{query}»': 'Wszystkie wyniki dla „{query}”',
   'За лимитом этого плейлиста': 'Poza limitem tej playlisty',
   'За лимитом: {count}': 'Poza limitem: {count}',
   'Закрыть настройки': 'Zamknij ustawienia',

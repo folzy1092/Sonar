@@ -80,6 +80,8 @@
   }
 
   onMount(() => {
+    search.field = input
+    input?.focus()
     const outside = (e: MouseEvent) => {
       if (open && root && !root.contains(e.target as Node)) open = false
     }
@@ -88,6 +90,7 @@
     window.addEventListener('mousedown', outside, true)
     document.addEventListener('selectionchange', selection)
     return () => {
+      if (search.field === input) search.field = undefined
       window.removeEventListener('mousedown', outside, true)
       document.removeEventListener('selectionchange', selection)
     }

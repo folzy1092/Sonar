@@ -433,10 +433,20 @@ class Quick {
       actions: pick(q ? actionItems() : actionItems().slice(0, LIMIT_IDLE), limit),
       settings: q ? pick(settingItems(), limit) : [],
       library: pick(libraryItems(), limit),
-      history: pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit),
+      history: q ? [] : pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit),
       tracks: tracks.map((_, i) => trackItem('tracks', tracks, i)),
       artists: this.artists.map(artistItem),
     }
+    if (q) items.actions.push({
+      key: 'full-search', group: 'actions', icon: 'search', cover: null, service: null, hint: 'open',
+      title: t('Все результаты по «{query}»', { query: query.trim() }), sub: null,
+      run: () => {
+        search.artistQuery = null
+        search.query = query.trim()
+        go('search')
+        void search.focus()
+      },
+    })
     return QUICK_GROUPS.map((g) => ({ id: g.id, title: t(g.title), items: items[g.id] })).filter((s) => s.items.length)
   }
 }

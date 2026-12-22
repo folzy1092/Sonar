@@ -68,14 +68,14 @@
   function playTrack(i: number) {
     const t = results[i]
     if (t) searchHistory.add({ kind: 'track', query: search.query, ref: t.ref, title: t.title, subtitle: t.artist, cover_url: t.cover_url })
-    if (settings.get('general.similar_autoplay')) void playStation(results[i])
+    if (!offline.on && settings.get('general.similar_autoplay')) void playStation(results[i])
     else void player.playList(results, i, 'search')
   }
 
   /** Вставили ссылку — вместо поиска карточка того, что за ней (SearchLink). */
   // в офлайне ссылку не открыть — ищем её текст среди своего, как обычный запрос
   // ссылка Sonar на плейлист / альбом — сразу на его страницу (один раз на код: «Назад» сюда не уводит снова)
-  const listCode = $derived(artistLookup ? null : listShareCode(search.query))
+  const listCode = $derived(offline.on || artistLookup ? null : listShareCode(search.query))
   $effect(() => {
     if (!listCode) {
       openedListCode = null
@@ -92,16 +92,17 @@
     const q = search.query.trim()
     const src = search.source
     const off = offline.on
+    const my = ++seq
     error = null
+    notConnected = false
     unresponsive = []
+    results = []
+    localHits = []
+    more = { artists: [], albums: [], playlists: [] }
     if (!q || (!artistLookup && !off && looksLikeLink(q))) {
-      results = []
-      localHits = []
-      more = { artists: [], albums: [], playlists: [] }
       loading = false
       return
     }
-    const my = ++seq
     loading = true
     const timer = setTimeout(async () => {
       if (off) {
@@ -137,7 +138,10 @@
         if (my === seq) loading = false
       }
     }, 350)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      ++seq // invalidate running requests and deferred history writes on navigation, too
+    }
   })
 
   /** Единый поиск: все сервисы параллельно, выдача пересобирается по мере ответов — предпочтительный
@@ -281,7 +285,7 @@
     </div>
   {/if}
   {#if (all || view === 'Артисты') && more.artists.length}
-    <h2>{t('Артисты')}</h2>
+    <h2>{t('Артисты')} {#if all}<button class="more" onclick={() => (tab = 'Артисты')}>{t('Показать все')}</button>{/if}</h2>
     {@render rowOrGrid(all, artistsTiles)}
   {/if}
   {#if (all || view === 'Альбомы') && more.albums.length}

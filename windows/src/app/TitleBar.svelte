@@ -1,6 +1,6 @@
 <script lang="ts">
   // «Вкладки в заголовке» (tabs.style = titlebar, COMMUNITY Э2): полоса над карточкой — знак, разделы словами,
-  // посередине поле поиска-команд (открывает Ctrl+K), справа настройки, аватар и кнопки окна. Пустое место полосы —
+  // посередине переход в поиск (Ctrl+K остаётся для команд), справа настройки, аватар и кнопки окна. Пустое место полосы —
   // за него окно таскается (двойной клик — развернуть, это делает сам Tauri). Узкое окно — слова сворачиваются в значки.
   import NavIcon from '../components/NavIcon.svelte'
   import Icon from '../components/Icon.svelte'
@@ -9,9 +9,7 @@
   import WindowControls from './WindowControls.svelte'
   import { router } from './router.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
-  import { settings } from '../lib/settings.svelte'
-  import { quick } from '../lib/quick.svelte'
-  import { comboLabel } from '../lib/hotkeys-core'
+  import { search } from './search.svelte'
   import { indicator } from '../lib/indicator'
   import { t } from '../lib/i18n.svelte'
   import { activeTop, topItems } from './top-nav'
@@ -19,8 +17,6 @@
 
   const items = topItems('titlebar')
   const on = $derived(activeTop(router.page, items))
-  const keys = $derived(settings.get('hotkeys.quick') ? comboLabel(settings.get('hotkeys.quick')) : [])
-
   function go(page: (typeof items)[number]['page']) {
     settingsPanel.close()
     router.go(page)
@@ -41,10 +37,9 @@
     {/each}
   </nav>
   <div class="mid" data-tauri-drag-region>
-    <button class="find" data-onboard-tip="search" onclick={() => quick.show()}>
+    <button class="find" data-onboard-tip="search" aria-label={t('Поиск')} onclick={() => { settingsPanel.close(); router.go('search'); search.focus() }}>
       <Icon name="search" size={16} />
-      <span class="hint">{t('Трек, исполнитель, команда…')}</span>
-      {#if keys.length}<span class="keys">{#each keys as k (k)}<kbd>{k}</kbd>{/each}</span>{/if}
+      <span class="hint">{t('Что включить?')}</span>
     </button>
   </div>
   <NavCorner />
@@ -132,17 +127,6 @@
     white-space: nowrap;
     text-align: left;
   }
-  .keys {
-    display: flex;
-    gap: var(--sp-1);
-  }
-  kbd {
-    padding: 0 var(--sp-1);
-    border-radius: var(--radius-s);
-    background: var(--surface-1);
-    font: inherit;
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-  }
   .win {
     flex: none;
   }
@@ -159,8 +143,7 @@
     }
   }
   @media (max-width: 799px) {
-    .hint,
-    .keys {
+    .hint {
       display: none;
     }
     .find {

@@ -1,5 +1,6 @@
 // Английский словарь (app): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Все результаты по «{query}»': 'All results for “{query}”',
   'За лимитом этого плейлиста': 'Over this playlist’s limit',
   'За лимитом: {count}': 'Over limit: {count}',
   'Закрыть настройки': 'Close settings',

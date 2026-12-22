@@ -1,4 +1,5 @@
 // Состояние строки поиска: запрос и выбранный источник.
+import { tick } from 'svelte'
 import type { Source } from '../lib/api'
 
 export type { Source }
@@ -9,6 +10,13 @@ class SearchState {
   query = $state('')
   source = $state<SearchSource>('all')
   artistQuery = $state<string | null>(null)
+
+  field?: HTMLInputElement
+
+  async focus() {
+    await tick()
+    this.field?.focus()
+  }
 
   forArtist(name: string) {
     this.artistQuery = name
