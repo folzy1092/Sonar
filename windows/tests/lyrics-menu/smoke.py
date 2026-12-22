@@ -31,6 +31,11 @@ def open_menu(page):
 
 
 def check_bounds(panel, width, height):
+    # Svelte can attach the intro one frame after the element becomes visible.
+    panel.page.wait_for_function("""() => {
+      const el = document.querySelector('.looks')
+      return el && Math.abs(el.getBoundingClientRect().width - el.offsetWidth) < 0.5
+    }""")
     rect = panel.bounding_box()
     assert rect is not None
     assert rect["x"] >= 7 and rect["y"] >= 7, rect
@@ -38,6 +43,40 @@ def check_bounds(panel, width, height):
     # Same width as Blend; height comes from content, only capped by real room.
     assert 339 <= rect["width"] <= 341, rect
     assert panel.locator(".scroll").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+
+def check_heart(page):
+    button = page.locator("button.g-btn.heart")
+    glyph = button.locator(".heart-fill")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(glyph).to_have_css("opacity", "0")
+    width = button.evaluate("el => el.offsetWidth")
+    button.hover()
+    expect(glyph).to_have_css("opacity", "0.52")
+    assert glyph.evaluate("""el => [...el.querySelectorAll('path')].some(path =>
+      getComputedStyle(path).fill !== 'none' && path.isPointInFill(new DOMPoint(12, 12)))""")
+    assert button.evaluate("el => el.offsetWidth") == width
+    page.mouse.move(4, 4)
+    expect(glyph).to_have_css("opacity", "0")
+    button.focus()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Shift+Tab")
+    expect(button).to_be_focused()
+    expect(button).to_have_css("outline-style", "solid")
+    expect(glyph).to_have_css("opacity", "0.52")
+    expect(button).to_have_attribute("aria-label", "В Любимые")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    assert page.evaluate("fixture.calls.likes ?? 0") == 0
+    page.keyboard.press("Tab")
+    button.click()
+    page.mouse.move(4, 4)
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(glyph).to_have_css("opacity", "1")
+    button.click()
+    page.mouse.move(4, 4)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(glyph).to_have_css("opacity", "0")
+    assert page.evaluate("fixture.calls.likes === 2 && !fixture.calls.liked"), page.evaluate("fixture.calls")
 
 
 with sync_playwright() as pw:
@@ -72,6 +111,8 @@ with sync_playwright() as pw:
             })
           }, true)
         }""")
+        if width in (1280, 1322, 1024):
+            check_heart(page)
         trigger, panel = open_menu(page)
         page.wait_for_function("lyricsIntro.length > 0")
         assert page.evaluate("lyricsIntro.some(k => k.transform != null)") == (not calm)

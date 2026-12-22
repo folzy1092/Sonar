@@ -29,6 +29,7 @@ player.toggle = () => { calls.playToggle = Number(calls.playToggle) + 1 }
 window.addEventListener('keydown', (e) => hotkeys.handleSpace(e), true)
 window.addEventListener('keydown', (e) => hotkeys.handleKey(e))
 window.addEventListener('keyup', (e) => hotkeys.handleKeyUp(e))
+api.setLike = async (_ref, on) => { calls.likes = Number(calls.likes ?? 0) + 1; calls.liked = on }
 api.setSetting = async (key, value) => { calls[key] = value }
 api.setLyricsOffset = async (ref, ms) => { calls[ref] = ms }
 api.openUrl = async (url) => { calls.opened = url }
