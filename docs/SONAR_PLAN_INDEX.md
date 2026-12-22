@@ -173,6 +173,7 @@
 - [SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20](SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20.md) — Любимые и плейлисты: прокрутка шапки и меню (20 декабря)
 - [SONAR_PARALLEL_PLAYER_MIX_DEEP](SONAR_PARALLEL_PLAYER_MIX_DEEP.md) — Sonar · Общее задание для параллельной реализации
 - [SONAR_REBORN](SONAR_REBORN.md) — Sonar Reborn · Сообщество, комнаты, поиск и Моя волна
+- [SONAR_PROMOTIONS](SONAR_PROMOTIONS.md) — независимый план и приемка кодов скидки на собственную подписку
 - [SONAR_SPEC_RECHECK_2026-12-19](SONAR_SPEC_RECHECK_2026-12-19.md) — Sonar: повторная сверка спецификаций, 19 декабря
 - [SONAR_WINDOWS_BLEND_SEEK_HANDOFF](SONAR_WINDOWS_BLEND_SEEK_HANDOFF.md) — Windows Sonar: передача трека после реального старта
 - [SONAR_WINDOWS_HOME_CLIPS_FOLLOWUP](SONAR_WINDOWS_HOME_CLIPS_FOLLOWUP.md) — Sonar Windows · Главная, полный плеер и поиск клипов

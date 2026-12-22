@@ -62,7 +62,17 @@ const strings = {
   needAgree: t('Отметь согласие выше'),
   lower: t('У тебя {plan} до {date}: тариф ниже откроется, когда она кончится'),
   lockedNote: t('Тарифы меньше откроются, когда кончится текущая подписка'),
+  promo: {
+    pending: t('Проверяем промокод…'),
+    applied: t('Промокод применён'),
+    invalid: t('Промокод сейчас недоступен для этой покупки'),
+    retry: t('Не удалось проверить промокод. Попробуй ещё раз'),
+    reapply: t('Примени промокод снова или убери его'),
+  },
   errors: {
+    promo_price_changed: t('Цена изменилась. Проверь промокод снова'),
+    promo_unavailable: t('Промокод сейчас недоступен для этой покупки'),
+    promo_pending: t('Уже есть незавершённый заказ с этим промокодом'),
     plan_lower: t('Тариф меньше текущего откроется, когда кончится подписка'),
     bad_method: t('Этот способ оплаты сейчас недоступен — выбери другой'),
     agree_required: t('Отметь согласие с условиями — без него оплату не открыть'),
@@ -74,6 +84,7 @@ const strings = {
     generic: t('Не получилось открыть оплату — попробуй ещё раз через минуту'),
   },
   result: {
+    login: t('Не удалось найти заказ. Войди в свой аккаунт Sonar и проверь снова'),
     paid: t('Готово: Sonar Deep у @{u} до {date}. Перезапусти Sonar, если он открыт.'),
     paidNoDate: t('Готово: Sonar Deep у @{u}.'),
     pending: t('Ждём подтверждения оплаты — обычно это пара секунд.'),
@@ -196,6 +207,23 @@ const strings = {
       </div>
     </fieldset>
 
+    <div class="pay__group" data-promo-group hidden>
+      <label class="pay__legend" for="pay-promo">{t('Промокод')}</label>
+      <div class="promo__controls">
+        <div class="user">
+          <input id="pay-promo" class="user__input" type="text" autocomplete="off" autocapitalize="off"
+            spellcheck="false" maxlength="64" aria-describedby="pay-promo-status" data-promo-input />
+        </div>
+        <button class="btn" type="button" data-promo-apply disabled>{t('Применить код')}</button>
+      </div>
+      <dl class="promo__breakdown" data-promo-breakdown hidden>
+        <div><dt>{t('Цена без промокода')}</dt><dd data-promo-base></dd></div>
+        <div><dt>{t('Скидка по промокоду')}</dt><dd data-promo-discount></dd></div>
+      </dl>
+      <button class="link promo__clear" type="button" data-promo-clear disabled>{t('Убрать код')}</button>
+      <p class="user__hint" id="pay-promo-status" data-promo-status role="status" aria-live="polite"></p>
+    </div>
+
     <div class="pay__submit">
       <label class="agree" data-pay-agree hidden>
         <input type="checkbox" data-agree />
@@ -247,6 +275,12 @@ const strings = {
           <div>
             <dt>{t('Способ оплаты')}</dt>
             <dd data-sum-method>{t('Скоро')}</dd>
+          </div>
+          <div data-promo-breakdown hidden>
+            <dt>{t('Цена без промокода')}</dt><dd data-promo-base></dd>
+          </div>
+          <div data-promo-breakdown hidden>
+            <dt>{t('Скидка по промокоду')}</dt><dd data-promo-discount></dd>
           </div>
           <div>
             <dt>{t('Продление')}</dt>
@@ -456,6 +490,16 @@ const strings = {
   .mopt:has(input:checked) .mopt__check { background: var(--text); border-color: var(--text); }
   .mopt:has(input:checked) .mopt__check :global(svg) { opacity: 1; transform: none; }
 
+  .promo__controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+  .promo__controls .btn { white-space: normal; text-align: center; min-height: 52px; }
+  .promo__clear { justify-self: start; padding: 8px 0; min-height: 36px; border: 0; background: none; font-size: 14px; cursor: pointer; }
+  .promo__clear:disabled { opacity: 0.45; cursor: default; }
+  .promo__breakdown { margin: 0; display: grid; gap: 6px; font-size: 14px; }
+  .promo__breakdown div { display: flex; justify-content: space-between; gap: 12px; }
+  .promo__breakdown dt { color: var(--text-2); }
+  .promo__breakdown dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  [data-promo-discount] { color: var(--ok); }
+  @media (max-width: 520px) { .promo__controls { grid-template-columns: 1fr; } }
   .agree { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text-2); cursor: pointer; }
   .agree[hidden] { display: none; }
   .agree input { flex: none; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--text); }

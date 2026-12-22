@@ -234,6 +234,7 @@ def _inspect() -> tuple[Finding, ...]:
         check(name, impact, lambda text: text in ("0", "1"), required=False)
 
     toggle("PAYMENTS_ENABLED", "Прием новых платежей Sonar Deep и тестовое пополнение выключены")
+    toggle("SONAR_PROMOTIONS_ENABLED", "Покупка с промокодом выключена")
     toggle("SONAR_TEST_TOPUP_ENABLED", "Тестовое пополнение выключено")
     toggle("SONAR_LAUNCH_TELEMETRY_ENABLED", "Наблюдения за запусками не будут приниматься")
     toggle("SONAR_MONITOR_ENABLED", "Используется режим мониторинга по умолчанию")
@@ -249,6 +250,30 @@ def _inspect() -> tuple[Finding, ...]:
         methods = _value("PLATEGA_METHODS")
         if methods and _methods(methods) and "2" not in {part.strip() for part in methods.split(",")}:
             issues.append(Finding("PLATEGA_METHODS", "СБП не выбрана", "Тестовое пополнение недоступно"))
+
+    if _value("SONAR_PROMOTIONS_ENABLED") == "1":
+        promo_impact = "Покупка подписки с промокодом недоступна"
+        floors_name = "SONAR_PROMO_METHOD_MINIMUMS"
+        floors = config.parse_promo_method_minimums(_value(floors_name))
+        if not floors:
+            issues.append(Finding(floors_name, "неверный формат" if _value(floors_name) else "не задано",
+                                  "Укажи подтвержденные кассой минимумы по способам. " + promo_impact))
+        # Base checkout diagnostics above already name the unavailable dependency. Keep the report value-free.
+        if not payments_required:
+            name = "PAYMENTS_ENABLED"
+            if not any(item.name == name for item in issues):
+                issues.append(Finding(name, "не включено", promo_impact))
+            else:
+                issues.append(Finding("SONAR_PROMOTIONS_ENABLED", "обычная оплата не включена", promo_impact))
+        elif any(item.name in ("PLATEGA_MERCHANT_ID", "PLATEGA_SECRET", "PLATEGA_BASE_URL", "PLATEGA_METHODS")
+                 for item in issues):
+            issues.append(Finding("SONAR_PROMOTIONS_ENABLED", "не настроена обычная оплата", promo_impact))
+        elif floors:
+            methods = _value("PLATEGA_METHODS")
+            available = ({int(raw.strip()) for raw in methods.split(",") if raw.strip()} if methods
+                         else set(config.Settings().platega_methods))
+            if not available.intersection(floors):
+                issues.append(Finding(floors_name, "нет совпадения с разрешенными способами оплаты", promo_impact))
 
     backup_impact = "Автоматические резервные копии не будут отправляться"
     check("SONAR_BACKUP_REMOTE", "Нужен remote:path. " + backup_impact, _remote)
@@ -268,6 +293,25 @@ def _inspect() -> tuple[Finding, ...]:
         check("SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "Наблюдения за запусками не будут приниматься",
               lambda text: len(text.encode("utf-8")) >= 32)
     return tuple(issues)
+
+
+def inspect_promo_payment_policy(con, settings, existing: tuple[Finding, ...]) -> tuple[Finding, ...]:
+    """Environment may be valid while the owner disabled checkout or all applicable methods in the panel."""
+    if (not settings.promotions_enabled or not settings.payments_enabled
+            or any(item.name in ("SONAR_PROMOTIONS_ENABLED", "SONAR_PROMO_METHOD_MINIMUMS")
+                   for item in existing)):
+        return ()
+    from .admin import prefs
+    try:
+        if not prefs.pay_switch_on(con):
+            reason = "прием платежей выключен в админке"
+        elif not set(prefs.pay_methods(con, settings)).intersection(settings.promo_method_minimums):
+            reason = "в админке не включен ни один способ с настроенным минимумом"
+        else:
+            return ()
+    except Exception:  # diagnostics never block startup or disclose local exception text
+        reason = "не удалось проверить настройки оплаты в админке"
+    return (Finding("SONAR_PROMOTIONS_ENABLED", reason, "Проверь доступность покупки с промокодом"),)
 
 
 def configured_log_group() -> int | None:

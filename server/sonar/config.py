@@ -70,6 +70,8 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: SERVER_DIR / "data")
     # Оплата Sonar Deep (payments.py): включается только PAYMENTS_ENABLED=1 и обоими ключами Platega из кабинета.
     payments_enabled: bool = False
+    promotions_enabled: bool = False
+    promo_method_minimums: dict[int, int] = field(default_factory=dict)
     test_topup_enabled: bool = False
     platega_merchant_id: str = ""
     platega_secret: str = ""
@@ -191,8 +193,22 @@ def _support_files_cap(default: int) -> int:
     return int(gb * 1024 ** 3) if gb > 0 else default
 
 
+def parse_promo_method_minimums(text: str) -> dict[int, int]:
+    """Merchant-confirmed RUB minimums by method. Any invalid or duplicate entry rejects the whole list."""
+    limits = {}
+    for value in text.strip().split(','):
+        match = re.fullmatch(r'\s*(2|3|11|12|13|14):([1-9][0-9]{0,4})\s*', value)
+        if not match or int(match[2]) > 10_000 or int(match[1]) in limits:
+            return {}
+        limits[int(match[1])] = int(match[2])
+    return limits
+
+
 def _payments(s: Settings) -> None:
     """Без ключей оплата не включается, даже если PAYMENTS_ENABLED=1: кнопка на сайте иначе вела бы в ошибку."""
+    limits = parse_promo_method_minimums(os.getenv('SONAR_PROMO_METHOD_MINIMUMS', ''))
+    s.promo_method_minimums = limits
+    s.promotions_enabled = os.getenv('SONAR_PROMOTIONS_ENABLED', '').strip() == '1' and bool(limits)
     s.test_topup_enabled = os.getenv("SONAR_TEST_TOPUP_ENABLED", "").strip() == "1"
     s.platega_merchant_id = os.getenv("PLATEGA_MERCHANT_ID", "").strip()
     s.platega_secret = os.getenv("PLATEGA_SECRET", "").strip()

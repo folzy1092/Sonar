@@ -338,3 +338,66 @@ def test_backup_config_probe_is_bounded_and_only_reads_remote_names(monkeypatch,
     config_path.unlink()
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("invalid config must not be opened"))
     assert "SONAR_BACKUP_RCLONE_CONFIG" in findings()
+
+
+@pytest.mark.parametrize("flag", ["", "0"])
+def test_promotions_off_is_quiet_even_with_leftover_minimums(monkeypatch, flag):
+    monkeypatch.setenv("SONAR_PROMOTIONS_ENABLED", flag)
+    monkeypatch.setenv("SONAR_PROMO_METHOD_MINIMUMS", "private-wrong-floor")
+    assert not ({"SONAR_PROMOTIONS_ENABLED", "SONAR_PROMO_METHOD_MINIMUMS", "PAYMENTS_ENABLED"} & findings().keys())
+
+
+@pytest.mark.parametrize("raw,allowed,ok", [
+    ("", "2,13", False), ("private-wrong-floor", "2", False), ("2:1,2:2", "2", False),
+    ("2:0", "2", False), ("2:10001", "2", False), ("9:5", "2", False), ("11:1", "", False),
+    ("2:1", "", True), ("11:5,2:10000", "11", True),
+])
+def test_promo_config_warning_agrees_with_runtime(monkeypatch, caplog, raw, allowed, ok):
+    for name,value in (("SONAR_PROMOTIONS_ENABLED","1"),("SONAR_PROMO_METHOD_MINIMUMS",raw),
+                       ("PAYMENTS_ENABLED","1"),("PLATEGA_MERCHANT_ID","unit-merchant"),
+                       ("PLATEGA_SECRET","unit-secret"),("PLATEGA_METHODS",allowed)):
+        monkeypatch.setenv(name,value)
+    opts=config.Settings(); config._payments(opts)
+    eligible=opts.promotions_enabled and bool(set(opts.platega_methods) & opts.promo_method_minimums.keys())
+    issues=findings()
+    assert eligible is ok
+    assert ("SONAR_PROMO_METHOD_MINIMUMS" not in issues) is ok
+    startup.console(tuple(issues.values()))
+    assert not any(v in caplog.text for v in ("unit-secret", "unit-merchant", "private-wrong-floor"))
+    if not ok and raw:
+        assert raw not in issues["SONAR_PROMO_METHOD_MINIMUMS"].line()
+
+
+@pytest.mark.parametrize("enable,merchant,secret,problem", [
+    ("0","unit-merchant","unit-secret","PAYMENTS_ENABLED"),
+    ("1","","unit-secret","PLATEGA_MERCHANT_ID"),
+    ("1","unit-merchant","","PLATEGA_SECRET"),
+])
+def test_promo_startup_reports_disabled_or_incomplete_checkout(monkeypatch, enable, merchant, secret, problem):
+    for key,value in (("SONAR_PROMOTIONS_ENABLED","1"),("SONAR_PROMO_METHOD_MINIMUMS","2:1"),
+                      ("PAYMENTS_ENABLED",enable),("PLATEGA_MERCHANT_ID",merchant),("PLATEGA_SECRET",secret)):
+        monkeypatch.setenv(key,value)
+    issues=findings()
+    assert problem in issues
+    assert any("промокодом недоступна" in item.impact for item in issues.values())
+
+
+def test_startup_promotions_live_admin_switch_and_methods(con):
+    from sonar.admin import prefs
+    from sonar.db import kv_set
+    opts = config.Settings(payments_enabled=True, promotions_enabled=True, promo_method_minimums={2:1})
+    assert not startup.inspect_promo_payment_policy(con, opts, ())
+    kv_set(con, "setting:" + prefs.PAY_SWITCH, "0")
+    issues = startup.inspect_promo_payment_policy(con, opts, ())
+    assert len(issues) == 1 and "выключен в админке" in issues[0].state
+    kv_set(con, "setting:" + prefs.PAY_SWITCH, "1")
+    kv_set(con, "setting:" + prefs._pay_method_key(2), "0")
+    assert "способ" in startup.inspect_promo_payment_policy(con, opts, ())[0].state
+    opts.promotions_enabled = False
+    assert not startup.inspect_promo_payment_policy(con, opts, ())
+
+
+def test_startup_promos_do_not_duplicate_environment_failures(con):
+    opts = config.Settings(payments_enabled=True, promotions_enabled=True, promo_method_minimums={2:2})
+    assert not startup.inspect_promo_payment_policy(con, opts, (
+        startup.Finding("SONAR_PROMO_METHOD_MINIMUMS", "не задано", "недоступно"),))

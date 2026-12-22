@@ -92,6 +92,9 @@ async def get_config(request: Request):
     con = request.app.state.con
     out = {**prefs.public_config(con), "payments": prefs.public_payments(con, request.app.state.settings),
            "room_limit": rooms.limits()}
+    settings = request.app.state.settings
+    out['promotions_enabled'] = bool(settings.promotions_enabled and out['payments']['enabled']
+                                     and any(m['id'] in settings.promo_method_minimums for m in out['payments']['methods']))
     flags = _feature_flags(con)
     if flags is not None:
         out["feature_flags"] = flags

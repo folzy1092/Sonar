@@ -294,6 +294,10 @@ async def main() -> Updater:
         raise SystemExit("Sonar не запустился: не удалось проверить бота в Telegram") from None
     startup_environment.console(issues)
     con = connect(settings.db_path)
+    promo_policy_issues = startup_environment.inspect_promo_payment_policy(con, settings, issues)
+    if promo_policy_issues:
+        startup_environment.console(promo_policy_issues)
+        issues += promo_policy_issues  # keep one consolidated Telegram report
     status = Status(con, settings.data_dir, settings, bot)
     logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id)
     ctx = Ctx(bot=bot, settings=settings, accounts=Accounts(con, settings.fernet_key), shower=Shower(bot, con),

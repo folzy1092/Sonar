@@ -419,6 +419,50 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
 CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
+-- Promo campaigns are immutable; reservations belong to actual orders.
+CREATE TABLE IF NOT EXISTS promo_campaigns (
+  id INTEGER PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  label TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('draft','active','paused','archived')),
+  kind TEXT NOT NULL CHECK(kind IN ('percent','fixed')),
+  value INTEGER NOT NULL CHECK(value > 0),
+  min_total INTEGER NOT NULL CHECK(min_total > 0),
+  min_payable INTEGER NOT NULL CHECK(min_payable > 0),
+  total_limit INTEGER NOT NULL CHECK(total_limit > 0),
+  per_user_limit INTEGER NOT NULL CHECK(per_user_limit > 0),
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL CHECK(ends_at > starts_at),
+  plans TEXT NOT NULL, periods TEXT NOT NULL,
+  methods TEXT NOT NULL, users TEXT NOT NULL,
+  first_paid INTEGER NOT NULL CHECK(first_paid IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS promo_reservations (
+  order_id TEXT PRIMARY KEY REFERENCES payments(id),
+  request_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  campaign_id INTEGER NOT NULL REFERENCES promo_campaigns(id),
+  list_amount INTEGER NOT NULL CHECK(list_amount > 0),
+  amount INTEGER NOT NULL CHECK(amount > 0 AND amount < list_amount),
+  discount INTEGER NOT NULL CHECK(discount = list_amount-amount),
+  state TEXT NOT NULL CHECK(state IN ('reserved','used','released','review','refunded','review_closed')),
+  consumes INTEGER NOT NULL DEFAULT 1 CHECK(consumes IN (0,1)),
+  expires_at INTEGER NOT NULL,
+  checkout_url TEXT,
+  UNIQUE(user_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS promo_reservations_capacity ON promo_reservations(campaign_id,state,user_id);
+CREATE INDEX IF NOT EXISTS promo_reservations_account ON promo_reservations(user_id,state);
+CREATE TABLE IF NOT EXISTS promo_history (
+  id INTEGER PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES promo_campaigns(id),
+  ts INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS promo_history_campaign ON promo_history(campaign_id,id);
+
 -- Внутренний баланс (юр-текст: 20 % от пополнений приглашённого, не выводится): сумма строк — баланс, ₽.
 CREATE TABLE IF NOT EXISTS balance_ledger (
   id            INTEGER PRIMARY KEY,

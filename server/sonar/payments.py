@@ -267,7 +267,23 @@ def stale_pending(con: sqlite3.Connection, now: int | None = None) -> list[Order
     return [Order.of(r) for r in rows]
 
 
-def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | None, currency: str | None,
+def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency, now: int | None = None,
+          from_callback: bool = False, *, verified_provider: bool = False, promo_receipt: dict | None = None,
+          promo_authenticated_event: bool = False) -> str:
+    from . import promotions, promo_settlement
+    with tx(con):
+        r = promotions.reservation(con, order_id)
+        if r is not None:
+            o = get(con, order_id)
+            if o is None or not verified_provider:
+                return 'noop'
+            return promo_settlement.apply(con, o, r, status, promo_receipt, now or now_ms(),
+                                         promo_authenticated_event, _apply_regular)
+        return _apply_regular(con, order_id, status, amount, currency, now, from_callback,
+                              verified_provider=verified_provider)
+
+
+def _apply_regular(con: sqlite3.Connection, order_id: str, status: str, amount: float | None, currency: str | None,
           now: int | None = None, from_callback: bool = False, *, verified_provider: bool = False) -> str:
     """Статус Platega → наш заказ. Вернёт, что случилось: paid · canceled · refunded · chargeback · disputed ·
     mismatch (сумма не та или аккаунт удалён — ничего не выдаём, заказ так и помечается: разбирает владелец) ·

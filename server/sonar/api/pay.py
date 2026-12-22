@@ -13,7 +13,7 @@ import re
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import friends, pay_notify, payments, subs
+from .. import friends, pay_notify, payments, promotions, promo_settlement, subs
 from ..admin import prefs
 from ..db import kv_set, now_ms
 from ..friends import FriendError
@@ -121,6 +121,9 @@ async def _create_order(request: Request, fields: dict):
     platega = _platega(request)
     st = request.app.state
     data = await body(request)
+    if 'promo_code' in data:
+        # No silently full-priced invoice when the caller intended a discount.
+        raise ApiError(400, 'promo_unavailable', 'Промокод оформляется в своем профиле')
     fields.update({k: data.get(k) for k in ("plan", "period", "method")})
     if data.get("agree") is not True:
         raise ApiError(400, "agree_required", "Нужно согласие с условиями Sonar Deep")
@@ -194,7 +197,7 @@ async def check_order(st, order: payments.Order) -> str:
             await pay_notify.payment_event(st, order, "poll", "method_unverified", data=tx)
             return "noop"
     outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
-                             verified_provider=True)
+                             verified_provider=True, promo_receipt=tx)
     await pay_notify.payment_event(st, order, "poll", _report_outcome(st.con, outcome, status, order), data=tx)
     await _notify(st, order.id, outcome, str(tx.get("refundId") or f"{order.provider_id}:{str(tx.get('status', '')).upper()}"))
     return outcome
@@ -208,8 +211,15 @@ async def reconcile_loop(st, every_s: float = RECONCILE_EVERY_S) -> None:
     до возврата на сайт): спросить статус самим. Без оплаты (нет ключей) — спит."""
     while True:
         await asyncio.sleep(every_s)
+        try:
+            promotions.expire_reserved(st.con)
+        except Exception as err:  # noqa: BLE001
+            log.error('сверка срока резервов: %s', type(err).__name__)
         if getattr(st, "platega", None) is not None:
-            for order in payments.stale_pending(st.con):
+            base = payments.stale_pending(st.con)
+            seen = {o.id for o in base}
+            extra = promo_settlement.due_after_checkout(st.con, now_ms())
+            for order in [*base, *(o for o in extra if o.id not in seen)]:
                 try:
                     await check_order(st, order)
                 except Exception as err:  # noqa: BLE001
@@ -228,6 +238,12 @@ async def get_order(request: Request, order_id: str):
     order = payments.get(st.con, order_id)
     if order is None or order.plan == payments.TEST_TOPUP_PLAN:
         raise ApiError(404, "not_found", "Заказ не найден")
+    if promotions.reservation(st.con, order_id) is not None:
+        # The return URL is a locator, not authorization for a personal discounted purchase.
+        from .web import _current
+        viewer = _current(request)
+        if viewer is None or viewer.user_id != order.user_id:
+            raise ApiError(404, 'not_found', 'Заказ не найден')
     stale = now_ms() - (order.checked_at or 0) > RECHECK_MS
     if order.status == "pending" and order.provider_id and stale and getattr(st, "platega", None) is not None:
         await check_order(st, order)
@@ -306,6 +322,10 @@ def _topup_status(status: str, tx: dict) -> str:
 def _report_outcome(con, outcome: str, status: str, order: payments.Order) -> str:
     if outcome != "noop":
         return outcome
+    if status.upper() == "CONFIRMED":
+        reservation = promotions.reservation(con, order.id)
+        if reservation and reservation["state"] == "review_closed":
+            return "late_confirmation"
     if status.upper() == "CONFIRMED" and order.plan == payments.TEST_TOPUP_PLAN:
         # order мог устареть, пока мы ждали GET. Отчёт относится к итогу применения.
         order = payments.get(con, order.id)
@@ -357,6 +377,9 @@ async def _platega_callback(request: Request):
         return {"ok": True}
     if ("x-merchantid" in request.headers or "x-secret" in request.headers) and not authentic:
         pay_notify.payment_logged(order, "callback", "callback_auth")
+    unknown_promo = not order.provider_id and promotions.reservation(st.con, order.id) is not None
+    if unknown_promo and (not authentic or not promo_settlement.valid_reference(tid)):
+        return {"ok": True}
     try:
         tx = await platega.status(order.provider_id or tid)
     except PlategaError:
@@ -365,6 +388,17 @@ async def _platega_callback(request: Request):
         else:
             pay_notify.payment_logged(order, "callback", "provider_unavailable")
         raise ApiError(503, "provider_unavailable", "Не удалось сверить оплату — повтори позже") from None
+    if unknown_promo:
+        if not promo_settlement.bind_verified(st.con, order.id, tid, tx):
+            # A terminal owner closure forbids reopening; verified later money still warrants an operator alert.
+            if (isinstance(tx, dict) and tx.get("id") == tid and tx.get("payload") == order.id
+                    and str(tx.get("status", "")).upper() == "CONFIRMED"):
+                reservation = promotions.reservation(st.con, order.id)
+                event = "late_confirmation" if reservation["state"] == "review_closed" else "identity_mismatch"
+                await pay_notify.payment_event(st, order, "callback", event, data=tx)
+            return {"ok": True}
+        order = payments.get(st.con, order.id)
+        stored_id = True
     # Один payload из входящего вебхука сам по себе не подтверждает связь с заказом.
     verified_id = bool(tx and tx.get("id") == tid)
     if not tx or tx.get("payload") not in (None, "", order.id):
@@ -421,7 +455,8 @@ async def _platega_callback(request: Request):
     outcome = payments.apply(st.con, order.id, status,
                              details.get("amount") if test_topup else details.get("amount", data.get("amount")),
                              details.get("currency") if test_topup else details.get("currency", data.get("currency")),
-                             from_callback=True, verified_provider=True)
+                             from_callback=True, verified_provider=True, promo_receipt=tx,
+                             promo_authenticated_event=authentic)
     report = _report_outcome(st.con, outcome, status, order)
     if verified_event:
         await pay_notify.payment_event(st, order, "callback", report, data=tx)
