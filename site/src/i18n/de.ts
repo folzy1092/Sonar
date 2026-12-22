@@ -433,8 +433,6 @@ const de: Dict = {
   "Слушать": "Anhören",
   "Пауза": "Pause",
   "Загружаем плеер…": "Player wird geladen…",
-  "Играет через YouTube": "Läuft über YouTube",
-  "Играет через SoundCloud": "Läuft über SoundCloud",
   "Целиком этот трек можно послушать в сервисе — кнопки ниже.": "Den ganzen Track kannst du in einem Dienst hören – Buttons unten.",
   "Ищем текст…": "Songtext wird gesucht…",
   "Текст не найден": "Kein Songtext gefunden",
