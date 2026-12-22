@@ -31,6 +31,15 @@ const strings = {
   <div class="wrap list" data-list>
     <script type="application/json" data-list-strings set:html={JSON.stringify(strings)} />
 
+    <p class="card bad" data-loading role="status" hidden>{t('Загружаем…')}</p>
+
+    <section class="bad card" data-failed hidden aria-labelledby="list-failed" aria-live="polite">
+      <Icon name="mc:link-3-line" size={28} />
+      <h1 class="bad__title" id="list-failed">{t('Плейлист не открылся')}</h1>
+      <p class="muted">{t('Не получилось. Попробуй ещё раз')}</p>
+      <button class="btn" type="button" data-retry>{t('Повторить')}</button>
+    </section>
+
     <section class="bad card" data-bad hidden>
       <Icon name="mc:link-3-line" size={28} />
       <h1 class="bad__title">{t('Плейлист не открылся')}</h1>

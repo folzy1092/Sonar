@@ -21,20 +21,50 @@ export function initListPage(): void {
   const raw = root && $(root, 'script[data-list-strings]')?.textContent
   if (!root || !raw) return
   const s = JSON.parse(raw) as Strings
-  const bad = () => {
-    $(root, '[data-bad]')!.hidden = false
-  }
+  const bad = $(root, '[data-bad]')!
   const code = listCode(location.pathname)
-  if (!code) return bad()
-  load(code)
-    .then((data) => (data ? show(root, s, data, code) : bad()))
-    .catch(bad)
+  if (!code) {
+    bad.hidden = false
+    return
+  }
+  const loading = $(root, '[data-loading]')!
+  const failed = $(root, '[data-failed]')!
+  const retry = $<HTMLButtonElement>(root, '[data-retry]')!
+  const attempt = async () => {
+    if (retry.disabled) return
+    retry.disabled = true
+    failed.hidden = true
+    loading.hidden = false
+    try {
+      const data = await load(code)
+      if (data) show(root, s, data, code)
+      else bad.hidden = false
+    } catch {
+      failed.hidden = false
+    } finally {
+      loading.hidden = true
+      retry.disabled = false
+    }
+  }
+  retry.addEventListener('click', attempt)
+  void attempt()
 }
 
 async function load(code: string): Promise<ListSnapshot | null> {
-  const r = await fetch(`/api/share/p/${code}`, { credentials: 'omit', referrerPolicy: 'no-referrer' })
-  if (!r.ok) return null
-  return parseList(await r.json())
+  const request = new AbortController()
+  const timeout = window.setTimeout(() => request.abort(), 8000)
+  try {
+    const r = await fetch(`/api/share/p/${code}`, {
+      credentials: 'omit', referrerPolicy: 'no-referrer', signal: request.signal,
+    })
+    if (r.status === 400 || r.status === 404) return null
+    if (!r.ok) throw new Error('share unavailable')
+    const data = parseList(await r.json())
+    if (!data) throw new Error('invalid share response')
+    return data
+  } finally {
+    window.clearTimeout(timeout)
+  }
 }
 
 function img(src: string, cls: string, onLoad?: () => void): HTMLImageElement {
