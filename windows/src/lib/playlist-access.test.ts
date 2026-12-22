@@ -1,7 +1,7 @@
 import { makeOrder, nextPos } from '../player/queue'
 import { expect, it } from 'vitest'
 import vectors from '../../../shared/playlist-access-v1.json'
-import { playlistAccess, playlistQueue, type CollectionMode } from './playlist-access'
+import { playlistAccess, playlistQueue, playlistSnapshot, type CollectionMode } from './playlist-access'
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => String(i + 1))
 
@@ -56,4 +56,24 @@ it('Q4/T09: перемешивание и повтор идут только п�
       expect(nextPos(499, shuffled.length, 'off', false)).toBeNull()
     }
   }
+})
+
+it('T10/T12/T15/T16: checks the original occurrence at dispatch after changes of access and source', () => {
+  const rows = ids(502).map(item_id => ({ item_id, ref: 'duplicate' }))
+  const menu = { playlistId: 'mine', itemId: '501' }
+  const deck = { ...menu, ref: 'other-service' }
+  const independent = { ...deck, playlistId: 'favorites' }
+  const mixed = [deck, independent, { ...menu, itemId: '500' }]
+  for (const mode of ['deep', 'free', 'deep', 'off'] as const) {
+    const current = playlistSnapshot('mine', rows, mode)
+    expect(current.permits(menu)).toBe(mode !== 'free')
+    expect(mixed.filter(current.permits)).toEqual(mode === 'free' ? mixed.slice(1) : mixed)
+    expect(current.queue(rows.toReversed(), rows[500])?.tracks[1]).toEqual(mode === 'free' ? undefined : rows[500])
+  }
+  const updated = playlistSnapshot('mine', rows.slice(1), 'free')
+  expect(updated.permits(deck)).toBe(true)
+  expect(updated.permits({ ...menu, itemId: '1' })).toBe(false)
+  expect(updated.permits({ playlistId: 'mine' })).toBe(false)
+  expect(updated.queue([{}, rows[1]], {})).toBeNull()
+  expect(updated.queue([rows[501], rows[500]], rows[500])).toEqual({ tracks: [rows[500]], index: 0 })
 })

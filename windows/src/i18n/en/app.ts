@@ -1,5 +1,7 @@
 // Английский словарь (app): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'За лимитом этого плейлиста': 'Over this playlist’s limit',
+  'За лимитом: {count}': 'Over limit: {count}',
   'Закрыть настройки': 'Close settings',
   'Отчёт об ошибке': 'Error report',
   'Отправлено, спасибо': 'Sent, thanks',

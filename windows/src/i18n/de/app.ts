@@ -1,5 +1,7 @@
 // Немецкий словарь (app): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'За лимитом этого плейлиста': 'Über dem Limit dieser Playlist',
+  'За лимитом: {count}': 'Über dem Limit: {count}',
   'Закрыть настройки': 'Einstellungen schließen',
   'Отчёт об ошибке': 'Fehlerbericht',
   'Отправлено, спасибо': 'Gesendet, danke',

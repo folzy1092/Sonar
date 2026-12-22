@@ -18,6 +18,7 @@
   interface Props {
     /** Отмеченные треки в порядке списка на экране. */
     tracks: Track[]
+    excluded?: number
     /** Сколько треков в списке сейчас (с учётом поиска): «Выбрать все» / «Снять выбор». */
     total: number
     title: string
@@ -35,10 +36,11 @@
     onremove: () => void | Promise<void>
   }
 
-  let { tracks, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
+  let { tracks, excluded = 0, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
 
   const n = $derived(tracks.length)
-  const all = $derived(n > 0 && n >= total)
+  const count = $derived(n + excluded)
+  const all = $derived(count > 0 && count >= total)
   const playlists = $derived(library.playlists.filter((p) => p.id !== fromPlaylist))
   let picker = $state(false)
   let newName = $state('')
@@ -50,7 +52,8 @@
   })
   // выбор опустел — подтверждение и список плейлистов закрываются
   $effect(() => {
-    if (!n) sure = picker = false
+    if (!n) picker = false
+    if (!count) sure = false
   })
 
   function onPointerDown(e: PointerEvent) {
@@ -108,7 +111,9 @@
 
 <div class="sel" in:pop={{ y: -4 }}>
   <button class="round" aria-label={t('Выйти из выбора')} title={t('Выйти из выбора')} onclick={onclose}><Icon name="x" size={16} /></button>
-  <span class="count" aria-live="polite">{t('Выбрано: {tracks}', { tracks: tracksText(n) })}</span>
+  <span class="count" aria-live="polite">{t('Выбрано: {tracks}', { tracks: tracksText(count) })}
+    {#if excluded} · {t('За лимитом: {count}', { count: excluded })}{/if}
+  </span>
   <button class="text" onclick={all ? onnone : onall}>{all ? t('Снять выбор') : t('Выбрать все')}</button>
 
   <span class="spacer"></span>
@@ -153,7 +158,7 @@
     <button class="tool plain" aria-label={t('Найти дубли')} title={t('Найти дубли')} onclick={() => router.go('dupes', dupesId)}><Icon name="stack" size={16} /></button>
   {/if}
   {#if removable}
-    <button class="tool plain danger" class:sure aria-label={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} title={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} disabled={!n} onclick={remove} onblur={() => (sure = false)}>
+    <button class="tool plain danger" class:sure aria-label={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} title={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} disabled={!count} onclick={remove} onblur={() => (sure = false)}>
       <Icon name="trash" size={16} />{#if sure} {t('Удалить?')}{/if}
     </button>
   {/if}

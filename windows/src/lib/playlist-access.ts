@@ -24,3 +24,20 @@ export function playlistQueue<T extends { item_id: string }>(
   const index = startId === undefined ? 0 : tracks.findIndex((t) => t.item_id === startId)
   return index < 0 || !tracks.length ? null : { tracks, index }
 }
+
+/** Snapshot of one playlist. Never infer an occurrence from an audio source or a fallback ref.
+ * Dispatchers must read a fresh snapshot when committing a delayed action. */
+export function playlistSnapshot(playlistId: string, saved: readonly { item_id?: string }[], mode: CollectionMode) {
+  const access = playlistAccess(saved.map(row => row.item_id ?? ''), mode)
+  const allows = (row: { item_id?: string }) => !!row.item_id && access.allows(row.item_id)
+  return {
+    allows,
+    permits(origin: { playlistId?: string; itemId?: string }) {
+      return origin.playlistId !== playlistId || allows({ item_id: origin.itemId })
+    },
+    queue<T extends { item_id?: string }>(visible: readonly T[], tapped?: T) {
+      if (tapped && !allows(tapped)) return null
+      return playlistQueue(access, visible.filter((row): row is T & { item_id: string } => !!row.item_id), tapped?.item_id)
+    },
+  }
+}

@@ -13,6 +13,11 @@
   import TrackRow from '../components/TrackRow.svelte'
   import { api, errorText, onLocalFilesChanged, type ListTrack, type Playlist, type Track } from '../lib/api'
   import { adderOf, isCollab, isOwner } from '../lib/collab'
+  import { playlistSnapshot } from '../lib/playlist-access'
+  import { testFreeOn } from '../lib/my-subscription.svelte'
+  import { trackMenu } from '../lib/menu.svelte'
+  import { search } from '../app/search.svelte'
+  import { servicesQuery } from '../lib/local'
   import { account } from '../lib/account.svelte'
   import { durationText, tracksText } from '../lib/format'
   import { library } from '../lib/library.svelte'
@@ -188,7 +193,30 @@
   // локальные — заново после скана папок (новый файл, правка тегов, удаление)
   if (kind === 'local') onDestroy(onLocalFilesChanged(() => void load()))
 
-  const play = (i: number) => player.playList(visible, i, context, heading)
+  // QA only. No public entitlement or billing flag activates the prototype.
+  const gate = $derived(import.meta.env.DEV && kind === 'own' && testFreeOn() &&
+    !isCollab(members) && isOwner(members, account.user?.username)
+    ? playlistSnapshot(id, items, 'free') : null)
+  const playable = $derived(gate ? gate.queue(visible)?.tracks ?? [] : visible)
+  // A paused queue from before Test Free may still contain now-ineligible rows.
+  const restart = $derived(gate && !player.playing && (!playable.length ||
+    (player.context === context && player.tracks.some(row => !gate.allows(row as Partial<ListTrack>)))))
+  const reason = $derived(t('За лимитом этого плейлиста'))
+  $effect(() => {
+    const target = trackMenu.target
+    if (gate && target && !gate.permits(target)) trackMenu.close()
+  })
+
+  function play(i: number) {
+    if (!gate) return player.playList(visible, i, context, heading)
+    const queue = visible[i] && gate.queue(visible, visible[i])
+    if (queue) return player.playList(queue.tracks, queue.index, context, heading)
+  }
+
+  function findElsewhere(track: Track) {
+    search.query = servicesQuery(track)
+    router.go('search')
+  }
 
   /** Ключ строки — как у `{#each}` списка. */
   const rowKey = (x: Track & Partial<ListTrack>, i: number) => x.item_id ?? x.ref + i
@@ -291,7 +319,8 @@
   /** Строка прошлой отметки в `visible` — от неё считается диапазон по Shift. */
   let anchor: number | null = null
   /** Отмечено и видно на экране: отметки, которые скрыл поиск, в действия не попадают. */
-  const selected = $derived(pickSelected(visible, picked))
+  const selected = $derived(pickSelected(visible, picked).filter(row => !gate || row.item_id))
+  const eligible = $derived(gate ? selected.filter(gate.allows) : selected)
 
   // перечитали список (убрали, лайк снят) — отметки пропавших строк сбрасываем
   $effect(() => {
@@ -347,9 +376,32 @@
   }
 </script>
 
+{#snippet restricted(row: Track & Partial<ListTrack>, i: number)}
+  <div class="restricted">
+    {#if selecting && row.item_id}
+      <input type="checkbox" checked={picked.has(selKey(row))} aria-label={row.title} onchange={() => pickRow(i, false)} />
+    {/if}
+    <Icon name="lock" size={18} />
+    <div class="recording">
+      <div class="cut">{row.title} · {row.artist}</div>
+      <span>{reason}</span>
+    </div>
+    <button class="tool plain" title={t('Найти в сервисах')} aria-label={t('Найти в сервисах')} onclick={() => findElsewhere(row)}>
+      <Icon name="search" size={16} />
+    </button>
+    {#if !selecting && row.item_id}
+      <button class="tool plain" title={t('Убрать из плейлиста')} aria-label={t('Убрать из плейлиста')}
+        onclick={() => { selecting = true; picked = new Set([selKey(row)]); anchor = i }}>
+        <Icon name="trash" size={16} />
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet selectionBar()}
   <SelectBar
-    tracks={selected}
+    tracks={eligible}
+    excluded={selected.length - eligible.length}
     total={visible.length}
     title={heading}
     removable={kind === 'favorites' ? 'favorites' : kind === 'own' ? 'playlist' : null}
@@ -370,11 +422,11 @@
   {covers}
   icon={headIcon}
   meta={loading ? '' : `${countMeta}${avail.length ? `, ${durationText(total)}` : ''}`}
-  {context}
-  disabled={!visible.length}
-  onplay={() => play(0)}
-  onshuffle={() => player.playShuffled(visible, context, heading)}
-  onqueue={() => player.addToQueue(visible, false)}
+  context={restart ? null : context}
+  disabled={!playable.length}
+  onplay={() => player.playList(playable, 0, context, heading)}
+  onshuffle={() => player.playShuffled(playable, context, heading)}
+  onqueue={() => player.addToQueue(playable, false)}
   selection={selecting ? selectionBar : undefined}
 >
   {#snippet subtitle()}
@@ -478,6 +530,7 @@
   {:else if !visible.length}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('В «{title}» нет «{query}».', { title: heading, query: filter.trim() })} />
   {:else}
+    {#if gate && !playable.length}<p role="status">{reason}</p>{/if}
     <div class="list track-table">
       {#each shown as t, i (t.item_id ?? t.ref + i)}
         <div
@@ -498,17 +551,21 @@
           ondragend={() => (dragFrom = dragOver = null)}
           ondrop={(e) => (e.preventDefault(), drop(i))}
         >
-          <TrackRow
-            track={t}
-            addedAt={t.added_at}
-            playlistId={kind === 'own' ? id : undefined}
-            itemId={kind === 'own' ? t.item_id : undefined}
-            addedBy={adderOf(members, t.added_by)}
-            {selecting}
-            selected={picked.has(selKey(t))}
-            onselect={(shift) => pickRow(i, shift)}
-            onplay={() => play(i)}
-          />
+          {#if gate && !gate.allows(t)}
+            {@render restricted(t, i)}
+          {:else}
+            <TrackRow
+              track={t}
+              addedAt={t.added_at}
+              playlistId={kind === 'own' ? id : undefined}
+              itemId={kind === 'own' ? t.item_id : undefined}
+              addedBy={adderOf(members, t.added_by)}
+              {selecting}
+              selected={picked.has(selKey(t))}
+              onselect={(shift) => pickRow(i, shift)}
+              onplay={() => play(i)}
+            />
+          {/if}
         </div>
       {/each}
       {#if shown.length < visible.length}
@@ -519,6 +576,11 @@
 </div>
 
 <style>
+  .restricted { display: flex; align-items: center; padding: 8px 12px; gap: 10px; }
+  .recording { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .recording .cut { color: var(--text-2); }
+  .recording span { font-size: .875rem; }
+
   .find {
     display: flex;
     align-items: center;
