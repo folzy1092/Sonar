@@ -7,6 +7,8 @@ import binascii
 import logging
 import os
 import re
+import shutil
+import subprocess
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,7 @@ from .payments import METHODS
 log = logging.getLogger("sonar.config")
 SEND_TIMEOUT_S = 5
 DECISION_KEY_FILE_MAX = 16 * 1024
+RCLONE_CONFIG_CHECK_TIMEOUT_S = 2
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,44 @@ def _remote(text: str) -> bool:
 def _recipients(text: str) -> bool:
     recipients = [part.strip() for part in text.split(",") if part.strip()]
     return bool(1 <= len(recipients) <= 16 and all(RECIPIENT.fullmatch(part) for part in recipients))
+
+
+def _backup_prerequisites(impact: str) -> list[Finding]:
+    """Local only: check installed programs and remote registration, never access backup storage."""
+    remote = _value("SONAR_BACKUP_REMOTE")
+    recipients = _value("SONAR_BACKUP_RECIPIENTS")
+    if not remote or not recipients or not _remote(remote) or not _recipients(recipients):
+        return []  # the environment checks explain the primary configuration errors
+    issues = []
+    if not shutil.which("age"):
+        issues.append(Finding("age", "не установлен или отсутствует в PATH", impact))
+    rclone = shutil.which("rclone")
+    if not rclone:
+        issues.append(Finding("rclone", "не установлен или отсутствует в PATH", impact))
+        return issues
+    config_path = _value("SONAR_BACKUP_RCLONE_CONFIG")
+    if config_path and not _file(config_path):
+        return issues  # already reported by the environment check
+    args = [rclone]
+    if config_path:
+        args += ["--config", config_path]
+    try:
+        result = subprocess.run(
+            [*args, "--ask-password=false", "listremotes"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=RCLONE_CONFIG_CHECK_TIMEOUT_S, check=False,
+        )
+        if result.returncode:
+            raise OSError("rclone config check failed")
+    except (OSError, subprocess.SubprocessError):
+        issues.append(Finding("SONAR_BACKUP_REMOTE", "не удалось прочитать список rclone",
+                              "Проверь конфигурацию rclone. " + impact))
+    else:
+        expected = remote.partition(":")[0].encode("ascii") + b":"
+        if expected not in result.stdout.splitlines():
+            issues.append(Finding("SONAR_BACKUP_REMOTE", "указанное хранилище не найдено в rclone",
+                                  "Настрой remote в rclone. " + impact))
+    return issues
 
 
 def _methods(text: str) -> bool:
@@ -174,7 +215,7 @@ def _inspect() -> tuple[Finding, ...]:
     check("SONAR_DEEP_CHAT_ID", "Бот не сможет управлять группой подписчиков",
           lambda value: _integer(value, lo=-(2**63), hi=-1), required=False)
     check("SONAR_CI_TOKEN", "Сервер может отклонять запросы CI о готовых сборках",
-          lambda value: len(value) >= 32 and not any(ch.isspace() for ch in value), required=False)
+          lambda value: len(value) >= 32 and not any(ch.isspace() for ch in value), required=hosted)
 
     admin_names = ("SONAR_ADMIN_HOST", "SONAR_ADMIN_PATH", "SONAR_ADMIN_ACCESS_TEAM", "SONAR_ADMIN_ACCESS_AUD")
     if hosted or any(_value(name) for name in admin_names):
@@ -210,9 +251,10 @@ def _inspect() -> tuple[Finding, ...]:
             issues.append(Finding("PLATEGA_METHODS", "СБП не выбрана", "Тестовое пополнение недоступно"))
 
     backup_impact = "Автоматические резервные копии не будут отправляться"
-    check("SONAR_BACKUP_REMOTE", backup_impact, _remote)
-    check("SONAR_BACKUP_RECIPIENTS", backup_impact, _recipients)
+    check("SONAR_BACKUP_REMOTE", "Нужен remote:path. " + backup_impact, _remote)
+    check("SONAR_BACKUP_RECIPIENTS", "Нужен открытый ключ X25519 формата age1. " + backup_impact, _recipients)
     check("SONAR_BACKUP_RCLONE_CONFIG", backup_impact, _file, required=False)
+    issues.extend(_backup_prerequisites(backup_impact))
 
     ci = "SONAR_UPDATE_CI_PUBLIC_KEYS"
     decision = "SONAR_UPDATE_DECISION_KEY_FILE"

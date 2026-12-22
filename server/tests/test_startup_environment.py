@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -61,7 +63,7 @@ def test_hosted_warnings_are_conditional_and_values_never_render(monkeypatch, ca
     issues = findings()
     assert set(issues) == set(examples) - {"SONAR_HOME", "PAYMENTS_ENABLED", "SONAR_LAUNCH_TELEMETRY_ENABLED"} | {
         "SONAR_PUBLIC_URL", "SONAR_ADMIN_HOST", "SONAR_ADMIN_ACCESS_TEAM", "SONAR_ADMIN_ACCESS_AUD",
-        "PLATEGA_MERCHANT_ID", "SONAR_UPDATE_DECISION_KEY_FILE", "SONAR_LAUNCH_TELEMETRY_HMAC_KEY",
+        "PLATEGA_MERCHANT_ID", "SONAR_UPDATE_DECISION_KEY_FILE", "SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "SONAR_CI_TOKEN",
     }
     with caplog.at_level(logging.WARNING):
         startup.console(tuple(issues.values()))
@@ -88,6 +90,7 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
         "SONAR_ADMIN_PATH": "opaque-private-route",
         "SONAR_ADMIN_ACCESS_TEAM": "team",
         "SONAR_ADMIN_ACCESS_AUD": "aud",
+        "SONAR_CI_TOKEN": "a" * 32,
         "SONAR_BACKUP_REMOTE": "db:sonar",
         "SONAR_BACKUP_RECIPIENTS": "age1" + "q" * 58,
         "SONAR_UPDATE_CI_PUBLIC_KEYS": base64.urlsafe_b64encode(ci_key).decode().rstrip("="),
@@ -99,6 +102,8 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
     }
     for key, value in keys.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setattr(shutil, "which", lambda name: "/tools/" + name)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"db:\n"))
     assert startup.inspect() == ()
     assert startup.configured_log_group() == -10012345
     monkeypatch.setenv("PLATEGA_METHODS", "13")
@@ -285,3 +290,51 @@ def test_invalid_data_path_and_optional_toggles(monkeypatch, tmp_path):
     assert "SONAR_TEST_TOPUP_ENABLED" in issues
     assert "SONAR_LAUNCH_TELEMETRY_ENABLED" in issues
     assert "SONAR_MONITOR_ENABLED" not in issues
+
+def test_configured_backup_missing_commands_are_reported(monkeypatch, caplog):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "private-remote:hidden-folder")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("missing executable"))
+    issues = findings()
+    assert {"age", "rclone"} <= set(issues)
+    startup.console(tuple(issues.values()))
+    assert "private-remote" not in caplog.text and "hidden-folder" not in caplog.text
+    monkeypatch.setenv("SONAR_LOG_CHAT_ID", "-10012345")
+    bot = SimpleNamespace(send_message=AsyncMock())
+    assert asyncio.run(startup.group(bot, startup.configured_log_group(), tuple(issues.values())))
+    message = bot.send_message.await_args.kwargs["text"]
+    assert "age:" in message and "rclone:" in message
+    assert "private-remote" not in message and "hidden-folder" not in message
+
+
+def test_backup_remote_not_registered_is_reported_without_names(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "private-remote:hidden-folder")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    monkeypatch.setattr(shutil, "which", lambda name: "/tools/" + name)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"some-other-remote:\n"))
+    issues = findings()
+    warning = issues["SONAR_BACKUP_REMOTE"].line()
+    assert "rclone" in warning and "private-remote" not in warning and "hidden-folder" not in warning
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"private-remote:\n"))
+    assert "SONAR_BACKUP_REMOTE" not in findings()
+
+
+def test_backup_config_probe_is_bounded_and_only_reads_remote_names(monkeypatch, tmp_path):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "private-remote:hidden-folder")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    config_path = tmp_path / "rclone.conf"
+    config_path.touch()
+    monkeypatch.setenv("SONAR_BACKUP_RCLONE_CONFIG", str(config_path))
+    monkeypatch.setattr(shutil, "which", lambda name: "/tools/" + name)
+    def timeout(argv, **kwargs):
+        assert argv == ["/tools/rclone", "--config", str(config_path), "--ask-password=false", "listremotes"]
+        assert kwargs["timeout"] <= 3
+        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["stderr"] == subprocess.DEVNULL
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+    monkeypatch.setattr(subprocess, "run", timeout)
+    warning = findings()["SONAR_BACKUP_REMOTE"].line()
+    assert "rclone" in warning and str(config_path) not in warning
+    config_path.unlink()
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("invalid config must not be opened"))
+    assert "SONAR_BACKUP_RCLONE_CONFIG" in findings()
