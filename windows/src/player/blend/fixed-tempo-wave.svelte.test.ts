@@ -9,18 +9,19 @@ const deps = vi.hoisted(() => ({
     upNext: [{ ref: 'old' }],
     fixedTempoPlaying: 150,
     fixedTempoSeedRate: vi.fn(async (_ref: string) => 1),
+    playShared: vi.fn(async (t: {ref: string}) => { deps.player.current = t; return true }),
     launchFixedTempo: vi.fn(async (_seed: unknown, _next: unknown[], _sc: string, _title: string, _rate: number) => true),
     endFixedTempo: vi.fn(),
     addToQueue: vi.fn(),
   },
   analysis: vi.fn(async (ref: string, _priority?: string) => ({ ref, bpm: 150, bpmConf: 0.9, gridStable: true,
     bars: { energy: [0.7], low: [0.6], onsets: [0.5], mid: [0.5] } })),
-  api: { cacheTracks: vi.fn(async (_item: unknown) => {}) },
+  api: { streamUrl: vi.fn(async (_ref: string) => ({ url: "local" })), cacheTracks: vi.fn(async (_item: unknown) => {}) },
   candidates: vi.fn(async (_seed: unknown, _exclude: string[], _sid: string) => [{ ref: 'a' }, { ref: 'b' }]),
   offline: { on: false, allows: (_t: unknown) => true },
 }))
 vi.mock('../player.svelte', () => ({ player: deps.player }))
-vi.mock('../my-wave.svelte', () => ({ wave: { seedCandidates: deps.candidates } }))
+vi.mock('../my-wave.svelte', () => ({ wave: { seedCandidates: deps.candidates, isDisliked: (ref: string) => ref === "blocked" } }))
 vi.mock('./analyze.svelte', () => ({ blendAnalysis: { request: deps.analysis, peek: () => undefined } }))
 vi.mock('../../lib/offline.svelte', () => ({ offline: deps.offline }))
 vi.mock('../../lib/account.svelte', () => ({ account: { user: { id: 'owner' }, signedIn: true } }))
@@ -45,10 +46,10 @@ beforeEach(() => {
   })
 })
 
-it('launches with only verified candidates; leaving releases the speed override', async () => {
+it('launches with only verified candidates; leaving leaves the checked queue', async () => {
   expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('active')
   expect(deps.player.launchFixedTempo).toHaveBeenCalledWith(
-    seed, [{ ref: 'a' }, { ref: 'b' }], expect.stringMatching(/^tempo:/), 'Tempo', 1)
+    seed, [{ ref: 'a' }, { ref: 'b' }], expect.stringMatching(/^tempo:/), 'Tempo', expect.objectContaining({ ref: 'seed' }))
   expect(fixedTempoWave.bpm).toBe(150)
   fixedTempoWave.stop()
   expect(deps.player.endFixedTempo).toHaveBeenCalledTimes(1)
@@ -105,9 +106,35 @@ it('stays silent for a run replaced by a newer start()', async () => {
   expect(fixedTempoWave.status).toBe('active')
 })
 
-it('rejects a different seed without probes, recommended candidates or queue mutation', async () => {
-  expect(await fixedTempoWave.start({ ref: 'other' } as never, 'Tempo')).toBe('start-seed')
+it('checks another recording before changing the queue and uses it as the anchor', async () => {
+  deps.api.streamUrl.mockResolvedValueOnce(null as never)
+  expect(await fixedTempoWave.start({ ref: 'other' } as never, 'Tempo')).toBe('unavailable')
   expect(deps.candidates).not.toHaveBeenCalled()
-  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
   expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+  expect(await fixedTempoWave.start({ ref: 'other' } as never, 'Tempo')).toBe('active')
+  expect(deps.player.playShared).toHaveBeenCalledTimes(1)
+  expect(deps.player.launchFixedTempo.mock.calls[0][0]).toEqual({ ref: 'other' })
+})
+
+it('keeps a prepared match when a provider never completes and ignores a late answer', async () => {
+  vi.useFakeTimers()
+  try {
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    deps.api.streamUrl.mockImplementationOnce(async () => { await gate; return { url: 'local' } })
+    const start = fixedTempoWave.start(seed, 'Tempo')
+    await vi.advanceTimersByTimeAsync(501)
+    expect(await start).toBe('active')
+    release()
+    await vi.runAllTimersAsync()
+    expect(deps.player.upNext).toEqual([{ ref: 'b' }])
+    expect(deps.player.playShared).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it('skips a newly disliked candidate before resolving its stream', async () => {
+  deps.candidates.mockResolvedValueOnce([{ ref: 'blocked' }, { ref: 'a' }])
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('active')
+  expect(deps.api.streamUrl.mock.calls.map(([ref]) => ref)).toEqual(['a'])
+  expect(deps.player.upNext).toEqual([{ ref: 'a' }])
 })

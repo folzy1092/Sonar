@@ -39,7 +39,6 @@ import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomRules
 import com.folzy.sonar.core.blend.BlendPhase
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.playback.blend.BlendPlayerDeck
 import com.folzy.sonar.playback.blend.BlendUiState
 import com.folzy.sonar.playback.blend.DecksPrefs
@@ -275,7 +274,7 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
     private data class FixedTempo(
-        val scope: String, val title: String, val target: BlendFixedTempoTarget,
+        val scope: String, val title: String, val target: TempoSound,
         val owner: String, val refill: FixedTempoRefill,
     )
     private var tempoRefillJob: Job? = null
@@ -286,20 +285,9 @@ class PlaybackService : MediaLibraryService() {
             tempoRefillJob?.cancel()
             tempoRefillJob = null
         }
-    private var restoreUserTempoOnRelease = false
 
     private val scopedFixedTempo: FixedTempo? get() = fixedTempo?.takeIf { it.scope == context && !inRoom }
-    private val fixedTempoRate: Double? get() {
-        val target = scopedFixedTempo?.target ?: return null
-        return currentTrack?.ref?.let { SonarApp.blend.peek(it) }?.let(target::rate)
-    }
-    internal val fixedTempoTarget: BlendFixedTempoTarget? get() = if (fixedTempoRate != null) scopedFixedTempo?.target else null
-
-    private fun effectiveSound(own: SoundState): SoundState {
-        val fixedRate = fixedTempoRate ?: return RoomSound.effective(own, inRoom, room.rate)
-        return own.copy(deckRate = fixedRate, pitchLinked = false,
-            pitch = BlendFixedTempoTarget.userPitch(own.pitchLinked, own.rate, own.pitch))
-    }
+    private fun effectiveSound(own: SoundState): SoundState = RoomSound.effective(own, inRoom, room.rate)
 
     // Скорость и тон дека после сведения: B играет на временном коэффициенте перехода и после передачи дека плавно
     // возвращается к цели (`BlendHoldSound` — решает, `BlendRateReturn` — ведёт возврат); в `SoundPrefs` коэффициент не идёт
@@ -347,7 +335,7 @@ class PlaybackService : MediaLibraryService() {
         rateReturnJob = null
     }
 
-    /** Same source as MediaSession: the currently selected ExoPlayer, including during fixed tempo, a blend or a room. */
+    /** Same source as MediaSession: the currently selected ExoPlayer, including during a blend or in a room. */
     private fun publishHeardRate() {
         mutableHeardRate.value = SoundMath.activeDeckRate(currentTrack?.ref, exo.currentMediaItem?.mediaId, loading, exo.playbackParameters.speed)
     }
@@ -383,9 +371,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val params = exo.playbackParameters
         val own = SoundPrefs.of(this).state.value
-        // Explicit session exit is immediate. A normal promoted B glides, including to a fixed-tempo target.
-        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own), restoreUserTempoOnRelease)
-        restoreUserTempoOnRelease = false
+        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own), false)
         if (result.pitchMismatch) {
             decks.note("PITCH_MISMATCH", "reason=pitch_mismatch speed=${BlendTrace.fmt("%.3f", result.speed)} deck_pitch=${BlendTrace.fmt("%.3f", params.pitch.toDouble())}")
         }
@@ -476,20 +462,19 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Скорость, с которой играет сид «В темпе трека». Во время возврата после сведения — его цель: временный коэффициент
-     *  перехода не становится темпом сессии. */
+     *  перехода не должен отменять подбор. */
     internal fun tempoSeedRate(ref: String): Double =
         if (currentTrack?.ref == ref && exo.currentMediaItem?.mediaId == ref && exo.playbackState != Player.STATE_ENDED)
             (if (rateReturn.active) heardSound().exactRate else exo.playbackParameters.speed.toDouble()) else 1.0
 
     /** Candidate analysis belongs to the Wave caller; the service rechecks it before altering the queue. */
-    internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String, refill: FixedTempoRefill): Boolean {
+    internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String, refill: FixedTempoRefill, target: TempoSound): Boolean {
         if (loading || inRoom || recap.isActive || OfflineFlag.isOn || decks.holdingRate || decks.blend.isActive ||
             PlaybackCommands.forwarder?.isActive == true || !seed.available) return false
-        val a = SonarApp.blend.peek(seed.ref) ?: return false
         if (currentTrack?.ref != seed.ref || exo.currentMediaItem?.mediaId != seed.ref || exo.playbackState != Player.STATE_READY || exo.playerError != null || shared != null) return false
-        val target = BlendFixedTempoTarget.of(a, tempoSeedRate(seed.ref)) ?: return false
         val seen = hashSetOf(seed.ref)
-        val upcoming = candidates.filter { it.available && seen.add(it.ref) && SonarApp.blend.peek(it.ref)?.let(target::rate) != null }
+        val upcoming = candidates.filter { it.available && seen.add(it.ref) && it.ref !in SonarApp.library.disliked.value &&
+            ArtistPrefs.level(SonarApp.artistPrefs.prefs.value, it) != ArtistLevel.Never }
         if (upcoming.isEmpty()) return false
         val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, target, accountKey(), refill)
         fixedTempo = tempo
@@ -502,8 +487,6 @@ class PlaybackService : MediaLibraryService() {
         context = tempo.scope
         rebuildQueueView()
         // Leave the active media item and its clock/listening record in place.
-        holdSound.onNewTrack()
-        applySound()
         resyncPreloaded()
         return true
     }
@@ -522,7 +505,10 @@ class PlaybackService : MediaLibraryService() {
         val left = order.size - pos - 1
         // editQueue сообщает декам об изменениях. Готовая порция подождёт, пока текущий переход отпустит деки.
         if (!decks.holdingRate && !decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) {
-            val ready = tempo.refill.takeReady(left) { eligible(it) && hub.peek(it.ref)?.let(tempo.target::rate) != null }
+            val current = currentTrack?.ref?.let(hub::peek)?.let(TempoSound::of) ?: tempo.target
+            val ready = tempo.refill.takeReady(left) { eligible(it) && hub.peek(it.ref)?.let(TempoSound::of)?.let { sound ->
+                tempo.target.rank(sound, current)
+            } != null }
             if (ready.isNotEmpty()) {
                 editQueue { it.appended(ready) }
                 return
@@ -531,12 +517,17 @@ class PlaybackService : MediaLibraryService() {
 
         val now = SystemClock::elapsedRealtime
         if (tempoRefillJob?.isActive == true || !tempo.refill.canSearch(left, now())) return
+        val ref = currentTrack?.ref
+        val revision = PlaybackCommands.tempoQueueRevision()
+        val current = ref?.let(hub::peek)?.let(TempoSound::of) ?: tempo.target
+        fun live() = stillCurrent() && ref == currentTrack?.ref && revision == PlaybackCommands.tempoQueueRevision()
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            tempo.refill.search(tempo.refill.missing(left), now, ::stillCurrent, ::eligible) { track ->
-                val analysis = hub.prepareTempo(track)
-                if (analysis == null || tempo.target.rate(analysis) == null || !stillCurrent()) return@search false
+            tempo.refill.search(tempo.refill.missing(left), now, ::live, ::eligible) { track ->
                 try {
                     SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
+                    if (!live()) return@search false
+                    val analysis = hub.prepareTempo(track)?.takeIf { it.ref == track.ref } ?: return@search false
+                    if (tempo.target.rank(TempoSound.of(analysis) ?: return@search false, current) == null) return@search false
                     true
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -550,13 +541,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun endFixedTempo() {
-        val wasActive = scopedFixedTempo != null
         fixedTempo = null
-        if (!wasActive) return
-        restoreUserTempoOnRelease = decks.holdingRate
-        holdSound.onNewTrack()
-        applySound()
-        resyncPreloaded()
     }
 
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
@@ -1354,7 +1339,7 @@ class PlaybackService : MediaLibraryService() {
             failedRef = if (failure != null && !loading) track?.ref else null,
             pausedOutsideRoom = room.pausedOutside,
             fromSnapshot = fromSnapshot,
-            fixedTempoBpm = fixedTempoTarget?.bpm,
+            fixedTempoBpm = scopedFixedTempo?.target?.bpm,
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
             audioQuality = actualAudioQuality(track),

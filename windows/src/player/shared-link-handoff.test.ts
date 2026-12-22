@@ -62,7 +62,7 @@ it('rejects a different seed or an unready decoder before mutating shuffle, sess
   const queue = player.order
   for (const [ref, readyState] of [['sc:99', 4], ['sc:1', 1]] as const) {
     player['audio'] = { readyState } as HTMLAudioElement
-    expect(await player.launchFixedTempo(tr(ref), [tr('sc:3')], 'tempo:test', 'Tempo', 1)).toBe(false)
+    expect(await player.launchFixedTempo(tr(ref), [tr('sc:3')], 'tempo:test', 'Tempo', { ref } as never)).toBe(false)
     expect(player.order).toBe(queue)
     expect(player.context).toBe('library')
     expect(player.shuffle).toBe(true)

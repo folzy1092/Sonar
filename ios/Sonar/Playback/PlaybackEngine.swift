@@ -87,7 +87,7 @@ final class PlaybackEngine {
     private(set) var shuffle = false
     /// Скорость 0.5–2× (тон не меняется — `.timeDomain`; связан со скоростью — `.varispeed`).
     private(set) var rate: Float = 1
-    private var fixedTempo: (queue: Int, target: BlendFixedTempoTarget)?
+    private var fixedTempo: (queue: Int, target: TempoSound)?
     @ObservationIgnored private var tempoRefill: (queue: Int, owner: String, buffer: FixedTempoRefill)?
 
     private func clearTempoRefill() {
@@ -95,19 +95,14 @@ final class PlaybackEngine {
         tempoRefill = nil
     }
 
-    private var scopedTempoTarget: BlendFixedTempoTarget? {
+    private var scopedTempoTarget: TempoSound? {
         guard let fixedTempo, fixedTempo.queue == queueId, !inRoom else { return nil }
         return fixedTempo.target
     }
 
-    private var currentTempoRate: Double? {
-        guard let target = scopedTempoTarget, let ref = current?.ref, let a = BlendAnalysisHub.shared.peek(ref) else { return nil }
-        return target.rate(for: a)
-    }
-
     var fixedTempoActive: Bool { scopedTempoTarget != nil }
-    var fixedTempoBpm: Double? { currentTempoRate == nil ? nil : scopedTempoTarget?.bpm }
-    fileprivate var effectiveRate: Float { currentTempoRate.map(Float.init) ?? rate }
+    var fixedTempoBpm: Double? { scopedTempoTarget?.bpm }
+    fileprivate var effectiveRate: Float { rate }
     /// Скорость, которая реально звучит: после сведения, пока идёт возврат, — коэффициент перехода, иначе цель.
     /// Её показывают экран блокировки и часы текста.
     var heardRate: Float { BlendRateReturn.heard(heldDeck: heldDeckRate, temporary: blendRate, effective: effectiveRate) }
@@ -547,6 +542,13 @@ final class PlaybackEngine {
         let start = fixedTempoSnapshot(for: seed.ref)
         modeStart.begin(.tempo) { [weak self] ticket in
             guard let self else { return }
+            let timeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(35)) } catch { return }
+                guard let self, self.modeStart.owns(ticket) else { return }
+                self.cancelFixedTempo()
+                self.message = t("Не удалось запустить подбор по темпу")
+            }
+            defer { timeout.cancel() }
             let result = await self.prepareFixedTempo(from: seed, ticket: ticket, start: start)
             guard self.modeStart.finish(ticket) else { return }
             self.tempoSearchRef = nil
@@ -579,13 +581,21 @@ final class PlaybackEngine {
         func stopped() -> FixedTempoResult { FixedTempoResult(text: FixedTempoGuard.message(for: verdict()).map { t($0) }) }
         func failed(_ key: String) -> FixedTempoResult { FixedTempoResult(text: t(key)) }
         guard !OfflineFlag.isOn else { return failed("Нет сети для подбора по темпу") }
-        guard start.ref == seed.ref else { return failed("Сначала включи этот трек, затем выбери режим темпа.") }
+        guard seed.available else { return failed("Источник трека недоступен") }
         guard stillCurrent() else { return stopped() }
         guard hub.canPrepareTempo else { return failed("Подбор по темпу работает только по Wi-Fi") }
-        guard let a = await hub.prepareTempo(seed) else {
+        let prepared: SharedItem?
+        if start.ref == seed.ref {
+            prepared = nil
+        } else {
+            guard let item = try? await prepareShared(seed) else { return failed("Источник трека недоступен") }
+            prepared = item
+            guard stillCurrent() else { return stopped() }
+        }
+        guard let a = await hub.prepareTempo(seed), a.ref == seed.ref else {
             return stillCurrent() ? failed("Не удалось определить ритм трека") : stopped()
         }
-        guard let target = BlendFixedTempoTarget(a, effectiveRate: start.rate) else { return failed("Не удалось определить ритм трека") }
+        guard let target = TempoSound(a) else { return failed("Не удалось определить ритм трека") }
         guard stillCurrent() else { return stopped() }
         let picker = MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared,
                             log: nil, telemetry: nil, random: { Double.random(in: 0 ..< 1) })
@@ -593,34 +603,46 @@ final class PlaybackEngine {
             var seen = Set([seed.ref])
             let pool = try await picker.start(seed: seed, mode: waveMode)
                 .filter { $0.available && seen.insert($0.ref).inserted }
-            var ready: [Track] = []
+            let ordered = pool.filter { hub.peek($0.ref) != nil } + pool.filter { hub.peek($0.ref) == nil }
+            var matches: [(Track, Double)] = []
             var inspected = 0
-            for candidate in pool.prefix(12) {
-                inspected += 1
+            var unavailable = false
+            for candidate in ordered.prefix(12) {
                 guard stillCurrent() else { return stopped() }
-                // Wi-Fi-only и ушли на мобильную сеть: анализ недоступен — сказать, а не молчать
                 guard hub.canPrepareTempo else { return failed("Подбор по темпу работает только по Wi-Fi") }
-                guard !LibraryStore.shared.isDisliked(candidate.ref), let probe = await hub.prepareTempo(candidate),
-                      target.rate(for: probe) != nil else { continue }
-                ready.append(candidate)
-                if ready.count == 3 { break }
-            }
-            guard stillCurrent() else { return stopped() }
-            guard let next = ready.first else { return failed("Нет треков, которые подходят по темпу") }
-            // Even a cached beat grid doesn't prove that a track is still playable.
-            for track in [seed, next] where current?.ref != track.ref {
+                // Deliver the first checked result rather than waiting for another uncached analysis.
+                if !matches.isEmpty && hub.peek(candidate.ref) == nil { break }
+                inspected += 1
+                guard !LibraryStore.shared.isDisliked(candidate.ref),
+                      ArtistPrefs.level(SettingsStore.shared.artistPrefs, track: candidate) != .never else { continue }
+                guard (try? await MusicCore.shared.playable(candidate, pin: LibraryStore.shared.source(for: candidate.ref))) != nil else {
+                    unavailable = true
+                    continue
+                }
                 guard stillCurrent() else { return stopped() }
-                _ = try await MusicCore.shared.playable(track, pin: LibraryStore.shared.source(for: track.ref))
+                guard let probe = await hub.prepareTempo(candidate), probe.ref == candidate.ref,
+                      let sound = TempoSound(probe), let rank = target.rank(sound) else { continue }
+                matches.append((candidate, rank))
+                if matches.count == 2 { break }
             }
             guard stillCurrent() else { return stopped() }
-            let refill = FixedTempoRefill(firstRemaining: Array(pool.dropFirst(inspected))) { current in
+            let ready = matches.sorted { $0.1 < $1.1 }.map { $0.0 }
+            guard !ready.isEmpty else {
+                return failed(unavailable ? "Источник трека недоступен" : "Нет треков, которые подходят по темпу")
+            }
+            if let prepared {
+                guard await playShared(seed, prepared: prepared, context: t("В темпе трека")),
+                      !Task.isCancelled, modeStart.owns(ticket), snapAccount == start.account, current?.ref == seed.ref
+                else { return failed("Источник трека недоступен") }
+            }
+            let refill = FixedTempoRefill(firstRemaining: Array(ordered.dropFirst(inspected))) { current in
                 try await picker.more(ifCurrent: current)
             }
-            if launchFixedTempo(seed: seed, checked: ready, title: t("В темпе трека"), refill: refill) {
-                let bpm = String(Int(target.bpm.rounded()))
-                return FixedTempoResult(text: t("В темпе трека · {bpm} BPM", ["bpm": bpm]), started: true)
+            if launchFixedTempo(seed: seed, checked: ready, title: t("В темпе трека"), refill: refill, target: target) {
+                let text = target.bpm.map { t("От {bpm} BPM", ["bpm": String(Int($0.rounded()))]) }
+                return FixedTempoResult(text: text ?? t("По звучанию трека"), started: true)
             }
-            return stillCurrent() ? failed("Сейчас режим не включился. Попробуй ещё раз.") : stopped()
+            return failed("Сейчас режим не включился. Попробуй ещё раз.")
         } catch {
             return stillCurrent() ? failed("Не удалось запустить подбор по темпу") : stopped()
         }
@@ -628,17 +650,15 @@ final class PlaybackEngine {
 
     /// The caller runs Mix/analysis before requesting a queue. The current item is never reloaded if it is the seed.
     @discardableResult
-    private func launchFixedTempo(seed: Track, checked candidates: [Track], title: String, refill: FixedTempoRefill) -> Bool {
+    private func launchFixedTempo(seed: Track, checked candidates: [Track], title: String, refill: FixedTempoRefill, target: TempoSound) -> Bool {
         guard !isLoading, outgoing == nil, !blendHold, !blend.isActive, !isRecapQueue, !inRoom, !RemoteControl.shared.isActive,
-              !OfflineFlag.isOn, seed.available, let analysis = BlendAnalysisHub.shared.peek(seed.ref)
+              !OfflineFlag.isOn, seed.available
         else { return false }
         guard current?.ref == seed.ref, let item = currentItem, player.currentItem === item, item.status == .readyToPlay, provisionalItem == nil, !queueEnded else { return false }
-        guard let target = BlendFixedTempoTarget(analysis, effectiveRate: tempoSeedRate(seed.ref)) else { return false }
         var seen = Set([seed.ref])
-        let eligible = candidates.filter { candidate in
-            guard candidate.available, seen.insert(candidate.ref).inserted,
-                  let a = BlendAnalysisHub.shared.peek(candidate.ref) else { return false }
-            return target.rate(for: a) != nil
+        let eligible = candidates.filter {
+            $0.available && seen.insert($0.ref).inserted && !LibraryStore.shared.isDisliked($0.ref) &&
+                ArtistPrefs.level(SettingsStore.shared.artistPrefs, track: $0) != .never
         }
         guard !eligible.isEmpty else { return false }
         let nextQueue = queueId + 1
@@ -661,20 +681,13 @@ final class PlaybackEngine {
         tempoRefill = (nextQueue, PlaybackSnapshotStore.accountKey(AccountStore.shared.user?.id), refill)
         autoRefs = []
         deadQueue = ""
-        applyRate(rate, user: false)
-        applyTempo()
         saveSnapshot(force: true)
         return true
     }
 
     func endFixedTempo() {
-        let applied = scopedTempoTarget != nil
         fixedTempo = nil
         clearTempoRefill()
-        if applied {
-            applyRate(rate, user: blendHold)
-            applyTempo()
-        }
     }
 
     func toggle() {
@@ -894,7 +907,7 @@ final class PlaybackEngine {
     /// Тон, который звучит: связан — от скорости, иначе свой.
     var semitones: Double { pitchLinked ? TrackSound.linkedSemitones(Double(rate)) : pitch }
 
-    /// Кнопка плеера отражает дек и активный фиксированный темп, а не отложенное редактирование скорости.
+    /// Кнопка плеера отражает текущую скорость дека, а не отложенное редактирование скорости.
     var displayRate: Float { Self.displayRate(heardRate) }
 
     /// Барабан и пресеты редактируют пользовательскую настройку, а не временный темп сведения.
@@ -902,7 +915,6 @@ final class PlaybackEngine {
 
     var displaySemitones: Double {
         if inRoom { return 0 }
-        if currentTempoRate != nil { return BlendFixedTempoTarget.userPitch(linked: pitchLinked, ownRate: Double(rate), pitch: pitch) }
         return Self.displaySemitones(rate: heardRate, pitch: pitch, linked: pitchLinked)
     }
 
@@ -1078,8 +1090,7 @@ final class PlaybackEngine {
         // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
         let sub = SonarDeep.mine()
         let heard = SonarDeep.gatedSpace(space, sub)
-        let selectedPitch = currentTempoRate == nil ? (pitchLinked ? 0 : pitch)
-            : BlendFixedTempoTarget.userPitch(linked: pitchLinked, ownRate: Double(rate), pitch: pitch)
+        let selectedPitch = pitchLinked ? 0 : pitch
         AudioTap.params.updateEffects(pitchRatio: inRoom ? 1 : TrackSound.pitchRatio(selectedPitch),
                                       reverb: SpaceParams.reverb(SonarDeep.gatedReverb(reverb, sub), space: heard), space: heard)
         guard !blendHold else { return }
@@ -1092,7 +1103,7 @@ final class PlaybackEngine {
         if let item = preloaded?.item, item.audioTimePitchAlgorithm != algorithm { item.audioTimePitchAlgorithm = algorithm }
     }
 
-    private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom && currentTempoRate == nil ? .varispeed : .timeDomain }
+    private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom ? .varispeed : .timeDomain }
 
     /// «Следующим» / «В очередь».
     func enqueue(_ track: Track, next: Bool) {
@@ -1757,9 +1768,12 @@ final class PlaybackEngine {
         guard let session = tempoRefill, let target = scopedTempoTarget else { return }
         let hub = BlendAnalysisHub.shared
         let queue = session.queue, owner = session.owner
+        let anchor = current?.ref, revision = tempoQueueRevision
+        let latest = anchor.flatMap { hub.peek($0) }.flatMap(TempoSound.init)
         let stillCurrent: FixedTempoRefill.IsCurrent = { [weak self, weak buffer = session.buffer] in
             guard let self, let buffer else { return false }
-            return self.tempoRefill?.buffer === buffer && self.queueId == queue &&
+            return self.tempoRefill?.buffer === buffer && self.queueId == queue && self.current?.ref == anchor &&
+                self.tempoQueueRevision == revision &&
                 PlaybackSnapshotStore.accountKey(AccountStore.shared.user?.id) == owner &&
                 !self.inRoom && !self.isRecapQueue && !self.playbackBlocked &&
                 !RemoteControl.shared.isActive && hub.canPrepareTempo
@@ -1776,7 +1790,7 @@ final class PlaybackEngine {
         }
         if outgoing == nil, !blendHold, !blend.isActive, blend.phase != .prerolling {
             let ready = session.buffer.takeReady(left: left) { track in
-                eligible(track) && hub.peek(track.ref).flatMap { target.rate(for: $0) } != nil
+                eligible(track) && hub.peek(track.ref).flatMap(TempoSound.init).flatMap { target.rank($0, current: latest) } != nil
             }
             if !ready.isEmpty {
                 for track in ready {
@@ -1788,10 +1802,10 @@ final class PlaybackEngine {
             }
         }
         session.buffer.startSearch(left: left, stillCurrent: stillCurrent, eligible: eligible) { track in
-            guard let analysis = await hub.prepareTempo(track), target.rate(for: analysis) != nil, stillCurrent() else {
-                return false
-            }
-            return (try? await MusicCore.shared.playable(track, pin: LibraryStore.shared.source(for: track.ref))) != nil
+            guard (try? await MusicCore.shared.playable(track, pin: LibraryStore.shared.source(for: track.ref))) != nil,
+                  stillCurrent(), let analysis = await hub.prepareTempo(track), analysis.ref == track.ref,
+                  let sound = TempoSound(analysis) else { return false }
+            return target.rank(sound, current: latest) != nil && stillCurrent()
         }
     }
 
@@ -2609,10 +2623,10 @@ final class PlaybackEngine {
 extension PlaybackEngine: BlendHost {
     /// Сведение включено (или идёт сет) — переходам нужен второй дек даже без кроссфейда — и не отключено дистанционно.
     /// Sonar Deep: без подписки при включённых пределах и в режиме тестирования Free тумблер и сет не сводят (`SonarDeep.mine`).
-    var blendOn: Bool { blendRequested && !blendRemotelyOff && (fixedTempoBpm != nil || !SonarDeep.locked(SonarDeep.mine())) }
+    var blendOn: Bool { blendRequested && !blendRemotelyOff && !SonarDeep.locked(SonarDeep.mine()) }
 
     /// Что выбрал пользователь: настройка `audio.blend` или сет. Флаг её не меняет — только перекрывает (`blendOn`).
-    var blendRequested: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive || fixedTempoBpm != nil }
+    var blendRequested: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive }
 
     /// Сведение отключено дистанционно (`RemoteFlags`): новый переход не начинается, идущий доигрывает.
     var blendRemotelyOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
@@ -2661,8 +2675,7 @@ extension PlaybackEngine: BlendHost {
             deckA: blendDeck(for: currentItem, on: player, hls: isHLS),
             posMs: seconds * 1000, durMs: duration * 1000,
             enabled: on && sleep?.isEndOfTrack != true && outgoing == nil,
-            rateA: Double(effectiveRate), linkedA: currentTempoRate == nil && pitchLinked,
-            tempoTarget: currentTempoRate == nil ? nil : scopedTempoTarget
+            rateA: Double(effectiveRate), linkedA: pitchLinked, tempoTarget: nil
         ))
     }
 

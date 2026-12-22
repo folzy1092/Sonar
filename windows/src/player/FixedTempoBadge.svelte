@@ -8,7 +8,7 @@
 
 {#if fixedTempoWave.active}
   <span class="badge">
-    <span role="status">{bpm == null ? t('В темпе трека') : t('В темпе трека · {bpm} BPM', {bpm: Math.round(bpm)})}</span>
+    <span role="status">{bpm == null ? t('По звучанию трека') : t('От {bpm} BPM', {bpm: Math.round(bpm)})}</span>
     <button class:hidden={!controlsVisible} inert={!controlsVisible} aria-label={t('Выйти из режима темпа')} title={t('Выйти из режима темпа')} onclick={() => fixedTempoWave.stop()}>
       <Icon name="x" size={14} />
     </button>

@@ -1,6 +1,5 @@
 package com.folzy.sonar.playback
 
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.model.Track
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,26 +55,25 @@ class FixedTempoRefillTest {
     }
 
     @Test
-    fun tenAcceptedTracksAcrossRefillsKeepTheOriginalEffectiveBeatGrid() = runTest {
-        val refill = FixedTempoRefill((1..12).map(::track)) { emptyList() }
-        val target = requireNotNull(BlendFixedTempoTarget.of(BlendFixtures.track("sc:seed", bpm = 150.0), 1.05))
-        fun bpm(track: Track): Double {
-            val n = track.ref.substringAfter(':').toInt()
-            return if (n % 6 == 0) 120.0 else 155.0 + n % 4
-        }
-        val played = buildList {
-            repeat(5) {
-                refill.search(slots = 2, nowMs = { 0 }, stillCurrent = { true }, eligible = { true }) {
-                    target.rate(BlendFixtures.track(it.ref, bpm = bpm(it))) != null
-                }
-                addAll(refill.takeReady(left = 1) { true })
+    fun tenMatchesKeepTheSeedCharacterAtNaturalSpeed() = runTest {
+        for (beat in listOf(0.12, 0.88)) {
+            val seed = TempoSound(beat, beat, 1 - beat, 0.7, 0.0, 145.0)
+            val other = seed.copy(attack = 1 - beat, bass = 1 - beat, body = beat)
+            val refill = FixedTempoRefill((1..12).map(::track)) { emptyList() }
+            var current = seed.copy(bpm = 151.0)
+            val heard = mutableSetOf<String>()
+            repeat(10) {
+                val candidate = seed.copy(bpm = 155.0 + it % 2)
+                assertEquals(null, seed.rank(other, current))
+                assertEquals(null, seed.rank(seed.copy(bpm = 75.0), current))
+                assertTrue(seed.rank(seed.copy(bpm = null), current) != null)
+                refill.search(1, { 0 }, { true }, { true }) { seed.rank(candidate, current) != null }
+                assertTrue(heard.add(refill.takeReady(2) { true }.single().ref))
+                current = candidate
             }
         }
-        assertEquals(10, played.map { it.ref }.distinct().size)
-        for (track in played) {
-            val candidate = BlendFixtures.track(track.ref, bpm = bpm(track))
-            assertEquals(157.5, candidate.bpm * requireNotNull(target.rate(candidate)), 1e-8)
-        }
+        val probe = BlendFixtures.track("sc:1", bpm = 150.0)
+        assertEquals(150.0, TempoSound.of(probe)?.bpm)
     }
 
     @Test

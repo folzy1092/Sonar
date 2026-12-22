@@ -67,6 +67,7 @@ const player = vi.hoisted(() => ({
 }))
 const api = vi.hoisted(() => ({
   wavePortion: vi.fn(async (..._args: any[]): Promise<unknown> => []),
+  streamUrl: vi.fn(async () => ({url: "local"})),
   cacheTracks: vi.fn(async (_tracks: unknown) => {}),
   dislikedRefs: vi.fn(async () => []),
   setSetting: vi.fn(async (..._args: unknown[]) => {}),

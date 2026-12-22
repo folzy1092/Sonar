@@ -1,5 +1,3 @@
-// `player.blendOn` и Sonar Deep (docs/DEEP.md): в режиме тестирования Free тумблер сведения не сводит, а «В темпе трека»
-// сводит всегда — без подписки тоже (на iPhone так же: `BlendSheet.swift`, `blendLocked`).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Track } from '../lib/api'
 import type { ServerSubscription } from '../lib/subscription'
@@ -56,11 +54,11 @@ describe('player.blendOn и режим тестирования Free', () => {
     expect(player.blendOn).toBe(true)
   })
 
-  it('«В темпе трека» сводит даже в тесте Free; выход из темпа в тесте — снова нет, выход из теста — да', () => {
+  it('подбор не включает сведение и не обходит Free', () => {
     freeTest.enable(account.user)
     p.fixedTempo = { scope: 'tempo:t', target: makeFixedTempoTarget(analysis('sc:a', 120), 1)! }
     expect(player.fixedTempoPlaying).toBe(120)
-    expect(player.blendOn).toBe(true)
+    expect(player.blendOn).toBe(false)
     p.fixedTempo = null
     expect(player.blendOn).toBe(false)
     freeTest.disable()

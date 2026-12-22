@@ -35,7 +35,9 @@ import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicBoolean
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
+import com.folzy.sonar.core.library.ArtistLevel
+import com.folzy.sonar.core.library.ArtistPrefs
+import kotlinx.coroutines.withTimeoutOrNull
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.playable
@@ -117,7 +119,7 @@ class PlayerController internal constructor(
         seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot,
     ): FixedTempoResult {
         val task = currentCoroutineContext()
-        val rate = initial.rate
+        val intent = PlaybackCommands.intentGeneration
         val hub = SonarApp.blend
         fun verdict() = FixedTempoGuard.check(
             initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket), OfflineFlag.isOn,
@@ -126,49 +128,77 @@ class PlayerController internal constructor(
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
         fun failed(key: String) = FixedTempoResult(t(key))
         if (OfflineFlag.isOn) return failed("Нет сети для подбора по темпу")
-        if (initial.currentRef != seed.ref) return failed("Сначала включи этот трек, затем выбери режим темпа.")
+        if (!seed.available) return failed("Источник трека недоступен")
         if (!valid()) return stopped()
         if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
         return try {
-            val analysis = hub.prepareTempo(seed) ?: return if (valid()) failed("Не удалось определить ритм трека") else stopped()
-            val target = BlendFixedTempoTarget.of(analysis, rate) ?: return failed("Не удалось определить ритм трека")
+            val other = initial.currentRef != seed.ref
+            val prepared = if (other) withTimeoutOrNull(8000L) {
+                prepareSharedAudio(seed, SonarApp.account.user?.id)
+            } ?: return failed("Источник трека недоступен") else null
+            if (!valid()) return stopped()
+            val analysis = withTimeoutOrNull(12000L) { hub.prepareTempo(seed) }
+                ?: return if (valid()) failed("Не удалось определить ритм трека") else stopped()
+            val target = TempoSound.of(analysis)?.takeIf { analysis.ref == seed.ref }
+                ?: return failed("Не удалось определить ритм трека")
             if (!valid()) return stopped()
             val wave = MyWave(SonarWaveSource(), SonarWaveInputs())
-            val pool = wave.start(seed, WaveStore.storedMode(context))
-                .filter { it.available && it.ref != seed.ref }.distinctBy { it.ref }
-            val ready = mutableListOf<Track>()
+            val pool = withTimeoutOrNull(10000L) { wave.start(seed, WaveStore.storedMode(context)) }
+                ?.filter { it.available && it.ref != seed.ref }?.distinctBy { it.ref }
+                ?.sortedBy { hub.peek(it.ref) == null } ?: return failed("Не удалось запустить подбор по темпу")
+            val matches = mutableListOf<Pair<Track, Double>>()
             var inspected = 0
-            for (candidate in pool.take(12)) {
-                inspected += 1
-                if (!valid()) return stopped()
-                if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
-                if (candidate.ref in SonarApp.library.disliked.value) continue
-                val probe = hub.prepareTempo(candidate) ?: continue
-                if (target.rate(probe) == null) continue
-                ready += candidate
-                if (ready.size == 3) break
+            var unavailable = false
+            val finished = withTimeoutOrNull(25000L) {
+                for (candidate in pool.take(12)) {
+                    if (matches.isNotEmpty() && hub.peek(candidate.ref) == null) break
+                    inspected++
+                    if (!valid() || !hub.canPrepareTempo()) break
+                    if (candidate.ref in SonarApp.library.disliked.value ||
+                        ArtistPrefs.level(SonarApp.artistPrefs.prefs.value, candidate) == ArtistLevel.Never) continue
+                    try {
+                        SonarApp.music.playable(candidate, pin = SonarApp.library.source(candidate.ref))
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        unavailable = true
+                        continue
+                    }
+                    if (!valid()) break
+                    val probe = hub.prepareTempo(candidate)?.takeIf { it.ref == candidate.ref } ?: continue
+                    val rank = target.rank(TempoSound.of(probe) ?: continue) ?: continue
+                    matches += candidate to rank
+                    if (matches.size >= 2) break
+                }
+                true
             }
             if (!valid()) return stopped()
-            val next = ready.firstOrNull() ?: return failed("Нет треков, которые подходят по темпу")
-            for (track in listOf(seed, next)) {
-                if (!valid()) return stopped()
-                if (initial.currentRef != track.ref) SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
-            }
-            if (!valid()) return stopped()
+            if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
+            val ready = matches.sortedBy { it.second }.map { it.first }
+            if (ready.isEmpty()) return failed(when {
+                finished == null -> "Не удалось запустить подбор по темпу"
+                unavailable -> "Источник трека недоступен"
+                else -> "Нет треков, которые подходят по темпу"
+            })
+            val refill = FixedTempoRefill(pool.drop(inspected), wave::more)
+            if (prepared != null && !playShared(seed, prepared, intent)) return failed("Источник трека недоступен")
+            fun canLaunch() = if (!other) valid() else task.isActive && PlaybackCommands.ownsModeStart(ticket) &&
+                initial.account == PlaybackService.accountKey() && !OfflineFlag.isOn &&
+                initial.queueRevision == PlaybackCommands.tempoQueueRevision() && intent == PlaybackCommands.intentGeneration
+            if (!canLaunch()) return stopped()
             connect()
             askNotificationsOnce()
-            val refill = FixedTempoRefill(pool.drop(inspected), wave::more)
             val started = suspendCancellableCoroutine<Boolean> { result ->
-                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, refill, { result.isActive && valid() }) {
+                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, refill, target, { result.isActive && canLaunch() }) {
                     if (result.isActive) result.resume(it)
                 }
             }
             when {
                 started && PlaybackCommands.ownsModeStart(ticket) -> FixedTempoResult(
-                    t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(target.bpm).toInt().toString())),
+                    target.bpm?.let { t("От {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) } ?: t("По звучанию трека"),
                     started = true,
                 )
-                valid() -> failed("Сейчас режим не включился. Попробуй ещё раз.")
+                canLaunch() -> failed("Сейчас режим не включился. Попробуй ещё раз.")
                 else -> stopped()
             }
         } catch (cancelled: CancellationException) {
@@ -311,7 +341,7 @@ class PlayerController internal constructor(
     val sound: StateFlow<SoundState> get() = soundPrefs.state
 
     /**
-     * Фактическая скорость текущего медиа-элемента, в том числе в комнате, при сведении и в фиксированном темпе.
+     * Фактическая скорость текущего медиа-элемента, в том числе в комнате и при сведении.
      * Пока подходящий дек ещё не готов, null. В настройки [sound] не попадает.
      */
     val heardRate: StateFlow<Double?> get() = PlaybackService.heardRate

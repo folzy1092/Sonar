@@ -63,12 +63,10 @@ internal class ServiceDeckHost(
     // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`).
     // Отключено дистанционно (`core/flags/RemoteFlags.kt`) — не включается совсем: идущий переход контроллер доводит сам
     // (`BlendController.consider` для начатого перехода не смотрит на `enabled`), музыка идёт, настройка не меняется.
-    override val tempoTarget get() = service.fixedTempoTarget
 
     override val blendOn: Boolean
-        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive || tempoTarget != null) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND) &&
-            // Sonar Deep: без подписки при включённых пределах (и в тесте Free) не сводит; волна в фикс. темпе — да
-            (tempoTarget != null || !DeepAccess.locked(SonarDeep.mine(SonarApp.account.user)))
+        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND) &&
+            !DeepAccess.locked(SonarDeep.mine(SonarApp.account.user))
 
     override val blendDisabledRemotely: Boolean get() = SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 

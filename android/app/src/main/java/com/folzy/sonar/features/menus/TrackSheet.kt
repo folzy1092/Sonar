@@ -187,8 +187,8 @@ private fun TempoMenuRow(pending: Boolean, active: Boolean, bpm: Double?, onClic
             pending -> "Отменить подбор по темпу"
             else -> "В темпе трека"
         }),
-        subtitle = bpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
-            ?: if (active) t("В темпе трека") else if (pending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
+        subtitle = bpm?.let { t("От {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
+            ?: if (active) t("По звучанию трека") else if (pending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
         onClick = onClick,
     )
 }

@@ -85,7 +85,7 @@ internal fun BlendSheetContent(player: PlayerController) {
     val account by SonarApp.account.state.collectAsState()
     // замок Sonar Deep: настройка цела, но не звучит — тумблер выглядит выключенным, под ним причина
     val deepUser = rememberBlendDeepUser()
-    val locked = BlendScreensLogic.blendLocked(BlendDeepLock.locked(deepUser), playback.fixedTempoBpm != null)
+    val locked = BlendDeepLock.locked(deepUser)
     val on = BlendScreensLogic.shownOn(BlendScreensLogic.isOn(prefs.enabled, party, playback.context), locked)
     val rating by player.blendRating.collectAsState()
     val isDev = remember(account) { SonarDeep.mineReal(SonarApp.account.user).tier == SonarDeep.Tier.Dev }

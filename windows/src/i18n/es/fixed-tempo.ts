@@ -1,7 +1,8 @@
 export default {
-  "Сначала включи этот трек, затем выбери режим темпа.": "Primero reproduce esta canción y luego elige el modo de tempo.",
   'В темпе трека': 'Al tempo de la pista',
-  'В темпе трека · {bpm} BPM': 'Al tempo de la pista · {bpm} BPM',
+  "От {bpm} BPM": "Desde {bpm} BPM",
+  "Источник трека недоступен": "Fuente de la pista no disponible",
+  "По звучанию трека": "Por sonido de la pista",
   'Выйти из режима темпа': 'Salir del modo de tempo',
   'Отменить подбор по темпу': 'Cancelar mezcla por tempo',
   'Ищу треки в этом темпе…': 'Buscando pistas a este tempo…',

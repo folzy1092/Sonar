@@ -106,7 +106,7 @@ struct TrackSheet: View {
                         }
                         if engine.fixedTempoActive {
                             SheetMenuRow(icon: .wave, title: t("Выйти из режима темпа"),
-                                         subtitle: engine.fixedTempoBpm.map { t("В темпе трека · {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("В темпе трека")) {
+                                         subtitle: engine.fixedTempoBpm.map { t("От {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("По звучанию трека")) {
                                 engine.endFixedTempo()
                                 done(nil)
                             }

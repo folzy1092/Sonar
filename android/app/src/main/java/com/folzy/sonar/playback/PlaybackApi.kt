@@ -133,10 +133,11 @@ object PlaybackCommands {
         title: String,
         ticket: PlaybackModeStart.Ticket,
         refill: FixedTempoRefill,
+        target: TempoSound,
         stillCurrent: () -> Boolean,
         done: (Boolean) -> Unit,
     ) {
-        post { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title, refill)) }
+        post { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title, refill, target)) }
     }
 
     internal fun tempoSeedRate(ref: String): Double =

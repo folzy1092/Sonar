@@ -91,26 +91,31 @@ final class FixedTempoRefillTests: XCTestCase {
         XCTAssertTrue(refill.takeReady(left: 0) { _ in true }.isEmpty)
     }
 
-    func testTenAcceptedTracksKeepOriginalEffectiveBeatGrid() async throws {
-        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("sc:seed", bpm: 150), effectiveRate: 1.05))
-        func bpm(_ track: Track) -> Double {
-            let n = Int(track.ref.dropFirst(3)) ?? 0
-            return n.isMultiple(of: 6) ? 120 : 155 + Double(n % 4)
-        }
-        let candidateBPMs = Dictionary(uniqueKeysWithValues: tracks(1 ... 12).map { ($0.ref, bpm($0)) })
-        let refill = FixedTempoRefill(firstRemaining: tracks(1 ... 12)) { _ in [] }
-        var played: [Track] = []
-        for _ in 0 ..< 5 {
-            let task = try XCTUnwrap(refill.startSearch(left: 1, stillCurrent: { true }, eligible: { _ in true }) {
-                target.rate(for: BlendFixtures.track($0.ref, bpm: candidateBPMs[$0.ref] ?? 120)) != nil
-            })
-            await task.value
-            played += refill.takeReady(left: 1) { _ in true }
-        }
-        XCTAssertEqual(Set(played.map(\.ref)).count, 10)
-        for track in played {
-            let analysis = BlendFixtures.track(track.ref, bpm: bpm(track))
-            XCTAssertEqual(analysis.bpm * (try XCTUnwrap(target.rate(for: analysis))), 157.5, accuracy: 1e-8)
+    func testTenMatchesKeepTheSeedCharacterAtNaturalSpeed() async throws {
+        for beat in [0.12, 0.88] {
+            func profile(_ bpm: Double, _ weight: Double) throws -> TempoSound {
+                var a = BlendFixtures.track("sc:seed", bpm: bpm)
+                a.bars = BlendBars(energy: [0.7], low: [weight], mid: [1-weight], onsets: [weight])
+                return try XCTUnwrap(TempoSound(a))
+            }
+            let seed = try profile(145, beat)
+            var current = try profile(151, beat)
+            let refill = FixedTempoRefill(firstRemaining: tracks(1 ... 12)) { _ in [] }
+            var heard = Set<String>()
+            for i in 0 ..< 10 {
+                let candidate = try profile(155 + Double(i % 2), beat)
+                XCTAssertNil(seed.rank(try profile(145, 1-beat), current: current))
+                XCTAssertNil(seed.rank(try profile(75, beat), current: current))
+                XCTAssertNotNil(seed.rank(try profile(0, beat), current: current))
+                let latest = current
+                let task = try XCTUnwrap(refill.startSearch(left: 2, stillCurrent: { true }, eligible: { _ in true }) { _ in
+                    seed.rank(candidate, current: latest) != nil
+                })
+                await task.value
+                let match = try XCTUnwrap(refill.takeReady(left: 2) { _ in true }.first)
+                XCTAssertTrue(heard.insert(match.ref).inserted)
+                current = candidate
+            }
         }
     }
 
