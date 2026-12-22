@@ -19,9 +19,10 @@ const strings = {
   play: t('Слушать здесь'),
   pause: t('Пауза'),
   loading: t('Загружаем плеер…'),
-  via: { yt: t('Играет через YouTube'), sc: t('Играет через SoundCloud') },
+  via: { yt: 'YouTube', sc: SERVICE_NAMES.sc },
   noPlayer: t('Целиком этот трек можно послушать в сервисе — кнопки ниже.'),
   embedError: t('Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.'),
+  embedTimeout: t('Не получилось. Попробуй ещё раз'),
   lyricsLoading: t('Ищем текст…'),
   lyricsNone: t('Текст не найден'),
   lyricsPlain: t('Текст без синхронизации'),
@@ -108,7 +109,12 @@ const strings = {
         </div>
         <p class="fine muted" data-via hidden></p>
         <div class="frame" data-frame hidden></div>
-        <p class="muted" data-noplayer hidden></p>
+        <p class="muted" data-noplayer role="status" hidden></p>
+        <div class="preview-debug" data-preview-debug hidden>
+          <button class="btn" type="button" data-preview-debug-copy>{t('Скопировать журнал плеера')}</button>
+          <span class="fine muted" data-preview-debug-status data-copied={t('Готово')} role="status"></span>
+          <textarea data-preview-debug-output aria-label={t('Журнал плеера')} rows="6" readonly hidden></textarea>
+        </div>
       </section>
 
       <section class="lyrics card" data-reveal aria-labelledby="lyrics-h">
@@ -163,6 +169,8 @@ const strings = {
 </script>
 
 <style>
+  .preview-debug:not([hidden]) { display: grid; justify-items: start; gap: 8px; }
+  .preview-debug textarea { width: 100%; color: inherit; background: var(--surface-1); }
   .backdrop {
     position: absolute;
     inset: 0 0 auto;

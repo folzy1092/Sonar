@@ -28,6 +28,7 @@ interface Strings {
   via: Record<SharePlayer, string>
   noPlayer: string
   embedError: string
+  embedTimeout: string
   lyricsLoading: string
   lyricsNone: string
   lyricsPlain: string
@@ -44,6 +45,10 @@ const LYRICS_TIMEOUT_MS = 8000
 const SERVER_LYRICS_TIMEOUT_MS = 20000
 const YT_ORIGIN = 'https://www.youtube-nocookie.com'
 const SC_ORIGIN = 'https://w.soundcloud.com'
+const EMBED_READY_TIMEOUT_MS = 12_000
+// Interpolate between widget samples, not all the way to the end of a silent connection.
+const CLOCK_LOOKAHEAD_S = 3
+const MAX_DEBUG_EVENTS = 64
 
 const $ = <T extends Element = HTMLElement>(root: ParentNode, sel: string) => root.querySelector<T>(sel)
 
@@ -53,6 +58,7 @@ interface Player {
   play(): void
   pause(): void
   seek(sec: number): void
+  reconnect(): void
 }
 
 interface Clock {
@@ -60,17 +66,25 @@ interface Clock {
   pos: number
   at: number
   playing: boolean
+  buffering: boolean
   duration: number
 }
 
-const now = (c: Clock) => (c.playing ? c.pos + (performance.now() - c.at) / 1000 : c.pos)
+const now = (c: Clock) => {
+  const delta = c.playing ? Math.min(CLOCK_LOOKAHEAD_S, (performance.now() - c.at) / 1000) : 0
+  const pos = Math.max(0, c.pos + delta)
+  return c.duration > 0 ? Math.min(c.duration, pos) : pos
+}
 
-function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: () => void, onError: () => void): Player {
+const isActive = (c: Clock) => c.playing || c.buffering
+
+function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: (ready: boolean) => void, onError: () => void): Player {
   const send = (msg: object) => frame.contentWindow?.postMessage(JSON.stringify({ ...msg, id: 1, channel: 'widget' }), YT_ORIGIN)
   const cmd = (func: string, args: unknown[] = []) => send({ event: 'command', func, args })
   let ready = false
   // как www-widgetapi: «слушаю» — пока плеер не ответит
-  const hello = window.setInterval(() => send({ event: 'listening' }), 250)
+  const heartbeat = () => window.setInterval(() => send({ event: 'listening' }), 250)
+  let hello = heartbeat()
   signal.addEventListener('abort', () => window.clearInterval(hello), { once: true })
   frame.addEventListener('load', () => send({ event: 'listening' }), { signal })
   window.addEventListener('message', (e) => {
@@ -81,39 +95,49 @@ function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, on
     } catch {
       return
     }
+    if (!m || typeof m !== 'object') return
     // 101 / 150 — владелец запретил встраивание, 100 — ролика нет
     if (m.event === 'onError') {
       window.clearInterval(hello)
       return onError()
     }
-    if (!ready && (m.event === 'onReady' || m.event === 'initialDelivery' || m.event === 'infoDelivery')) {
+    const info = typeof m.info === 'object' && m.info ? m.info : {}
+    if (!ready && (m.event === 'onReady' || m.event === 'initialDelivery' ||
+      (m.event === 'infoDelivery' && (Number.isFinite(info.currentTime) || Number.isFinite(info.playerState))))) {
       ready = true
       window.clearInterval(hello)
     }
-    const info = typeof m.info === 'object' && m.info ? m.info : {}
-    if (typeof info.currentTime === 'number') {
+    if (typeof info.currentTime === 'number' && Number.isFinite(info.currentTime)) {
       clock.pos = info.currentTime
       clock.at = performance.now()
     }
-    if (typeof info.duration === 'number' && info.duration > 0) clock.duration = info.duration
+    if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) clock.duration = info.duration
     const state = m.event === 'onStateChange' ? m.info : info.playerState
     if (typeof state === 'number') {
-      // 1 — играет, 3 — буферизует (считаем «играет»: время продолжит идти), остальное — стоит
-      const playing = state === 1 || state === 3
+      // Buffers can still be paused, but they must never advance the lyric clock.
+      const playing = state === 1
+      clock.buffering = state === 3
       if (playing !== clock.playing) {
         clock.pos = now(clock)
         clock.at = performance.now()
         clock.playing = playing
       }
     }
-    onChange()
+    onChange(ready)
   }, { signal })
-  return { play: () => cmd('playVideo'), pause: () => cmd('pauseVideo'), seek: (s) => cmd('seekTo', [s, true]) }
+  return {
+    play: () => cmd('playVideo'), pause: () => cmd('pauseVideo'), seek: (s) => cmd('seekTo', [s, true]),
+    reconnect() { ready = false; window.clearInterval(hello); hello = heartbeat() },
+  }
 }
 
-function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: () => void, onError: () => void): Player {
+function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: (ready: boolean) => void, onError: () => void): Player {
+  let ready = false
   const send = (method: string, value?: unknown) =>
     frame.contentWindow?.postMessage(JSON.stringify(value === undefined ? { method } : { method, value }), SC_ORIGIN)
+  const subscribe = () => {
+    for (const ev of ['playProgress', 'play', 'pause', 'finish', 'seek']) send('addEventListener', ev)
+  }
   window.addEventListener('message', (e) => {
     if (e.origin !== SC_ORIGIN || e.source !== frame.contentWindow) return
     let m: { method?: string; value?: unknown }
@@ -122,16 +146,22 @@ function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal,
     } catch {
       return
     }
+    if (!m || typeof m !== 'object') return
     const v = m.value as { currentPosition?: number } | number | null | undefined
     switch (m.method) {
       case 'error':
         return onError()
       case 'ready':
-        for (const ev of ['playProgress', 'play', 'pause', 'finish', 'seek']) send('addEventListener', ev)
+        ready = true
+        subscribe()
         send('getDuration')
         break
       case 'getDuration':
-        if (typeof v === 'number' && v > 0) clock.duration = v / 1000
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          clock.duration = v / 1000
+          // The new document may have announced ready before its iframe load event.
+          if (!ready) { ready = true; subscribe() }
+        }
         break
       case 'play':
       case 'pause':
@@ -142,14 +172,17 @@ function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal,
         if (m.method === 'play') send('getDuration')
         break
     }
-    if (v && typeof v === 'object' && typeof v.currentPosition === 'number') {
+    if (v && typeof v === 'object' && typeof v.currentPosition === 'number' && Number.isFinite(v.currentPosition)) {
       clock.pos = v.currentPosition / 1000
       clock.at = performance.now()
       if (m.method === 'playProgress') clock.playing = true
     }
-    onChange()
+    onChange(ready)
   }, { signal })
-  return { play: () => send('play'), pause: () => send('pause'), seek: (s) => send('seekTo', Math.round(s * 1000)) }
+  return {
+    play: () => send('play'), pause: () => send('pause'), seek: (s) => send('seekTo', Math.round(s * 1000)),
+    reconnect() { ready = false; send('getDuration') },
+  }
 }
 
 // ——— текст ———
@@ -320,6 +353,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     open.href = app
     open.hidden = false
     open.addEventListener('click', () => {
+      if (preview) record('handoff')
       stopPreview()
       $(root, '[data-open-help]')!.hidden = false
     })
@@ -332,7 +366,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   let lines: LrcLine[] = []
   let current = -2
   let player: Player | null = null
-  const clock: Clock = { pos: 0, at: 0, playing: false, duration: data.d ?? 0 }
+  const clock: Clock = { pos: 0, at: 0, playing: false, buffering: false, duration: data.d ?? 0 }
   state.textContent = s.lyricsLoading
   findLyrics(data)
     .then((ly) => {
@@ -368,6 +402,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     if (!li || !player) return
     const at = lines[Number(li.dataset.i)]?.at
     if (at === undefined) return
+    record('lyric-seek-play')
     player.seek(at)
     clock.pos = at
     clock.at = performance.now()
@@ -390,7 +425,45 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   const frameBox = $(root, '[data-frame]')!
   let dragging = false
   let preview: AbortController | null = null
-  let animation = 0
+  let animation: number | null = null
+  let heldForSample = false
+  const debugEmbed = new URLSearchParams(location.search).get('debug') === '1'
+  type Phase = 'connecting' | 'ready' | 'playing' | 'buffering' | 'idle' | 'provider-error' | 'ready-timeout'
+    | 'position-stale' | 'position-fresh' | 'handoff' | 'pagehide' | 'request-play' | 'request-pause' | 'request-seek' | 'lyric-seek-play'
+  const events: { ms: number; phase: Phase; positionMs: number }[] = []
+  const debugStart = performance.now()
+  function record(phase: Phase) {
+    if (!debugEmbed) return
+    const event = { ms: Math.round(performance.now() - debugStart), phase, positionMs: Math.round(now(clock) * 1000) }
+    if (events.length === MAX_DEBUG_EVENTS) events.shift()
+    events.push(event)
+    console.debug('[Sonar preview]', event)
+  }
+  if (debugEmbed) {
+    const panel = $(root, '[data-preview-debug]')
+    const copy = $(root, '[data-preview-debug-copy]')
+    const output = $<HTMLTextAreaElement>(root, '[data-preview-debug-output]')
+    const copied = $(root, '[data-preview-debug-status]')
+    if (panel && copy && output) {
+      panel.hidden = false
+      copy.addEventListener('click', async () => {
+        // Only relative times, fixed phase names and provider type; never serialize the share.
+        const text = JSON.stringify({ schema: 1, provider: data.play ?? null, events }, null, 2)
+        if (copied) copied.textContent = ''
+        output.value = text
+        try {
+          if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+          await navigator.clipboard.writeText(text)
+          output.hidden = true
+          if (copied) copied.textContent = copied.dataset.copied ?? ''
+        } catch {
+          output.hidden = false
+          output.focus()
+          output.select()
+        }
+      })
+    }
+  }
 
   if (noEmbed) {
     $(root, '[data-start]')!.hidden = true
@@ -407,15 +480,17 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
 
   function render() {
     const t = now(clock)
-    if (!dragging) seek.value = String(t)
     seek.max = String(clock.duration || 0)
-    nowEl.textContent = formatTime(t)
+    if (!dragging) {
+      seek.value = String(t)
+      nowEl.textContent = formatTime(t)
+    }
     totalEl.textContent = formatTime(clock.duration)
-    toggle.classList.toggle('is-playing', clock.playing)
-    toggle.setAttribute('aria-label', clock.playing ? s.pause : s.play)
+    toggle.classList.toggle('is-playing', isActive(clock))
+    toggle.setAttribute('aria-label', isActive(clock) ? s.pause : s.play)
     if (player) {
-      listen.classList.toggle('is-playing', clock.playing)
-      listenLabel.textContent = clock.playing ? s.pause : s.play
+      listen.classList.toggle('is-playing', isActive(clock))
+      listenLabel.textContent = isActive(clock) ? s.pause : s.play
     }
     if (!lines.length) return
     const i = lineAt(lines, t)
@@ -429,8 +504,13 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   }
 
   function frame() {
-    if (clock.playing) render()
-    animation = requestAnimationFrame(frame)
+    animation = null
+    if (!preview || !clock.playing) return
+    render()
+    // A fresh sample will start the loop again; do not burn frames on a held clock.
+    if (clock.duration > 0 && now(clock) >= clock.duration) return
+    if (performance.now() - clock.at < CLOCK_LOOKAHEAD_S * 1000) animation = requestAnimationFrame(frame)
+    else if (!heldForSample) { heldForSample = true; record('position-stale') }
   }
 
   // Removing the frame also stops an embed that has not accepted messages yet.
@@ -439,11 +519,13 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     if (!preview) return
     preview.abort()
     preview = null
-    cancelAnimationFrame(animation)
+    if (animation !== null) cancelAnimationFrame(animation)
+    animation = null
+    heldForSample = false
     frameBox.replaceChildren()
     frameBox.hidden = true
     player = null
-    Object.assign(clock, { pos: 0, at: 0, playing: false, duration: data.d ?? 0 })
+    Object.assign(clock, { pos: 0, at: 0, playing: false, buffering: false, duration: data.d ?? 0 })
     dragging = false
     current = -2
     for (const li of Array.from(linesEl.children)) li.classList.remove('is-now', 'is-past')
@@ -457,8 +539,14 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     listenLabel.textContent = s.play
   }
 
+  function togglePreview() {
+    if (!player) return
+    if (isActive(clock)) { record('request-pause'); player.pause() }
+    else { record('request-play'); player.play() }
+  }
+
   listen.addEventListener('click', () => {
-    if (player) return clock.playing ? player.pause() : player.play()
+    if (player) return togglePreview()
     const kind = data.play
     const url = embedUrl(data, location.origin)
     if (noEmbed || !kind || !url) return toServices()
@@ -470,36 +558,78 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     iframe.title = s.via[kind]
     iframe.referrerPolicy = 'strict-origin-when-cross-origin'
     frameBox.dataset.kind = kind
-    frameBox.replaceChildren(iframe)
-    preview = new AbortController()
-    player = (kind === 'yt' ? youtube : soundcloud)(iframe, clock, preview.signal, () => {
-      if (!live.hidden) return render()
-      $(root, '[data-start]')!.hidden = true
-      listen.disabled = false
-      live.hidden = false
-      linesEl.classList.add('is-live')
-      render()
-    }, () => {
-      // сервис не дал играть на сайте — честно говорим и прячем плеер, кнопки сервисов остаются
-      noEmbed = true
+    const session = new AbortController()
+    preview = session
+    const note = $(root, '[data-noplayer]')!
+    note.hidden = true
+    let lastPhase: Phase | undefined
+    const debugPhase = (phase: Phase) => {
+      if (!debugEmbed || phase === lastPhase) return
+      lastPhase = phase
+      record(phase)
+    }
+    debugPhase('connecting')
+    function fail(unavailable: boolean) {
+      if (preview !== session) return
+      // An explicit provider error disables the embed; silence still allows a manual retry.
+      debugPhase(unavailable ? 'provider-error' : 'ready-timeout')
+      noEmbed = unavailable
       stopPreview()
-      const note = $(root, '[data-noplayer]')!
-      note.textContent = s.embedError
+      note.textContent = unavailable ? s.embedError : s.embedTimeout
       note.hidden = false
-    })
+    }
+    const startTimer = () => window.setTimeout(() => fail(false), EMBED_READY_TIMEOUT_MS)
+    let timer = startTimer()
+    const clearReadyTimer = () => window.clearTimeout(timer)
+    session.signal.addEventListener('abort', clearReadyTimer, { once: true })
+    player = (kind === 'yt' ? youtube : soundcloud)(iframe, clock, session.signal, (ready) => {
+      if (preview !== session || !ready) return
+      if (live.hidden) {
+        debugPhase('ready')
+        clearReadyTimer()
+        $(root, '[data-start]')!.hidden = true
+        listen.disabled = false
+        live.hidden = false
+        linesEl.classList.add('is-live')
+      }
+      if (heldForSample && (!clock.playing || performance.now() - clock.at < CLOCK_LOOKAHEAD_S * 1000)) {
+        if (clock.playing) record('position-fresh')
+        heldForSample = false
+      }
+      debugPhase(clock.buffering ? 'buffering' : clock.playing ? 'playing' : 'idle')
+      render()
+      if (clock.playing && animation === null) animation = requestAnimationFrame(frame)
+    }, () => fail(true))
+    let loadedOnce = false
+    iframe.addEventListener('load', () => {
+      // The first ready can arrive before the first load. Never invalidate that handshake.
+      if (!loadedOnce) { loadedOnce = true; return }
+      // A subsequent navigation retains the WindowProxy, not the widget's old subscriptions.
+      Object.assign(clock, { pos: 0, at: 0, playing: false, buffering: false, duration: data.d ?? 0 })
+      if (animation !== null) cancelAnimationFrame(animation)
+      animation = null
+      heldForSample = false
+      dragging = false
+      listen.disabled = true
+      listen.classList.remove('is-playing')
+      listenLabel.textContent = s.loading
+      live.hidden = true
+      linesEl.classList.remove('is-live')
+      clearReadyTimer()
+      timer = startTimer()
+      debugPhase('connecting')
+      player?.reconnect()
+    }, { signal: session.signal })
+    // Assign before attachment: the first observed load is the actual provider, not about:blank.
     iframe.src = url
+    frameBox.replaceChildren(iframe)
     frameBox.hidden = false
     const via = $(root, '[data-via]')!
     via.textContent = s.via[kind]
     via.hidden = false
-    animation = requestAnimationFrame(frame)
   })
 
-  toggle.addEventListener('click', () => {
-    if (!player) return
-    if (clock.playing) player.pause()
-    else player.play()
-  })
+  toggle.addEventListener('click', togglePreview)
   seek.addEventListener('input', () => {
     dragging = true
     nowEl.textContent = formatTime(Number(seek.value))
@@ -507,10 +637,16 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   seek.addEventListener('change', () => {
     dragging = false
     const at = Number(seek.value)
+    if (player) record('request-seek')
     player?.seek(at)
     clock.pos = at
     clock.at = performance.now()
     render()
+  })
+
+  window.addEventListener('pagehide', () => {
+    if (preview) record('pagehide')
+    stopPreview()
   })
 
   // ссылку поменяли прямо на странице (вставили другую) — проще перечитать
