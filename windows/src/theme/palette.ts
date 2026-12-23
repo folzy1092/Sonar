@@ -100,16 +100,15 @@ export interface CoverInfo {
   /** Кластеры сохраняются для локальных акцентов обложек, не связанных с темой окна. */
   accent: RGB | null
   base: RGB | null
-  /** Теме окна передаём только светлоту, если типичный пиксель почти серый. */
+  /** Теме окна передаём только светлоту, если у картинки нет выраженных цветовых полей. */
   automaticNeutral: boolean
 }
 
 /** Цвет занимает не больше 8% площади: отделяем маленькие надписи и логотипы от цветного поля.
  *  Считаем до кластеризации: смешанные края надписи могут попасть в тот же кластер, что и буквы. */
 const MAX_LOGO_SHARE = 0.08
-// Нижняя медиана OKLCH C. При равных долях нейтрального и цветного поля отдаём приоритет
-// нейтральному: цвет лица, блики или отдельный объект не должны красить всё окно. Не усредняем
-// оттенки: даже очень разные оттенки считаются цветом, если образуют большую часть обложки.
+// Нижняя медиана OKLCH C для обычного цветного поля. Отдельный объект на нейтральном фоне
+// не красит окно; исключение для нескольких крупных контрастных цветов проверяется отдельно.
 const NEUTRAL_MEDIAN_CHROMA = 0.04
 // В тёмном поле та же насыщенность даёт меньшую абсолютную цветность.
 // Сохраняем порог площади и отсечение шума в почти чёрных тенях.
@@ -122,26 +121,56 @@ function medianChromaCutoff(l: number): number {
   return Math.min(DARK_FIELD_CHROMA, Math.max(DARK_FIELD_MIN_CHROMA, l * DARK_FIELD_RELATIVE_CHROMA))
 }
 
+// Для коллажа на белой бумаге цвет может не занять половины всей картинки. Считаем
+// только отчётливые оттенки, отдельно от слабых полутонов, голосующих за общую площадь.
+const DISTINCT_CHROMA = 0.06
+const VIVID_CHROMA = 0.12
+const HUE_BINS = 12
+
+function hasSubstantialFields(bins: number[], vivid: number[], count: number) {
+  // Два соседних сектора по 30° объединяем, чтобы оттенок у границы не распался.
+  // Между окнами оставляем зазор в ≥60°: соседние оттенки одного поля не считаем дважды.
+  const band = (b: number[], i: number) => b[i % HUE_BINS] + b[(i + 1) % HUE_BINS]
+  const logo = count * MAX_LOGO_SHARE
+  for (let i = 0; i < HUE_BINS; i++) {
+    if (band(vivid, i) * 3 > count) return true // один насыщенный оттенок занимает более трети обложки
+    if (band(bins, i) <= logo) continue
+    for (let offset = 4; offset <= HUE_BINS / 2; offset++) {
+      if (band(bins, i + offset) > logo) return true
+    }
+  }
+  return false
+}
+
 /** Один проход для светлоты, исходного правила малой доли и проверки медианы без сортировки. */
 function coverage(px: Uint8ClampedArray | number[]) {
   let sum = 0
   let count = 0
   let colored = 0
   let aboveMedianCutoff = 0
+  const hueBins = new Array<number>(HUE_BINS).fill(0)
+  const vividBins = new Array<number>(HUE_BINS).fill(0)
   for (let i = 0; i + 3 < px.length; i += 4) {
     if (px[i + 3] <= 128) continue // как в kmeans
-    const { l, c } = rgbToOklch([px[i], px[i + 1], px[i + 2]])
+    const { l, c, h } = rgbToOklch([px[i], px[i + 1], px[i + 2]])
     sum += l
     count++
     if (l >= 0.15 && c >= 0.025) colored++ // не усиливаем шум в тенях
     if (l >= 0.15 && c > medianChromaCutoff(l)) aboveMedianCutoff++
+    if (l >= 0.15 && c >= DISTINCT_CHROMA) {
+      const bin = Math.floor(h / 30) % HUE_BINS
+      hueBins[bin]++
+      if (c >= VIVID_CHROMA) vividBins[bin]++
+    }
   }
   if (!count) return null
   const colorMajority = aboveMedianCutoff * 2 > count
   // Большое темное поле с относительной цветностью не является маленьким логотипом,
   // даже если его абсолютная хрома ниже порога 0.025.
   const smallSwatch = !colorMajority && colored <= count * MAX_LOGO_SHARE
-  return { lightness: sum / count, smallSwatch, automaticNeutral: !colorMajority }
+  // Одно цветное лицо, надпись или небольшие пёстрые детали не перекрашивают окно.
+  const fields = !colorMajority && aboveMedianCutoff * 3 > count && hasSubstantialFields(hueBins, vividBins, count)
+  return { lightness: sum / count, smallSwatch, automaticNeutral: !(colorMajority || fields) }
 }
 
 /** null — нет видимых пикселей. Для серого изображения сохраняем сдвиг светлоты во всех режимах. */

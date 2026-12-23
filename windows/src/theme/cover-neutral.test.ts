@@ -23,6 +23,13 @@ const coldPortrait = [
   ...pixels([157, 36, 49], 2),
 ]
 
+// Пропорции цветовых групп в 64×64 пробе смешанной обложки, без изображения и геометрии.
+const mixedCover = [
+  ...pixels([238, 238, 244], 338), ...pixels([62, 58, 61], 96), ...pixels([9, 5, 6], 22),
+  ...pixels([138, 129, 140], 150), ...pixels([114, 83, 90], 125), ...pixels([99, 117, 140], 73),
+  ...pixels([133, 60, 45], 96), ...pixels([66, 122, 158], 100),
+]
+
 describe('площадь цвета на обложке', () => {
   it('не выбирает надпись или логотип на сером фоне, даже с шумом в тенях', () => {
     const gradient = Array.from({ length: 256 }, (_, v) => [v, v, v, 255]).flat()
@@ -76,6 +83,24 @@ describe('площадь цвета на обложке', () => {
     }
     expect(coverPalette([...pixels(cyan, 400), ...pixels(red, 390), ...pixels(ink, 210)])?.automaticNeutral).toBe(false)
     expect(coverPalette([...pixels(brown, 501), ...pixels(pale, 499)])?.automaticNeutral).toBe(false)
+  })
+
+  it('сохраняет оттенки двух крупных цветных областей на нейтральной бумаге', () => {
+    expect(coverPalette(mixedCover)?.automaticNeutral).toBe(false)
+    // Два соседних оттенка кожи — один объект, а маленький контрастный логотип — не второе поле.
+    for (const px of [
+      [...pixels(pale, 600), ...pixels(skin, 200), ...pixels([140, 80, 65], 200)],
+      [...pixels(gray, 550), ...pixels([65, 122, 158], 400), ...pixels(yellow, 50)],
+      [...pixels(gray, 820), ...pixels([65, 122, 158], 90), ...pixels(yellow, 90)],
+      [...pixels(pale, 600), ...pixels(skin, 400), ...pixels([66, 122, 158], 300, 0)],
+    ]) expect(coverPalette(px)?.automaticNeutral).toBe(true)
+  })
+
+  it('одно яркое поле цвета на трети обложки отличается от кожи и маленького логотипа', () => {
+    for (const hue of [[35, 67, 175], [181, 35, 53]] as RGB[]) {
+      expect(coverPalette([...pixels(pale, 600), ...pixels(hue, 400)])?.automaticNeutral).toBe(false)
+      expect(coverPalette([...pixels(pale, 800), ...pixels(hue, 200)])?.automaticNeutral).toBe(true)
+    }
   })
 
   it('сохраняет холодное поле с темными синими полутонами, не усиливает шум и не окрашивает светлый портрет', () => {
@@ -215,6 +240,14 @@ it('после таймаута старый цвет не возвращает�
     expect(classes.has('neutral-cover')).toBe(false)
     expect(theme.accent).not.toBeNull()
     expect(vars.get('--bg')).not.toMatch(/0\.000 0/)
+    const mixed = load('mixed-art')
+    data = mixedCover
+    requests[8].onload!(new Event('load'))
+    await mixed
+    expect(classes.has('neutral-cover')).toBe(false)
+    expect(theme.accent).not.toBeNull()
+    await load('mixed-art', false)
+    expect(vars.get('--accent')).toBe(themeFrom([62, 207, 142], 'classic').vars['--accent'])
     await load(null)
     expect(classes.has('neutral-cover')).toBe(false)
   } finally {
