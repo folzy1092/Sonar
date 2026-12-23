@@ -5,6 +5,7 @@ reference/
 # Секреты
 .env
 *.env
+.env.sonar-sort.*
 !.env.example
 *.p12
 *.mobileprovision

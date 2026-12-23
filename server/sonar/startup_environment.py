@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from aiogram.utils.token import TokenValidationError, validate_token
 from cryptography.fernet import Fernet
 
-from . import config
+from . import config, env_sort
 from .admin.access import normalize_team
 from .backup_archive import RECIPIENT
 from .backup_store import BackupStore, BackupStoreError
@@ -331,17 +331,39 @@ def console(issues: tuple[Finding, ...]) -> None:
         log.warning("Проверка настроек запуска Sonar:\n%s", "\n".join(f"• {item.line()}" for item in issues))
 
 
-def schedule_group(bot, issues: tuple[Finding, ...]) -> asyncio.Task[bool] | None:
+def schedule_group(bot, issues: tuple[Finding, ...]) -> asyncio.Task[bool]:
+    """Hosted ordering and report run in the background; do not delay HTTP startup."""
     chat_id = configured_log_group()
-    if chat_id and issues:
-        return asyncio.create_task(group(bot, chat_id, issues), name="startup-environment-report")
-    return None
+
+    async def report() -> bool:
+        try:
+            layout = await asyncio.to_thread(env_sort.sort_host_file)
+        except Exception:  # optional filesystem cleanup must not block a startup report
+            layout = env_sort.Result("error")
+        log.info("Настройки запуска Sonar: %s", layout.message())
+        if not chat_id:
+            return False
+        return await group(bot, chat_id, issues, layout=layout)
+
+    return asyncio.create_task(report(), name="startup-environment-report")
 
 
-async def group(bot, chat_id: int | None, issues: tuple[Finding, ...]) -> bool:
-    if not chat_id or not issues:
+async def group(bot, chat_id: int | None, issues: tuple[Finding, ...],
+                *, layout: env_sort.Result | None = None) -> bool:
+    if not chat_id or (not issues and layout is None):
         return False
-    text = "⚠️ Настройки запуска Sonar\n\n" + "\n".join(f"• {item.line()}" for item in issues)
+    sections = {}
+    for item in issues:
+        sections.setdefault(env_sort.group_name(item.name), []).append(item.line())
+    layout_problem = layout is not None and layout.status in ("unsupported", "conflict", "error")
+    text = ("⚠️" if issues or layout_problem else "✅") + " Настройки запуска Sonar"
+    if layout is not None:
+        text += "\n\n" + layout.message()
+    if not issues:
+        text += "\n\nПроверка окружения: проблем не найдено."
+    else:
+        for title, lines in sections.items():
+            text += "\n\n" + title + "\n" + "\n".join(f"• {line}" for line in lines)
     try:
         await asyncio.wait_for(bot.send_message(chat_id=chat_id, text=text), SEND_TIMEOUT_S)
         return True
