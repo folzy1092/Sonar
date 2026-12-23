@@ -270,6 +270,104 @@ final class PlaybackEngine {
     @ObservationIgnored private weak var markedItem: AVPlayerItem?
     @ObservationIgnored private var markerAttempt: PlaybackTrace.Attempt?
 
+    @ObservationIgnored private var flightStarted: (op: Int, at: Double, flags: Int)?
+    @ObservationIgnored private weak var flightOldItem: AVPlayerItem?
+    @ObservationIgnored private weak var flightNextItem: AVPlayerItem?
+    @ObservationIgnored private var flightOldOp = 0
+    @ObservationIgnored private var flightOldHLS = false
+
+    /// The observed deck may be the explicitly linked old deck. Never label it as the new track.
+    private func recordFlight(_ trace: PlaybackTrace.Attempt, _ phase: PlaybackFlightPhase,
+                              item: AVPlayerItem, deck: BlendPlayerDeck?, hls: Bool, marker: Int = 0,
+                              heard: Int = -1, oldOp: Int = 0, owner: AVQueuePlayer? = nil) {
+        guard trace.id == currentTrace?.id, trace.generation == loadToken else { return }
+        let atMs = PlaybackFlight.ms(ProcessInfo.processInfo.systemUptime-trace.start)
+        let now = BlendClock.now()
+        let audioPlayer = owner ?? deck?.player ?? player
+        let owns = audioPlayer.currentItem === item
+        let dsp = !hls && deck?.item === item ? deck?.dsp : nil
+        let report = dsp?.pcmFlight(since: now + Double(phase.edges[0]) - 0.1)
+        let graphTicks = dsp?.pcmObservation.began
+        let graph = graphTicks.flatMap { $0 == 0 ? nil : BlendClock.seconds(ticks: $0) }
+        let slot = decks.firstIndex { $0 === audioPlayer } ?? -1
+        let session = AVAudioSession.sharedInstance()
+        // 0 measured path (not necessarily signal), 1 HLS, 2 missing tap/graph, 3 wrong player ownership.
+        let path = !owns ? 3 : hls ? 1 : (item.audioMix == nil || graph == nil) ? 2 : 0
+        let state: [PlaybackTrace.Field] = [.init("phase", phase.rawValue), .init("marker", marker),
+            .init("heard", heard), .init("oldOp", oldOp), .init("path", path), .init("slot", slot),
+            .init("deckSerial", deck?.traceSerial ?? -1), .init("epoch", outputEpoch),
+            .init("graphAgeMs", graph.map { PlaybackFlight.ms(now-$0) } ?? -1),
+            .init("fenceAgeMs", phase == .retiring || item !== currentItem || outputWindow <= 0 ? -1 : PlaybackFlight.ms(now-outputWindow)),
+            .init("seekPending", outputSeekPending != nil), .init("posMs", PlaybackFlight.ms(item.currentTime().seconds)),
+            .init("state", audioPlayer.timeControlStatus.rawValue), .init("rateMilli", PlaybackTrace.rateMilli(audioPlayer.rate)),
+            .init("volumeMilli", PlaybackTrace.rateMilli(audioPlayer.volume)), .init("muted", audioPlayer.isMuted),
+            .init("intent", loadIntent.autoplay), .init("interrupted", sessionActivation.interrupted),
+            .init("hold", blendHold), .init("duck", rateReturn.isDucked), .init("ramp", fadeIn != nil || rampStart != nil),
+            .init("systemVolumeMilli", PlaybackTrace.rateMilli(session.outputVolume)),
+            .init("route", fixed: Self.traceRouteFamily(session.currentRoute.outputs.map(\.portType)))]
+        let liveSame = graph != nil && report?.liveGraphStartSec == graph
+        let live: [PlaybackTrace.Field] = [.init("captureMs", atMs), .init("livePhase", liveSame ? report?.livePhase ?? 0 : 0),
+            .init("liveAgeMs", liveSame && (report?.liveEntrySec ?? -1) > 0 ? PlaybackFlight.ms(now-(report?.liveEntrySec ?? now)) : -1)]
+        let summary = state + live + Self.traceItem(item)
+        // Host state is measured NOW, separately from earlier bins. No backdating flags or title/route UID.
+        // Take the immutable observation here; reduction/sorting/text formatting belongs off the
+        // main actor and NEVER inside an AV callback or the promotion's critical path.
+        let epoch = outputEpoch, serial = deck?.traceSerial ?? -1
+        Journal.shared.flight(trace, phase: phase.rawValue, marker: marker, rows: [summary], compact: {
+            PlaybackFlight.csv(report, now: now, graph: graph, phase: phase, op: trace.id, gen: trace.generation,
+                marker: marker, at: atMs, slot: slot, path: path, serial: serial, epoch: epoch)
+        }) {
+            PlaybackFlight.rows(report, now: now, graph: graph, phase: phase,
+                context: [.init("phase", phase.rawValue), .init("marker", marker), .init("oldOp", oldOp)])
+        }
+    }
+
+    private func currentFlight(_ phase: PlaybackFlightPhase, marker: Int = 0, heard: Int = -1) {
+        guard let trace = currentTrace, let item = currentItem else { return }
+        let currentDeck = blendDecks[ObjectIdentifier(item)]
+        recordFlight(trace, phase, item: item, deck: currentDeck, hls: isHLS, marker: marker, heard: heard)
+        let peerPhase: PlaybackFlightPhase
+        switch phase {
+        case .marker: peerPhase = .peerMarker
+        case .outcome: peerPhase = .peerOutcome
+        case .export: peerPhase = .peerExport
+        default: return
+        }
+        guard blend.traceActive || outgoing != nil else { return }
+        if let currentDeck, currentDeck.player === player, player.currentItem === item,
+           let peer = blend.diagnosticPeer(of: currentDeck) as? BlendPlayerDeck,
+           peer.item !== item, peer.player === standby, standby.currentItem === peer.item,
+           blendDecks[ObjectIdentifier(peer.item)] === peer {
+            recordFlight(trace, peerPhase, item: peer.item, deck: peer, hls: peer.hls, marker: marker, heard: heard)
+        } else if let outgoing, let old = flightOldItem, flightNextItem === item,
+                  outgoing.deck === standby, standby.currentItem === old, player.currentItem === item {
+            recordFlight(trace, peerPhase, item: old, deck: blendDecks[ObjectIdentifier(old)], hls: flightOldHLS,
+                         marker: marker, heard: heard, oldOp: flightOldOp, owner: standby)
+        } else {
+            // An expected peer is loading, replaced or no longer owned. Never sample an unrelated standby.
+            Journal.shared.flight(trace, phase: peerPhase.rawValue, marker: marker, rows: [[
+                .init("phase", peerPhase.rawValue), .init("marker", marker), .init("path", 4),
+                .init("captureMs", PlaybackFlight.ms(ProcessInfo.processInfo.systemUptime-trace.start))]])
+        }
+    }
+
+    private func progressFlight(_ trace: PlaybackTrace.Attempt, now: Double) {
+        guard var f = flightStarted, f.op == trace.id else { return }
+        // Use the existing independent output watchdog. If iOS suspends us, record the actual window
+        // once on wake; never manufacture missed checkpoints by replaying multiple stages at one time.
+        let age = now - f.at
+        let (target, phase): (Int, PlaybackFlightPhase) = age >= 30 ? (7, .late) : age >= 15 ? (3, .middle) : (1, .early)
+        guard age >= 2.8, f.flags < target else { return }
+        f.flags = target; flightStarted = f
+        currentFlight(phase)
+    }
+
+    var currentOutputMarker: Int? {
+        guard let marker = soundMarker, let markedItem, let attempt = markerAttempt, attempt.id == currentTrace?.id,
+              attempt.generation == loadToken, markedItem === currentItem, markedItem === player.currentItem else { return nil }
+        return marker
+    }
+
     private func stopOutputWatch() {
         outputTask?.cancel()
         outputTask = nil
@@ -298,6 +396,7 @@ final class PlaybackEngine {
                       !self.sessionActivation.interrupted else { return }
                 let now = BlendClock.now()
                 self.noteOutput(trace, item: item, now: now, delayed: now - before > delay + 2)
+                self.progressFlight(trace, now: now)
             }
         }
     }
@@ -415,9 +514,10 @@ final class PlaybackEngine {
     func markMissingSound() -> Bool {
         guard let trace = currentTrace, trace.generation == loadToken, let item = currentItem, player.currentItem === item else { return false }
         markerSequence &+= 1
-        soundMarker = markerSequence
         markerAttempt = trace
         markedItem = item
+        soundMarker = markerSequence
+        currentFlight(.marker, marker: markerSequence)
         outputSnapshot("output.marker", [.init("marker", markerSequence)])
         return true
     }
@@ -429,7 +529,7 @@ final class PlaybackEngine {
     }
 
     var canRetryMarkedOutput: Bool {
-        guard let item = currentItem, let trace = markerAttempt else { return false }
+        guard currentOutputMarker != nil, let item = currentItem, let trace = markerAttempt else { return false }
         return trace.id == currentTrace?.id && trace.generation == loadToken && player.currentItem === item &&
                item.status == .readyToPlay && loadIntent.autoplay && !sessionActivation.interrupted && !inRoom &&
                !playbackBlocked && !holdsOfflineStop && !queueEnded && duration > 0 && player.timeControlStatus == .playing
@@ -443,6 +543,7 @@ final class PlaybackEngine {
         let fields: [PlaybackTrace.Field] = [.init("marker", mark), .init("markOp", trace.id),
             .init("sameItem", sameItem), .init("nowOp", nowOp), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)]
         if nowOp == trace.id, sameItem, let item = markedItem {
+            currentFlight(.outcome, marker: mark, heard: heard.map { $0 ? 1 : 0 } ?? -1)
             noteOutput(trace, item: item, now: BlendClock.now(), explicit: "output.outcome", extra: fields)
         } else {
             Journal.shared.trace(trace, "output.outcome", fields)
@@ -733,6 +834,7 @@ final class PlaybackEngine {
                     }
                 })
         }
+        CrashLog.capturePlaybackOnExport = { [weak self] in self?.currentFlight(.export) }
         let center = NotificationCenter.default
         // Observations belong to this engine, not to an item. Never touch the route or activate the session here.
         let audioSession = AVAudioSession.sharedInstance()
@@ -2144,6 +2246,7 @@ final class PlaybackEngine {
         }
         guard activateSession(), loadIntent.autoplay else { return }
         let old = player
+        flightOldItem = old.currentItem; flightNextItem = next.item; flightOldOp = currentTrace?.id ?? 0; flightOldHLS = isHLS
         let oldGain = trackGain()
         finishPlay(skipped: false)
         preloaded = nil
@@ -2188,6 +2291,8 @@ final class PlaybackEngine {
         }
         attach(next.item)
         armOutputWatch()
+        flightStarted = (trace.id, BlendClock.now(), 0)
+        currentFlight(.attached)
         outputSnapshot("output.attached")
         saveSnapshot(force: true)
         topUpAutoplay()
@@ -2197,6 +2302,12 @@ final class PlaybackEngine {
     /// Уходящая дека замолкает и освобождается.
     private func stopOutgoing() {
         guard let outgoing else { return }
+        if let old = flightOldItem, let next = flightNextItem, next === currentItem, next === player.currentItem,
+           old === outgoing.deck.currentItem, let trace = currentTrace {
+            recordFlight(trace, .retiring, item: old, deck: blendDecks[ObjectIdentifier(old)], hls: flightOldHLS,
+                         oldOp: flightOldOp, owner: outgoing.deck)
+            flightOldItem = nil; flightNextItem = nil
+        }
         outgoing.deck.pause()
         outgoing.deck.removeAllItems()
         outgoing.deck.volume = 0
@@ -3117,6 +3228,8 @@ final class PlaybackEngine {
         markerAttempt = nil
         markedItem = nil
         soundMarker = nil
+        flightStarted = nil
+        flightOldItem = nil; flightNextItem = nil
         currentTrace = nil
         traceIdentity = PlaybackTrace.Identity()
         Journal.shared.clearPlaybackTrace(through: traceSequence)
@@ -3544,6 +3657,7 @@ extension PlaybackEngine: BlendHost {
               let incoming = deck as? BlendPlayerDeck, incoming.item === next.item,
               incoming.player === standby, standby.currentItem === next.item,
               preloadTargetMatches(next.pos, ref: next.ref), loadIntent.autoplay else { return }
+        flightOldItem = currentItem; flightNextItem = incoming.item; flightOldOp = currentTrace?.id ?? 0; flightOldHLS = isHLS
         accepted() // no suspension or fallible switching step follows
         finishPlay(skipped: false)
         preloaded = nil
@@ -3586,6 +3700,11 @@ extension PlaybackEngine: BlendHost {
         let index = decks.firstIndex { $0 === deck.player }
         // текущий трек не трогаем: отпускают только ушедший A или так и не ставший текущим B
         if deck.item !== currentItem {
+            if deck.item === flightOldItem, let live = flightNextItem, live === currentItem,
+               live === player.currentItem, let trace = currentTrace {
+                flightOldItem = nil; flightNextItem = nil
+                recordFlight(trace, .retiring, item: deck.item, deck: deck, hls: deck.hls, oldOp: flightOldOp)
+            }
             // Сначала пауза, потом `stop()`: `stop` кладёт цепочку тапа в обход (громкость 1) — пока дек ещё играет,
             // тап между этими двумя вызовами мог отдать блок уходящего A на полной громкости (щелчок после промоута).
             if deck.player.currentItem === deck.item {

@@ -543,6 +543,14 @@ final class BlendController {
     /// Переход идёт (B играет или уже текущий).
     var isActive: Bool { started() }
 
+    /// Read-only diagnostic view of the actual live pair, never a lookahead or playlist guess.
+    func diagnosticPeer(of current: any BlendDeckControl) -> (any BlendDeckControl)? {
+        guard traceActive, let pair, let b = live?.deckB else { return nil }
+        if pair.deckA === current { return b }
+        if b === current { return pair.deckA }
+        return nil
+    }
+
     // Async host loading must not install a deck for an abandoned preroll.
     var generation: Int { token }
 

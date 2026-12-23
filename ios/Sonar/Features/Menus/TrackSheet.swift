@@ -8,7 +8,7 @@ import UIKit
 /// название, Настроение трека (свои теги), Не интересно, «Чаще · Реже · Никогда» для артиста, Удалить из плейлиста (если трек в списке). «+» — свои плейлисты Sonar (`AddToPlaylistSheet`).
 struct TrackSheet: View {
     let item: TrackMenuItem
-    var showsPlaybackQuality = false
+    var fromFullPlayer = false
     @Environment(PlaybackEngine.self) private var engine
     @Environment(LibraryStore.self) private var library
     @Environment(ChromeState.self) private var chrome
@@ -81,6 +81,32 @@ struct TrackSheet: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Only in the playing track's overflow. Keep the sheet open so a second tap can timestamp
+    /// recovery without seeking, restarting, switching the audio route, or sending the log.
+    @ViewBuilder
+    private var outputMarkerRows: some View {
+        if let marker = engine.currentOutputMarker {
+            Text(t("Метка сохранена в журнале. Изменился звук?"))
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            SheetMenuRow(icon: .volume, title: t("Звук вернулся")) {
+                guard isCurrent, marker == engine.currentOutputMarker else { return }
+                engine.reportMarkedOutput(heard: true)
+            }
+            SheetMenuRow(icon: .volumeOff, title: t("Все еще тихо")) {
+                guard isCurrent, marker == engine.currentOutputMarker else { return }
+                engine.reportMarkedOutput(heard: false)
+            }
+        } else {
+            SheetMenuRow(icon: .waveLine, title: t("Нет звука"),
+                         subtitle: t("Отметить момент в журнале, не меняя воспроизведение")) {
+                guard isCurrent, engine.currentOutputMarker == nil else { return }
+                if !engine.markMissingSound() { router.say(t("Сначала выбери трек")) }
+            }
+        }
+    }
+
     var body: some View {
         scrollingMenu {
             VStack(alignment: .leading, spacing: 0) {
@@ -93,11 +119,12 @@ struct TrackSheet: View {
                             .padding(.top, 12)
                     }
                     VStack(spacing: 4) {
+                        if fromFullPlayer, isCurrent { outputMarkerRows }
                         SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
                             engine.enqueue(track, next: true)
                             done("Сыграет следующим")
                         }
-                        if showsPlaybackQuality, isCurrent, let quality = PlayerPlaybackQualityLabel.display(engine.quality) {
+                        if fromFullPlayer, isCurrent, let quality = PlayerPlaybackQualityLabel.display(engine.quality) {
                             playbackQualityRow(quality)
                         }
                         SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {

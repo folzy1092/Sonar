@@ -279,7 +279,7 @@ struct FullPlayerView: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(item: $trackMenu) { item in
-            TrackSheet(item: item, showsPlaybackQuality: true)
+            TrackSheet(item: item, fromFullPlayer: true)
         }
         .sheet(isPresented: $addToPlaylist) {
             if let track = engine.current {

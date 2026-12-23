@@ -86,6 +86,166 @@ struct BlendPCMObservation: Sendable {
     }
 }
 
+/// Diagnostics on the input of an individual AVAudioMix track. Never the final device output.
+struct BlendPCMFlightBucket: Sendable {
+    var firstSec = 0.0, lastSec = 0.0, graphStartSec = 0.0, cadenceEndSec = 0.0
+    var valid = 0, invalid = 0, unknown = 0, quiet = 0, attenuated = 0, reduced = 0, signal = 0, frames = 0
+    var droppedBeforeOrWithin = 0
+    var maxCadenceMs = -1.0, budgetAtMaxCadenceMs = -1.0, maxSourceMs = -1.0, maxDSPMs = -1.0
+    var firstMediaMs: Double?, lastMediaMs: Double?
+    var lastError: Int32 = 0
+    var flags: UInt32 = 0
+    var invalidMask: UInt8 = 0 // 1 source error, 2 unsupported layout/format, 4 empty, 8 invalid buffers
+    var requestedFrames = 0
+    var maxInputPeak: Float?, maxOutputPeak: Float?
+    var activeProgramBlocks = 0, dipBlocks = 0
+}
+
+struct BlendPCMFlightReport: Sendable {
+    // 0 unavailable, 1 entered source read, 2 source returned/processing, 3 callback completed,
+    // 4 overlap/unstable. Age is measured from entry, not acoustic latency.
+    let livePhase: Int
+    let liveEntrySec: Double, liveGraphStartSec: Double
+    let droppedTotal: Int // all missed or discarded observations since this recorder was created
+    let buckets: [BlendPCMFlightBucket] // sparse; first may partially overlap the requested window
+}
+
+struct BlendPCMFlightTiming: Sendable {
+    let entered: UInt64, sourceReady: UInt64
+    let requested: Int
+    let flags: UInt32
+}
+
+/// Own lock, independent of PCM admission. Only the reader can wait or allocate; the callback
+/// either writes one fixed-size numeric bucket or records a missed observation. No audio stored.
+final class BlendPCMFlight: @unchecked Sendable {
+    static let capacity = 450
+    private struct Cursor: Sendable {
+        var index = -1, count = 0, reportedDrops = 0
+        var band = -1, epoch: UInt64 = 0, lastEntry: UInt64 = 0
+        var lastBlockMs = -1.0, lastSpeed = 1.0
+    }
+    private let cursor = OSAllocatedUnfairLock(initialState: Cursor())
+    private let epoch = Atomic<UInt64>(0)
+    private let dropped = Atomic<Int>(0)
+    private let active = Atomic<Int>(0)
+    private let entered = Atomic<UInt64>(0), returned = Atomic<UInt64>(0), finished = Atomic<UInt64>(0)
+    private let overlapping = Atomic<UInt64>(0)
+    private let storage = UnsafeMutablePointer<BlendPCMFlightBucket>.allocate(capacity: capacity)
+
+    init() { storage.initialize(repeating: BlendPCMFlightBucket(), count: Self.capacity) }
+    deinit { storage.deinitialize(count: Self.capacity); storage.deallocate() }
+    func resetGraph(at tick: UInt64) { epoch.max(tick, ordering: .releasing) }
+
+    // All three markers carry the same entry token. They must be visible even when GetSourceAudio
+    // never returns or the reader owns the history lock. No publication ever waits for a slot.
+    func enter(_ tick: UInt64) {
+        let before = active.wrappingAdd(1, ordering: .acquiringAndReleasing).oldValue
+        if before > 0 { overlapping.max(tick, ordering: .releasing) }
+        entered.max(tick, ordering: .releasing)
+    }
+    func sourceReturned(_ tick: UInt64) { returned.max(tick, ordering: .releasing) }
+    func finish(_ tick: UInt64) {
+        finished.max(tick, ordering: .releasing)
+        active.wrappingSubtract(1, ordering: .acquiringAndReleasing)
+    }
+
+    private func live(since: Double) -> (Int, Double, Double) {
+        let graph = epoch.load(ordering: .acquiring), entry = entered.load(ordering: .acquiring)
+        let count = active.load(ordering: .acquiring), compared = overlapping.load(ordering: .acquiring)
+        let ready = returned.load(ordering: .acquiring), end = finished.load(ordering: .acquiring)
+        let g = BlendClock.seconds(ticks: graph), e = BlendClock.seconds(ticks: entry)
+        // An in-flight callback can be older than the history requested by the caller.
+        // Keep its exact start so a long outstanding source read is not reported as no callback.
+        guard entry > graph, count > 0 || e >= since else { return (0, -1, g) }
+        guard epoch.load(ordering: .acquiring) == graph, entered.load(ordering: .acquiring) == entry,
+              active.load(ordering: .acquiring) == count, count <= 1, compared < entry,
+              ready <= entry, end <= entry else { return (4, -1, g) }
+        if count == 0, end == entry { return (3, e, g) }
+        if count == 1, end < entry { return (ready == entry ? 2 : 1, e, g) }
+        return (4, -1, g)
+    }
+
+    func record(_ t: BlendPCMFlightTiming, ended: UInt64, frames: Int, sampleRate: Double, speed: Double,
+                invalidMask: UInt8 = 0, error: Int32 = 0, mediaMs: Double? = nil,
+                input: Float? = nil, output: Float? = nil, program: Bool = false, dipped: Bool = false) {
+        let captured = cursor.withLockIfAvailable { c -> Bool in
+            let graph = epoch.load(ordering: .acquiring)
+            guard t.entered > graph, t.entered > c.lastEntry, t.sourceReady >= t.entered, ended >= t.sourceReady else { return false }
+            let at = BlendClock.seconds(ticks: t.entered), band = Int(at * 10)
+            let misses = dropped.load(ordering: .relaxed), newlyMissed = misses &- c.reportedDrops
+            if c.index < 0 || band != c.band || graph != c.epoch {
+                c.index = (c.index + 1) % Self.capacity
+                c.count = min(Self.capacity, c.count + 1)
+                storage[c.index] = BlendPCMFlightBucket()
+                storage[c.index].firstSec = at
+                storage[c.index].graphStartSec = BlendClock.seconds(ticks: graph)
+                c.band = band
+            }
+            let b = storage.advanced(by: c.index)
+            b.pointee.lastSec = at
+            b.pointee.droppedBeforeOrWithin &+= newlyMissed
+            // A missed callback, new graph or invalid previous block cannot establish a trusted pair.
+            if c.lastEntry != 0, graph == c.epoch, newlyMissed == 0, c.lastBlockMs >= 0 {
+                let span = BlendClock.seconds(ticks: t.entered - c.lastEntry) * 1000
+                if span > b.pointee.maxCadenceMs {
+                    b.pointee.maxCadenceMs = span
+                    b.pointee.cadenceEndSec = at
+                    b.pointee.budgetAtMaxCadenceMs = c.lastBlockMs * max(1, 1 / max(0.25, min(c.lastSpeed, speed)))
+                }
+            }
+            b.pointee.maxSourceMs = max(b.pointee.maxSourceMs, BlendClock.seconds(ticks: t.sourceReady - t.entered) * 1000)
+            b.pointee.maxDSPMs = max(b.pointee.maxDSPMs, BlendClock.seconds(ticks: ended - t.sourceReady) * 1000)
+            b.pointee.requestedFrames &+= max(0, t.requested)
+            b.pointee.flags |= t.flags
+            if invalidMask != 0 {
+                b.pointee.invalid &+= 1
+                b.pointee.invalidMask |= invalidMask
+                if error != 0 { b.pointee.lastError = error }
+            } else {
+                b.pointee.valid &+= 1
+                b.pointee.frames &+= max(0, frames)
+                if let mediaMs, mediaMs.isFinite {
+                    if b.pointee.firstMediaMs == nil { b.pointee.firstMediaMs = mediaMs }
+                    b.pointee.lastMediaMs = mediaMs
+                }
+                if let input, input >= 0, input.isFinite { b.pointee.maxInputPeak = max(b.pointee.maxInputPeak ?? 0, input) }
+                if let output, output >= 0, output.isFinite { b.pointee.maxOutputPeak = max(b.pointee.maxOutputPeak ?? 0, output) }
+                if program { b.pointee.activeProgramBlocks &+= 1 }
+                if dipped { b.pointee.dipBlocks &+= 1 }
+                if let input, let output, input >= 0, output >= 0, input.isFinite, output.isFinite {
+                    // -54 and -80 dBFS; 35 dB ratio. Paired values from the very same block.
+                    if input >= 0.0019952623, output <= 0.0001, input >= output * 56.23413 { b.pointee.attenuated &+= 1 }
+                    else if input < 0.0019952623, output < 0.0019952623 { b.pointee.quiet &+= 1 }
+                    else if output >= 0.0019952623 { b.pointee.signal &+= 1 }
+                    else { b.pointee.reduced &+= 1 } // low output, but not the severe attenuation signature
+                } else { b.pointee.unknown &+= 1 } // bypass/nonfinite are not silence
+            }
+            c.epoch = graph; c.lastEntry = t.entered; c.reportedDrops = misses
+            c.lastBlockMs = invalidMask == 0 && sampleRate > 0 && frames > 0 ? 1000 * Double(frames) / sampleRate : -1
+            c.lastSpeed = speed
+            return true
+        }
+        if captured != true { dropped.wrappingAdd(1, ordering: .relaxed) }
+    }
+
+    /// Main actor only. Reading cannot block the audio thread or interact with the admission lock.
+    @MainActor func snapshot(since: Double) -> BlendPCMFlightReport {
+        let cutoff = max(since, BlendClock.now() - 45)
+        var buckets: [BlendPCMFlightBucket] = []
+        buckets.reserveCapacity(Self.capacity)
+        cursor.withLockUnchecked { c in
+            for i in 0..<c.count {
+                let b = storage[(c.index + Self.capacity + 1 - c.count + i) % Self.capacity]
+                if b.lastSec >= cutoff { buckets.append(b) }
+            }
+        }
+        let current = live(since: since)
+        return BlendPCMFlightReport(livePhase: current.0, liveEntrySec: current.1, liveGraphStartSec: current.2,
+                                    droppedTotal: dropped.load(ordering: .relaxed), buckets: buckets)
+    }
+}
+
 /// Дырка в звуке, замеренная на звуковом потоке: когда кончилась (`BlendClock`) и сколько длилась, мс.
 struct BlendRenderGap: Sendable, Equatable {
     var endSec: Double
@@ -155,6 +315,18 @@ final class BlendDeckDSP: @unchecked Sendable {
         /// Скорость дека (`AVPlayer.rate`), которую главный поток передал сюда: тап стоит до растяжки времени, и на
         /// 0,5× блоки приходят вдвое реже (`noteBlock`).
         var speed = 1.0
+    }
+
+    let flight = BlendPCMFlight()
+    @MainActor func pcmFlight(since: Double) -> BlendPCMFlightReport { flight.snapshot(since: since) }
+
+    // Only the tap callback reads audio-thread-owned speed/dip/automation values.
+    func recordFlight(_ timing: BlendPCMFlightTiming, ended: UInt64, frames: Int, rate: Double,
+                      mask: UInt8 = 0, error: Int32 = 0, mediaMs: Double? = nil,
+                      input: Float? = nil, output: Float? = nil) {
+        flight.record(timing, ended: ended, frames: frames, sampleRate: rate, speed: speedSeen,
+                      invalidMask: mask, error: error, mediaMs: mediaMs, input: input, output: output,
+                      program: !automation.isIdle, dipped: dipGain < 0.999)
     }
 
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
@@ -384,7 +556,9 @@ final class BlendDeckDSP: @unchecked Sendable {
     func prepare(sampleRate rate: Double, channels count: Int, maxFrames: Int) {
         monitor.withLock {
             $0.prepares &+= 1
-            $0.observation = BlendPCMObservation(began: mach_absolute_time())
+            let boundary = mach_absolute_time()
+            flight.resetGraph(at: boundary)
+            $0.observation = BlendPCMObservation(began: boundary)
         }
         lastBlockTicks = 0
         sampleRate = rate > 0 ? rate : 44100
@@ -408,7 +582,9 @@ final class BlendDeckDSP: @unchecked Sendable {
     func unprepare() {
         monitor.withLock {
             $0.unprepares &+= 1
-            $0.observation = BlendPCMObservation(began: mach_absolute_time())
+            let boundary = mach_absolute_time()
+            flight.resetGraph(at: boundary)
+            $0.observation = BlendPCMObservation(began: boundary)
         }
         lastBlockTicks = 0
         ready = false

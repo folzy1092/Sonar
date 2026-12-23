@@ -25,7 +25,7 @@ PLAYS = {'resolve.begin', 'resolve.ok', 'resolve.failed', 'resolve.retry', 'retr
          'pcm.not_observed', 'pcm.unavailable', 'handoff', 'rate.return', 'rate.result', 'item.status', 'item.attached',
          'session.route', 'session.volume', 'session.media_lost', 'session.media_reset',
          'session.interruption.began', 'session.interruption.ended', 'session.category.failed', 'session.activate.failed', 'player.control',
-         'play.requested', 'play.not_requested', 'output.monitor', 'output.stale', 'output.dsp_silent', 'output.unknown',
+         'play.requested', 'play.not_requested', 'output.flight', 'output.monitor', 'output.stale', 'output.dsp_silent', 'output.unknown',
          'output.recovered', 'output.marker', 'output.outcome', 'output.action', 'output.attached', 'output.unheld', 'output.released'}
 ROUTE_FAMILIES = {'a2dp','hfp','bt_le','speaker','receiver','headphones','none','other'}
 OUTPUT_STATES = {'inactive', 'hls', 'settling', 'seeking', 'noTap', 'invalidBuffer', 'noBlock', 'staleTap', 'quietInput',
@@ -121,6 +121,158 @@ def output_snapshot(f, elapsed):
     return snap
 
 
+FLIGHT_PHASES = {1:'incoming_handoff', 2:'outgoing_retirement', 3:'early', 4:'middle', 5:'late',
+                 6:'marked_no_sound', 7:'outcome', 8:'manual_export',9:'peer_at_mark',10:'peer_at_outcome',11:'peer_at_export'}
+FLIGHT_INTS = set('''oldOp path slot deckSerial epoch graphAgeMs fenceAgeMs seekPending posMs state rateMilli
+volumeMilli muted intent interrupted hold duck ramp systemVolumeMilli captureMs livePhase liveAgeMs
+bufferAheadMs itemStatus empty keepUp ranges fromMs toMs bins otherGraph crossEdge dropTotal
+firstMs lastMs valid invalid unknown quiet atten signal frames requested drops cadenceMs budgetMs sourceMs
+dspMs cadenceEndMs sourceCode firstMediaMs lastMediaMs programBlocks dipBlocks geomMask sourceFlags inputMaxDb outputMaxDb reduced omitted detail heard'''.split())
+CONTROL_EVENTS = {'handoff','player.control','item.status','resolve.begin','resolve.ok','resolve.failed','ready.rejected',
+                  'rate.result','rate.return','output.action','output.marker','output.outcome','session.volume',
+                  'session.route','session.interruption.began','session.interruption.ended','session.media_lost',
+                  'session.media_reset','play.requested','play.not_requested'}
+
+
+def bounded_scalar(key, raw):
+    if key in {'sourceCode','sourceFlags'}:
+        if not re.fullmatch(r'-?[0-9]{1,10}',raw or ''):
+            return None
+        n = int(raw)
+        lo, hi = (-2**31,2**31-1) if key=='sourceCode' else (0,2**32-1)
+        return n if lo<=n<=hi else None
+    n = number(raw)
+    if n is None:
+        return None
+    if key in {'inputMaxDb','outputMaxDb'}:
+        return n if -120<=n<=24 else None
+    if key in {'muted','intent','interrupted','hold','duck','ramp','seekPending','keepUp','empty','shouldResume','sameItem','detail','protectedMute'}:
+        return n if n in (0,1) else None
+    if key in {'slot','path','state','itemStatus','livePhase','heard','phase'}:
+        return n if -1 <= n <= 8 else None
+    if key in {'systemVolumeMilli','volumeMilli'}:
+        return n if 0 <= n <= 1000 else None
+    if key in {'actualMilli','goalMilli','temporaryMilli','previousMilli','fromMilli','requestedMilli','rateMilli'}:
+        return n if -1 <= n <= 10000 else None
+    if key in {'reason','geomMask','sourceFlags','channels','step'}:
+        return n if -1 <= n <= 512 else None
+    if key in {'firstMs','lastMs','fromMs','toMs','cadenceEndMs'}:
+        return n if -46000 <= n <= 0 else None
+    return n if -1 <= n <= 86_400_000 else None
+
+
+def view_control(p, event, f, elapsed):
+    if event not in CONTROL_EVENTS:
+        return
+    t = p.setdefault('control_timeline', [])
+    row = {'atMs':elapsed, 'event':event}
+    for k in ('rateMilli','previousMilli','actualMilli','goalMilli','temporaryMilli','systemVolumeMilli',
+              'heard','marker','nowOp','markOp','sameItem','reason','shouldResume','state','channels',
+              'bufferAheadMs','keepUp','itemStatus','empty','ranges','waitedMs','writeMs','step','protectedMute',
+              'requestedMilli','fromMilli'):
+        if (v := bounded_scalar(k,f.get(k))) is not None:
+            row[k] = v
+    for k, vocab in (('waiting',{'buffer_rate','minimize_stalls','no_item','none','other'}),('route', ROUTE_FAMILIES),
+                     ('previous',ROUTE_FAMILIES),('action',{'seek','resume','pause','load','next','previous'}),
+                     ('source',{'local','file','hls'}),('phase',{'pcm_fresh','hls_transport','timeout','stopped'})):
+        if k in f:
+            row[k] = allowed(f[k], vocab)
+    t.append(row)
+    if len(t) > 96:
+        del t[0]
+        p['control_events_omitted'] = p.get('control_events_omitted', 0) + 1
+
+
+def flight_row(p, f, elapsed):
+    phase, marker = number(f.get('phase')), number(f.get('marker'))
+    if phase not in FLIGHT_PHASES or marker is None or marker < 0:
+        return
+    flights = p.setdefault('flights', [])
+    # Native writer emits one complete chunk atomically. Never associate a bin with a different mark.
+    if 'captureMs' in f:
+        v = {'phase':FLIGHT_PHASES[phase], 'marker':marker, 'recordedMs':elapsed, 'bins':[], 'hotspots':[],
+             'host':{k:v for k in FLIGHT_INTS if k in f and (v := bounded_scalar(k,f[k])) is not None}}
+        v['host']['route'] = allowed(f.get('route'), ROUTE_FAMILIES)
+        flights.append(v)
+        if len(flights) > 24:
+            del flights[0]
+            p['flights_omitted'] = p.get('flights_omitted',0)+1
+        return
+    if not flights:
+        return
+    v = flights[-1]
+    if v['phase'] != FLIGHT_PHASES[phase] or v['marker'] != marker or v['recordedMs'] != elapsed:
+        return
+    if (missing := number(f.get('omitted'))) is not None and missing > 0:
+        v['rows_omitted'] = missing
+    elif 'fromMs' in f or f.get('detail') == '1':
+        dst = v['hotspots'] if 'detail' in f else v['bins']
+        if len(dst) < 12:
+            dst.append({k:v for k in FLIGHT_INTS if k in f and (v := bounded_scalar(k,f[k])) is not None})
+
+
+def finish_flight(v):
+    h, bins = v['host'], v['bins']
+    tests = []
+    # Observations are for this one deck/window. They are not diagnoses of the whole acoustic mix.
+    if h.get('path') == 3:
+        tests.append('player_item_mismatch_at_capture')
+    if h.get('interrupted') == 1:
+        tests.append('session_interrupted_at_capture')
+    if h.get('state') == 1 and h.get('empty') == 1 and h.get('bufferAheadMs',-1) == 0:
+        tests.append('player_waiting_empty_buffer_at_capture')
+    if h.get('muted') == 1 or h.get('volumeMilli') == 0 or h.get('systemVolumeMilli') == 0:
+        tests.append('mute_or_zero_volume_at_capture')
+    if h.get('path') == 1:
+        tests.append('hls_no_tap_measurement')
+    if h.get('livePhase') in (1,2) and h.get('liveAgeMs',-1) >= 500:
+        tests.append('source_call_pending_at_capture' if h['livePhase']==1 else 'post_source_callback_pending_at_capture')
+    if any(b.get('invalid',0)>0 for b in bins):
+        tests.append('invalid_source_or_buffer_observed')
+    if any(b.get('atten',0)>0 for b in bins):
+        tests.append('input_to_output_attenuation_observed')
+    if any(b.get('budgetMs',-1)>0 and b.get('cadenceMs',0) > b['budgetMs']+20 for b in bins):
+        tests.append('callback_cadence_gap_observed')
+    if any(b.get('signal',0)>0 for b in bins):
+        tests.append('paired_digital_signal_in_observed_blocks')
+    age = h.get('fenceAgeMs',-1)
+    for b in bins:
+        b['fence_scope'] = ('unknown' if age < 0 or 'toMs' not in b or 'fromMs' not in b else
+                            'before' if b['toMs'] < -age else 'straddles' if b['fromMs'] < -age else 'after')
+    v['observations'] = tests
+    # Narrow the scope only when there is a human "no sound" marker. A checkpoint without a marker
+    # is not an incident, and a single healthy tap cannot absolve later or unobserved segments.
+    if v['phase']=='marked_no_sound':
+        recent = [b for b in bins if b.get('fence_scope')=='after' and -2100 <= b.get('fromMs',-100000)
+                  and b.get('bins',0)>0 and b.get('drops')==0 and b.get('otherGraph')==0]
+        if h.get('path')==3:
+            answer='host_item_ownership_mismatch'
+        elif h.get('interrupted')==1:
+            answer='session_interruption_present'
+        elif h.get('state')==1 and h.get('empty')==1 and h.get('bufferAheadMs')==0:
+            answer='player_waiting_with_empty_buffer'
+        elif h.get('muted')==1 or h.get('volumeMilli')==0 or h.get('systemVolumeMilli')==0:
+            answer='mute_or_zero_level_present'
+        elif h.get('path')!=0 or h.get('seekPending')!=0:
+            answer='insufficient_signal_coverage'
+        elif any(b.get('invalid',0)>0 for b in recent):
+            answer='source_or_format_error_observed_near_mark'
+        elif any(b.get('atten',0)>0 for b in recent):
+            answer='attenuation_between_tap_input_and_output_near_mark'
+        elif recent and any(b.get('signal',0)>0 for b in recent):
+            answer='nonquiet_output_seen_at_tap_device_unobservable'
+        else:
+            answer='insufficient_signal_coverage'
+        v['localization'] = answer
+
+    v['coverage'] = 'sampled_bins_with_unknown_intervals' if any(b.get('bins',0)>0 for b in bins) else 'no_matching_bins'
+    v['physical_output'] = 'not_measured'
+    if v['phase'].startswith('peer_'):
+        v['scope']='peer_deck_only'
+    if v['phase']=='outgoing_retirement':
+        v['scope'] = 'old_deck_only'
+
+
 def playback_row(ops, counters, match):
     op, track, gen, lane, elapsed, event, tail = match.groups()
     # Do not silently combine different operations, even from a malformed/concatenated export.
@@ -133,6 +285,10 @@ def playback_row(ops, counters, match):
     elapsed = int(elapsed)
     p['first_ms'].setdefault(event, elapsed)
     f = fields(tail or '')
+    if event == 'output.flight':
+        flight_row(p, f, elapsed)
+        return
+    view_control(p, event, f, elapsed)
     if event == 'handoff' and lane == 'promoted' and re.fullmatch(r't[0-9]{1,9}-[a-f0-9]{4}', f.get('blendId','')):
         p['blend_id'] = f['blendId']  # explicit only; never join via timestamp, slot reuse or nearby metadata
     if event in ('session.route', 'session.volume', 'session.media_lost', 'session.media_reset'):
@@ -236,14 +392,97 @@ def legacy_notice(counters, msg):
             counters['legacy_transport_mentions'][service + ':' + (why or 'unspecified')] += 1
 
 
-def analyze(stream):
+# PCM100 v1 is a sparse numeric CSV. Explicit section and exact known header/columns; do not
+# echo unexpected text (possibly copied provider metadata). The default JSON is a small index.
+PCM100_SECTION = b'PCM100 (relative ms; no acoustic output)'
+PCM100_KEYS = 'op gen phase marker atMs slot path serial epoch graphAgeMs windowMs otherGraph edge dropTotal rows omitted'.split()
+PCM100_COLS = 'firstMs,lastMs,valid,invalid,unknown,signal,quiet,reduced,atten,inputMaxDb,outputMaxDb,cadenceMs,budgetMs,cadenceEndMs,sourceMs,dspMs,drops,sourceCode,geomMask'
+def pcm100_index(lines, include):
+    idx, cur, columns, active, last = [], None, False, False, None
+    for line in lines:
+        if line == b'ACTIONS':
+            break
+        if line == PCM100_SECTION:
+            active, cur, columns = True, None, False
+            continue
+        if not active:
+            continue
+        if line.startswith(b'PCM100 v1 '):
+            cur, columns, last = None, False, None
+            if len(line)>768 or len(idx)>=6:
+                continue
+            words = line.split()[2:]
+            if len(words) != len(PCM100_KEYS):
+                continue
+            nums=[]
+            for key, word in zip(PCM100_KEYS,words):
+                prefix = key.encode() + b'='
+                if not word.startswith(prefix) or not re.fullmatch(rb'-?[0-9]{1,19}', word[len(prefix):]):
+                    break
+                nums.append(int(word[len(prefix):]))
+            if len(nums) != len(words):
+                continue
+            meta = dict(zip(PCM100_KEYS,nums))
+            if not (6<=meta['phase']<=11 and 0<=meta['rows']<=450 and 0<=meta['omitted']<=450
+                    and meta['windowMs']==40000 and 0<=meta['path']<=4 and -1<=meta['slot']<=1):
+                continue
+            cur = dict(meta, valid_rows=0, malformed_rows=0)
+            if include:
+                cur['columns'] = PCM100_COLS.split(',')
+                cur['data'] = []
+            idx.append(cur)
+            continue
+        if cur is None:
+            continue
+        if line == PCM100_COLS.encode():
+            columns = True
+            continue
+        if not (line.startswith(b'B,') and columns):
+            cur, columns = None, False
+            continue
+        raw = line[2:].split(b',') if len(line)<=512 else []
+        if len(raw)!=19 or cur['valid_rows']>=cur['rows']:
+            cur['malformed_rows']+=1
+            continue
+        vals=[]
+        for i,v in enumerate(raw):
+            if v==b'?' and 9<=i<=15:
+                vals.append(None)
+            elif re.fullmatch(rb'-?[0-9]{1,19}',v):
+                vals.append(int(v))
+            else:
+                break
+        ok=len(vals)==19
+        if ok:
+            a,b=vals[:2]; numbers=vals[2:9]+[vals[16]]
+            ok= (-40000<=a<=b<=0 and (last is None or a>=last)
+                 and all(0<=n<=2**63-1 for n in numbers) and sum(vals[4:9])==vals[2]
+                 and all(n is None or -120<=n<=24 for n in vals[9:11])
+                 and all(n is None or 0<=n<=999999999 for n in [vals[11],vals[12],vals[14],vals[15]])
+                 and (vals[13] is None or -999999999<=vals[13]<=0)
+                 and -2**31<=vals[17]<2**31 and 0<=vals[18]<=255)
+        if not ok:
+            cur['malformed_rows']+=1
+            continue
+        cur['valid_rows']+=1; last=a
+        if include:
+            cur['data'].append(vals)
+    for entry in idx:
+        entry['complete_encoding'] = entry['valid_rows']==entry['rows'] and entry['malformed_rows']==0
+    return idx
+
+
+def analyze(stream, include_pcm100=False):
     data = stream.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise ValueError('input exceeds 2 MiB; provide one Sonar session export')
     counters = {k: Counter() for k in ('input', 'http_responses', 'transport_events', 'legacy_http_error_mentions',
                                        'legacy_transport_mentions', 'legacy_auth_notes')}
     transitions, ops, last_tid, active_tid, promotion = {}, {}, None, None, None
-    for line in data.splitlines():
+    lines = data.splitlines()
+    for line in lines:
+        if line == PCM100_SECTION:
+            break  # independently decoded; not a legacy event or a human action
         if line.strip() == b'ACTIONS':
             break  # user interaction history is never needed or echoed
         if len(line) > 16384:
@@ -294,22 +533,28 @@ def analyze(stream):
             if msg.startswith(('трек:', 'Sonar ')):
                 promotion = None
             legacy_notice(counters, msg)
+    for op in ops.values():
+        for v in op.get('flights', []):
+            finish_flight(v)
+        if 'control_timeline' in op:
+            op['control_timeline'].sort(key=lambda row: row['atMs'])
     return {
         'measurement': 'proxy, not acoustic; absent event = no evidence, not zero',
-        'counts': counters, 'transitions': list(transitions.values()), 'playback_ops': list(ops.values())
+        'pcm100': pcm100_index(lines, include_pcm100), 'counts': counters, 'transitions': list(transitions.values()), 'playback_ops': list(ops.values())
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', nargs='?', default='-', help='local session TXT, or - for stdin; max 2 MiB')
+    parser.add_argument('--pcm100', action='store_true', help='include exact numeric 100 ms CSV rows (default: index only)')
     args = parser.parse_args()
     try:
         if args.log == '-':
-            report = analyze(sys.stdin.buffer)
+            report = analyze(sys.stdin.buffer, args.pcm100)
         else:
             with open(args.log, 'rb') as stream:
-                report = analyze(stream)
+                report = analyze(stream, args.pcm100)
     except OSError:
         parser.exit(2, 'Cannot read local session export.\n')  # no local path in shareable output
     except ValueError as exc:

@@ -67,6 +67,7 @@ final class BlendDeckDSP {
     var gapEnds = [UInt64](repeating: 0, count: 8), gapMillis = [Float](repeating: 0, count: 8)
 ''' + atomic + '\n' + snapshot + '\n' + latest + '\n' + record + '\n' + bad + '\n' + mark + '''
     func resetObservation() { monitor.withLock {
+        let boundary = mach_absolute_time()
 ''' + resets[0] + '''
     }}
 }

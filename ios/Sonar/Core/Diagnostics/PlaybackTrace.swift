@@ -94,10 +94,52 @@ enum PlaybackTrace {
         }
     }
 
+    /// Keep a few complete flights, independently of high-volume ordinary traces. Never cut a row.
+    struct Flights {
+        private struct Chunk { let op, phase, marker: Int; let text: String }
+        private var chunks: [Chunk] = []
+        mutating func save(op: Int, phase: Int, marker: Int, text: String) {
+            guard !text.isEmpty, text.utf8.count <= 6144, (1...11).contains(phase) else { return }
+            chunks.removeAll { $0.op == op && $0.phase == phase && $0.marker == marker }
+            if phase == 8 { chunks.removeAll { $0.phase == 8 || $0.phase == 11 } } // latest explicitly requested export
+            chunks.append(.init(op: op, phase: phase, marker: marker, text: text))
+            let automatic = Set(chunks.filter { $0.phase < 6 }.map(\.op)).sorted().suffix(3)
+            let manual = Set(chunks.filter { $0.marker > 0 }.map(\.marker)).sorted().suffix(2)
+            chunks.removeAll { ($0.phase < 6 && !automatic.contains($0.op)) || ($0.marker > 0 && !manual.contains($0.marker)) }
+        }
+        // At most (3*5 + 2*4 + 2) complete entries of 6 KiB.
+        var text: String { chunks.map(\.text).joined(separator: "\n") }
+    }
+
+    /// Full-resolution numeric rows for the latest user marker, its outcome and latest export;
+    /// each has a primary and optional peer. The aggregate archive separately retains two markers.
+    struct CompactFlights {
+        static let chunkLimit = 64 * 1024
+        private var byPhase: [Int: String] = [:]
+        private var currentMarker: Int?
+        mutating func save(phase: Int, marker: Int, text: String?) {
+            switch phase {
+            case 6:
+                currentMarker = marker
+                for p in [6,7,9,10] { byPhase.removeValue(forKey:p) }
+            case 7,9,10:
+                guard marker > 0, currentMarker == marker else { return }
+                if phase == 7 { byPhase.removeValue(forKey:10) }
+            case 8: byPhase.removeValue(forKey:11)
+            case 11: break
+            default: return
+            }
+            byPhase.removeValue(forKey:phase)
+            guard let text, !text.isEmpty, text.utf8.count <= Self.chunkLimit else { return }
+            byPhase[phase] = text
+        }
+        var text: String { [6,9,7,10,8,11].compactMap { byPhase[$0] }.joined(separator:"\n") }
+    }
+
     /// Whole records with amortized O(1) eviction. Only playback milestones enter this ring,
     /// so bursts from unrelated background/auth jobs cannot erase the original attempt.
     struct Ring {
-        var limit = exportBytes - 256 * 1024
+        var limit = exportBytes - 640 * 1024
         private var records: [String?] = []
         private var head = 0
         private(set) var bytes = 0

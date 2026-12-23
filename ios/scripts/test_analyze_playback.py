@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from analyze_playback import analyze, LIMIT
+from analyze_playback import analyze, LIMIT, PCM100_COLS, PCM100_SECTION
 
 
 def report(*lines):
@@ -27,6 +27,64 @@ def speed(at):
 
 
 class PlaybackAnalysis(unittest.TestCase):
+    def test_pcm100_csv_numeric_only_boundary_order_and_unknown_values(self):
+        chunk='PCM100 v1 op=3 gen=2 phase=6 marker=1 atMs=90000 slot=1 path=0 serial=6 epoch=2 graphAgeMs=20000 windowMs=40000 otherGraph=1 edge=0 dropTotal=2 rows=2 omitted=5'
+        # Accounting: 2 valid = one unmeasured + one post-DSP signal; signed FourCC, '?' and zero are different.
+        v='B,-650,-625,2,1,1,1,0,0,0,?,-20,130,20,-635,12,?,2,-2147483648,1'
+        fixture='\n'.join([PCM100_SECTION.decode(),chunk,PCM100_COLS,v,v.replace('-650','-150').replace('-625','-125'),
+                             'B,SECRET','ACTIONS','ignored private event'])
+        summary=report(fixture)
+        one=summary['pcm100'][0]; self.assertEqual((one['valid_rows'],one['malformed_rows'],one['omitted']), (2,1,5))
+        self.assertNotIn('data',one); self.assertFalse(one['complete_encoding'])
+        expanded=analyze(io.BytesIO(fixture.encode()),include_pcm100=True)
+        self.assertIsNone(expanded['pcm100'][0]['data'][0][9])
+        self.assertNotIn('SECRET',json.dumps(expanded))
+        # Invalid samples must never become legitimate signals or false times.
+        for bad in [v.replace(',-20,',',35,'), v.replace('1,1,0,0,0','1,0,0,0,0'), v.replace('-2147483648','-2147483649'),
+                    v.replace('-650','-40001'), v.replace('12,?,','12,X,')]:
+            c=report(PCM100_SECTION.decode(),chunk,PCM100_COLS,bad)['pcm100'][0]
+            self.assertEqual((c['valid_rows'],c['malformed_rows']),(0,1))
+        self.assertEqual(report(PCM100_SECTION.decode(),chunk.replace('phase=6','phase=1'),PCM100_COLS,v)['pcm100'],[])
+
+    def test_flight_orders_events_and_marks_same_track_with_separate_gaps(self):
+        op = report(play('rate.result','step=2 requestedMilli=1000 writeMs=440 protectedMute=0',t=600),
+            play('rate.result','step=1 requestedMilli=1030 writeMs=0 protectedMute=1',t=100),
+            play('output.flight','phase=6 marker=1 captureMs=3000 path=0 fenceAgeMs=2000 seekPending=0 route=a2dp'),
+            play('output.flight','phase=6 marker=1 fromMs=-1000 toMs=0 bins=8 valid=10 signal=10 drops=0 otherGraph=0'),
+            play('output.flight','phase=6 marker=1 detail=1 firstMs=-650 cadenceMs=130 budgetMs=20 inputMaxDb=-20 outputMaxDb=-48'),
+            play('output.flight','phase=6 marker=1 detail=1 firstMs=-210 cadenceMs=105 budgetMs=19'))['playback_ops'][0]
+        self.assertEqual([r['step'] for r in op['control_timeline']], [1,2])
+        f=op['flights'][0]
+        self.assertEqual([r['firstMs'] for r in f['hotspots']],[-650,-210])
+        self.assertEqual(f['hotspots'][0]['outputMaxDb'],-48)
+        self.assertEqual(f['localization'],'nonquiet_output_seen_at_tap_device_unobservable')
+        self.assertEqual(f['physical_output'],'not_measured')
+
+    def test_missing_dropped_preseek_and_retiring_never_become_audible(self):
+        for record in ['fromMs=-1000 toMs=0 bins=0', 'fromMs=-1000 toMs=0 bins=4 invalid=2 drops=3 otherGraph=0',
+                       'fromMs=-2000 toMs=-1000 bins=5 atten=3 drops=0 otherGraph=0']:
+            f=report(play('output.flight','phase=6 marker=1 captureMs=3000 path=0 fenceAgeMs=400 seekPending=0'),
+                     play('output.flight','phase=6 marker=1 '+record))['playback_ops'][0]['flights'][0]
+            self.assertEqual(f['localization'],'insufficient_signal_coverage')
+        fs=report(play('output.flight','phase=2 marker=0 captureMs=360 oldOp=6 path=0'),
+                  play('output.flight','phase=2 marker=0 oldOp=6 fromMs=-1000 toMs=0 bins=5 atten=8'))['playback_ops'][0]['flights']
+        self.assertEqual(fs[0]['scope'],'old_deck_only')
+        self.assertNotIn('localization',fs[0])
+
+    def test_correlated_source_dsp_and_unknown_no_false_mark(self):
+        for extra,path,answer in [('invalid=1 sourceCode=1718449215',0,'source_or_format_error_observed_near_mark'),
+                                  ('atten=3 reduced=2',0,'attenuation_between_tap_input_and_output_near_mark'),
+                                  ('quiet=10',1,'insufficient_signal_coverage')]:
+            f=report(play('output.flight',f'phase=6 marker=3 captureMs=5000 path={path} fenceAgeMs=2200 seekPending=0'),
+                     play('output.flight','phase=6 marker=3 fromMs=-1000 toMs=0 bins=8 drops=0 otherGraph=0 '+extra))['playback_ops'][0]['flights'][0]
+            self.assertEqual(f['localization'],answer)
+            if path==0 and 'invalid' in extra: self.assertEqual(f['bins'][0]['sourceCode'],1718449215)
+        f=report(play('output.flight','phase=8 marker=0 captureMs=100 path=1 url=SECRET route=SECRET'),
+                 play('output.flight','phase=8 marker=0 omitted=6'),
+                 play('output.flight','phase=6 marker=2 detail=1 firstMs=-200'))['playback_ops'][0]['flights'][0]
+        self.assertNotIn('SECRET',json.dumps(f));self.assertNotIn('localization',f)
+        self.assertEqual(f['rows_omitted'],6);self.assertEqual(f['hotspots'],[])
+
     def test_later_stale_is_not_erased_by_first_success_or_exposed_payload(self):
         r = report(play('pcm.observed'), play('clock.advanced'),
                    play('output.monitor', 'condition=liveTap sampleAgeMs=12 outDb=-18', t=250),

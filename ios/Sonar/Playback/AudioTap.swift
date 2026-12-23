@@ -55,10 +55,18 @@ enum AudioTap {
             process: { tap, frames, _, buffers, framesOut, flagsOut in
                 // кусок файла этого блока — по нему дек сведения знает такт перехода
                 var range = CMTimeRange.invalid
-                let status = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut)
                 let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                guard status == noErr else { context.noteInvalidBlock(); return }
-                context.process(buffers, frames: Int(framesOut.pointee), range: range)
+                let entered = mach_absolute_time()
+                context.blend?.flight.enter(entered)
+                defer { context.blend?.flight.finish(entered) }
+                let status = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut)
+                let sourceReady = mach_absolute_time()
+                context.blend?.flight.sourceReturned(entered)
+                // Output parameters are undefined on source failure; never read them there.
+                let timing = BlendPCMFlightTiming(entered: entered, sourceReady: sourceReady, requested: Int(frames),
+                                                  flags: status == noErr ? flagsOut.pointee : 0)
+                guard status == noErr else { context.sourceFailed(timing, status: status); return }
+                context.process(buffers, frames: Int(framesOut.pointee), range: range, timing: timing)
             }
         )
         var unmanaged: Unmanaged<MTAudioProcessingTap>?
@@ -140,7 +148,7 @@ final class TapContext: @unchecked Sendable {
     private let params: AudioTapParams
     /// Выравниватель для этого трека (нет — громкость уже выровнена по R128).
     private let useLeveler: Bool
-    private let blend: BlendDeckDSP?
+    fileprivate let blend: BlendDeckDSP?
     private var version = -1
     private var sampleRate: Double = 44100
     private var ready = false
@@ -249,8 +257,20 @@ final class TapContext: @unchecked Sendable {
 
     func noteInvalidBlock() { blend?.noteInvalidBlock() }
 
-    func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange) {
-        guard ready, frames > 0 else { noteInvalidBlock(); return }
+    func sourceFailed(_ timing: BlendPCMFlightTiming, status: OSStatus) {
+        noteInvalidBlock()
+        blend?.recordFlight(timing, ended: timing.sourceReady, frames: 0, rate: sampleRate, mask: 1, error: status)
+    }
+
+    func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange,
+                 timing: BlendPCMFlightTiming? = nil) {
+        guard ready, frames > 0 else {
+            noteInvalidBlock()
+            if let timing {
+                blend?.recordFlight(timing, ended: mach_absolute_time(), frames: frames, rate: sampleRate, mask: !ready ? 2 : 4)
+            }
+            return
+        }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
         // framesOut alone is not evidence that the callback delivered readable PCM for this deck.
         let arrival = mach_absolute_time()
@@ -271,6 +291,11 @@ final class TapContext: @unchecked Sendable {
                 blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal,
                                  inputPeak: inputPeak, outputPeak: outputPeak, effectsMask: effectsMask, mediaStartMs: sourceStart)
             } else { noteInvalidBlock() }
+            if let timing {
+                blend?.recordFlight(timing, ended: mach_absolute_time(), frames: frames, rate: sampleRate,
+                                    mask: valid && layout.complete ? 0 : 8, mediaMs: sourceStart,
+                                    input: inputPeak, output: outputPeak)
+            }
         }
         refresh()
         let blending = blend?.begin(startMs: sourceStart, durationMs: Self.ms(range.duration) ?? 0,
