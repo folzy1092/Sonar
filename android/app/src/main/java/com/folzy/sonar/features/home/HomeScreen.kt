@@ -347,7 +347,7 @@ private fun WaveTitle(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = t("Моя волна"),
+            text = t("Sonar Mix"),
             style = TypeScale.display.style(FontWeight.Black),
             color = Theme.text,
             modifier = Modifier.semantics { heading() },

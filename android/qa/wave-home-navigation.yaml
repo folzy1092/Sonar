@@ -7,7 +7,7 @@ appId: com.folzy.sonar.wavepreview
 - assertVisible:
     text: 'Волна|Wave'
     selected: true
-- assertVisible: 'Моя волна|My Wave'
+- assertVisible: '^Sonar Mix$'
 - assertVisible: '${TRACK_TITLE_RE}'
 - assertNotVisible: 'Пауза|Pause'
 - assertNotVisible: 'Главная|Home'
@@ -28,6 +28,6 @@ appId: com.folzy.sonar.wavepreview
           selected: true
       - assertVisible: 'Любимые|Favorites'
       - tapOn: 'Волна|Wave'
-      - assertVisible: 'Моя волна|My Wave'
+      - assertVisible: '^Sonar Mix$'
       - assertVisible: '${TRACK_TITLE_RE}'
       - assertNotVisible: 'Пауза|Pause'
