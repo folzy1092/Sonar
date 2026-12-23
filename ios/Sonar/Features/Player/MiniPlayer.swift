@@ -125,8 +125,7 @@ struct MiniPlayer: View {
                 let action = direction == .left ? frame.left : frame.right
                 if let neighbor = frame.neighbor(direction), engine.neighbor(for: action)?.ref == neighbor.track.ref {
                     settling = true
-                    Haptics.tap()
-                    engine.swipe(to: action) // звук переключается один раз, не после анимации
+                    Haptics.trackStep(at: engine.pos) { engine.swipe(to: action) } // звук переключается один раз, не после анимации
                     finish(at: -CGFloat(neighbor.slot) * CoverCarousel.step(width: width))
                 } else {
                     if action == .like { GestureRunner.perform(action, track: frame.pages[0].track) }

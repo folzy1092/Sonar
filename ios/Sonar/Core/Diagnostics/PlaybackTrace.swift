@@ -147,6 +147,8 @@ struct PlaybackOutputWatch {
         return validAt != nil || invalidAt != nil ? .preEpoch : .missing
     }
 
+    static func isFresh(_ ageMs: Int) -> Bool { (0..<1500).contains(ageMs) }
+
     static func classify(expected: Bool, hls: Bool, hasTap: Bool, delayed: Bool,
                          window: Double, ageMs: Int?, scope: Scope, input: Int?, output: Int?) -> Condition {
         guard expected else { return .inactive }
@@ -156,7 +158,7 @@ struct PlaybackOutputWatch {
         if scope == .seekPending { return .seeking }
         if scope == .invalid { return .invalidBuffer } // a newer malformed callback supersedes any saved valid peak
         guard scope == .current, let ageMs else { return window < 1.5 ? .settling : .noBlock }
-        guard ageMs < 1500 else { return .staleTap }
+        guard isFresh(ageMs) else { return .staleTap }
         guard let input, let output else { return .unmeasured } // bypass: don't scan an otherwise untouched buffer
         if input >= -54 && output <= -80 && input - output >= 35 { return .attenuated }
         if input < -54 && output < -54 { return .quietInput }

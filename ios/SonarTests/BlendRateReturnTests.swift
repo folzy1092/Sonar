@@ -49,6 +49,7 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     var startDelaySec = 0.25
     /// Перестройка рендера AVPlayer после записи скорости играющему деку.
     var writeStallSec = 0.2
+    var callbackDuringWrite = false
     /// Тап молчит после записи (HLS / тап не вернулся) — PCM не придёт.
     var pcmLost = false
     var current = true
@@ -105,6 +106,7 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
         let audible = !isPaused
         speed = Double(rate)
         if audible { stallLeft = writeStallSec }
+        if callbackDuringWrite { pcmAt = clock() }
         note(.back(rate, audible: audible))
     }
     func duck(_ down: Bool) {
@@ -418,6 +420,18 @@ private final class Bench {
 
 @MainActor
 final class BlendRateReturnTests: XCTestCase {
+    func testCallbackDuringRateCommandIsNotEvidenceOfPostWritePCM() {
+        let s = Bench(heard: 1.05) // single, protected write
+        s.deck.pcmLost = true
+        s.deck.callbackDuringWrite = true
+        var results: [BlendRateReturn.Measurement] = []
+        s.back.onMeasurement = { results.append($0) }
+        s.ended()
+        s.advance(4)
+        XCTAssertEqual(results.map(\.phase), ["timeout"])
+        XCTAssertFalse(s.back.isDucked)
+    }
+
     func testFreshFileLargeReturnUsesTwoSmallerWritesWithoutMutingPlayback() throws {
         for goal: Float in [1, 0.85, 2] {
             let from = goal * 1.077

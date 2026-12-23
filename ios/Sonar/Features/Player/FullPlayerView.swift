@@ -404,9 +404,10 @@ struct FullPlayerView: View {
         let direction = CoverSwipe.direction(dx: dx, predicted: predicted, width: coverFrame.width)
         let action = direction.map { Gestures.action(settings, .player, $0) } ?? .off
         if let direction, action == .next || action == .previous, engine.neighbor(for: action) != nil {
-            Haptics.tap()
             flipDir = direction == .left ? -1 : 1
-            withAnimation(.easeOut(duration: Self.flipDuration)) { engine.swipe(to: action) }
+            withAnimation(.easeOut(duration: Self.flipDuration)) {
+                Haptics.trackStep(at: engine.pos) { engine.swipe(to: action) }
+            }
             return
         }
         if direction != nil, action == .like { GestureRunner.perform(action, track: engine.current) }
@@ -1373,14 +1374,16 @@ struct FullPlayerView: View {
             .accessibilityLabel(t("Повтор"))
             .accessibilityValue(RepeatUI.value(of: t(RepeatUI.labelKey(engine.repeatMode))))
             Spacer(minLength: 0)
-            Button { engine.previous() } label: { skipIcon(.prev) }
+            Button { Haptics.trackStep(at: engine.pos) { engine.previous() } } label: { skipIcon(.prev) }
+                .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale, haptic: false))
             Spacer(minLength: 0)
             Button(action: togglePlayback) {
                 playButton
                     .frame(width: m.playCircle, height: m.playCircle)
             }
             Spacer(minLength: 0)
-            Button { engine.next() } label: { skipIcon(.next) }
+            Button { Haptics.trackStep(at: engine.pos) { engine.next() } } label: { skipIcon(.next) }
+                .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale, haptic: false))
             Spacer(minLength: 0)
             Button { engine.toggleShuffle() } label: {
                 PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",

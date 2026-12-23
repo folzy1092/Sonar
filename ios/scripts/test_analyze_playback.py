@@ -207,6 +207,50 @@ class PlaybackAnalysis(unittest.TestCase):
                 self.assertEqual(snap['sampleAgeMs'],age)
                 self.assertNotIn('outDb',snap)
 
+    def test_outcome_snapshot_only_for_measured_original_attempt(self):
+        for now_op, age, expect in [(1, 21, True), (1, 1700, False), (2, 20, False)]:
+            p = report(play('output.marker','marker=1', t=100),
+                       play('output.outcome',f'marker=1 markOp=1 nowOp={now_op} heard=1 condition=liveTap sampleScope=current sampleAgeMs={age} outDb=-3 route=a2dp',t=200))['playback_ops'][0]
+            r = p['observed_output']['user_reports'][0]
+            self.assertEqual('outcome_snapshot' in r, now_op == 1)
+            self.assertEqual('outDb' in r.get('outcome_snapshot',{}), expect)
+            if now_op == 1:
+                self.assertEqual(r['outcome_snapshot']['elapsedMs'], 200)
+                self.assertEqual(r['outcome_snapshot']['route'], 'a2dp')
+        changed = report(play('output.marker','marker=1'), play('output.outcome','marker=1 markOp=1 nowOp=1 sameItem=0 heard=1'))['playback_ops'][0]['observed_output']
+        self.assertEqual(changed['user_reports'][0]['outcome'], 'different_item')
+        self.assertNotIn('last_user_outcome', changed)
+        old = report(play('output.marker','marker=1'),play('output.outcome','marker=1 markOp=1 nowOp=1 heard=1'))
+        self.assertNotIn('outcome_snapshot', old['playback_ops'][0]['observed_output']['user_reports'][0])
+
+    def test_interruption_events_are_ordered_per_attempt_not_commanded_play(self):
+        rows = [play('session.interruption.began', 'reason=2', t=210),
+                play('session.interruption.ended','shouldResume=1',t=230),
+                play('session.interruption.began', t=240),
+                play('session.interruption.ended','shouldResume=0',t=260,op=2,gen=3)]
+        one, two = report(*rows)['playback_ops']
+        self.assertEqual(one['interruptions'], [{'atMs':210,'phase':'began','reason':2},
+                          {'atMs':230,'phase':'ended','shouldResume':True}, {'atMs':240,'phase':'began'}])
+        self.assertEqual(two['interruptions'], [{'atMs':260,'phase':'ended','shouldResume':False}])
+        self.assertNotIn('play.requested', one['first_ms'])
+        self.assertEqual(len(report(*rows[:1]*12)['playback_ops'][0]['interruptions']), 8)
+
+    def test_session_signals_redact_names_bound_history_and_read_legacy(self):
+        rows = [play('session.volume', 'systemVolumeMilli=300', t=t) for t in range(20)]
+        rows += [play('session.route','route=hfp previous=a2dp reason=3 channels=1', t=21),
+                 play('session.media_lost', t=22), play('session.media_reset', t=23),
+                 play('session.route','route=PRIVATE previous=PRIVATE reason=999999 systemVolumeMilli=-5', t=24)]
+        events = report(*rows)['playback_ops'][0]['session_signals']
+        self.assertEqual(len(events), 16)
+        self.assertEqual(events[0]['systemVolumeMilli'], 300)
+        self.assertEqual(events[-4], {'atMs':21,'event':'session.route','previous':'a2dp','route':'hfp','reason':3,'channels':1})
+        self.assertEqual(events[-3]['event'], 'session.media_lost')
+        self.assertEqual(events[-2]['event'], 'session.media_reset')
+        self.assertNotIn('PRIVATE', json.dumps(events))
+        self.assertNotIn('reason', events[-1])
+        old = report(play('session.route','outputs=1 channels=2'))['playback_ops'][0]['session_signals'][0]
+        self.assertNotIn('route', old)  # can't infer A2DP from stereo alone
+
     def test_invalid_input_and_bound(self):
         r = analyze(io.BytesIO(b'\xff\n12:00:00.000 PLAY a\n12:00:00.000 INFO  BLEND a\n' + b'x' * 17000))
         self.assertEqual(r['counts']['input'], {'non_event_rows': 1, 'malformed_play': 1, 'malformed_blend': 1, 'oversized_rows': 1})

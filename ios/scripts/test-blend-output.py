@@ -28,6 +28,7 @@ latest = declaration(d, 'var latestPCMBlock:')
 snapshot = declaration(d, 'var pcmObservation:')
 record = declaration(d, 'func noteBlock(')
 bad = declaration(d, 'func noteInvalidBlock()')
+mark = declaration(d, 'func markRateRequest()')
 admit = declaration('Playback/BlendPlayerDeck.swift', 'func outputConfirmed()')
 # Exercise precisely the same snapshot reset as the production lifecycle callbacks.
 resets = [x.strip() for x in (src/d).read_text().splitlines() if '$0.observation = BlendPCMObservation(' in x]
@@ -64,7 +65,7 @@ final class BlendDeckDSP {
     struct Automation { let isIdle=true }; let automation=Automation()
     static let gapSlackSec = 0.06, gapCapacity = 8
     var gapEnds = [UInt64](repeating: 0, count: 8), gapMillis = [Float](repeating: 0, count: 8)
-''' + atomic + '\n' + snapshot + '\n' + latest + '\n' + record + '\n' + bad + '''
+''' + atomic + '\n' + snapshot + '\n' + latest + '\n' + record + '\n' + bad + '\n' + mark + '''
     func resetObservation() { monitor.withLock {
 ''' + resets[0] + '''
     }}
@@ -108,6 +109,22 @@ valid(955)
 check("a delayed pre-prepare block cannot become fresh in the new graph", deck.dsp.latestPCMBlock==0)
 valid(970); _ = deck.outputConfirmed(); valid(980)
 check("post-prepare quiet input qualifies again", deck.outputConfirmed())
+valid(1000)
+BlendClock.tick.store(1010, ordering:.relaxed)
+deck.dsp.markRateRequest()
+valid(1030); valid(1070)
+let pair=deck.dsp.pcmObservation
+check("adjacent callbacks around request, not poll or acoustic time",pair.rateBefore==1000 && pair.rateAfter==1030
+    && abs(pair.rateBlockBudget-128.0/44100.0)<1e-8 && pair.rateCallbackNote?.contains("tapSpanMs=30.0")==true)
+BlendClock.tick.store(1080, ordering:.relaxed); deck.dsp.markRateRequest()
+BlendClock.tick.store(1082, ordering:.relaxed); deck.dsp.noteInvalidBlock(); valid(1100); valid(1120)
+check("invalid callback crossing the fence is not counted",deck.dsp.pcmObservation.rateCallbackNote==nil)
+BlendClock.tick.store(1130, ordering:.relaxed); deck.dsp.markRateRequest()
+monitor.lock.lock(); valid(1140); monitor.lock.unlock(); valid(1160)
+check("missed sampling never substitutes a later pair",deck.dsp.pcmObservation.rateCallbackNote==nil)
+BlendClock.tick.store(1170, ordering:.relaxed); deck.dsp.markRateRequest()
+deck.dsp.resetObservation(); valid(1180)
+check("graph epoch reset clears rate measurement",deck.dsp.pcmObservation.rateRequest==0 && deck.dsp.pcmObservation.rateCallbackNote==nil)
 deck.player.currentItem=Item()
 check("replaced AVPlayerItem cannot qualify", !deck.outputConfirmed())
 exit(failed == 0 ? 0 : 1)

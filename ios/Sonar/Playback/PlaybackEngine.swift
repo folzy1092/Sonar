@@ -267,6 +267,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var outputWatch = PlaybackOutputWatch()
     @ObservationIgnored private var markerSequence = 0
     private(set) var soundMarker: Int?
+    @ObservationIgnored private weak var markedItem: AVPlayerItem?
     @ObservationIgnored private var markerAttempt: PlaybackTrace.Attempt?
 
     private func stopOutputWatch() {
@@ -335,7 +336,7 @@ final class PlaybackEngine {
                                                seeking: outputSeekPending != nil)
         let age = validAt.map { Int(min(999_999_999, max(0, now - $0) * 1000)) }
         // Never label levels from the previous epoch, or the last good block before a malformed callback, as current.
-        let measured = scope == .current ? obs : nil
+        let measured = scope == .current && age.map(PlaybackOutputWatch.isFresh) == true ? obs : nil
         let input = PlaybackOutputWatch.db(measured?.inputPeak), output = PlaybackOutputWatch.db(measured?.outputPeak)
         let system = AVAudioSession.sharedInstance()
         let owns = player.currentItem === item && deck?.player === player
@@ -354,14 +355,7 @@ final class PlaybackEngine {
         guard let event = explicit ?? outputWatch.event(state, elapsed: elapsed) else { return }
         // Only fixed route families and anonymous process-local IDs, never UID/name, URLs or PCM samples.
         let ports = system.currentRoute.outputs.map(\.portType)
-        let route: StaticString
-        if ports.contains(.bluetoothA2DP) { route = "a2dp" }
-        else if ports.contains(.bluetoothHFP) { route = "hfp" }
-        else if ports.contains(.bluetoothLE) { route = "bt_le" }
-        else if ports.contains(.builtInSpeaker) { route = "speaker" }
-        else if ports.contains(.builtInReceiver) { route = "receiver" }
-        else if ports.contains(.headphones) { route = "headphones" }
-        else { route = ports.isEmpty ? "none" : "other" }
+        let route = Self.traceRouteFamily(ports)
         var fields: [PlaybackTrace.Field] = [.init("condition", output: state), .init("sampleScope", scope: scope), .init("epoch", outputEpoch),
             .init("slot", active), .init("owner", owns), .init("hasMix", item.audioMix != nil), .init("hls", isHLS),
             .init("posMs", ms(position)), .init("deltaMs", ms(delta)), .init("state", player.timeControlStatus.rawValue),
@@ -390,7 +384,8 @@ final class PlaybackEngine {
             .init("enabledAudio", enabled.count), .init("tappedTracks", tapped.count),
             .init("tappedEnabled", tapped.filter { enabledIDs.contains($0.trackID) }.count),
             .init("externalPlayback", player.isExternalPlaybackActive), .init("categoryPlayback", system.category == .playback),
-            .init("modeDefault", system.mode == .default), .init("routeLatencyMs", ms(system.outputLatency))]
+            .init("modeDefault", system.mode == .default), .init("routeLatencyMs", ms(system.outputLatency)),
+            .init("secondaryHint", system.secondaryAudioShouldBeSilencedHint)]
         if let sourceMs = measured?.mediaStartMs, sourceMs.isFinite, position.isFinite, abs(sourceMs) < 999_999_999 {
             fields += [.init("tapSourceMs", Int(sourceMs)), .init("tapMinusItemMs", ms(sourceMs / 1000 - position))]
         }
@@ -399,6 +394,16 @@ final class PlaybackEngine {
             .init("interrupted", sessionActivation.interrupted), .init("sleepMilli", ms(sleepGain)), .init("recapMilli", ms(recapGain)),
             .init("ramp", rampStart != nil || fadeIn != nil), .init("duck", rateReturn.isDucked), .init("hold", blendHold)]
         Journal.shared.trace(trace, event, fields + Self.traceItem(item) + extra)
+    }
+
+    nonisolated private static func traceRouteFamily(_ ports: [AVAudioSession.Port]) -> StaticString {
+        if ports.contains(.bluetoothA2DP) { return "a2dp" }
+        else if ports.contains(.bluetoothHFP) { return "hfp" }
+        else if ports.contains(.bluetoothLE) { return "bt_le" }
+        else if ports.contains(.builtInSpeaker) { return "speaker" }
+        else if ports.contains(.builtInReceiver) { return "receiver" }
+        else if ports.contains(.headphones) { return "headphones" }
+        else { return ports.isEmpty ? "none" : "other" }
     }
 
     private func outputSnapshot(_ stage: StaticString, _ fields: [PlaybackTrace.Field] = []) {
@@ -412,6 +417,7 @@ final class PlaybackEngine {
         markerSequence &+= 1
         soundMarker = markerSequence
         markerAttempt = trace
+        markedItem = item
         outputSnapshot("output.marker", [.init("marker", markerSequence)])
         return true
     }
@@ -431,9 +437,18 @@ final class PlaybackEngine {
 
     func reportMarkedOutput(heard: Bool?) {
         guard let trace = markerAttempt, let mark = soundMarker else { return }
-        Journal.shared.trace(trace, "output.outcome", [.init("marker", mark), .init("markOp", trace.id),
-            .init("nowOp", currentTrace?.id ?? 0), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)])
+        // The sheet can outlive the track. Never attach a different item's output to this answer.
+        let nowOp = currentTrace?.generation == loadToken ? (currentTrace?.id ?? 0) : 0
+        let sameItem = markedItem != nil && markedItem === currentItem && markedItem === player.currentItem
+        let fields: [PlaybackTrace.Field] = [.init("marker", mark), .init("markOp", trace.id),
+            .init("sameItem", sameItem), .init("nowOp", nowOp), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)]
+        if nowOp == trace.id, sameItem, let item = markedItem {
+            noteOutput(trace, item: item, now: BlendClock.now(), explicit: "output.outcome", extra: fields)
+        } else {
+            Journal.shared.trace(trace, "output.outcome", fields)
+        }
         markerAttempt = nil
+        markedItem = nil
         soundMarker = nil
     }
 
@@ -543,6 +558,7 @@ final class PlaybackEngine {
     /// (очередь из одних треков Spotify при «повторять всё»).
     @ObservationIgnored private var failStreak = 0
     @ObservationIgnored private var itemStatus: AnyCancellable?
+    @ObservationIgnored private var sessionSignals: [AnyCancellable] = []
     @ObservationIgnored private var timeControls: [AnyCancellable] = []
     @ObservationIgnored private var timeObservers: [Any] = []
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -718,6 +734,26 @@ final class PlaybackEngine {
                 })
         }
         let center = NotificationCenter.default
+        // Observations belong to this engine, not to an item. Never touch the route or activate the session here.
+        let audioSession = AVAudioSession.sharedInstance()
+        sessionSignals.append(audioSession.publisher(for: \.outputVolume, options: [.new])
+            .removeDuplicates()
+            .throttle(for: .milliseconds(200), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] value in
+                MainActor.assumeIsolated {
+                    guard let self, let trace = self.currentTrace, trace.generation == self.loadToken,
+                          value == AVAudioSession.sharedInstance().outputVolume else { return }
+                    Journal.shared.trace(trace, "session.volume", [.init("systemVolumeMilli", PlaybackTrace.rateMilli(value))])
+                }
+            })
+        sessionSignals.append(center.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let trace = self.currentTrace, trace.generation == self.loadToken else { return }
+                    Journal.shared.trace(trace, "session.media_lost")
+                }
+            })
         observers.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             // сам элемент через границу актора не передаём — только его идентичность
             let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
@@ -740,7 +776,8 @@ final class PlaybackEngine {
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init)
-            MainActor.assumeIsolated { self?.interrupted(type, resume: options?.contains(.shouldResume) == true) }
+            let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? Int
+            MainActor.assumeIsolated { self?.interrupted(type, resume: options?.contains(.shouldResume) == true, reason: reason) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
                                             object: nil, queue: .main) { [weak self] _ in
@@ -751,14 +788,17 @@ final class PlaybackEngine {
                 self.playingBeforeInterruption = false
                 self.pause() // reset is not permission to play, even if a pending resolve later finishes
                 self.isPlaying = false
-                if let trace = self.currentTrace { Journal.shared.trace(trace, "session.media_reset") }
+                if let trace = self.currentTrace, trace.generation == self.loadToken { Journal.shared.trace(trace, "session.media_reset") }
             }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
+            let previous = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
+                .map { Self.traceRouteFamily($0.outputs.map(\.portType)) }
             MainActor.assumeIsolated {
                 self?.blend.invalidateHandoff("смена_выхода")
-                self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)")
+                self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)", routeReason: reason,
+                                      previous: previous)
                 // наушники вынули — пауза, как у всех плееров
                 if reason == .oldDeviceUnavailable { self?.pause() } else { self?.armOutputWatch() }
             }
@@ -1514,13 +1554,17 @@ final class PlaybackEngine {
     }
 
     /// Только локальный журнал: без названий, идентификаторов устройств и анализа звукового потока.
-    private func noteAudioOutput(reason: String) {
+    private func noteAudioOutput(reason: String, routeReason: AVAudioSession.RouteChangeReason? = nil,
+                                 previous: StaticString? = nil) {
         let session = AVAudioSession.sharedInstance()
-        if let trace = currentTrace {
+        if let trace = currentTrace, trace.generation == loadToken {
             let ports = session.currentRoute.outputs.map(\.portType)
-            Journal.shared.trace(trace, "session.route", [.init("outputs", ports.count),
+            var fields: [PlaybackTrace.Field] = [.init("outputs", ports.count), .init("route", fixed: Self.traceRouteFamily(ports)),
                 .init("bluetooth", ports.contains(.bluetoothA2DP) || ports.contains(.bluetoothHFP) || ports.contains(.bluetoothLE)),
-                .init("speaker", ports.contains(.builtInSpeaker)), .init("channels", session.outputNumberOfChannels)])
+                .init("speaker", ports.contains(.builtInSpeaker)), .init("channels", session.outputNumberOfChannels)]
+            if let routeReason { fields.append(.init("reason", Int(routeReason.rawValue))) }
+            if let previous { fields.append(.init("previous", fixed: previous)) }
+            Journal.shared.trace(trace, "session.route", fields)
         }
         let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
         CrashLog.note("Аудиовыход: \(reason); тип: \(outputs.isEmpty ? "нет" : outputs); каналов: \(session.outputNumberOfChannels)")
@@ -2641,9 +2685,12 @@ final class PlaybackEngine {
     /// Звонок, Siri, будильник: система уже поставила паузу. После — по `audio.on_interruption`: вернуть
     /// плавно (с 20 % громкости), сразу или оставить на паузе. Возвращаем, только если до звонка играло и
     /// система разрешила (`shouldResume`; не разрешает, если пользователь включил другую музыку).
-    private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool) {
+    private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool, reason: Int? = nil) {
         switch type {
         case .began?:
+            if let trace = currentTrace, trace.generation == loadToken {
+                Journal.shared.trace(trace, "session.interruption.began", [.init("reason", reason ?? -1)])
+            }
             sessionActivation.beganInterruption()
             stopOutputWatch()
             blend.invalidateHandoff("прерывание_аудио")
@@ -2651,6 +2698,9 @@ final class PlaybackEngine {
             if isPlaying { pausedOutsideRoom = true }
             isPlaying = false
         case .ended?:
+            if let trace = currentTrace, trace.generation == loadToken {
+                Journal.shared.trace(trace, "session.interruption.ended", [.init("shouldResume", resume ? 1 : 0)])
+            }
             sessionActivation.endedInterruption()
             defer { playingBeforeInterruption = false }
             guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop else {
@@ -3065,6 +3115,7 @@ final class PlaybackEngine {
         naturalEndGate.clear()
         stopOutputWatch()
         markerAttempt = nil
+        markedItem = nil
         soundMarker = nil
         currentTrace = nil
         traceIdentity = PlaybackTrace.Identity()

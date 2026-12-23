@@ -61,6 +61,19 @@ struct BlendPCMObservation: Sendable {
     var prepares = 0
     var unprepares = 0
 
+    // First adjacent callbacks bracketing the latest rate request (ticks). Diagnostic only.
+    var rateRequest: UInt64 = 0
+    var rateBefore: UInt64 = 0
+    var rateAfter: UInt64 = 0
+    var rateBlockBudget: Double = 0
+
+    var rateCallbackNote: String? {
+        guard rateBefore != 0, rateBefore <= rateRequest, rateAfter > rateRequest else { return nil }
+        return String(format: "tapSpanMs=%.1f blockBudgetMs=%.1f tapAfterRequestMs=%.1f",
+                      BlendClock.seconds(ticks: rateAfter - rateBefore) * 1000, rateBlockBudget * 1000,
+                      BlendClock.seconds(ticks: rateAfter - rateRequest) * 1000)
+    }
+
     /// Фиксированный порог −80 dBFS по пику; не применяется в решениях о переходе.
     static func signal(_ value: Float) -> Bool { value.isFinite && abs(value) > 0.0001 }
 
@@ -255,6 +268,15 @@ final class BlendDeckDSP: @unchecked Sendable {
         monitor.withLock { $0.speed = value }
     }
 
+    /// Main thread, immediately before submitting a rate change. prepare/unprepare reset the window.
+    func markRateRequest() {
+        monitor.withLock {
+            $0.observation.rateRequest = mach_absolute_time()
+            $0.observation.rateBefore = 0
+            $0.observation.rateAfter = 0
+        }
+    }
+
     /// Nonempty AudioTap block, in the same monotonic clock as BlendClock.
     var pcmObservation: BlendPCMObservation {
         monitor.withLock { state in
@@ -308,6 +330,17 @@ final class BlendDeckDSP: @unchecked Sendable {
         let previous = lastBlockTicks
         let speed = monitor.withLockIfAvailable { state in
             if frames > 0, now > state.observation.began {
+                let mark = state.observation.rateRequest
+                // previous advances on EVERY valid callback, even when this try-lock failed.
+                // Never substitute a later pair if the straddling callback could not be recorded.
+                if mark != 0, state.observation.rateAfter == 0, previous > state.observation.began,
+                   previous <= mark, mark < now,
+                   lastBlockSec > 0, invalidPCMThrough.load(ordering: .acquiring) < previous {
+                    state.observation.rateBefore = previous
+                    state.observation.rateAfter = now
+                    let slowest = max(0.25, min(state.speed, speedSeen))
+                    state.observation.rateBlockBudget = lastBlockSec * max(1, 1 / slowest)
+                }
                 state.observation.block = now
                 state.observation.inputSignal = inputSignal
                 state.observation.outputSignal = outputSignal

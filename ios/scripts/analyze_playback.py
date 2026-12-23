@@ -23,9 +23,11 @@ PLAYS = {'resolve.begin', 'resolve.ok', 'resolve.failed', 'resolve.retry', 'retr
          'http.begin', 'http.response', 'http.transport', 'ready.wait', 'ready.rejected', 'seek.begin',
          'seek.rejected', 'deck.prepared', 'clock.advanced', 'clock.not_observed', 'pcm.observed',
          'pcm.not_observed', 'pcm.unavailable', 'handoff', 'rate.return', 'rate.result', 'item.status', 'item.attached',
-         'session.route', 'session.category.failed', 'session.activate.failed', 'player.control',
+         'session.route', 'session.volume', 'session.media_lost', 'session.media_reset',
+         'session.interruption.began', 'session.interruption.ended', 'session.category.failed', 'session.activate.failed', 'player.control',
          'play.requested', 'play.not_requested', 'output.monitor', 'output.stale', 'output.dsp_silent', 'output.unknown',
          'output.recovered', 'output.marker', 'output.outcome', 'output.action', 'output.attached', 'output.unheld', 'output.released'}
+ROUTE_FAMILIES = {'a2dp','hfp','bt_le','speaker','receiver','headphones','none','other'}
 OUTPUT_STATES = {'inactive', 'hls', 'settling', 'seeking', 'noTap', 'invalidBuffer', 'noBlock', 'staleTap', 'quietInput',
                  'attenuated', 'liveTap', 'unmeasured', 'delayedPoll'}
 
@@ -99,11 +101,11 @@ def output_snapshot(f, elapsed):
     for key in ('slot','epoch','deckSerial','owner','itemOwner','hasMix','audioTracks','enabledAudio','tappedTracks',
                 'tappedEnabled','sampleAgeMs','posMs','deltaMs','state','rateMilli','volumeMilli','systemVolumeMilli',
                 'muted','intent','channels','sessionPrepared','interrupted','hold','duck','externalPlayback',
-                'categoryPlayback','modeDefault','routeLatencyMs','prepares','unprepares','validBlocks','badBlocks'):
+                'categoryPlayback','modeDefault','secondaryHint','routeLatencyMs','prepares','unprepares','validBlocks','badBlocks'):
         if (v := number(f.get(key))) is not None:
             snap[key] = v
     for key, vocab in (('condition', OUTPUT_STATES), ('sampleScope', {'current','preEpoch','invalid','missing','seekPending'}),
-                       ('route', {'a2dp','hfp','bt_le','speaker','receiver','headphones','none','other'})):
+                       ('route', ROUTE_FAMILIES)):
         if key in f:
             snap[key] = allowed(f[key], vocab)
     # A same-epoch sample can be seconds old (e.g. a marker pressed on pause).
@@ -133,6 +135,28 @@ def playback_row(ops, counters, match):
     f = fields(tail or '')
     if event == 'handoff' and lane == 'promoted' and re.fullmatch(r't[0-9]{1,9}-[a-f0-9]{4}', f.get('blendId','')):
         p['blend_id'] = f['blendId']  # explicit only; never join via timestamp, slot reuse or nearby metadata
+    if event in ('session.route', 'session.volume', 'session.media_lost', 'session.media_reset'):
+        entries = p.setdefault('session_signals', [])
+        entry = {'atMs': elapsed, 'event': event}
+        for name, upper in (('reason', 255), ('channels', 128), ('systemVolumeMilli', 1000)):
+            if (v := number(f.get(name))) is not None and 0 <= v <= upper:
+                entry[name] = v
+        for name in ('route', 'previous'):
+            if name in f:
+                entry[name] = allowed(f[name], ROUTE_FAMILIES)
+        entries.append(entry)
+        del entries[:-16]
+        return
+    if event in ('session.interruption.began', 'session.interruption.ended'):
+        entries = p.setdefault('interruptions', [])
+        entry = {'atMs': elapsed, 'phase': event.rsplit('.', 1)[1]}
+        if entry['phase'] == 'began' and (v := number(f.get('reason'))) is not None and 0 <= v <= 255:
+            entry['reason'] = v  # optional, supplied by iOS; not the identity of another app
+        if entry['phase'] == 'ended' and f.get('shouldResume') in ('0', '1'):
+            entry['shouldResume'] = f['shouldResume'] == '1'  # OS hint, not proof of resumption
+        entries.append(entry)
+        del entries[:-8]
+        return
     if event.startswith('output.'):
         o = p.setdefault('observed_output', {'conditions': Counter(), 'acoustic_measurement': False})
         if 'condition' in f:
@@ -151,12 +175,14 @@ def playback_row(ops, counters, match):
             report = next((r for r in reversed(o.get('user_reports', [])) if r['marker'] == marker), None)
             if report is not None:
                 # A deferred answer may belong to a different song. Never credit this item's recovery.
-                same_op = number(f.get('nowOp')) == key[0]
+                same_op = number(f.get('nowOp')) == key[0] and f.get('sameItem', '1') == '1'
                 if event == 'output.action' and same_op:
                     report['last_action'] = {'kind': allowed(f.get('action'), {'seek','resume','pause','load','next','previous'}), 'atMs': elapsed}
                 if event == 'output.outcome' and number(f.get('markOp')) == key[0]:
-                    report['outcome'] = allowed(f.get('heard'), {'-1','0','1'}) if same_op else 'different_op'
-        if event == 'output.outcome' and f.get('heard') in ('0', '1', '-1') and (
+                    if same_op and 'condition' in f:
+                        report['outcome_snapshot'] = output_snapshot(f, elapsed)
+                    report['outcome'] = allowed(f.get('heard'), {'-1','0','1'}) if same_op else ('different_item' if number(f.get('nowOp')) == key[0] else 'different_op')
+        if event == 'output.outcome' and f.get('sameItem', '1') == '1' and f.get('heard') in ('0', '1', '-1') and (
                 'nowOp' not in f or (number(f.get('nowOp')) == key[0] and number(f.get('markOp')) == key[0])):
             o['last_user_outcome'] = {'1': 'heard', '0': 'still_silent', '-1': 'unspecified'}[f['heard']]
         if event == 'output.marker':

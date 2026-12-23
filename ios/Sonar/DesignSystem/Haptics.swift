@@ -20,6 +20,15 @@ enum Haptics {
         light.impactOccurred(intensity: 0.6)
     }
 
+    /// Ручной шаг по очереди: один едва заметный импульс после смены позиции, не при касании.
+    /// Позиция, а не ref: две одинаковые песни могут быть разными строками очереди.
+    static func trackStep(at position: @autoclosure () -> Int, _ move: () -> Void) {
+        let before = position()
+        move()
+        guard position() != before, enabled else { return }
+        soft.impactOccurred(intensity: 0.16)
+    }
+
     /// Мягкий толчок — касание живой картинки (поле точек героя).
     static func nudge() {
         guard enabled else { return }

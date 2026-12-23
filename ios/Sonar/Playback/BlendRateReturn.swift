@@ -37,6 +37,12 @@ protocol RateReturnDeck: AnyObject {
     func duck(_ down: Bool)
     /// Когда (часы `now`) тап последний раз отдал полный блок PCM (даже тишину); 0 — не отдавал.
     var lastPCMAt: Double { get }
+    /// Callback cadence at the source tap, not an acoustic gap.
+    var rateCallbackNote: String? { get }
+}
+
+extension RateReturnDeck {
+    var rateCallbackNote: String? { nil }
 }
 
 @MainActor
@@ -100,6 +106,7 @@ final class BlendRateReturn {
     /// Признак свежего PCM после записи: блок новее записанного в момент записи скорости и не старше 0,25 с.
     private var gate = BlendRenderGate()
     private var wroteAt = 0.0
+    private var writeCompletedAt = 0.0
     private var from: Float = 1
     private var requested: Float = 1
     private var measurementStep = 1
@@ -263,6 +270,7 @@ final class BlendRateReturn {
         requested = value
         wroteAt = now()
         deck.setRate(value)
+        writeCompletedAt = now()
         let next: Float? = intermediate ? value : nil
         if temporary != next {
             temporary = next
@@ -290,7 +298,8 @@ final class BlendRateReturn {
         onMeasurement?(measured)
         let line = String(format: "%.3f→%.3f", Double(from), Double(requested))
         let missing = !fresh ? (deck.hasTap ? " (PCM не дождались)" : " (подтверждения не дождались)") : ""
-        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=\(measurementStep) mute=\(ducked ? 1 : 0)\(missing)")
+        let window = deck.hasTap ? deck.rateCallbackNote ?? "tapSpanMs=unknown" : "tap=absent"
+        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=\(measurementStep) mute=\(ducked ? 1 : 0)\(missing) · \(window)")
         guard generation == currentGeneration else { return }
         guard needsFinalWrite else { return finish() }
         measurementStep = 2
@@ -311,7 +320,9 @@ final class BlendRateReturn {
     private func confirmed(_ deck: any RateReturnDeck, waited: Double) -> Bool {
         if deck.hasTap {
             let pcm = deck.lastPCMAt
-            guard pcm > 0 else { return false }
+            // AudioTap timestamps callback entry, not publication. A callback in flight
+            // during setRate() cannot confirm output after the command returned.
+            guard pcm > writeCompletedAt else { return false }
             return gate.accept(block: Self.ticks(pcm), age: now() - pcm)
         }
         return deck.isSteady && waited >= Self.hlsSettleSec - 1e-9
@@ -383,6 +394,7 @@ final class PlayerRateDeck: RateReturnDeck {
 
     func setRate(_ rate: Float) {
         guard isCurrent else { return }
+        dsp?.markRateRequest()
         if abs(player.defaultRate - rate) > 1e-5 { player.defaultRate = rate }
         dsp?.setSpeed(Double(rate))
         guard player.rate != 0, abs(player.rate - rate) > 1e-5 else { return }
@@ -420,6 +432,8 @@ final class PlayerRateDeck: RateReturnDeck {
             }
         }
     }
+
+    var rateCallbackNote: String? { dsp?.pcmObservation.rateCallbackNote }
 
     var lastPCMAt: Double {
         guard let block = dsp?.latestPCMBlock, block > 0 else { return 0 }
