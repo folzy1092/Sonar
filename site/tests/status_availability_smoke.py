@@ -4,7 +4,7 @@ import mimetypes
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from playwright.async_api import async_playwright, expect
 
@@ -18,14 +18,18 @@ async def check(browser, width):
     good = {"state": "ok", "checked_at": ts, "infra": [{"id": name, "state": "ok"} for name in ("api", "bot")],
             "platforms": [{"id": "genius", "state": "degraded", "ms": None}]}
     state = {"current": good, "history": {"days": [], "incidents": []}}
+    state["me"] = 503
     started, release = asyncio.Event(), asyncio.Event()
     delayed, errors = False, []
+    connectivity_requests = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     async def serve(route):
         nonlocal delayed
         u = urlparse(route.request.url)
         if u.hostname != "sonar.test":
+            if route.request.resource_type in ("xhr", "fetch"):
+                connectivity_requests.append(u.hostname)
             return await route.abort()
         if u.path == "/api/status":
             value = state["current"]
@@ -33,10 +37,18 @@ async def check(browser, width):
                 delayed = False
                 started.set()
                 await release.wait()
+            if value == "transport":
+                return await route.abort("connectionrefused")
+            if value == "malformed":
+                return await route.fulfill(status=200, content_type="application/json", body="bad JSON")
             return await route.fulfill(status=503 if value is None else 200, json=value or {})
         if u.path == "/api/status/history":
             value = state["history"]
             return await route.fulfill(status=503 if value is None else 200, json=value or {})
+        if u.path == "/api/web/me":
+            if state["me"] == "transport":
+                return await route.abort("connectionrefused")
+            return await route.fulfill(status=state["me"], json={})
         if u.path.startswith("/api/"):
             return await route.fulfill(status=404, json={})
         target = (DIST / u.path.lstrip("/")).resolve()
@@ -75,6 +87,12 @@ async def check(browser, width):
         await expect(api.locator("[data-bars]")).to_be_visible()
         await expect(legend).to_be_visible()
         await expect(genius.locator("..").locator("..")).to_be_hidden()
+        detail = page.locator("[data-banner-text]")
+        await expect(detail).to_have_text("Сервер ответил ошибкой. Попробуй позже.")
+        for failure, message in (("transport", "другую сеть или VPN"), ("malformed", "Не удалось прочитать ответ")):
+            state["current"] = failure
+            await poll()
+            await expect(detail).to_contain_text(message)
         # A recently returned response may contain an old observation.
         state["current"] = {**good, "checked_at": ts - 20 * 60_000}
         await poll()
@@ -92,9 +110,63 @@ async def check(browser, width):
         await (await old.value).body()
         await page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
         await expect(banner).to_have_attribute("data-state", "down")
+        await page.goto("https://sonar.test/account/")
+        message = page.locator("[data-boot-message]")
+        await expect(message).to_have_text("Сервер ответил ошибкой. Попробуй позже.")
+        for code, text in (("transport", "другую сеть или VPN"), (200, "Не удалось прочитать ответ")):
+            state["me"] = code
+            await page.locator("[data-boot-retry]").click()
+            await expect(message).to_contain_text(text)
+        state["me"] = 401
+        await page.locator("[data-boot-retry]").click()
+        await expect(page.locator("[data-view=login]")).to_be_visible()
+        await expect(message).to_be_hidden()
         assert not errors, errors
+        assert connectivity_requests == [], connectivity_requests  # manual comparison must not make a third-party probe
     finally:
         release.set()
+        await page.close()
+
+
+async def check_server_diag(browser):
+    """The actual self-contained server page; never probe a real service or log a user address."""
+    page = await browser.new_page(service_workers="block")
+    mode = "transport"
+    connectivity_requests = []
+
+    async def serve(route):
+        u = urlparse(route.request.url)
+        if u.hostname != "sonar.test":
+            if route.request.resource_type in ("xhr", "fetch"):
+                connectivity_requests.append(u.hostname)
+            return await route.abort()
+        if u.path == "/diag":
+            return await route.fulfill(path=DIST.parents[1] / "server/sonar/diag_page.html", content_type="text/html")
+        if u.path == "/api/diag":
+            return await route.fulfill(json={})
+        if u.path == "/api/diag/payload":
+            if mode == "transport":
+                return await route.abort("connectionrefused")
+            if mode == "http":
+                return await route.fulfill(status=503, body="")
+            kb = int(parse_qs(u.query)["kb"][0])
+            return await route.fulfill(body=bytes(kb * 1024))
+        return await route.fulfill(status=404)
+
+    await page.route("**/*", serve)
+    try:
+        await page.goto("https://sonar.test/diag")
+        summary = page.locator("#summary")
+        for mode, expected in (("transport", "другую сеть или VPN"), ("http", "HTTP 503"), ("ok", "Всё дошло: 30 из 30")):
+            await page.get_by_role("button", name="Проверить").click()
+            await expect(summary).to_contain_text(expected)
+            if mode == "transport":
+                await expect(summary).to_contain_text("Google")
+                await expect(summary).to_contain_text("для .ru")
+            else:
+                await expect(summary).not_to_contain_text("VPN")
+        assert connectivity_requests == [], connectivity_requests
+    finally:
         await page.close()
 
 
@@ -103,8 +175,9 @@ async def main():
         browser = await pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"))
         for width in (390, 1280):
             await check(browser, width)
+        await check_server_diag(browser)
         await browser.close()
-    print("PASS: real status board at 390 / 1280 px; no samples, independent failures, recovery, stale and late snapshots.")
+    print("PASS: /status and /account network, HTTP, invalid data and recovery at 390 / 1280 px; /diag network, HTTP and success.")
 
 
 if __name__ == "__main__":

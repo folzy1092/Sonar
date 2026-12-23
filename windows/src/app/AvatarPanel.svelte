@@ -65,7 +65,7 @@
   })
   const invites = $derived(usable ? roomLive.invites.slice(0, PANEL_ROWS) : [])
   const notice = $derived(
-    !account.signedIn ? t('Нужен вход') : account.checked && !account.reachable ? t('Сервер Sonar не отвечает') : offline.on ? t('Офлайн-режим') : '',
+    !account.signedIn ? t('Нужен вход') : offline.on ? t('Офлайн-режим') : account.checked && !account.reachable ? account.connectionIssue : '',
   )
 
   let lastLoad = 0

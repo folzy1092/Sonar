@@ -16,7 +16,7 @@ class MessagesEmptyNoteTest {
 
     @Test
     fun failedLoadSaysNoConnectionInsteadOfLoading() {
-        assertEquals("Нет связи с сервером Sonar", emptyNote(available = true, loaded = false, failed = true, threads = 0))
+        assertEquals("Не удалось загрузить данные. Попробуй еще раз.", emptyNote(available = true, loaded = false, failed = true, threads = 0))
         assertEquals("Загружаю…", emptyNote(available = true, loaded = false, failed = false, threads = 0))
     }
 

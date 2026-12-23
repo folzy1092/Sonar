@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+const probe = vi.hoisted(() => vi.fn(async (_forUpdate?: boolean): Promise<string|null> => null))
+vi.mock('./sonar-probe', () => ({ sonarProbe: probe }))
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '1.1.1+420' }))
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: async () => {} }))
 const invoke = vi.hoisted(() => vi.fn())
@@ -130,7 +132,7 @@ describe('«Бета» — через сервер Sonar, права занов�
     account.reread.mockRejectedValueOnce(new Error('error sending request'))
     await updater.check()
     expect(updater.phase).toBe('error')
-    expect(updater.error).toBe('Не удалось проверить доступ к бете: сервер Sonar не отвечает')
+    expect(updater.error).toBe('Не удалось проверить доступ к бете. Попробуй позже.')
     expect(called()).toEqual([])
     expect(updater.notice).toBeNull()
   })
@@ -144,7 +146,7 @@ describe('«Бета» — через сервер Sonar, права занов�
       const done = updater.check()
       await vi.advanceTimersByTimeAsync(20_000)
       await done
-      expect(updater.error).toBe('Не удалось проверить доступ к бете: сервер Sonar не отвечает')
+      expect(updater.error).toBe('Не удалось проверить доступ к бете. Попробуй позже.')
       expect(called()).toEqual([])
     } finally {
       vi.useRealTimers()
@@ -290,5 +292,34 @@ describe('история обновлений не оставляет пусту
       expect(updater.changelog).toEqual([])
       expect(fetch).not.toHaveBeenCalled()
     } finally { vi.unstubAllGlobals() }
+  })
+})
+
+describe('последовательная сетевая диагностика не меняет решение об обновлении', () => {
+  it('показывает подсказку о маршруте только при ошибке соединения с официальным Sonar', async () => {
+    const { SONAR_TRANSPORT, ROUTE_RU } = await import('./sonar-connection')
+    probe.mockResolvedValueOnce(ROUTE_RU)
+    invoke.mockRejectedValueOnce(SONAR_TRANSPORT)
+    await updater.check()
+    expect(updater.error).toBe(ROUTE_RU)
+    expect(probe).toHaveBeenLastCalledWith(true)
+    expect(called()).toEqual(['signed_update_check'])
+  })
+  it('ошибка 503 не превращается в совет про VPN, даже если диагностика вернула такую подсказку', async () => {
+    const { SONAR_SERVER_ERROR, ROUTE_RU } = await import('./sonar-connection')
+    probe.mockResolvedValueOnce(ROUTE_RU)
+    invoke.mockRejectedValueOnce(SONAR_SERVER_ERROR)
+    await updater.check()
+    expect(updater.error).toBe(SONAR_SERVER_ERROR)
+  })
+  it('независимая точка не блокирует найденный релиз и не вызывается в офлайне', async () => {
+    probe.mockReset()
+    probe.mockImplementationOnce(() => new Promise<null>(() => {}))
+    invoke.mockResolvedValueOnce(DETAILS)
+    await updater.check()
+    expect(updater.phase).toBe('available')
+    offline.on = true
+    await updater.check()
+    expect(probe).toHaveBeenCalledTimes(1)
   })
 })

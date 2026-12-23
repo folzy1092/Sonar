@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
   // открытые плейлисты (`/p/<код>`). Без входа или сети — одна честная заглушка, без пустых полок. Комнат пока нет —
@@ -9,6 +10,7 @@
   import UserFace from '../components/UserFace.svelte'
   import Nick from '../components/profile/Nick.svelte'
   import SonarCharts from '../components/SonarCharts.svelte'
+  import { SONAR_REQUEST_FAILED } from '../lib/sonar-connection'
   import { community } from '../lib/community.svelte'
   import { hoursLabel, ownFooter, PERIODS, SCOPES, share, TOP, TOP_MORE, type Period, type Scope } from '../lib/community'
   import { friends, NOW_EVERY_MS } from '../lib/friends.svelte'
@@ -28,7 +30,7 @@
   let scope = $state<Scope>('all')
   let more = $state(false)
 
-  const usable = $derived(account.signedIn && !offline.on)
+  const usable = $derived(account.signedIn && !offline.on && (!account.checked || account.reachable))
   const me = $derived(account.user?.username ?? '')
   const limit = $derived(more ? TOP_MORE : TOP)
 
@@ -84,11 +86,11 @@
 
   {#if !account.signedIn}
     <EmptyState icon="group" title={t('Нужен вход')} text={t('Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт.')} />
-  {:else if account.checked && !account.reachable}
-    <!-- вход и сеть есть, а сервер молчит: одна честная заглушка, а не «никто не слушает» во всех панелях -->
-    <EmptyState icon="wifiOff" title={t('Сервер Sonar не отвечает')} text={t('Друзья, чаты и слушатели появятся, когда он вернётся.')} />
   {:else if offline.on}
     <EmptyState icon="wifiOff" title={t('Офлайн-режим')} text={t('Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.')} />
+  {:else if account.checked && !account.reachable}
+    <EmptyState icon="wifiOff" title={t('Сообщество')} text={account.connectionIssue} />
+    <button class="link more" disabled={account.pinging} onclick={() => account.ping(true)}>{t('Повторить')}</button>
   {:else}
     <div class="grid">
       <div class="side">
@@ -206,7 +208,7 @@
             <button class="link more" onclick={() => (more = true)}>{t('Показать до {n}', { n: TOP_MORE })}</button>
           {/if}
         {:else if shown?.failed}
-          <p class="quiet">{t('Сервер не ответил, попробуй позже.')}</p>
+          <p class="quiet">{t(shownSonarFailure(shown.issue || SONAR_REQUEST_FAILED))}</p>
         {:else if shown}
           <p class="quiet">{scope === 'friends' ? t('Друзья за этот период ничего не слушали. Или прячут статистику.') : t('За этот период пусто.')}</p>
         {:else}

@@ -82,7 +82,7 @@
     try {
       if (await setReviewedBeta(on)) await updater.check()
       else toast.show(t('Бета недоступна для этого аккаунта'))
-    } catch { toast.show(t('Не удалось проверить доступ к бете: сервер Sonar не отвечает')) }
+    } catch { toast.show(t('Не удалось проверить доступ к бете. Попробуй позже.')) }
     finally { changing = false }
   }
 

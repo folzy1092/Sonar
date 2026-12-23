@@ -1,5 +1,6 @@
 // Живая часть /status: даты полосок на сегодня, подсказка при наведении на день, а когда у сайта есть
 // API (`API_URL` в config.ts) — опрос `GET /status` и `GET /status/history` раз в минуту.
+import { failureKind, fetchSonar, SonarHttpError } from '../lib/sonar-response'
 import { pluralIndex, type Lang } from '../i18n'
 import {
   HISTORY_DAYS,
@@ -23,7 +24,7 @@ import {
 interface Strings {
   api: string | null
   words: Record<State, string>
-  banner: Record<'ok' | 'degraded' | 'down' | 'error' | 'errorText', string>
+  banner: Record<'ok' | 'degraded' | 'down' | 'error' | 'network' | 'server' | 'other', string>
   ago: string
   justNow: string
   uptime: string
@@ -80,8 +81,8 @@ function initHints(root: HTMLElement, s: Strings, locale: string): void {
 }
 
 async function getJson(url: string): Promise<unknown> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'application/json' } })
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
+  const res = await fetchSonar(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new SonarHttpError(res.status)
   return res.json()
 }
 
@@ -92,7 +93,7 @@ function agoText(s: Strings, lang: Lang, checkedAt: number): string {
   return fill(forms[Math.min(pluralIndex(lang, n), forms.length - 1)], { n })
 }
 
-function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string, report: StatusReport | null): void {
+function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string, report: StatusReport | null, error: unknown): void {
   const banner = root.querySelector<HTMLElement>('[data-banner]')
   const title = root.querySelector<HTMLElement>('[data-banner-title]')
   const text = root.querySelector<HTMLElement>('[data-banner-text]')
@@ -100,7 +101,7 @@ function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string,
   if (!banner || !title || !text || !meta) return
   banner.dataset.state = report ? report.state : 'error'
   title.textContent = !report ? s.banner.error : report.state === 'none' ? s.words.none : s.banner[report.state]
-  text.textContent = s.banner.errorText
+  text.textContent = report ? '' : s.banner[failureKind(error)]
   text.hidden = report !== null
   meta.hidden = report === null
   if (report) {
@@ -228,7 +229,7 @@ async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string
   const rawHistory = history.status === 'fulfilled' ? history.value : null
   const days = parseHistory(rawHistory)
   relabelDays(root)  // includes midnight in a long-lived status tab
-  renderBanner(root, s, lang, locale, report)
+  renderBanner(root, s, lang, locale, report, status.status === 'rejected' ? status.reason : null)
   for (const row of rows(root)) renderRow(row, s, locale, report, days)
   for (const group of root.querySelectorAll<HTMLElement>('[data-status-group], [data-status-services]')) {
     group.hidden = !group.querySelector('[data-row]:not([hidden])')

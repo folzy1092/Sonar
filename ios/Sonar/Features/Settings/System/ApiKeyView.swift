@@ -16,27 +16,27 @@ struct ApiKeyView: View {
     @State private var confirmDelete = false
     @State private var showSignIn = false
     @State private var retrying = false
-    /// Последний запрос этого экрана остался без ответа сервера (`APIError.code == "network"`); ответил — снова `false`.
-    @State private var serverDown = false
+    /// Не удалось получить ключ или неизвестен результат его изменения. «Повторить» только читает:
+    /// перевыпуск и удаление нельзя автоматически повторять после потерянного ответа.
+    @State private var keyRequestFailed = false
 
-    /// Вошёл, а сервер не отвечает: кнопки неактивны, сверху одна строка и «Повторить» (FIXES Э5б §3.6). Пинг
-    /// `/health` бывает только при запуске и возврате в приложение — поэтому ещё и итог своего запроса, и офлайн-режим.
     private var offline: Bool {
-        account.signedIn && (serverDown || !account.reachable || OfflineMode.shared.isOn)
+        account.signedIn && (keyRequestFailed || OfflineMode.shared.isOn)
     }
 
     var body: some View {
         SystemScreen(title: t("Ключ API")) {
             if offline {
                 HStack(spacing: Sp.s3) {
-                    Text(t("Нет связи. Ключ создастся, когда сервер ответит"))
+                    Text(OfflineMode.shared.isOn ? t("Нет доступа к сети: включён офлайн-режим")
+                         : error ?? t("Проверяю…"))
                         .sonarFont(.small)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button(retrying ? t("Проверяю…") : t("Повторить")) { retry() }
                         .sonarFont(.small, weight: .semibold)
                         .foregroundStyle(Theme.accent)
-                        .disabled(retrying)
+                        .disabled(retrying || OfflineMode.shared.isOn)
                 }
                 .padding(.horizontal, Sp.s4)
                 .padding(.vertical, Sp.s3)
@@ -124,7 +124,7 @@ struct ApiKeyView: View {
         .animation(Motion.spring, value: offline)
         .animation(Motion.spring, value: error)
         .animation(Motion.spring, value: notice)
-        .task { await load() }
+        .task(id: OfflineMode.shared.isOn) { await load() }
         .sheet(isPresented: $showSignIn) { AuthGateView() }
         .onChange(of: account.signedIn) { _, signed in
             guard signed else { return }
@@ -172,24 +172,25 @@ struct ApiKeyView: View {
 
     private func load() async {
         defer { loading = false }
-        guard account.signedIn else { return }
+        guard account.signedIn, !OfflineMode.shared.isOn else { return }
         do {
             info = try await account.apiKey()
-            serverDown = false
+            keyRequestFailed = false
+            error = nil
+        } catch is CancellationError {
+            return
         } catch {
-            serverDown = (error as? APIError)?.code == "network"
+            keyRequestFailed = true
             self.error = t(error.localizedDescription)
         }
     }
 
-    /// «Повторить»: спросить сервер ещё раз; ответил — загрузить ключ.
+    /// «Повторить»: проверить сам ключ, а не дублировать операцию изменения.
     private func retry() {
         retrying = true
         Task {
             defer { retrying = false }
-            await account.checkServer()
-            guard account.reachable, !OfflineMode.shared.isOn else { return }
-            error = nil
+            guard !OfflineMode.shared.isOn else { return }
             loading = true
             await load()
         }
@@ -199,6 +200,11 @@ struct ApiKeyView: View {
         UIPasteboard.general.string = text
         Haptics.tap()
         notice = done
+    }
+
+    private func mutationUnconfirmed() {
+        keyRequestFailed = true
+        error = t("Не удалось подтвердить изменение ключа. Нажми «Повторить», чтобы проверить его статус.")
     }
 
     private func create() {
@@ -211,8 +217,10 @@ struct ApiKeyView: View {
                 revealed = true // новый ключ видно сразу — его обычно тут же копируют
                 notice = t("Ключ создан")
                 Haptics.tap()
+            } catch is CancellationError {
+                mutationUnconfirmed()
             } catch {
-                serverDown = (error as? APIError)?.code == "network"
+                keyRequestFailed = (error as? APIError)?.code == "network" || ((error as? APIError)?.status ?? 0) >= 500
                 self.error = t(error.localizedDescription)
             }
         }
@@ -228,8 +236,10 @@ struct ApiKeyView: View {
                 info = ApiKeyInfo(key: nil, createdAt: nil)
                 revealed = false
                 notice = t("Ключ удалён")
+            } catch is CancellationError {
+                mutationUnconfirmed()
             } catch {
-                serverDown = (error as? APIError)?.code == "network"
+                keyRequestFailed = (error as? APIError)?.code == "network" || ((error as? APIError)?.status ?? 0) >= 500
                 self.error = t(error.localizedDescription)
             }
         }

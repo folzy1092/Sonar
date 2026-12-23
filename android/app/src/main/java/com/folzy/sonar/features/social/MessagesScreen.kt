@@ -77,7 +77,7 @@ fun MessagesScreen(env: PageEnv, onOpenThread: (String) -> Unit, modifier: Modif
 /** Что сказать вместо списка: без входа, пока грузится (или сервер не ответил), пока тредов нет. */
 internal fun emptyNote(available: Boolean, loaded: Boolean, failed: Boolean, threads: Int): String? = when {
     !available -> "Друзья живут на сервере: без входа их не увидеть."
-    !loaded && failed -> "Нет связи с сервером Sonar"
+    !loaded && failed -> "Не удалось загрузить данные. Попробуй еще раз."
     !loaded -> "Загружаю…"
     threads == 0 -> "Открой профиль друга и нажми «Написать». Там же можно кинуть трек."
     else -> null

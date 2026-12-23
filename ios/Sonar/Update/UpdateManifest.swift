@@ -157,7 +157,7 @@ enum UpdateBetaAccess: Equatable, Sendable {
     case allowed, denied, serverDown
 
     static let deniedMessage = "Бета недоступна для этого аккаунта"
-    static let serverDownMessage = "Не удалось проверить доступ к бете: сервер Sonar не отвечает"
+    static let serverDownMessage = "Не удалось проверить доступ к бете. Попробуй позже."
 }
 
 struct UpdateManifest: Equatable, Sendable {

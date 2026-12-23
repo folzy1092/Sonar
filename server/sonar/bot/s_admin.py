@@ -46,20 +46,23 @@ STATUS_PLATFORMS = [("soundcloud", "SoundCloud", "logo_soundcloud"), ("yandex", 
 def status(items: dict[str, Item], online: int, users: int, uptime: float | None, owner: bool,
            unset: set[str] = frozenset(), day: int | None = None) -> Screen:
     """unset — пункты, которые ещё ни разу не работали (сайт, туннель до запуска): «не настроен», шапку не портят."""
+    unset = unset & {"site", "proxy"}  # обязательный API и сервисы не маскируем под ненастроенные
     items = {k: v for k, v in items.items() if k not in unset}
     g = items.get
     # Хранилище и подробности — только владельцу (решение 2026-11-25); остальным — «Основной» и платформы.
     infra_keys = ["main", "media", "proxy", "bot", "site", "storage"] if owner else ["main"]
     bad = [k for k in infra_keys if g(k) and g(k).state == DOWN and k not in ("site", "proxy")]
-    partial = any(i.state != OK for k, i in items.items() if k in infra_keys + ["soundcloud", "yandex"])
+    partial = any(i.state != OK for k, i in items.items() if k in infra_keys + ["bot", "soundcloud", "yandex"])
     names = {"main": "Основной", "media": "Медиа", "proxy": "Прокси", "bot": "Бот", "site": "Сайт", "storage": "Хранилище"}
     icons = {"main": "server", "media": "track", "proxy": "proxy", "bot": "bot", "site": "web", "storage": "storage"}
     if bad:
         head = f"{e('status_down')} <b>Сбой: {', '.join(names[k] for k in bad)}</b>"
     elif partial:
         head = f"{e('status_partial')} <b>Некоторые сервисы работают с перебоями</b>"
+    elif not g("main") or not g("bot"):
+        head = f"{e('info')} <b>Нет данных о состоянии Sonar</b>"
     else:
-        head = f"{e('status_ok')} <b>Все системы работают штатно</b>"
+        head = f"{e('status_ok')} <b>По проверке основной сервер и бот работают штатно</b>"
     infra = []
     for k in infra_keys:
         if k in unset:
@@ -82,6 +85,9 @@ def status(items: dict[str, Item], online: int, users: int, uptime: float | None
             + quote("\n".join(people))
             + quote(_tree(infra), "Инфраструктура:")
             + quote(_tree(platforms), "Музыкальные платформы:"))
+    if g("main") and g("main").state == OK and g("bot") and g("bot").state == OK and not (bad or partial):
+        html += ("\nЕсли приложение не подключается, открой Google или другой сайт. Если сайт открывается, "
+                 "попробуй другую сеть или VPN. Если VPN уже включен, проверь, не идет ли try-sonar.ru напрямую по правилу для .ru.")
     if owner:
         other = [f"{e('lyrics')} lrclib: {_mark(g('lrclib'), True)}", f"{e('lyrics')} Genius: {_mark(g('genius'), True)}"]
         other.append(f"{e('logo_telegram')} Telegram: {_mark(g('telegram'), True)}")

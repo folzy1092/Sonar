@@ -21,6 +21,8 @@
   let loadError = $state<string | null>(null)
   let lock = $state<ServiceLock>(FREE_LOCK)
 
+  import { sonarProbe } from '../../lib/sonar-probe'
+  let routeSummary = $state<string | null>(null)
   let checking = $state(false)
   let checks = $state<ServiceCheck[] | null>(null)
   let checkError = $state<string | null>(null)
@@ -29,11 +31,14 @@
   async function runCheck() {
     checking = true
     checkError = null
+    routeSummary = null
+    const route = sonarProbe().then(issue => { if (!offline.on) routeSummary = issue ?? 'Sonar доступен с этого устройства.' })
     try {
       checks = await api.checkServices()
     } catch (e) {
       checkError = errorText(e)
     } finally {
+      await route
       checking = false
     }
   }
@@ -101,6 +106,7 @@
       {checking ? t('Проверяю…') : t('Проверить')}
     </button>
   </div>
+  {#if routeSummary}<p class="muted" role="status">{t(routeSummary)}</p>{/if}
   {#if checkError}
     <p class="bad" transition:slide={{ duration: 180 }}>{checkError}</p>
   {:else if checks && checks.length === 0}

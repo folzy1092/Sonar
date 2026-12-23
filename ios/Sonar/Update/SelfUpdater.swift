@@ -793,7 +793,7 @@ enum SelfUpdateError: LocalizedError, Equatable, Sendable {
     /// Фоновая проверка про такое молчит: сеть и офлайн — не повод пугать пользователя.
     nonisolated var isTransient: Bool {
         switch self {
-        case .network, .offline: true
+        case .network, .offline, .serverStatus(500 ... 599): true
         default: false
         }
     }
@@ -801,7 +801,7 @@ enum SelfUpdateError: LocalizedError, Equatable, Sendable {
     /// Файл уже проверен по хешу и не подменён: сеть, офлайн и просрочка его не выбрасывают.
     nonisolated var keepsPreparedFile: Bool {
         switch self {
-        case .network, .offline, .expired: true
+        case .network, .offline, .expired, .serverStatus(500 ... 599): true
         default: false
         }
     }

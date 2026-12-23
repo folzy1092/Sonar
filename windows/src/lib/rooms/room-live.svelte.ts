@@ -1,3 +1,4 @@
+import { SONAR_REQUEST_FAILED, sonarFailureKey } from '../sonar-connection'
 // Живая комната совместного прослушивания (docs/ROOMS.md, API.md «Комнаты»; порт ↔ iOS `ios/Sonar/Core/Rooms/RoomLive.swift` (правила менять в обоих местах), сервер `api/rooms.py`).
 // REST — создать, позвать, найти мою открытую комнату (`room_api` в Rust: узкий белый список путей); игра — тот же
 // сокет `WS /api/live`, что у личных сообщений: события `room.*` приходят как `live-event`, отправка — `live_send`.
@@ -142,8 +143,9 @@ class RoomLive {
   /** Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния. */
   tracks = $state(new Map<string, Track>())
   loaded = $state(false)
-  /** Запрос списка упал (сервер не ответил) — экран пишет «нет связи», а не вечное «Загружаю…». */
+  /** Запрос списка упал — экран показывает причину, если она известна, а не вечное «Загружаю…». */
   loadFailed = $state(false)
+  loadIssue = $state(SONAR_REQUEST_FAILED)
   busy = $state(false)
   clock = $state<ClockEstimate | null>(null)
 
@@ -440,12 +442,14 @@ class RoomLive {
     this.resetIfOtherAccount()
     const current = this.currentSession()
     const version = ++this.inviteVersion
+    let issue = SONAR_REQUEST_FAILED
     const [mine] = await Promise.all([
-      roomApi<{ rooms: Room[]; invites: RoomInvite[] }>('GET', 'rooms').catch(() => null),
+      roomApi<{ rooms: Room[]; invites: RoomInvite[] }>('GET', 'rooms').catch((e) => { issue = sonarFailureKey(e); return null }),
       this.loadLimit(),
     ])
     if (!current()) return
     if (!mine) {
+      this.loadIssue = issue
       this.loadFailed = true
       return
     }

@@ -85,7 +85,8 @@ struct GeneralSettingsView: View {
         switch state {
         case .signedOut: t("Лайки, плейлисты и настройки на всех твоих устройствах")
         case .syncing: t("Синхронизирую…")
-        case let .failed(message): t(message)
+        case let .failed(message):
+            message == APIError.routeMessage ? t(message) + " " + t("Проверить подключение: раздел «Сеть» выше.") : t(message)
         case .storageBroken: t("Лайки или плейлисты не синхронизируются: файл повреждён")
         case .noTarget: t("Не с кем синхронизировать")
         case let .pending(count): t("Не отправлено: {count}", ["count": String(count)])
@@ -249,11 +250,28 @@ private struct LanguageSheet: View {
 
 /// «Сеть» (docs/OFFLINE.md §4): офлайн-режим и подсказка включить его, когда сеть пропала.
 private struct NetworkSection: View {
+    @State private var account = AccountStore.shared
+    @State private var checking = false
+    @State private var result: (URL, SonarConnectionProbe.Report)?
     @Environment(SettingsStore.self) private var settings
     @Environment(OfflineMode.self) private var offline
 
     var body: some View {
         SystemSection(title: t("Сеть"), footer: footer) {
+            if !offline.isOn, account.enabled(), let base = account.apiBaseURL {
+                let key = result.flatMap { $0.0 == base ? $0.1.message : nil } ?? account.healthError
+                SystemButtonRow(icon: .refresh, title: t(checking ? "Проверяю…" : "Проверить подключение"),
+                                subtitle: key.map { t($0) }, enabled: !checking) {
+                    checking = true
+                    Task {
+                        defer { checking = false }
+                        guard let report = await SonarConnectionProbe.shared.run(base: base),
+                              !offline.isOn, account.enabled(), account.apiBaseURL == base else { return }
+                        result = (base, report)
+                    }
+                }
+                RowDivider()
+            }
             SystemToggle(icon: .cloudOff, title: t("Офлайн-режим"),
                          subtitle: t("Sonar не выходит в интернет и показывает только скачанные треки и кэш волны. Для роуминга и слабой сети"),
                          isOn: Binding(get: { offline.isOn }, set: { offline.set($0) }))

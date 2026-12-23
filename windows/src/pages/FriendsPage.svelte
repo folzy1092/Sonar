@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Друзья» (этап 4, API.md «Друзья»): входящие заявки, поиск по @нику, список друзей, отправленные.
   // Открывается из Ctrl+K, с Главной («Все друзья») и из Аккаунт → Приватность.
   import { untrack } from 'svelte'
@@ -7,6 +8,7 @@
   import { friends } from '../lib/friends.svelte'
   import { cleanNick, type Member } from '../lib/friends-core'
   import { account } from '../lib/account.svelte'
+  import { sonarFailureKey } from '../lib/sonar-connection'
   import { errorText } from '../lib/api'
   import { toast } from '../lib/toast.svelte'
   import { router } from '../app/router.svelte'
@@ -22,7 +24,7 @@
   let query = $state('')
   let found = $state<Member[]>([])
   let searching = $state(false)
-  let searchFailed = $state(false)
+  let searchError = $state('')
   let timer: ReturnType<typeof setTimeout> | undefined
 
   // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
@@ -49,7 +51,7 @@
   $effect(() => {
     const q = cleanNick(query)
     clearTimeout(timer)
-    searchFailed = false
+    searchError = ''
     if (q.length < 2) {
       found = []
       return
@@ -60,10 +62,10 @@
       friends
         .search(q)
         .then((r) => cleanNick(query) === q && (found = r))
-        .catch(() => {
+        .catch((e) => {
           if (cleanNick(query) !== q) return
           found = []
-          searchFailed = true
+          searchError = sonarFailureKey(e)
         })
         .finally(() => cleanNick(query) === q && (searching = false))
     }, 250)
@@ -132,7 +134,7 @@
             {/if}
           </li>
         {:else}
-          <li class="none">{searching ? t('Ищу…') : searchFailed ? t('Нет связи с сервером Sonar') : t('Никого не нашлось')}</li>
+          <li class="none">{searching ? t('Ищу…') : searchError ? t(shownSonarFailure(searchError)) : t('Никого не нашлось')}</li>
         {/each}
       </ul>
     {/if}
@@ -152,7 +154,7 @@
 
     <h2>{t('Мои друзья')} {#if friends.list?.length}<span class="count">{friends.list.length}</span>{/if}</h2>
     {#if friends.list === null && friends.trouble === 'error'}
-      <p class="none">{t('Сервер Sonar не отвечает. Попробуй позже')}</p>
+      <p class="none">{t(shownSonarFailure(friends.listIssue))}</p>
     {:else if friends.list === null}
       <p class="none">{t('Загружаю…')}</p>
     {:else if !friends.list.length}

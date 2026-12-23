@@ -12,6 +12,8 @@ import { settings } from './settings.svelte'
 import { lang, t } from './i18n.svelte'
 import { offline } from './offline.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { sonarProbe } from './sonar-probe'
+import { SONAR_TRANSPORT, SONAR_SERVER_ERROR } from './sonar-connection'
 import { account } from './account.svelte'
 import { allowedChannels, channelSource, knownRights, updateChannel, type Channel as BuildChannel } from './beta'
 import { displayGroups, whatsNew, stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
@@ -27,7 +29,7 @@ const PROGRESS_EVERY = 150
 /** Страховка, чтобы «Проверяю…» не висело никогда. */
 const SERVER_CHECK_TIMEOUT = 60_000
 const ME_TIMEOUT = 20_000
-const BETA_UNREACHABLE = 'update:beta_unreachable: Sonar server did not answer the beta access check'
+const BETA_UNREACHABLE = 'update:beta_unreachable: Unable to verify beta access'
 
 class Updater {
   phase = $state<UpdatePhase>('idle')
@@ -75,6 +77,7 @@ class Updater {
   private timer: ReturnType<typeof setInterval> | null = null
   private started = false
   private sourceEpoch = 0
+  private checkId = 0
   /** Сколько байт реально пришло; в `got` (его читает интерфейс) попадает не чаще раза в `PROGRESS_EVERY`. */
   private received = 0
   private shownAt = 0
@@ -124,9 +127,12 @@ class Updater {
     const epoch = this.sourceEpoch
     const scope = reviewedAccount()
     const user = account.user?.id ?? null
+    const checkId = ++this.checkId
     this.route = null
     this.cachedNotes = []
     this.phase = 'checking'
+    // For an explicit update check, diagnose in parallel. Never gate or delay an update on Google.
+    const diagnostic = isTauri && !silent ? sonarProbe(true) : null
     this.error = ''
     this.notice = null
     try {
@@ -159,6 +165,12 @@ class Updater {
       this.phase = silent ? 'idle' : 'error'
       this.failedAt = 'check'
       this.error = humanUpdateError(e)
+      // No request replay. Never turn auth, HTTP, signature or an absent release into a VPN problem.
+      if (!silent && diagnostic && (String(e).includes('Update check timed out') || e === SONAR_TRANSPORT)) {
+        const original = this.error
+        const issue = await diagnostic
+        if (issue && !offline.on && checkId === this.checkId && epoch === this.sourceEpoch && this.phase === 'error' && this.error === original) this.error = t(issue)
+      }
     }
   }
 
@@ -373,7 +385,8 @@ export async function route(): Promise<Route> {
   let user: { build_channels?: unknown } | null
   try {
     user = await withTimeout(account.reread(), ME_TIMEOUT, BETA_UNREACHABLE)
-  } catch {
+  } catch (e) {
+    if (e === SONAR_TRANSPORT || e === SONAR_SERVER_ERROR) throw e
     throw new Error(BETA_UNREACHABLE)
   }
   const fresh = updateChannel(setting, user)

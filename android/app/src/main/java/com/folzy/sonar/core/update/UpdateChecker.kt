@@ -5,6 +5,7 @@ import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.net.SonarNetworkCheck
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -26,7 +27,7 @@ import kotlinx.serialization.json.jsonPrimitive
 // проверяется юнит-тестами на JVM без сети и без SharedPreferences.
 
 /** Ответ сервера: код и тело. */
-class UpdateReply(val code: Int, val body: String)
+class UpdateReply(val code: Int, val body: String, val localFailure: String? = null)
 
 /** История выбранного канала: пустая успешная выдача, ошибка и ожидание — разные состояния. */
 data class ReleaseArchive(
@@ -51,7 +52,7 @@ class ApiUpdateSource(private val api: () -> ApiClient, private val signedApi: (
         UpdateReply(if (signed && body.isEmpty()) 204 else OK, body)
     } catch (error: ApiError) {
         when (error.kind) {
-            ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> null
+            ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> UpdateReply(0, "", localFailure = error.message)
             else -> UpdateReply(error.status, "")
         }
     }
@@ -198,7 +199,10 @@ class UpdateChecker(
     private val sessionEpoch: () -> Long = { 0 },
     /** Свежие права перед проверкой беты; `null` — берутся из [allowedChannels] (как в юнит-тестах ленты). */
     private val betaRights: (suspend () -> BetaRights)? = null,
+    private val diagnoseConnection: (suspend () -> String)? = null,
+    private val diagnosisScope: CoroutineScope? = null,
 ) {
+    private val diagnosticGeneration = java.util.concurrent.atomic.AtomicLong()
     private val checking = AtomicBoolean(false)
     private val statusFlow = MutableStateFlow<UpdateStatus?>(null)
     private val checkingFlow = MutableStateFlow(false)
@@ -279,14 +283,27 @@ class UpdateChecker(
         // офлайн-режим: проверки обновлений нет вовсе (docs/OFFLINE.md §4.1)
         if (isOffline() || !checking.compareAndSet(false, true)) return
         checkingFlow.value = true
+        val generation = diagnosticGeneration.incrementAndGet()
         try {
             // Source/account can change while a request is running. Discard its result and service the new choice.
             while (!isOffline()) {
                 val requested = settings.channel to sessionEpoch()
                 val result = fetchStatus()
+                if (isOffline()) break
                 if (requested != (settings.channel to sessionEpoch())) continue
                 statusFlow.value = result
                 lastCheckedFlow.value = now()
+                // Publish the real failure first. A slow external probe must not block a retry or the update screen.
+                if (!silent && result is UpdateStatus.Failed && result.reason == ApiError.CONNECTION_HINT && diagnoseConnection != null) {
+                    diagnosisScope?.launch {
+                        val diagnosis = diagnoseConnection.invoke()
+                        if (generation == diagnosticGeneration.get() && !isOffline() &&
+                            requested == (settings.channel to sessionEpoch()) && statusFlow.value === result) {
+                            val reason = if (diagnosis == SonarNetworkCheck.ONLINE) SonarNetworkCheck.REQUEST_FAILED else diagnosis
+                            statusFlow.compareAndSet(result, UpdateStatus.Failed(reason, standalone = true))
+                        }
+                    }
+                }
                 if (silent && result is UpdateStatus.Available) showPopup(result.release)
                 break
             }
@@ -351,10 +368,12 @@ class UpdateChecker(
             else -> "updates/signed/android"
         }
         val reply = source.get("$prefix/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
-            ?: return UpdateStatus.Failed("Нет связи с сервером обновлений")
+            ?: return UpdateStatus.Failed(ApiError.CONNECTION_HINT)
         if (closed && (session != sessionToken() || bound != origin() || scope != accountId() || channel != channel() || isOffline())) {
             return UpdateStatus.Failed(DECISION_REPLACED)
         }
+        reply.localFailure?.let { return UpdateStatus.Failed(it) }
+        if (reply.code in 500..599) return UpdateStatus.Failed(ApiError.SERVER_RESPONSE_HINT)
         if (trust != null && reply.code == 204) return UpdateStatus.UpToDate(null)
         if (reply.code == NOT_FOUND) return UpdateStatus.Failed("Объявленных сборок пока нет")
         if (reply.code !in OK_RANGE) {
@@ -470,7 +489,7 @@ class UpdateChecker(
         const val BETA_DENIED = "Бета недоступна для этого аккаунта"
 
         /** Права на бету не прочитать: сервер Sonar не ответил; на другой источник не переходим. */
-        const val BETA_UNREACHABLE = "Не удалось проверить доступ к бете: сервер Sonar не отвечает"
+        const val BETA_UNREACHABLE = "Не удалось проверить доступ к бете. Попробуй позже."
 
         /** Раз в 6 часов. */
         const val INTERVAL_MS = 6 * 60 * 60 * 1000L

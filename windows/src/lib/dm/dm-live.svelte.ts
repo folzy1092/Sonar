@@ -1,3 +1,4 @@
+import { SONAR_REQUEST_FAILED, sonarFailureKey } from '../sonar-connection'
 // Настоящие личные сообщения (этап 6, docs/DM.md, API.md «Личные сообщения»): треды и ленты с сервера, отправка с
 // клиентским id (повтор после обрыва не задваивает), правка, удаление, прочтение. Новые события — из живого соединения
 // Rust (`live.rs` → событие `live-event`), подписка держится всё время работы Sonar (`listenGlobal` из App): входящее
@@ -55,8 +56,9 @@ class DMLive {
   messages = $state<DMMessage[]>([])
   names = $state(new Map<string, string>())
   loaded = $state(false)
-  /** Запрос списка тредов упал (сервер не ответил) — экран пишет «нет связи», а не вечное «Загружаю…». */
+  /** Запрос списка тредов упал — экран показывает причину, если она известна, а не вечное «Загружаю…». */
   loadFailed = $state(false)
+  loadIssue = $state(SONAR_REQUEST_FAILED)
   /** Открытый тред: его ленту тянем целиком, остальные — последним сообщением из списка тредов. */
   active = $state('')
   /** Непрочитанные по всем тредам (с сервера + живые) — счётчик и тосты вне экрана «Сообщество». */
@@ -107,8 +109,10 @@ class DMLive {
   async load() {
     if (!this.usable) return
     this.resetIfOtherAccount()
-    const r = await serverApi<{ threads: ServerThread[] }>('GET', 'dm/threads').catch(() => null)
+    let issue = SONAR_REQUEST_FAILED
+    const r = await serverApi<{ threads: ServerThread[] }>('GET', 'dm/threads').catch((e) => { issue = sonarFailureKey(e); return null })
     if (!r) {
+      this.loadIssue = issue
       this.loadFailed = true
       return
     }

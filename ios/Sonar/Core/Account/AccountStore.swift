@@ -74,6 +74,9 @@ final class AccountStore {
     }
     /// Сервер ответил на `/health` при последней проверке (`checkServer`).
     private(set) var reachable = false
+    /// nil до первого ответа, после успеха или при выключенной настройке.
+    private(set) var healthError: String?
+    @ObservationIgnored private var healthProbe = UUID()
     /// Аккаунт заблокирован: срок и причина для ворот. Входом в другой аккаунт сбрасывается.
     private(set) var banned: BanInfo?
     /// Ворота входа: сервер включён и отвечает, а входа нет. Офлайн-режим учитывает `RootView` (он наблюдаемый).
@@ -104,6 +107,7 @@ final class AccountStore {
     @ObservationIgnored let vault: SessionVault
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let plistURL: String?
+    @ObservationIgnored private let diagnostic: SonarConnectionProbe?
     @ObservationIgnored private let fetch: APIClient.Fetch?
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let device: (String) -> DeviceDescriptor
@@ -112,11 +116,12 @@ final class AccountStore {
 
     init(settings: SettingsStore? = nil, secrets: SecretStore? = nil, plistURL: String?? = nil,
          fetch: APIClient.Fetch? = nil, pollInterval: Duration = .seconds(2),
-         device: ((String) -> DeviceDescriptor)? = nil, channelDefaults: UserDefaults? = nil, importModel: ImportModel? = nil) {
+         device: ((String) -> DeviceDescriptor)? = nil, channelDefaults: UserDefaults? = nil, importModel: ImportModel? = nil, diagnostic: SonarConnectionProbe? = nil) {
         self.settings = settings ?? .shared
         self.vault = SessionVault(secrets: secrets ?? Self.defaultSecrets())
         self.plistURL = plistURL ?? Self.plistURL
         self.fetch = fetch
+        self.diagnostic = diagnostic ?? (fetch == nil ? .shared : nil)
         self.pollInterval = pollInterval
         self.device = device ?? { DeviceInfo.descriptor(id: $0) }
         self.channelDefaults = channelDefaults ?? .standard
@@ -163,11 +168,41 @@ final class AccountStore {
 
     /// Спросить сервер, жив ли он: ворота входа встают только тогда (при запуске, на возврате в приложение, после офлайна).
     func checkServer() async {
-        guard enabled(), let base = Self.baseURL(settings: settings, plistURL: plistURL) else {
+        let probe = UUID()
+        healthProbe = probe
+        guard enabled(), !OfflineFlag.isOn, let base = apiBaseURL else {
             reachable = false
+            healthError = nil
             return
         }
-        reachable = await APIClient(base: base, fetch: fetch).ping()
+        // Настройки адреса могут измениться даже без следующего checkServer().
+        func acceptsResult() -> Bool {
+            guard healthProbe == probe, !Task.isCancelled else { return false }
+            guard enabled(), apiBaseURL == base, !OfflineFlag.isOn else {
+                reachable = false
+                healthError = nil
+                return false
+            }
+            return true
+        }
+        do {
+            try await APIClient(base: base, fetch: fetch).checkHealth()
+            guard acceptsResult() else { return }
+            reachable = true
+            healthError = nil
+        } catch is CancellationError {
+            // Отмена старой проверки, а не новый результат диагностики.
+        } catch {
+            guard acceptsResult() else { return }
+            reachable = false
+            healthError = error.localizedDescription
+            if (error as? APIError)?.routeFailure == true, let diagnostic {
+                Task {
+                    guard let report = await diagnostic.run(base: base), acceptsResult() else { return }
+                    healthError = report.message
+                }
+            }
+        }
     }
 
     func login(_ login: String, password: String) async throws {

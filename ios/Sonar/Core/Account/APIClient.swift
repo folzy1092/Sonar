@@ -13,6 +13,9 @@ struct APIError: LocalizedError, Equatable, Sendable {
     var reason: String?
     /// Только у `network`: что именно не вышло («таймаут», «DNS», «ошибка TLS» …) — чтобы «Нет связи» не прятало причину.
     var detail: String?
+    /// Ошибка маршрута, но не сертификат, отмена, HTTP или локально запрещённый интернет.
+    var routeFailure = false
+    static let routeMessage = "Не удалось связаться с сервером Sonar. Проверь подключение к интернету."
 
     var errorDescription: String? { message }
 
@@ -81,8 +84,7 @@ struct APIClient: Sendable {
         }
 
         @discardableResult
-        static func add(_ session: URLSession) -> UUID {
-            let id = UUID()
+        static func add(_ session: URLSession, id: UUID = UUID()) -> UUID {
             box.lock.lock()
             box.sessions[id] = session
             box.lock.unlock()
@@ -109,10 +111,9 @@ struct APIClient: Sendable {
         LiveSessions.cancelAll()
     }
 
-    /// Отвечает ли сервер (`GET /health`, без сессии). Ворота входа встают только когда да: упавший сервер не запирает приложение.
-    func ping() async -> Bool {
-        guard let req = try? request("GET", "health"), let (_, status) = try? await fetch(req) else { return false }
-        return (200 ..< 300).contains(status)
+    /// Тот же безымянный GET /health; не теряем различие между маршрутом и ответом HTTP.
+    func checkHealth() async throws {
+        try await with(token: nil).call("GET", "health")
     }
 
     func with(token: String?) -> APIClient {
@@ -174,7 +175,22 @@ struct APIClient: Sendable {
         do {
             (data, status) = try await fetch(req)
         } catch {
-            throw APIError(status: 0, code: "network", message: "Нет связи с сервером Sonar", detail: Self.reason(of: error))
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            let message: String
+            var routeFailure = false
+            switch (error as? URLError)?.code {
+            case .notConnectedToInternet where OfflineFlag.isOn:
+                message = "Нет доступа к сети: включён офлайн-режим"
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+                message = "Нет доступа к интернету. Проверь Wi-Fi или мобильные данные."
+            case .timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost:
+                routeFailure = true
+                message = APIError.routeMessage
+            default:
+                // Не советуем менять маршрут при ошибке TLS, сертификата или непонятной ошибке.
+                message = "Нет связи с сервером Sonar"
+            }
+            throw APIError(status: 0, code: "network", message: message, detail: Self.reason(of: error), routeFailure: routeFailure)
         }
         guard (200 ..< 300).contains(status) else { throw Self.error(status: status, data: data) }
         return data
@@ -207,7 +223,7 @@ struct APIClient: Sendable {
         let message: String = switch status {
         case 401: "Сессия закончилась — войди заново"
         case 429: "Слишком много попыток, попробуй позже"
-        case 500...: "Сервер Sonar сейчас недоступен"
+        case 500 ... 599: "Сервер Sonar ответил с ошибкой. Попробуй позже."
         default: "Ошибка сервера (\(status))"
         }
         return APIError(status: status, code: "http_\(status)", message: message)

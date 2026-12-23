@@ -64,6 +64,8 @@ def test_android_is_selectable_in_report():
 
 def test_status_header():
     items = {k: Item(k, OK, 5) for k in ["main", "storage", "soundcloud", "yandex"]}
+    assert "Нет данных о состоянии Sonar" in S.status(items, 0, 0, None, owner=False).html
+    items["bot"] = Item("bot", OK, 5)
     assert "штатно" in S.status(items, 0, 0, None, owner=False).html
     items["yandex"] = Item("yandex", PARTIAL, 2900)
     assert "перебоями" in S.status(items, 0, 0, None, owner=False).html

@@ -483,6 +483,7 @@ class AccountStoreTest {
 
         store.checkServer()
 
+        assertNull(store.healthHint.value)
         assertTrue(store.reachable.value)
         assertTrue(store.gateRequired.value)
     }
@@ -493,9 +494,44 @@ class AccountStoreTest {
 
         store.checkServer()
 
+        assertEquals(ApiError.CONNECTION_HINT, store.healthHint.value)
         assertFalse(store.reachable.value)
         assertFalse(store.gateRequired.value)
         assertEquals(AccountState.SignedOut, store.state.value)
+    }
+
+    @Test
+    fun health503AndRecoveryUpdateTheAccountHintWithoutSigningOut() = runBlocking {
+        var status = 503
+        dispatch { reply(status, "{}") }
+        store.checkServer()
+        assertEquals(ApiError.SERVER_RESPONSE_HINT, store.healthHint.value)
+        status = 200
+        store.checkServer()
+        assertNull(store.healthHint.value)
+        assertTrue(store.reachable.value)
+    }
+
+    @Test
+    fun lateHealthErrorCannotReplaceNewerSuccess() = runBlocking {
+        val arrived = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        dispatch {
+            if (calls.getAndIncrement() == 0) {
+                arrived.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                reply(503)
+            } else reply(200, "{}")
+        }
+        val first = launch(Dispatchers.IO) { store.checkServer() }
+        try {
+            assertTrue(arrived.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            store.checkServer()
+        } finally { release.countDown() }
+        first.join()
+        assertTrue(store.reachable.value)
+        assertNull(store.healthHint.value)
     }
 
     @Test
@@ -504,6 +540,7 @@ class AccountStoreTest {
         OfflineFlag.set(true)
 
         store.checkServer()
+        assertEquals(ApiError.OFFLINE_HINT, store.healthHint.value)
 
         assertFalse(store.gateRequired.value)
     }

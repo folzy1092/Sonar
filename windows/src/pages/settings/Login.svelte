@@ -4,6 +4,7 @@
   import { onDestroy } from 'svelte'
   import Group from '../../components/settings/Group.svelte'
   import Icon from '../../components/Icon.svelte'
+  import { offline } from '../../lib/offline.svelte'
   import SignIn from '../../components/account/SignIn.svelte'
   import { account, canRevokeOthers, passwordProblem, type AccountDevice } from '../../lib/account.svelte'
   import { api, errorText } from '../../lib/api'
@@ -191,7 +192,9 @@
 {#if !account.signedIn}
   <Group title={t('Аккаунт Sonar')} hint={t('Лайки, плейлисты и настройки на всех твоих устройствах')}>
     {#if account.checked && !account.reachable}
-      <p class="note"><Icon name="wifi" size={15} /><span>{t('Сервер Sonar сейчас недоступен. Войти можно, когда он ответит.')}</span></p>
+      <p class="note"><Icon name="wifi" size={15} /><span>{account.connectionIssue}</span>
+        {#if !offline.on}<button class="ghost" disabled={account.pinging} onclick={() => account.ping(true)}>{t('Повторить')}</button>{/if}
+      </p>
     {/if}
     <div class="form"><SignIn /></div>
   </Group>

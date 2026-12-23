@@ -173,6 +173,29 @@ enum AccountErrorText {
     }
 }
 
+/// При сбое маршрута из формы входа можно запустить ту же проверку, не выходя из ворот входа.
+private struct AccountConnectionCheck: View {
+    let base: URL
+    @State private var checking = false
+    @State private var report: SonarConnectionProbe.Report?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(t(checking ? "Проверяю…" : "Проверить подключение")) {
+                checking = true
+                Task {
+                    defer { checking = false }
+                    report = await SonarConnectionProbe.shared.run(base: base)
+                }
+            }
+            .disabled(checking || OfflineMode.shared.isOn)
+            if let report, !OfflineMode.shared.isOn {
+                Text(t(report.message)).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+            }
+        }
+    }
+}
+
 /// Вход логином и паролем.
 struct LoginForm: View {
     let account: AccountStore
@@ -184,6 +207,7 @@ struct LoginForm: View {
     @State private var password = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var failedBase: URL?
     @FocusState private var focus: Int?
 
     private var ready: Bool { !login.trimmingCharacters(in: .whitespaces).isEmpty && !password.isEmpty && !busy }
@@ -194,7 +218,10 @@ struct LoginForm: View {
                 .focused($focus, equals: 0)
             AccountField(title: t("Пароль"), text: $password, secure: true, contentType: .password) { submit() }
                 .focused($focus, equals: 1)
-            if let error { AccountError(text: error) }
+            if let error {
+                AccountError(text: error)
+                if let failedBase, failedBase == account.apiBaseURL { AccountConnectionCheck(base: failedBase) }
+            }
             PrimaryButton(title: busy ? t("Вхожу…") : t("Войти"), enabled: ready) { submit() }
                 .padding(.top, 4)
             HStack {
@@ -220,6 +247,7 @@ struct LoginForm: View {
                 try await account.login(login, password: password)
                 Haptics.tap()
             } catch {
+                failedBase = (error as? APIError)?.routeFailure == true ? account.apiBaseURL : nil
                 self.error = AccountErrorText.of(error)
                 password = ""
                 focus = 1
@@ -238,6 +266,7 @@ struct RegisterForm: View {
     @State private var repeatPassword = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var failedBase: URL?
     /// Ошибки поля — после ухода с поля (не на каждой букве).
     @State private var touched: Set<Int> = []
     @FocusState private var focus: Int?
@@ -258,7 +287,10 @@ struct RegisterForm: View {
             AccountField(title: t("Пароль ещё раз"), text: $repeatPassword, secure: true, contentType: .newPassword,
                          problem: touched.contains(2) && !repeatPassword.isEmpty ? repeatProblem : nil) { submit() }
                 .focused($focus, equals: 2)
-            if let error { AccountError(text: error) }
+            if let error {
+                AccountError(text: error)
+                if let failedBase, failedBase == account.apiBaseURL { AccountConnectionCheck(base: failedBase) }
+            }
             PrimaryButton(title: busy ? t("Создаю…") : t("Создать аккаунт"), enabled: ready) { submit() }
                 .padding(.top, 4)
             Button(t("навигация::Назад"), action: back)
@@ -285,6 +317,7 @@ struct RegisterForm: View {
                 try await account.register(login, password: password)
                 Haptics.tap()
             } catch {
+                failedBase = (error as? APIError)?.routeFailure == true ? account.apiBaseURL : nil
                 self.error = AccountErrorText.of(error)
             }
         }
@@ -300,6 +333,7 @@ struct LinkLoginView: View {
     @State private var link: AuthLink?
     @State private var outcome: AuthLinkPoll.Status?
     @State private var error: String?
+    @State private var failedBase: URL?
     @State private var copied = false
     @State private var attempt = 0
     @Environment(\.openURL) private var openURL
@@ -309,6 +343,7 @@ struct LinkLoginView: View {
             // ошибка важнее ссылки: ожидание оборвалось уже после создания ссылки — не прячем сбой за «Жду подтверждения»
             if let error {
                 AccountError(text: error)
+                if let failedBase, failedBase == account.apiBaseURL { AccountConnectionCheck(base: failedBase) }
                 SecondaryButton(title: t("Попробовать снова")) { attempt += 1 }
             } else if let link {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -340,6 +375,7 @@ struct LinkLoginView: View {
             if outcome == .approved { Haptics.tap() }
         } catch is CancellationError {
         } catch {
+            failedBase = (error as? APIError)?.routeFailure == true ? account.apiBaseURL : nil
             self.error = AccountErrorText.of(error)
         }
     }

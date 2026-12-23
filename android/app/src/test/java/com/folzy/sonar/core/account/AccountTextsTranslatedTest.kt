@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.net.SonarNetworkCheck
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.Lang
 import java.io.File
@@ -10,6 +11,13 @@ import org.junit.Test
 /** Тексты `ApiError` и причины сбоя сети уходят на экран через `t(…)`: каждый обязан быть в словарях всех языков. */
 class AccountTextsTranslatedTest {
     private val needTranslation = listOf(
+        "Проверить подключение", SonarNetworkCheck.ONLINE, SonarNetworkCheck.BOTH_UNKNOWN,
+        SonarNetworkCheck.ONLY_SONAR, SonarNetworkCheck.ONLY_SONAR_RU, SonarNetworkCheck.UNEXPECTED,
+        SonarNetworkCheck.RETRY, SonarNetworkCheck.REQUEST_FAILED,
+        ApiError.SERVER_SETTINGS_HINT, ApiError.CONNECTION_HINT, ApiError.OFFLINE_HINT, ApiError.TLS_HINT, ApiError.NO_NETWORK_HINT, ApiError.SERVER_RESPONSE_HINT,
+        "Не удалось загрузить данные. Попробуй еще раз.",
+        "Не удалось выполнить действие. Попробуй еще раз.",
+        "Не удалось отправить журнал. Попробуй еще раз.",
         "Сервер Sonar недоступен",
         "Нет связи с сервером Sonar",
         "Сервер ответил непонятно",

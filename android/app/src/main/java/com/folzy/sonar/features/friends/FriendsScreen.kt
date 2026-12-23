@@ -195,7 +195,7 @@ private fun LazyListScope.searchResults(
             Note(
                 when {
                     searching -> t("Ищу…")
-                    searchFailed -> t("Нет связи с сервером Sonar")
+                    searchFailed -> t("Не удалось загрузить данные. Попробуй еще раз.")
                     else -> t("Никого не нашлось")
                 },
             )

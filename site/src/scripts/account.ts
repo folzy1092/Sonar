@@ -1,6 +1,7 @@
 // Живая часть /account: вид (загрузка / вход / вкладки) по `GET /api/web/me`, вход по паролю и через Telegram,
 // вкладки с хэшем адреса, «Профиль» и ключ API. Логика разбора — `lib/account.ts` (покрыта тестами); запросы — только
 // к своему `/api/web/*` с cookie `sonar_web` (CSP `connect-src 'self'`).
+import { failureKind, fetchSonar, SonarHttpError } from '../lib/sonar-response'
 import {
   TELEGRAM_MAX_FAILS,
   TELEGRAM_POLL_MS,
@@ -36,6 +37,7 @@ import { applyWho, clearWhoCookie } from './header-who'
 import type { Lang } from '../i18n'
 
 interface AccountStrings {
+  bootFailure: Record<ReturnType<typeof failureKind>, string>
   lang: Lang
   loginErrors: Record<'needLogin' | 'needPassword' | 'bad_credentials' | 'too_many' | 'banned' | 'generic' | 'network', string>
   signingIn: string
@@ -69,7 +71,8 @@ const COPIED_MS = 1800
 /** Запрос к `/api/web/*`. Нет связи — исключение; ответ сервера (в том числе ошибка) — всегда `ApiResult`. */
 async function api(path: string, init: { method?: string; body?: unknown } = {}): Promise<ApiResult> {
   const hasBody = init.body !== undefined
-  const res = await fetch(`/api/web${path}`, {
+  const res = await fetchSonar(`/api/web${path}`, {
+    ...(path === '/me' ? { signal: AbortSignal.timeout(8_000) } : {}),
     method: init.method ?? 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -207,10 +210,16 @@ export function initAccount(root: HTMLElement): void {
 
   /** Ответ `/me` → что нужно решению `afterMe`; остальные ответы — ошибка сервера (исключение). */
   function readMeKind(res: ApiResult): MeKind {
-    if (res.ok) return 'ok'
+    if (res.ok) {
+      if (!res.data || typeof res.data !== 'object' || !('user' in res.data) || !res.data.user || typeof res.data.user !== 'object') {
+        throw new Error('Invalid /me response')
+      }
+      return 'ok'
+    }
+    if (res.status >= 500) throw new SonarHttpError(res.status)
     const kind = apiErrorKind(res.status, res.data)
     if (kind === 'unauthorized' || kind === 'banned') return kind
-    throw new Error(`me: ${res.status}`)
+    throw new SonarHttpError(res.status)
   }
 
   /** Ник того, кто уже вошёл в этом браузере; нет сессии или `/me` не ответил — `null` (дальше пойдём по коду, как без проверки). */
@@ -235,7 +244,9 @@ export function initAccount(root: HTMLElement): void {
       if (next === 'banned') return toLogin(s.loginErrors.banned)
       toLogin(next === 'login-expired' ? s.botLogin.expired : '', next === 'login-expired' ? 'note' : 'error')
     } catch (err) {
-      console.warn('account: сервер не ответил', err)
+      console.warn('account: кабинет не загрузился', err)
+      const message = pick('[data-boot-message]')
+      if (message) message.textContent = s.bootFailure[failureKind(err)]
       setView('unreachable')
     }
   }

@@ -111,9 +111,21 @@ class ApiError(
         /** Своя сессия моложе 24 ч — другие завершать рано (`DELETE /me/devices/{id}`). */
         const val SESSION_TOO_NEW_CODE = "session_too_new"
 
-        val serverOff: ApiError get() = ApiError(0, SERVER_OFF_CODE, "Сервер Sonar недоступен")
+        const val CONNECTION_HINT = "Не удалось связаться с сервером Sonar. Проверь интернет или попробуй другую сеть."
+        const val SERVER_RESPONSE_HINT = "Сервер Sonar ответил с ошибкой. Попробуй позже."
+        const val OFFLINE_HINT = "Включен офлайн-режим Sonar. Для подключения отключи его в настройках."
+        const val NO_NETWORK_HINT = "Sonar не видит доступной сети. Подключись к Wi-Fi или мобильной сети."
+        const val TLS_HINT = "Не удалось установить защищенное соединение с Sonar. Проверь дату и время на устройстве."
+        const val SERVER_SETTINGS_HINT = "Проверь настройки подключения к серверу Sonar."
 
-        fun network(detail: String): ApiError = ApiError(0, NETWORK_CODE, "Нет связи с сервером Sonar", detail = detail)
+        val serverOff: ApiError get() = ApiError(0, SERVER_OFF_CODE, SERVER_SETTINGS_HINT)
+
+        fun network(detail: String, noActiveNetwork: Boolean = false): ApiError = ApiError(0, NETWORK_CODE, when {
+            detail == "офлайн-режим" -> OFFLINE_HINT
+            detail == "ошибка TLS" -> TLS_HINT
+            noActiveNetwork -> NO_NETWORK_HINT
+            else -> CONNECTION_HINT
+        }, detail = detail)
 
         val badResponse: ApiError get() = ApiError(200, BAD_RESPONSE_CODE, "Сервер ответил непонятно")
 
@@ -130,7 +142,7 @@ class ApiError(
             return when {
                 status == 401 -> ApiError(status, "http_401", "Сессия закончилась — войди заново")
                 status == 429 -> ApiError(status, "http_429", "Слишком много попыток, попробуй позже")
-                status >= 500 -> ApiError(status, "http_$status", "Сервер Sonar сейчас недоступен")
+                status >= 500 -> ApiError(status, "http_$status", SERVER_RESPONSE_HINT)
                 else -> ApiError(status, "http_$status", "Ошибка сервера ({status})", messageParams = mapOf("status" to "$status"))
             }
         }
@@ -189,16 +201,20 @@ class ApiClient(
     private val vault: SessionVault,
     private val baseUrl: () -> String? = { ServerAddress.resolve(null) },
     private val client: OkHttpClient = ApiHttp.client,
+    private val noActiveNetwork: () -> Boolean = { false },
     private val onSessionEnded: (ApiError) -> Unit = {},
 ) {
     private val endLock = Any()
 
     /** Отвечает ли сервер (`GET /health`, без сессии). Ворота входа встают только когда да: упавший сервер не запирает приложение. */
-    suspend fun ping(): Boolean = try {
+    suspend fun ping(): Boolean = healthFailure() == null
+
+    /** Same call as ping(), but keep its outcome for the account screen. Never sends the session. */
+    internal suspend fun healthFailure(): ApiError? = try {
         execute("GET", "health", authorized = false)
-        true
-    } catch (_: ApiError) {
-        false
+        null
+    } catch (error: ApiError) {
+        error
     }
 
     /** Запрос с ответом-JSON. */
@@ -293,7 +309,7 @@ class ApiClient(
             if (token != null && error.endsSession) endSession(token, error)
             throw error
         } catch (io: IOException) {
-            throw ApiError.network(ApiError.reasonOf(io))
+            throw ApiError.network(ApiError.reasonOf(io), noActiveNetwork = noActiveNetwork())
         }
     }
 

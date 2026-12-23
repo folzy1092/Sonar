@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shownSonarFailure } from '../lib/sonar-route.svelte'
   import { untrack } from 'svelte'
   // «Сообщество» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
   // Комната живая: состояние и права — на сервере (`lib/rooms/room-live`), плеер идёт под якорь комнаты
@@ -165,13 +166,13 @@
         />
       {/key}
     {:else if !roomLive.loaded}
-      <p class="loading">{roomLive.loadFailed ? t('Нет связи с сервером Sonar') : t('Загружаю…')}</p>
+      <p class="loading">{roomLive.loadFailed ? t(shownSonarFailure(roomLive.loadIssue)) : t('Загружаю…')}</p>
     {:else}
       <EmptyState icon="group" title={t('Своей комнаты пока нет')} text={t('Создай комнату и позови друзей: очередь общая, играет у всех в одно время.')} />
       <button class="primary press create" disabled={roomLive.busy} onclick={createRoom}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
     {/if}
   {:else if !dmLive.loaded}
-    <p class="loading">{dmLive.loadFailed ? t('Нет связи с сервером Sonar') : t('Загружаю…')}</p>
+    <p class="loading">{dmLive.loadFailed ? t(shownSonarFailure(dmLive.loadIssue)) : t('Загружаю…')}</p>
   {:else if !allThreads.length}
     <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать». Там же можно кинуть трек.')} />
   {:else}

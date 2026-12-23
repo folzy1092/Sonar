@@ -71,15 +71,14 @@ private val translateWithT: Translate = { key, params -> t(key, params) }
 
 object AuthGateText {
     const val BAD_CREDENTIALS = "Неверный логин или пароль"
-    const val SERVER_DOWN = "Сервер Sonar сейчас недоступен"
+    const val SERVER_DOWN = ApiError.SERVER_RESPONSE_HINT
     const val BANNED = "Учётная запись заблокирована"
-    const val UNKNOWN_FAILURE = "Ошибка: {reason}"
-    private const val UNKNOWN_REASON = "сбой сети"
+    const val UNKNOWN_FAILURE = "Не удалось выполнить действие. Попробуй еще раз."
 
     /**
      * Текст ошибки для форм входа. По виду ошибки ([ApiError.Kind]):
      * сеть — «Нет связи …» и причина в скобках («таймаут»); 401 при входе — неверный логин или пароль; бан — «Учётная запись
-     * заблокирована» (срок и причина — в плашке ворот); 5xx — сервер лежит; прочие 4xx — текст сервера (логин занят, лимит).
+     * заблокирована» (срок и причина — в плашке ворот); 5xx — сервер ответил с ошибкой; прочие 4xx — текст сервера (логин занят, лимит).
      * Хранилище не записало вход — его собственный текст. Отмену не глотаем: её бросаем дальше.
      */
     fun errorText(error: Throwable, translate: Translate = translateWithT): String {
@@ -87,7 +86,7 @@ object AuthGateText {
         return when (error) {
             is ApiError -> apiText(error, translate)
             is SecretStoreException -> translate(SecretStoreException.MESSAGE, emptyMap())
-            else -> translate(UNKNOWN_FAILURE, mapOf("reason" to translate(UNKNOWN_REASON, emptyMap())))
+            else -> translate(UNKNOWN_FAILURE, emptyMap())
         }
     }
 
@@ -95,7 +94,7 @@ object AuthGateText {
         ApiError.Kind.UNAUTHORIZED -> translate(BAD_CREDENTIALS, emptyMap())
         ApiError.Kind.BANNED -> translate(BANNED, emptyMap())
         ApiError.Kind.SERVER -> translate(SERVER_DOWN, emptyMap())
-        ApiError.Kind.NETWORK -> withDetail(translate(error.message, error.messageParams), error.detail, translate)
+        ApiError.Kind.NETWORK -> withDetail(translate(error.message, error.messageParams), error.detail?.takeIf { error.message == ApiError.CONNECTION_HINT }, translate)
         ApiError.Kind.SERVER_OFF, ApiError.Kind.BAD_RESPONSE, ApiError.Kind.CLIENT -> translate(error.message, error.messageParams)
     }
 

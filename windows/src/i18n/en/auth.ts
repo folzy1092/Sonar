@@ -1,6 +1,14 @@
 // Английский словарь (auth): вход в аккаунт Sonar на ПК, «Аккаунт → Вход», ошибки сервера.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Не удалось проверить сертификат сервера Sonar. Проверь дату и время на устройстве.": "Could not verify the Sonar server certificate. Check the date and time on your device.",
+  "Не удалось связаться с сервером Sonar. Проверь подключение к интернету или попробуй другую сеть.": "Could not reach Sonar. Check your internet connection or try another network.",
+  "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или VPN. Если VPN уже включен, проверь, не направляет ли он домены .ru напрямую.": "The test site is reachable, but Sonar is not. Try another network or a VPN. If you already use a VPN, check whether .ru domains bypass it.",
+  "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или проверь настройки VPN.": "The test site is reachable, but Sonar is not. Try another network or check your VPN settings.",
+  "Sonar доступен с этого устройства.": "Sonar is reachable from this device.",
+  "Сервер Sonar ответил с ошибкой. Попробуй позже.": "The Sonar server returned an error. Try again later.",
+  "Не удалось выполнить запрос к Sonar. Попробуй еще раз.": "Could not complete the request to Sonar. Try again.",
+  "Не удалось проверить доступ к бете. Попробуй позже.": "Could not check beta access. Try again later.",
   "Войти или создать аккаунт": "Sign in or create an account",
   "Войди в Sonar": "Sign in to Sonar",
   "Аккаунт хранит лайки, плейлисты и настройки и переносит их на телефон и другие компьютеры.": "Your account keeps likes, playlists and settings and carries them to your phone and other computers.",

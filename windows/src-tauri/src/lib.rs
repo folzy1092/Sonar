@@ -308,6 +308,7 @@ pub fn run() {
       first_artists::starter_artists_remove,
       first_artists::starter_artists_likes,
       account::account_ping,
+      account::sonar_connection_check,
       account::account_login,
       account::account_register,
       account::account_logout,

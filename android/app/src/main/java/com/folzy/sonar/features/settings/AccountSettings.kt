@@ -68,6 +68,18 @@ private val FormGap = Sp.s3
 internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: () -> Unit, tint: Color? = null) {
     val scope = rememberCoroutineScope()
     var confirmLogout by remember { mutableStateOf(false) }
+    val healthHint by account.healthHint.collectAsState()
+    var checking by remember { mutableStateOf(false) }
+    healthHint?.let { key ->
+        SettingsSection(title = null, footer = t(key)) {
+            ActionRow(title = t("Повторить"), enabled = !checking, busy = checking, onClick = {
+                if (!checking) {
+                    checking = true
+                    scope.launch { try { account.checkServer(detailed = true) } finally { checking = false } }
+                }
+            })
+        }
+    }
     when (state) {
         is AccountState.SignedIn -> SettingsSection(title = t("Аккаунт Sonar")) {
             InfoRow(
@@ -80,7 +92,7 @@ internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: (
             RowDivider()
             ActionRow(title = t("Выйти из аккаунта"), color = Theme.danger, onClick = { confirmLogout = true })
         }
-        AccountState.ServerOff -> HintCard(R.drawable.ic_cloud_off, t("Сервер Sonar недоступен"))
+        AccountState.ServerOff -> HintCard(R.drawable.ic_cloud_off, t(ApiError.SERVER_SETTINGS_HINT))
         else -> Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
             if (state is AccountState.Banned) BanNotice(state.info)
             SettingsSection(title = t("Аккаунт Sonar"), footer = t("Лайки, плейлисты и настройки на всех твоих устройствах")) {

@@ -1,3 +1,4 @@
+import { SONAR_REQUEST_FAILED } from './sonar-connection'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const calls: { path: string; resolve: (v: unknown) => void }[] = []
@@ -36,7 +37,7 @@ describe('хранилище «Сообщество»', () => {
     const p = community.loadListeners('all', 'friends', 10)
     calls.at(-1)!.resolve(null)
     await p
-    expect(community.listeners).toEqual({ key: community.keyFor('all', 'friends', 10), data: null, failed: true })
+    expect(community.listeners).toEqual({ key: community.keyFor('all', 'friends', 10), data: null, failed: true, issue: SONAR_REQUEST_FAILED })
   })
 
   it('смена аккаунта сбрасывает таблицу, ответ для прошлого не ложится', async () => {

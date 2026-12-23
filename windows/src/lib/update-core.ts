@@ -346,7 +346,7 @@ export function sizeText(got: number, total: number | null): string {
 
 /** Причина ошибки обновления из Rust (`update_commands.rs`, канал «Только мне» — `github_dev.rs`): код стоит в начале
  *  текста — `update:<код>: …`, у лимита GitHub ещё минуты до повтора — `update:rate_limited:<минуты>: …`.
- *  `beta_unreachable` ставит само окно: права на бету не проверить, сервер Sonar не ответил. */
+ *  `beta_unreachable` ставит само окно: права на бету проверить не удалось; точная причина может быть неизвестна. */
 export type UpdateErrorCode =
   | 'mismatch' | 'expired' | 'replaced' | 'network' | 'scope' | 'not_ready'
   | 'offline' | 'github_unavailable' | 'rate_limited' | 'no_builds' | 'verification_failed' | 'timeout' | 'beta_unreachable' | 'reviewed_denied'
@@ -394,7 +394,7 @@ export function humanUpdateError(error: unknown): string {
     case 'verification_failed': return t('Сборка не прошла проверку — файл не установлен')
     case 'timeout': return t('GitHub не ответил вовремя')
     case 'reviewed_denied': return t('Бета недоступна для этого аккаунта')
-    case 'beta_unreachable': return t('Не удалось проверить доступ к бете: сервер Sonar не отвечает')
+    case 'beta_unreachable': return t('Не удалось проверить доступ к бете. Попробуй позже.')
     default:
   }
   if (/timed? ?out|timeout/i.test(s)) return t('Сервер обновлений не ответил')
