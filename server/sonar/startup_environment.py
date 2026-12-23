@@ -235,6 +235,8 @@ def _inspect() -> tuple[Finding, ...]:
 
     toggle("PAYMENTS_ENABLED", "Прием новых платежей Sonar Deep и тестовое пополнение выключены")
     toggle("SONAR_PROMOTIONS_ENABLED", "Покупка с промокодом выключена")
+    check("PLATEGA_SBP_BUYER_FEE_PERCENT", "СБП не сможет выдать проверенную ссылку на оплату",
+          lambda value: value in ("0", "1"), required=False)
     toggle("SONAR_TEST_TOPUP_ENABLED", "Тестовое пополнение выключено")
     toggle("SONAR_LAUNCH_TELEMETRY_ENABLED", "Наблюдения за запусками не будут приниматься")
     toggle("SONAR_MONITOR_ENABLED", "Используется режим мониторинга по умолчанию")

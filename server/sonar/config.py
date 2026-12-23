@@ -72,6 +72,7 @@ class Settings:
     payments_enabled: bool = False
     promotions_enabled: bool = False
     promo_method_minimums: dict[int, int] = field(default_factory=dict)
+    platega_sbp_buyer_fee_percent: str = '0'  # 1: verify SBP payer total BEFORE returning checkout URL
     test_topup_enabled: bool = False
     platega_merchant_id: str = ""
     platega_secret: str = ""
@@ -209,6 +210,7 @@ def _payments(s: Settings) -> None:
     limits = parse_promo_method_minimums(os.getenv('SONAR_PROMO_METHOD_MINIMUMS', ''))
     s.promo_method_minimums = limits
     s.promotions_enabled = os.getenv('SONAR_PROMOTIONS_ENABLED', '').strip() == '1' and bool(limits)
+    s.platega_sbp_buyer_fee_percent = os.getenv("PLATEGA_SBP_BUYER_FEE_PERCENT", "").strip() or "0"
     s.test_topup_enabled = os.getenv("SONAR_TEST_TOPUP_ENABLED", "").strip() == "1"
     s.platega_merchant_id = os.getenv("PLATEGA_MERCHANT_ID", "").strip()
     s.platega_secret = os.getenv("PLATEGA_SECRET", "").strip()

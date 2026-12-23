@@ -191,7 +191,7 @@
 - [Sonar_1.0.1_prompt](Sonar_1.0.1_prompt.md) — Sonar 1.0.1. Полное расследование и исправление обрыва звука
 - [TASTE_AUTO](TASTE_AUTO.md) — Вкус сам: оттенки из статистики (ПК и iPhone, 2026-11-28)
 - [TASTE_ROOMS_PROMPT](TASTE_ROOMS_PROMPT.md) — Задание: вкус по артистам, превью EQ, таймер сна, плашка сервиса, комнаты и личные сообщения
-- [TEST_TOPUP](TEST_TOPUP.md) — Один проверочный платёж 10 ₽ через Platega
+- [TEST_TOPUP](TEST_TOPUP.md) — Проверочное пополнение на выбранную сумму и сверка СБП Platega
 - [TITLE_SPLIT](TITLE_SPLIT.md) — Перезаливы: «АРТИСТ - ТРЕК» в названии — спецификация
 - [TRACK_LINKS_AND_SOUND_COPY](TRACK_LINKS_AND_SOUND_COPY.md) — Обсуждение · Страница трека и компактное меню звука
 - [TRACK_TEMPO_AND_FADE](TRACK_TEMPO_AND_FADE.md) — В темпе трека · идея для обсуждения

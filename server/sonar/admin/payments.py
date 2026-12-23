@@ -199,10 +199,12 @@ def card(con: sqlite3.Connection, order_id: str) -> dict | None:
         "SELECT at, admin, action, detail FROM admin_audit WHERE target = ? AND action LIKE 'pay\\_%' ESCAPE '\\'"
         " ORDER BY at DESC, id DESC LIMIT 50", (order_id,))]
     reviewed = o["plan"] == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(con, order_id)
+    quote = payments.quote_for(con, o["id"])
+    verified_only = bool(quote and quote["buyer_percent"])
     return {"o": o, "timeline": timeline, "ledger": ledger, "journal": journal,
             "test_reviewed": reviewed,
-            "can_credit": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CREDITABLE,
-            "can_close": o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CLOSABLE,
+            "can_credit": not verified_only and o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CREDITABLE,
+            "can_close": not verified_only and o["plan"] != payments.TEST_TOPUP_PLAN and o["status"] in CLOSABLE,
             "can_review_test": payments.can_close_test_topup(con, payments.Order.of(o)),
             "can_check": bool(o["provider_id"]) and not reviewed, "can_refund": o["status"] == "paid" and bool(o["provider_id"])}
 
@@ -262,7 +264,9 @@ async def credit(st, admin: str, order_id: str, reason_text: str) -> str:
         order = _order(con, order_id)
         if order.status in payments.PAID:
             raise PayAdminError("pay_already")
-        if order.plan == payments.TEST_TOPUP_PLAN or order.status not in CREDITABLE:
+        quote = payments.quote_for(con, order.id)
+        if (order.plan == payments.TEST_TOPUP_PLAN or (quote and quote["buyer_percent"])
+                or order.status not in CREDITABLE):
             raise PayAdminError("pay_not_creditable")
         if order.user_id is None:
             raise PayAdminError("pay_no_user")

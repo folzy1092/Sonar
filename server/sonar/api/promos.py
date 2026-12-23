@@ -35,6 +35,9 @@ def _inputs(st, data, s):
             or not isinstance(plan, str) or plan not in subs.PLANS
             or not isinstance(period, str) or period not in payments.PERIODS):
         raise _reject()
+    if method == payments.TEST_TOPUP_METHOD and settings.platega_sbp_buyer_fee_percent != '0':
+        # The discounted checkout has its own reservation/settlement contract, not a quoted split invoice.
+        raise ApiError(503, 'promo_fee_unavailable', 'Промокод с этим способом оплаты пока недоступен')
     user = st.con.execute('SELECT id, username, number, tg_id FROM users WHERE id=? AND banned=0',
                           (s.user_id,)).fetchone()
     username, code = data.get('username'), data.get('promo_code')

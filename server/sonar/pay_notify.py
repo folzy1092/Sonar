@@ -257,6 +257,8 @@ _TECHNICAL = {
     "provider_unavailable": "не удалось сверить платёж с кассой",
     "identity_mismatch": "касса не подтвердила привязку транзакции к заказу",
     "method_unverified": "касса не подтвердила способ оплаты СБП",
+    "dispute_needs_review": "по спорному заказу касса снова вернула CONFIRMED; проверь решение по спору в кабинете. Повторной выдачи нет",
+    "quote_unverified": "касса не подтвердила сумму к оплате до выдачи ссылки; ссылка не выдана",
     "status_unverified": "касса пока не подтвердила заявленный статус",
     "provider_status_unknown": "касса вернула неизвестный статус",
     "callback_auth": "заголовки кассы не подтвердились",
@@ -305,19 +307,30 @@ def receipt_logged(order: payments.Order, source: str, receipt: ReceiptFields) -
              receipt.amount, receipt.amount_type, receipt.currency, receipt.commission, receipt.commission_type)
 
 
-def _technical_text(order: payments.Order, outcome: str, actual: str) -> str:
+def _technical_text(order: payments.Order, outcome: str, actual: str, quote=None) -> str:
     suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
+    if quote and quote["buyer_percent"] and outcome == "mismatch":
+        rub, kop = divmod(quote["charge_minor"], 100)
+        suffix = (f"; номинал {quote['principal_rub']} RUB, ожидалось к оплате {rub}.{kop:02} RUB, "
+                  f"по сверке кассы {actual}")
     return _group_order_text(order, _TECHNICAL[outcome] + suffix)
 
 
 async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, data=None) -> bool:
     actual = payment_logged(order, stage, outcome, data=data)
     test = order.plan == payments.TEST_TOPUP_PLAN
+    quote = payments.quote_for(st.con, order.id)
+    if quote and quote["buyer_percent"] and stage in ("callback","poll"):
+        details = data.get("paymentDetails") if isinstance(data, dict) else None
+        if isinstance(details, dict):
+            actual = f"{_safe_topup_amount(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+        log.info("payment order=%s nominal_rub=%s expected_payer_minor=%s observed=%s outcome=%s",
+                 order.id[-8:], quote["principal_rub"], quote["charge_minor"], actual, outcome)
     if outcome in _TECHNICAL:
         # Долговечен только факт уже зафиксированного расхождения. Временный сбой не должен
         # прийти в группу после того, как касса подтвердила платёж.
         historical = outcome in ("mismatch", "late_confirmation")
-        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual),
+        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual, quote),
                            None if historical else ERROR_EVERY_MS, durable=historical)
     if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):
         words = {"paid": "подтверждено, баланс пополнен", "refunded": "касса подтвердила возврат",

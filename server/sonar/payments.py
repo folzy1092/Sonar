@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import secrets
 import sqlite3
 from dataclasses import dataclass
@@ -25,7 +26,8 @@ log = logging.getLogger(__name__)
 # id срока → (месяцев, скидка); цены — subs.PLANS
 PERIODS = {"1m": (1, 0.0), "3m": (3, 0.1), "6m": (6, 0.15), "12m": (12, 0.25)}
 TEST_TOPUP_PLAN = "test_topup"
-TEST_TOPUP_RUB = 10
+TEST_TOPUP_RUB = 10  # legacy client default, not the credit amount
+TEST_TOPUP_MAX_RUB = 1000
 TEST_TOPUP_METHOD = 2  # СБП
 ROUND_TO = 5
 REFERRAL_PERCENT = 20
@@ -121,7 +123,7 @@ def _check_not_lower(con: sqlite3.Connection, user_id: str, plan: str, now: int)
 
 
 def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method: int,
-           allowed_methods: tuple[int, ...], now: int | None = None) -> Order:
+           allowed_methods: tuple[int, ...], now: int | None = None, *, sbp_fee: str = '0') -> Order:
     now = now or now_ms()
     amount = price(plan, period)
     if amount > MAX_ORDER_RUB:
@@ -134,8 +136,10 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
     if open_n >= OPEN_ORDERS_PER_HOUR:
         raise PayError(429, "too_many_orders", "Слишком много неоплаченных заказов — попробуй через час")
     oid = "p_" + secrets.token_urlsafe(16)
-    con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
-                " VALUES (?,?,?,?,?,?,'created',?,?)", (oid, user_id, plan, PERIODS[period][0], amount, method, now, now))
+    with tx(con):
+        con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
+                    " VALUES (?,?,?,?,?,?,'created',?,?)", (oid, user_id, plan, PERIODS[period][0], amount, method, now, now))
+        _save_quote(con, oid, amount, method, sbp_fee)
     return get(con, oid)
 
 
@@ -169,8 +173,15 @@ def current_test_topup(con: sqlite3.Connection, user_id: str) -> tuple[Order | N
 
 
 def can_close_test_topup(con: sqlite3.Connection, order) -> bool:
-    return (order.plan == TEST_TOPUP_PLAN and order.status == "mismatch"
-            and bool(order.user_id and order.provider_id) and order.sub_id is None
+    if order.plan != TEST_TOPUP_PLAN or not order.user_id or order.sub_id is not None:
+        return False
+    quote = quote_for(con, order.id)
+    split = quote is not None and quote["buyer_percent"] == 1
+    # Covers a stopped checkout both before URL issuance and after a never-used link expires.
+    # No automatic retry: as with mismatch, the owner must verify the merchant ledger and supply a reason.
+    if order.status != "mismatch" and not (split and order.status in ("failed", "canceled")):
+        return False
+    return (bool(order.provider_id or (split and quote["quoted_provider_id"] is None))
             and not test_topup_reviewed(con, order.id)
             and con.execute(
                 "SELECT 1 FROM payments WHERE id = ? AND paid_at IS NULL"
@@ -179,7 +190,34 @@ def can_close_test_topup(con: sqlite3.Connection, order) -> bool:
             ).fetchone() is not None)
 
 
-def create_test_topup(con: sqlite3.Connection, user_id: str) -> Order:
+def _save_quote(con, oid, amount, method, sbp_fee, *, variable=False):
+    if method != TEST_TOPUP_METHOD:
+        return
+    if sbp_fee not in ("0", "1"):
+        raise PayError(503, "pay_quote_config", "Проверь настройку комиссии СБП")
+    if sbp_fee == "1" or variable:
+        percent = int(sbp_fee)
+        con.execute("INSERT INTO payment_sbp_quotes(order_id,principal_rub,charge_minor,buyer_percent) VALUES(?,?,?,?)",
+                    (oid, amount, amount * (100 + percent), percent))
+
+
+def quote_for(con, oid):
+    return con.execute("SELECT * FROM payment_sbp_quotes WHERE order_id=?", (oid,)).fetchone()
+
+
+def expire_unissued_quotes(con, now):
+    # No checkout URL was issued unless quoted_provider_id was committed first. A crash
+    # either side of the provider POST must not leave the owner permanently unable to review.
+    cur = con.execute("UPDATE payments SET status='mismatch',updated_at=? WHERE status IN ('created','pending')"
+                      " AND created_at<? AND paid_at IS NULL AND id IN (SELECT order_id FROM payment_sbp_quotes"
+                      " WHERE buyer_percent=1 AND quoted_provider_id IS NULL)", (now, now - 5 * 60_000))
+    if cur.rowcount:
+        log.warning("СБП: %s невыданных ссылок переданы на ручную сверку; деньги не зачислены",cur.rowcount)
+
+
+def create_test_topup(con: sqlite3.Connection, user_id: str, amount: int = TEST_TOPUP_RUB, *, sbp_fee: str = '0') -> Order:
+    if type(amount) is not int or not TEST_TOPUP_RUB <= amount <= TEST_TOPUP_MAX_RUB:
+        raise PayError(400, "bad_test_amount", "Выбери целую сумму от 10 до 1000 ₽")
     now = now_ms()
     with tx(con):
         if not can_start_test_topup(con, user_id):
@@ -187,16 +225,29 @@ def create_test_topup(con: sqlite3.Connection, user_id: str) -> Order:
         oid = "p_" + secrets.token_urlsafe(16)
         con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
                     " VALUES (?,?,?,1,?,?,'created',?,?)",
-                    (oid, user_id, TEST_TOPUP_PLAN, TEST_TOPUP_RUB, TEST_TOPUP_METHOD, now, now))
+                    (oid, user_id, TEST_TOPUP_PLAN, amount, TEST_TOPUP_METHOD, now, now))
+        _save_quote(con, oid, amount, TEST_TOPUP_METHOD, sbp_fee, variable=amount != TEST_TOPUP_RUB)
     return get(con, oid)
 
 
-def _exact_topup(amount, currency) -> bool:
+def exact_amount(amount, currency, expected_minor: int) -> bool:
+    # Never round input from the bank. Scaling the bounded integer expectation is exact even
+    # if the incoming Decimal has more significant digits than the active decimal context.
+    if currency != "RUB" or type(amount) not in (str, Decimal, int):
+        return False
+    if isinstance(amount, str) and not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,64})?", amount):
+        return False
     try:
-        return (not isinstance(amount, bool) and isinstance(currency, str) and currency.upper() == "RUB"
-                and Decimal(str(amount)) == TEST_TOPUP_RUB)
+        actual = Decimal(str(amount))
+        return actual.is_finite() and actual == Decimal(expected_minor).scaleb(-2)
     except (InvalidOperation, ValueError):
         return False
+
+
+def sbp_receipt(order, receipt, provider_id):
+    return (isinstance(receipt, dict) and bool(provider_id) and receipt.get("id") == provider_id
+            and receipt.get("payload") == order.id and receipt.get("paymentMethod") in ("SBPQR", 2)
+            and order.currency == "RUB" and order.method == TEST_TOPUP_METHOD)
 
 
 def _apply_topup(con, order, status, amount, currency, now):
@@ -226,12 +277,14 @@ def _apply_topup(con, order, status, amount, currency, now):
     # Запоздавший повтор исходного callback не может раскрыть замороженный остаток.
     if status != "CONFIRMED" or order.status != "pending":
         return "noop"
-    if (not order.user_id or order.amount != TEST_TOPUP_RUB or order.currency != "RUB"
-            or order.method != TEST_TOPUP_METHOD or not _exact_topup(amount, currency)):
+    quote = quote_for(con, order.id)
+    principal = quote["principal_rub"] if quote else TEST_TOPUP_RUB
+    if (not order.user_id or order.amount != principal or order.currency != "RUB"
+            or order.method != TEST_TOPUP_METHOD or not exact_amount(amount, currency, principal * 100)):
         _set(con, order.id, "mismatch", now)
         return "mismatch"
     con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, created_at)"
-                " VALUES (?,?,'topup_test',?,?)", (order.user_id, TEST_TOPUP_RUB, order.id, now))
+                " VALUES (?,?,'topup_test',?,?)", (order.user_id, principal, order.id, now))
     con.execute("UPDATE payments SET status = 'paid', paid_at = COALESCE(paid_at, ?), updated_at = ? WHERE id = ?",
                 (now, now, order.id))
     return "paid"
@@ -241,8 +294,8 @@ def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | 
     """Platega приняла заказ: запомнить её номер, ждём оплату."""
     now = now or now_ms()
     return con.execute("UPDATE payments SET provider_id = ?, status = 'pending', updated_at = ?, checked_at = ?"
-                       " WHERE id = ? AND (plan != ? OR (provider_id IS NULL AND status = 'created' AND trim(?) != ''))",
-                       (provider_id, now, now, order_id, TEST_TOPUP_PLAN, provider_id)).rowcount == 1
+                       " WHERE id = ? AND provider_id IS NULL AND status = 'created' AND trim(?) != ''",
+                       (provider_id, now, now, order_id, provider_id)).rowcount == 1
 
 
 def fail(con: sqlite3.Connection, order_id: str, now: int | None = None) -> None:
@@ -279,6 +332,44 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency,
                 return 'noop'
             return promo_settlement.apply(con, o, r, status, promo_receipt, now or now_ms(),
                                          promo_authenticated_event, _apply_regular)
+        quote = quote_for(con, order_id)
+        if quote and quote["buyer_percent"]:
+            o = get(con, order_id)
+            if (not verified_provider or not o or not o.provider_id or not isinstance(promo_receipt, dict)
+                    or promo_receipt.get("id") != o.provider_id or promo_receipt.get("payload") != o.id):
+                return "noop"
+            if quote["quoted_provider_id"] is None:
+                # A concurrent GET saw the transaction leave PENDING before the preflight could
+                # seal its older PENDING snapshot. Invalidate the link, never grant without a quote.
+                if (o.status == "pending" and str(promo_receipt.get("status", "")).upper() != "PENDING"
+                        and status.upper() in ("CANCELED", "EXPIRED", "CONFIRMED", "PARTIALLY_REFUNDED",
+                                                "REFUNDED", "DISPUTED", "CHARGEBACKED")):
+                    _set(con, o.id, "mismatch", now or now_ms())
+                    return "quote_unverified"
+                return "noop"
+            if quote["quoted_provider_id"] != o.provider_id:
+                return "noop"
+            if status.upper() == "CONFIRMED":
+                if not sbp_receipt(o, promo_receipt, o.provider_id) or promo_receipt.get("status") != "CONFIRMED":
+                    return "method_unverified"
+                if str(promo_receipt.get("refundStatus", "")).lower() == "succeeded":
+                    status = "PARTIALLY_REFUNDED"
+                else:
+                    if o.status == "disputed":
+                        return "dispute_needs_review"  # initial replay and dispute release look identical
+                    allowed = ("pending", "paid") if o.plan == TEST_TOPUP_PLAN else ("pending", "paid", "canceled")
+                    if o.amount != quote["principal_rub"] or o.status not in allowed:
+                        return "noop"
+                    details = promo_receipt.get("paymentDetails")
+                    good = isinstance(details, dict) and exact_amount(details.get("amount"), details.get("currency"),
+                                                                      quote["charge_minor"])
+                    # Verified gross is the evidence; only the agreed principal is grantable.
+                    amount, currency = (o.amount, "RUB") if good else (None, None)
+            # A reversal can arrive before the first confirmation. Do not grant on a delayed CONFIRMED.
+            if (o.plan != TEST_TOPUP_PLAN and o.status in ("pending", "canceled") and
+                    status.upper() in ("PARTIALLY_REFUNDED", "REFUNDED", "CHARGEBACKED", "DISPUTED")):
+                _set(con, o.id, "mismatch", now or now_ms())
+                return "mismatch"
         return _apply_regular(con, order_id, status, amount, currency, now, from_callback,
                               verified_provider=verified_provider)
 
@@ -344,11 +435,7 @@ def _on_confirmed(con: sqlite3.Connection, order: Order, amount, currency, now: 
     # отменённый, а потом подтверждённый заказ — деньги пришли, выдаём (порядок вебхуков не гарантирован)
     if order.status in PAID or order.status in ("refunded", "chargeback", "mismatch"):
         return "noop"
-    try:
-        paid = round(float(amount)) if amount is not None else None
-    except (TypeError, ValueError):
-        paid = None
-    if paid != order.amount or (currency or "RUB").upper() != "RUB":
+    if order.currency != "RUB" or not exact_amount(amount, currency, order.amount * 100):
         log.warning("оплата %s: расхождение суммы или валюты, ждали %s RUB — подписку не выдаю",
                     order.id[-8:], order.amount)
         _set(con, order.id, "mismatch", now)

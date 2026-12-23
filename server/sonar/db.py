@@ -419,6 +419,16 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
 CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
+-- Immutable principal and required payer total for a new owner-selected top-up or opt-in SBP split invoice.
+CREATE TABLE IF NOT EXISTS payment_sbp_quotes (
+  order_id TEXT PRIMARY KEY REFERENCES payments(id),
+  principal_rub INTEGER NOT NULL CHECK(principal_rub>0),
+  charge_minor INTEGER NOT NULL CHECK(charge_minor>0),
+  buyer_percent INTEGER NOT NULL CHECK(buyer_percent IN (0,1)),
+  quoted_provider_id TEXT UNIQUE,
+  quoted_merchant_id TEXT,
+  CHECK(charge_minor = principal_rub*(100+buyer_percent))
+);
 -- Promo campaigns are immutable; reservations belong to actual orders.
 CREATE TABLE IF NOT EXISTS promo_campaigns (
   id INTEGER PRIMARY KEY,
@@ -826,6 +836,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.
 COLUMNS = [
+    ("payment_sbp_quotes", "quoted_merchant_id", "TEXT"),
     ("onboarding_artists", "generations_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("telemetry_launch_events", "observation_started_at", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "ban_reason", "TEXT"),

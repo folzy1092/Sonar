@@ -210,6 +210,7 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
     """Только владелец видит баланс и единственный проверочный заказ; запрос провайдера не чаще обычной сверки."""
     st = request.app.state
     user = _test_topup_account(request, s)
+    payments.expire_unissued_quotes(st.con, now_ms())
     order, can_start = payments.current_test_topup(st.con, user.id)
     if order is not None and order.status == "pending" and order.provider_id:
         # Atomic even across web workers: claim a refresh before the outbound request.
@@ -230,7 +231,7 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
         _test_topup_account(request, current)
         order, can_start = payments.current_test_topup(st.con, user.id)
     return JSONResponse({"enabled": True, "balance": payments.balance(st.con, user.id),
-                         "order_id": order.id if order else None,
+                         "order_id": order.id if order else None, "amount": order.amount if order else None,
                          "status": (payments.TEST_TOPUP_REVIEWED if can_start else order.status) if order else None,
                          "can_start": can_start},
                         headers=_PRIVATE)
@@ -238,11 +239,19 @@ async def test_topup_status(request: Request, s: sessions.Session = Depends(web_
 
 @router.post("/profile/test-topup")
 async def start_test_topup(request: Request, s: sessions.Session = Depends(web_session)):
-    """Способ, сумма и получатель берутся только с сервера, а разрешение на POST — из той же веб-сессии."""
+    """Владелец выбирает только номинал. Получатель и способ оплаты определяются сервером."""
     st = request.app.state
     user = _test_topup_account(request, s)
+    data = await body(request) if (await request.body()).strip() else {}
+    if set(data) - {"amount"}:
+        raise ApiError(400, "bad_test_fields", "Для пополнения можно выбрать только сумму", headers=_PRIVATE)
+    current = _current(request)
+    if current is None or current.id != s.id:
+        raise ApiError(401, "unauthorized", "Нет или неверная сессия", headers=_PRIVATE)
+    user = _test_topup_account(request, current)
     try:
-        order = payments.create_test_topup(st.con, user.id)
+        order = payments.create_test_topup(st.con, user.id, data.get("amount", payments.TEST_TOPUP_RUB),
+                                           sbp_fee=st.settings.platega_sbp_buyer_fee_percent)
     except payments.PayError as exc:
         log.warning("payment kind=test_topup stage=checkout outcome=%s", exc.code)
         raise ApiError(exc.status, exc.code, exc.message, headers=_PRIVATE) from None
@@ -251,7 +260,7 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
     try:
         created = await st.platega.create(
             order_id=order.id, amount=order.amount, method=order.method,
-            description="Sonar · проверочное пополнение баланса 10 ₽",
+            description=f"Sonar · проверочное пополнение баланса {order.amount} ₽",
             return_url=back, failed_url=back, observe_receipt=True,
             payer=Payer(user.id, user.number, user.username, client_ip(request), user.tg_id))
     except PlategaError as err:
@@ -263,9 +272,10 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
         await pay_notify.payment_event(st, order, "checkout", "attach_conflict")
         raise ApiError(409, "pay_test_attach_conflict", "Ссылка не выдана. Проверь существующий заказ.",
                        headers=_PRIVATE)
+    await pay.verify_checkout_quote(st, order, created.transaction_id)
     pay_notify.receipt_logged(order, "create", created.receipt)
     pay_notify.payment_logged(order, "checkout", "pending")
-    return JSONResponse({"url": created.url}, headers=_PRIVATE)
+    return JSONResponse({"url": created.url, "amount": order.amount}, headers=_PRIVATE)
 
 
 @router.post("/api-key")

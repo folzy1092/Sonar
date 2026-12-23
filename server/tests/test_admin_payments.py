@@ -463,10 +463,12 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     assert public.status_code == 400
     assert st.platega.created == []
     status = outsider.get(path, headers=cookies)
-    assert status.json() == {"enabled": True, "balance": 0, "order_id": None, "status": None, "can_start": True}
+    assert status.json() == {"enabled": True, "balance": 0, "order_id": None, "amount": None, "status": None, "can_start": True}
     assert status.headers["cache-control"] == "no-store"
     r = outsider.post(path, headers={**cookies, **origin}, json={"amount": 999, "method": 13, "user_id": ref})
-    assert r.status_code == 200 and r.json() == {"url": "https://pay.example/tx-1"}
+    assert r.status_code == 400 and not st.platega.created
+    r = outsider.post(path, headers={**cookies, **origin})
+    assert r.status_code == 200 and r.json() == {"url": "https://pay.example/tx-1", "amount": 10}
     assert r.headers["cache-control"] == "no-store"
     form = st.platega.created[0]
     assert (form["amount"], form["method"], form["payer"].user_id) == (10, 2, owner)
@@ -477,7 +479,7 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     oid = form["order_id"]
     assert client.get(f"/api/pay/orders/{oid}").status_code == 404
     assert outsider.get(path, headers=cookies).json() == {
-        "enabled": True, "balance": 0, "order_id": oid, "status": "pending", "can_start": False,
+        "enabled": True, "balance": 0, "order_id": oid, "amount": 10, "status": "pending", "can_start": False,
     }
     assert payments.get(site.con, oid).status == "pending"
     assert payments.balance(site.con, owner) == 0
@@ -507,7 +509,7 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     assert payments.balance(site.con, ref) == 0
     st.settings.test_topup_enabled = True
     assert outsider.get(path, headers=cookies).json() == {
-        "enabled": True, "balance": 10, "order_id": oid, "status": "paid", "can_start": False,
+        "enabled": True, "balance": 10, "order_id": oid, "amount": 10, "status": "paid", "can_start": False,
     }
     assert sub_count(site.con, owner) == 0
     assert site.app.state.notices == []
@@ -557,7 +559,7 @@ def test_owner_profile_topup_poll_is_throttled_and_reconciles_verified_pending(s
     site.con.execute("UPDATE payments SET checked_at = 0 WHERE id = ?", (oid,))
     for _ in range(2):
         assert client.get(path, headers=cookie).json() == {
-            "enabled": True, "balance": 10, "order_id": oid, "status": "paid", "can_start": False,
+            "enabled": True, "balance": 10, "order_id": oid, "amount": 10, "status": "paid", "can_start": False,
         }
     assert calls == ["tx-1", "tx-1"]
     assert site.con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id = ?", (oid,)).fetchone()[0] == 1
@@ -722,7 +724,7 @@ def test_owner_can_close_reviewed_mismatch_and_start_distinct_topup(site):
     assert admin_pay.attention(site.con)["mismatch"] == 0
     assert "Сверено без зачисления" in client.get(card).text
     assert browser.get(path, headers=headers).json() == {
-        "enabled": True, "balance": 0, "order_id": old, "status": "test_reviewed", "can_start": True,
+        "enabled": True, "balance": 0, "order_id": old, "amount": 10, "status": "test_reviewed", "can_start": True,
     }
     st.platega.states["tx-1"].update(status="CONFIRMED", paymentMethod="SBPQR")
     late = browser.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED"})
@@ -844,7 +846,7 @@ def test_owner_create_receipt_is_observed_only_after_attach(site, caplog):
     create_client._call = create_stub
     caplog.set_level("INFO", logger="sonar.pay_notify")
     response = client.post("/api/web/profile/test-topup", headers={**cookie, "Origin": st.settings.site_url})
-    assert response.status_code == 200 and response.json() == {"url":"https://cashier.invalid/private-link"}
+    assert response.status_code == 200 and response.json() == {"url":"https://cashier.invalid/private-link", "amount":10}
     log = next(r.message for r in caplog.records if "receipt_source=create" in r.message)
     assert "observed_at_ms=" in log and "nominal=10 RUB" in log
     assert "amount=10.10 amount_type=string currency=RUB commission=0.80 commission_type=0" in log
