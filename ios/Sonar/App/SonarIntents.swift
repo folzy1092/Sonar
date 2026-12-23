@@ -18,6 +18,7 @@ struct SonarIntentError: Error, CustomLocalizedStringResourceConvertible {
 
 @MainActor
 private func runQuick(_ target: PlayTarget) async throws {
+    guard SingleOutputLabLaunch.admitOrdinaryIntent() else { throw SonarIntentError(message: t("Заверши тест аудиовыхода")) }
     let access = InstalledBuildAccess.shared
     guard await access.awaitInitialAuthorization(in: access.session) else {
         throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
@@ -65,7 +66,7 @@ struct PausePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        PlaybackEngine.shared.pause()
+        if !SingleOutputLabLaunch.stopIfActive(), SingleOutputLabLaunch.admitOrdinaryIntent() { PlaybackEngine.shared.pause() }
         return .result()
     }
 }
@@ -75,6 +76,7 @@ struct ResumePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard SingleOutputLabLaunch.admitOrdinaryIntent() else { throw SonarIntentError(message: t("Заверши тест аудиовыхода")) }
         let access = InstalledBuildAccess.shared
         guard await access.awaitInitialAuthorization(in: access.session) else {
             throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
@@ -95,6 +97,7 @@ struct NextTrackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard SingleOutputLabLaunch.admitOrdinaryIntent() else { throw SonarIntentError(message: t("Заверши тест аудиовыхода")) }
         let access = InstalledBuildAccess.shared
         guard await access.awaitInitialAuthorization(in: access.session) else {
             throw SonarIntentError(message: t("У вас нет доступа к этой версии"))

@@ -772,6 +772,9 @@ final class PlaybackEngine {
         r.onNote = { CrashLog.note($0) }
         return r
     }()
+    // Device-only, bounded QA comparison; never synced or enabled by a profile import.
+    @ObservationIgnored private let stagedRetire = PlaybackStagedRetire<BlendPlayerDeck>()
+    @ObservationIgnored private var stagedPair: (old: AVPlayerItem, live: AVPlayerItem, generation: Int)?
     @ObservationIgnored private var blendDecks: [ObjectIdentifier: BlendPlayerDeck] = [:]
     /// Журнал переходов (docs/BLEND_DIAG.md): какой физический дек в этом переходе «A» и что в деках по ref.
     @ObservationIgnored fileprivate var traceDeckA = 0
@@ -898,6 +901,7 @@ final class PlaybackEngine {
             let previous = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
                 .map { Self.traceRouteFamily($0.outputs.map(\.portType)) }
             MainActor.assumeIsolated {
+                self?.closeStagedRetire()
                 self?.blend.invalidateHandoff("смена_выхода")
                 self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)", routeReason: reason,
                                       previous: previous)
@@ -1199,6 +1203,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        closeStagedRetire()
         logMarkedAction("pause")
         stopOutputWatch()
         Journal.shared.action(.pause)
@@ -1221,6 +1226,7 @@ final class PlaybackEngine {
     }
 
     func next() {
+        closeStagedRetire()
         guard InstalledBuildAccess.shared.permitsUse else { return }
         Journal.shared.action(.next)
         // идёт сведение — «Следующий» сразу переводит на B
@@ -1233,6 +1239,7 @@ final class PlaybackEngine {
 
     /// Назад: после 3 секунд или на первой позиции — в начало трека, иначе — предыдущий.
     func previous() {
+        closeStagedRetire()
         guard InstalledBuildAccess.shared.permitsUse else { return }
         if position > 3 {
             seek(to: 0)
@@ -1282,6 +1289,7 @@ final class PlaybackEngine {
     }
 
     func seek(to seconds: Double) {
+        closeStagedRetire()
         logMarkedAction("seek")
         naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
         touch()
@@ -1735,6 +1743,7 @@ final class PlaybackEngine {
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
     /// затихает и встаёт на паузу (следующий сам не стартует).
     func offlineChanged() {
+        closeStagedRetire()
         if !OfflineFlag.isOn, holdsOfflineStop, let item = currentItem,
            item.status == .failed || (!loadIntent.autoplay && player.currentItem !== item) {
             // Отмененный поток и выбывший после ended элемент нельзя запустить playImmediately.
@@ -1798,6 +1807,7 @@ final class PlaybackEngine {
 
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
     private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil) {
+        closeStagedRetire()
         naturalEndGate.clear()
         if autoplay { restoredUntouched = false }
         queueEnded = false
@@ -2079,6 +2089,7 @@ final class PlaybackEngine {
     }
 
     private func dropPreload() {
+        closeStagedRetire()
         preloadLease.invalidate()
         if let preloaded {
             if preloaded.forBlend, blend.phase != .idle {
@@ -2204,6 +2215,7 @@ final class PlaybackEngine {
             let source = playable.source
             let item = self.makeItem(source)
             if overlap {
+                self.closeStagedRetire()
                 let deck = self.standby
                 deck.pause()
                 deck.removeAllItems()
@@ -2264,6 +2276,7 @@ final class PlaybackEngine {
     /// Текущий трек сменился сам на подгруженный: позиция, история, подписи. Сам звук уже идёт (AVQueuePlayer
     /// перешёл или вторая дека включилась).
     private func advance(to next: Preloaded) {
+        closeStagedRetire()
         pos = next.pos
         loadToken += 1
         let trace = traceAttempt(.promoted, ref: next.ref)
@@ -2797,6 +2810,7 @@ final class PlaybackEngine {
     /// плавно (с 20 % громкости), сразу или оставить на паузе. Возвращаем, только если до звонка играло и
     /// система разрешила (`shouldResume`; не разрешает, если пользователь включил другую музыку).
     private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool, reason: Int? = nil) {
+        closeStagedRetire()
         switch type {
         case .began?:
             if let trace = currentTrace, trace.generation == loadToken {
@@ -3228,6 +3242,7 @@ final class PlaybackEngine {
         markerAttempt = nil
         markedItem = nil
         soundMarker = nil
+        closeStagedRetire()
         flightStarted = nil
         flightOldItem = nil; flightNextItem = nil
         currentTrace = nil
@@ -3657,6 +3672,12 @@ extension PlaybackEngine: BlendHost {
               let incoming = deck as? BlendPlayerDeck, incoming.item === next.item,
               incoming.player === standby, standby.currentItem === next.item,
               preloadTargetMatches(next.pos, ref: next.ref), loadIntent.autoplay else { return }
+        closeStagedRetire()
+        let oldItem = currentItem
+        let compareRetire = UserDefaults.standard.bool(forKey: "diag.stagedDeckRetire") && SonarDeep.amDev
+            && !inRoom && !isHLS && !incoming.hls
+            && (oldItem?.asset as? AVURLAsset)?.url.isFileURL == true
+            && (incoming.item.asset as? AVURLAsset)?.url.isFileURL == true
         flightOldItem = currentItem; flightNextItem = incoming.item; flightOldOp = currentTrace?.id ?? 0; flightOldHLS = isHLS
         accepted() // no suspension or fallible switching step follows
         finishPlay(skipped: false)
@@ -3664,6 +3685,10 @@ extension PlaybackEngine: BlendHost {
         preloadStatus = nil
         active = 1 - active
         advance(to: next)
+        if compareRetire, let oldItem {
+            stagedPair = (oldItem, incoming.item, loadToken)
+            if let trace = currentTrace { Journal.shared.trace(trace, "retire.armed") }
+        }
         blendPromoted = true
         // B играет на коэффициенте сведения: запомнить его как временный (кнопка и экран блокировки — по нему);
         // цель B (`rate`) уже поставил `applyTrackSound` в `advance`
@@ -3690,6 +3715,63 @@ extension PlaybackEngine: BlendHost {
         release(deck)
     }
 
+    /// End the experiment before any slot reallocation, transport change or account change.
+    /// No waiting: an explicit user action takes priority. Does nothing on the normal path.
+    private func closeStagedRetire() {
+        stagedPair = nil
+        stagedRetire.flush()
+    }
+
+    /// The caller is the existing controller's real release of outgoing A, after its fade/echo.
+    /// Never change B's rate, volume, session, position or graph. All writes below are restricted
+    /// to the captured old physical player AND item; no queued follower may inherit the parked gain.
+    private func stageOldDeckIfOwned(_ deck: BlendPlayerDeck) -> Bool {
+        if stagedRetire.owns(deck) { return true }
+        guard let pair = stagedPair, deck.item === pair.old else { return false }
+        stagedPair = nil
+        guard let trace = currentTrace, trace.generation == pair.generation else { return false }
+        guard SonarDeep.amDev, pair.generation == loadToken, pair.live === currentItem,
+              player.currentItem === pair.live, deck.player === standby, deck.player.currentItem === deck.item,
+              deck.player.items().count == 1 else {
+            // The native queue can already have reached EOF. Not an exercised A/B transition.
+            Journal.shared.trace(trace, "retire.ineligible")
+            return false
+        }
+        let remaining = deck.item.duration.seconds - deck.item.currentTime().seconds
+        let delayPause = PlaybackStagedRetire<BlendPlayerDeck>.canDelayPause(remaining: remaining, rate: Double(deck.player.rate))
+        stagedRetire.start(owner: deck, delayPause: delayPause, schedule: after) { [weak self] stage, cut in
+            guard let self else { return }
+            // A natural EOF may already have removed the captured old item. Do not pause or
+            // remove anything else (including an unrelated C which took over the same slot).
+            let owned = self.loadToken == pair.generation && self.currentItem === pair.live
+                && self.player.currentItem === pair.live && self.standby === deck.player
+                && deck.player.currentItem === deck.item && deck.player.items().count == 1
+            var applied = false
+            let event: StaticString
+            switch stage {
+            case .park:
+                event = "retire.park"
+                if owned { deck.player.volume = 0; applied = true }
+            case .pause:
+                event = "retire.pause"
+                if owned { deck.player.pause(); applied = true }
+            case .detach:
+                event = "retire.detach"
+                if owned {
+                    deck.stop(cancelPendingPositioning: true)
+                    deck.player.remove(deck.item)
+                    applied = true
+                }
+                // A stale timer must never erase the registration of a live or replaced wrapper.
+                let key = ObjectIdentifier(deck.item)
+                if self.currentItem !== deck.item, self.blendDecks[key] === deck { self.blendDecks[key] = nil }
+            }
+            Journal.shared.trace(trace, event, [.init("applied", applied), .init("forced", cut),
+                                                  .init("delayedPause", delayPause), .init("tailMediaMs", PlaybackFlight.ms(remaining))])
+        }
+        return true
+    }
+
     func release(_ deck: any BlendDeckControl) {
         guard let deck = deck as? BlendPlayerDeck else { return }
         if preloaded?.item === deck.item {
@@ -3705,6 +3787,7 @@ extension PlaybackEngine: BlendHost {
                 flightOldItem = nil; flightNextItem = nil
                 recordFlight(trace, .retiring, item: deck.item, deck: deck, hls: deck.hls, oldOp: flightOldOp)
             }
+            if stageOldDeckIfOwned(deck) { return }
             // Сначала пауза, потом `stop()`: `stop` кладёт цепочку тапа в обход (громкость 1) — пока дек ещё играет,
             // тап между этими двумя вызовами мог отдать блок уходящего A на полной громкости (щелчок после промоута).
             if deck.player.currentItem === deck.item {

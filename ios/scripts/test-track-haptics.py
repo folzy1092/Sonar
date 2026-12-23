@@ -50,6 +50,7 @@ enum GestureAction {case next, previous, off}
 class Journal {enum A {case next};static let shared = Journal();func action(_ a:A) {}}
 class Blend { var isActive = false; func finishNow() -> Bool { false } }
 @MainActor class Engine {
+    func closeStagedRetire() {} // this fixture has no experimental retired deck
     var pos = 0, order = [0,1,1], position = 0.0, queueEnded = false, loopMode = RepeatMode.off
     let blend = Blend()
     func finishPlay(skipped: Bool) {};func load(autoplay: Bool) {};func resume() {};func seek(to: Double) { position = to }

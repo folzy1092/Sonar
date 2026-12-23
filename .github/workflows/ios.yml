@@ -12,7 +12,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/he
 # Отдельный флаг announce передаёт этот релиз серверу. Каналы выпуска выбирает владелец.
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, exp/ios-output-ab-2026-12-23] # QA only: no release from this branch
     paths:
       - 'ios/**'
       - 'windows/src/i18n/**'
