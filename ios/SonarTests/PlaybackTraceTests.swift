@@ -52,6 +52,13 @@ final class PlaybackTraceTests: XCTestCase {
                                         "http.begin other other 0 0", "http.transport other other 0 -1009"])
     }
 
+    func testOnlyGeneratedBlendIDShapeMayEnterHandoffTrace() {
+        XCTAssertEqual(PlaybackTrace.Field(blendID: "t4-16a5").text, "blendId=t4-16a5")
+        for value in ["", "t1-", "t1-abcd\n", "t1234567890-abcd", "https://example.invalid", "t1-zbcd"] {
+            XCTAssertEqual(PlaybackTrace.Field(blendID: value).text, "blendId=none")
+        }
+    }
+
     func testTapMonitorAfterHealthyHandoffContinuesUntilTrackEnd() {
         var watch = PlaybackOutputWatch()
         func observe(_ time: Double, age: Int?, input: Int? = -18, output: Int? = -18, expected: Bool = true) -> String? {

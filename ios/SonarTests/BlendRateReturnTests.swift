@@ -213,8 +213,9 @@ private final class Player: BlendHost {
         let timer = after(0) { done(d) }
         return { timer.cancel() }
     }
-    func promote(_ deckB: any BlendDeckControl, listenedMs: Double) {
+    func promote(_ deckB: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
         let b = deckB as! Deck
+        accepted()
         pos += 1
         deck = b
         // `advance` → `applyTrackSound`: новый трек, прежний возврат забыт, цель — B

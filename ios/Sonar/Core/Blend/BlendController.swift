@@ -84,8 +84,9 @@ protocol BlendHost: AnyObject {
     /// Загрузить трек во второй дек на паузе с позиции `startSec`; nil — не вышло.
     /// Пока done не пришел, отмена принадлежит только этой подготовке, не текущей деке.
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)?
-    /// B стал текущим; он играет уже `listenedMs`.
-    func promote(_ deck: any BlendDeckControl, listenedMs: Double)
+    /// Call accepted exactly once, synchronously, after checking ownership and immediately before committing.
+    /// A rejected/stale preload must not retire A or publish a successful transition.
+    func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void)
     /// Дек больше не нужен: остановить (хвост эха уже отзвучал или срезан рампой).
     func release(_ deck: any BlendDeckControl)
     /// Retire B and let the normal queue path open the next item.
@@ -464,8 +465,8 @@ final class BlendController {
     @discardableResult
     func finishNow(naturalEnd: Bool = false) -> Bool {
         if live?.promoted == true { return false }
-        guard promote() else {
-            if naturalEnd { fallBackToPlainNext("нет_вывода_B") } else { cancel() }
+        if case let .rejected(reason) = promote() {
+            if naturalEnd { fallBackToPlainNext(reason) } else { cancel(reason: reason) }
             return false
         }
         wrapUp(Self.cancelSec)
@@ -804,8 +805,9 @@ final class BlendController {
                 if l.seeking { l.watchB = Watch() } else { watchStall(&l.watchB, "B", deckB, l, now: now) }
             }
         }
-        if after.bPlaying && !after.promoted && after.bar >= pair.curves.promoteBar, !promote() {
-            fallBackToPlainNext("нет_вывода_B")
+        if after.bPlaying && !after.promoted && after.bar >= pair.curves.promoteBar,
+           case let .rejected(reason) = promote() {
+            fallBackToPlainNext(reason)
             return
         }
         if let end = live, end.promoted, end.settleFrom == nil, end.bar >= pair.curves.endBar {
@@ -1075,31 +1077,37 @@ final class BlendController {
         host.blendEvent("DECK_STALL", "op=\(ms) deck=\(name) ms=\(ms) rate=\(rate) seeks=\(l.seeks)")
     }
 
+    private enum PromotionResult { case committed, rejected(String) }
+
     /// B стал текущим: плеер принимает играющий дек; A догорает по кривой и освобождается через 300 мс — а у «Эха»
     /// (`promoteBar < endBar`) его отпускает `wrapUp`: хвост эха A ещё звучит, пауза через 300 мс его оборвала бы.
     @discardableResult
-    private func promote() -> Bool {
+    private func promote() -> PromotionResult {
         guard let pair, let l = live, let deckB = l.deckB, !l.paused, !l.promoted,
-              l.outgoingProgramStarted, !l.seeking, deckB.outputConfirmed() else { return false }
+              l.outgoingProgramStarted, !l.seeking, deckB.outputConfirmed() else { return .rejected("нет_вывода_B") }
         let deckA = pair.deckA
         event("TRANSITION_PROMOTING_STARTED", "bar=\(String(format: "%.2f", l.bar))")
         event("PROMOTE_STARTED", "listened_ms=\(Int(((host.now() - l.bStartedAt) * 1000).rounded()))")
         flushStalls(l)
-        l.promoted = true
-        l.promoteAt = host.now()
-        phase = .promoting
-        var stat = Self.stat(of: pair.plan, pair.anA, pair.anB)
-        stat.bClockStall = l.bClockStall
-        done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: stat)
-        // B уже звучит — в снимке его `state` и `vol`
-        event("PROMOTE_NEW_DECK_ACTIVATED")
         let switchStart = host.now()
-        host.promote(deckB, listenedMs: (host.now() - l.bStartedAt) * 1000)
+        host.promote(deckB, listenedMs: (switchStart - l.bStartedAt) * 1000) {
+            l.promoted = true
+            l.promoteAt = switchStart
+            phase = .promoting
+            var stat = Self.stat(of: pair.plan, pair.anA, pair.anB)
+            stat.bClockStall = l.bClockStall
+            done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: stat)
+            event("PROMOTE_NEW_DECK_ACTIVATED")
+        }
+        guard l.promoted else {
+            event("PROMOTE_REJECTED", "reason=ownership")
+            return .rejected("сменилась_дека") // caller restores A and disposes only the rejected B
+        }
         event("PROMOTE_PRIMARY_DECK_SWITCHED", op: host.now() - switchStart)
         if pair.curves.promoteBar >= pair.curves.endBar {
             later(Self.cancelSec) { [weak self] in self?.releaseA(l, deckA) }
         }
-        return true
+        return .committed
     }
 
     private func restoreOutgoing(_ pair: Pair, _ l: Live) {

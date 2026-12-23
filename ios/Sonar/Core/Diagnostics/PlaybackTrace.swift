@@ -17,6 +17,13 @@ enum PlaybackTrace {
         init(_ key: StaticString, fixed value: StaticString) { text = "\(key)=\(value)" }
         init(_ key: StaticString, scope: PlaybackOutputWatch.Scope) { text = "\(key)=\(scope.rawValue)" }
         init(_ key: StaticString, output value: PlaybackOutputWatch.Condition) { text = "\(key)=\(value.rawValue)" }
+        init(blendID: String) {
+            let parts = blendID.split(separator: "-", omittingEmptySubsequences: false)
+            let valid = parts.count == 2 && parts[0].utf8.first == 116 && (2...10).contains(parts[0].utf8.count)
+                && parts[0].utf8.dropFirst().allSatisfy { (48...57).contains($0) } && parts[1].utf8.count == 4
+                && parts[1].utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            text = "blendId=\(valid ? blendID : "none")"
+        }
         // Dynamic text is accepted only from this closed vocabulary.
         init(_ key: StaticString, tag: String?) {
             let allowed = ["sc","ym","yt","vk","sp","local","unavailable","preview","premium","failed","preferred","pinned",

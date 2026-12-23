@@ -381,6 +381,19 @@ final class PlaybackEngine {
         fields.append(.init("program", flag(measured?.programActive)))
         fields.append(.init("fxMask", measured?.effectsMask ?? -1))
         fields.append(.init("itemOwner", player.currentItem === item))
+        // Inspect only at emitted milestones, on the main actor. No gain changes, KVO or microphone.
+        let audio = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        let enabled = audio.filter(\.isEnabled)
+        let tapped = (item.audioMix?.inputParameters ?? []).filter { $0.audioTapProcessor != nil }
+        let enabledIDs = Set(enabled.compactMap { $0.assetTrack?.trackID })
+        fields += [.init("deckSerial", deck?.traceSerial ?? -1), .init("audioTracks", audio.count),
+            .init("enabledAudio", enabled.count), .init("tappedTracks", tapped.count),
+            .init("tappedEnabled", tapped.filter { enabledIDs.contains($0.trackID) }.count),
+            .init("externalPlayback", player.isExternalPlaybackActive), .init("categoryPlayback", system.category == .playback),
+            .init("modeDefault", system.mode == .default), .init("routeLatencyMs", ms(system.outputLatency))]
+        if let sourceMs = measured?.mediaStartMs, sourceMs.isFinite, position.isFinite, abs(sourceMs) < 999_999_999 {
+            fields += [.init("tapSourceMs", Int(sourceMs)), .init("tapMinusItemMs", ms(sourceMs / 1000 - position))]
+        }
         fields += [.init("route", fixed: route), .init("channels", system.outputNumberOfChannels),
             .init("systemVolumeMilli", PlaybackTrace.rateMilli(system.outputVolume)), .init("sessionPrepared", sessionActivation.ready),
             .init("interrupted", sessionActivation.interrupted), .init("sleepMilli", ms(sleepGain)), .init("recapMilli", ms(recapGain)),
@@ -2109,8 +2122,10 @@ final class PlaybackEngine {
         let trace = traceAttempt(.promoted, ref: next.ref)
         beginClockTrace(trace)
         expectClock(trace)
-        Journal.shared.trace(trace, "handoff", [.init("standby", next.onStandby), .init("hls", next.hls),
-            .init("via", tag: next.via?.service.rawValue)] + Self.traceItem(next.item))
+        var handoff: [PlaybackTrace.Field] = [.init("standby", next.onStandby), .init("hls", next.hls),
+            .init("via", tag: next.via?.service.rawValue)]
+        if next.forBlend { handoff.append(.init(blendID: blend.traceId)) }
+        Journal.shared.trace(trace, "handoff", handoff + Self.traceItem(next.item))
         loadIntent = .play
         retried = false
         safeRetried = false
@@ -3473,8 +3488,12 @@ extension PlaybackEngine: BlendHost {
         return false
     }
 
-    func promote(_ deck: any BlendDeckControl, listenedMs: Double) {
-        guard let next = preloaded, next.forBlend, (deck as? BlendPlayerDeck)?.item === next.item else { return }
+    func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
+        guard let next = preloaded, next.forBlend, next.onStandby,
+              let incoming = deck as? BlendPlayerDeck, incoming.item === next.item,
+              incoming.player === standby, standby.currentItem === next.item,
+              preloadTargetMatches(next.pos, ref: next.ref), loadIntent.autoplay else { return }
+        accepted() // no suspension or fallible switching step follows
         finishPlay(skipped: false)
         preloaded = nil
         preloadStatus = nil
@@ -3495,6 +3514,15 @@ extension PlaybackEngine: BlendHost {
             BlendRatings.shared.open(done)
             TelemetryLive.shared.blendDone(done)
         }
+    }
+
+    func preparePlainNext(_ candidate: any BlendDeckControl) {
+        guard let deck = candidate as? BlendPlayerDeck else { return }
+        guard deck.item !== currentItem else {
+            if preloaded?.item === deck.item { preloaded = nil; preloadStatus = nil }
+            return // stale refusal cannot neutralize the live DSP or remove its diagnostic registration
+        }
+        release(deck)
     }
 
     func release(_ deck: any BlendDeckControl) {

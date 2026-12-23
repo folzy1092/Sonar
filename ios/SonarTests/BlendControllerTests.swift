@@ -213,6 +213,8 @@ private final class Rig: BlendHost {
     let deckA = FakeDeck()
     private(set) var loaded: [FakeDeck] = []
     private(set) var held: [Bool] = []
+    var refusePromotion = false
+    private(set) var promotionAttempts = 0
     private(set) var loads = 0
     private(set) var loadCancellations = 0
     private(set) var lastLoadReply: (() -> Void)?
@@ -309,7 +311,10 @@ private final class Rig: BlendHost {
         }
     }
 
-    func promote(_ deck: any BlendDeckControl, listenedMs: Double) {
+    func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
+        promotionAttempts += 1
+        guard !refusePromotion else { return }
+        accepted()
         promoted.append((deck as! FakeDeck, listenedMs))
     }
 
@@ -1549,6 +1554,25 @@ final class BlendControllerTests: XCTestCase {
         s.advance(BlendController.aRestSec + 0.2)
         XCTAssertTrue(s.released.contains { $0 === s.deckA })
         XCTAssertEqual(s.ctl.phase, .idle)
+    }
+
+    /// Reproduce the native host's rejected item/slot claim even while B has fresh PCM.
+    func testHostRefusalDoesNotReleaseCurrentAOrComplete() throws {
+        for kind in [BlendType.filter, .smooth, .bass] {
+            let s = Rig(.init(type: kind))
+            s.refusePromotion = true
+            try s.toPreroll()
+            try s.until { s.promotionAttempts == 1 }
+            s.advance(1, player: false)  // includes the retired-slot cleanup deadline
+            XCTAssertTrue(s.promoted.isEmpty)
+            XCTAssertFalse(s.released.contains { $0 === s.deckA }, "must retain A for \(kind)")
+            XCTAssertFalse(s.timeline.contains("PROMOTE_PRIMARY_DECK_SWITCHED"))
+            XCTAssertFalse(s.timeline.contains("TRANSITION_COMPLETED"))
+            XCTAssertTrue(s.timeline.contains("TRANSITION_FAILED"))
+            let failed = try XCTUnwrap(s.events.last { $0.name == "TRANSITION_FAILED" })
+            XCTAssertTrue(failed.extra.contains("reason=сменилась_дека"), failed.extra)
+
+        }
     }
 
     /// Порядок событий передачи дека и один ID на весь переход; `TRANSITION_STARTED` — первым.

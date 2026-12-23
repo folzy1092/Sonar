@@ -142,6 +142,71 @@ class PlaybackAnalysis(unittest.TestCase):
             self.assertNotIn(word, raw)
         self.assertEqual(r['counts']['input']['unknown_play_stages'], 1)
 
+    def test_promoted_session_keeps_identity_and_output_without_claiming_sound(self):
+        def row(stage, fields, op=10, t=0):
+            return play(stage, fields, op=op, gen=6, track=8, t=t).replace('lane=blendB', 'lane=promoted')
+        t = 't4-16a5'
+        r = report(blend('05:21:41.679', 'PROMOTE_PRIMARY_DECK_SWITCHED', 18342, tid=t),
+                   row('handoff', 'blendId=' + t),
+                   row('output.attached', 'condition=settling sampleScope=preEpoch outDb=-999 slot=0'),
+                   row('output.released', 'condition=liveTap sampleScope=current outDb=-5 slot=0 audioTracks=1 enabledAudio=1 tappedEnabled=1 route=a2dp', t=372),
+                   row('output.monitor', 'condition=liveTap sampleScope=current outDb=-3 slot=0 route=a2dp', t=15088),
+                   row('output.monitor', 'condition=noBlock sampleScope=missing outDb=-999 slot=1', op=11, t=16000))
+        self.assertEqual(r['playback_ops'][0]['blend_id'], t)
+        o = r['playback_ops'][0]['observed_output']
+        self.assertNotIn('outDb', o['checkpoints']['output.attached'])
+        self.assertEqual(o['checkpoints']['output.released']['tappedEnabled'], 1)
+        self.assertEqual((o['checkpoints']['output.monitor']['elapsedMs'], o['checkpoints']['output.monitor']['outDb']), (15088, -3))
+        self.assertNotIn('blend_id', r['playback_ops'][1])
+        self.assertFalse(o['acoustic_measurement'])
+
+    def test_handoff_correlation_strict_privacy_and_legacy_no_guess(self):
+        secret = 'NOT-A-TRANSITION'
+        r = report(play('handoff', 'blendId=t5-fafe'),  # blendB cannot certify a handoff
+                   play('handoff', 'blendId='+secret, op=2).replace('lane=blendB','lane=promoted'),
+                   play('handoff', op=3).replace('lane=blendB','lane=promoted'),
+                   play('output.released', 'sampleScope=invalid inDb=-10 outDb=-15 route='+secret, op=3))
+        self.assertNotIn(secret, json.dumps(r))
+        self.assertTrue(all('blend_id' not in p for p in r['playback_ops']))
+        self.assertNotIn('outDb', r['playback_ops'][-1]['observed_output']['checkpoints']['output.released'])
+
+    def test_two_silent_markers_survive_seek_and_later_positive_answer(self):
+        r = report(play('output.marker','marker=1 sampleScope=current outDb=0', t=1000),
+                   play('output.outcome','marker=1 markOp=1 nowOp=1 heard=0',t=2000),
+                   play('output.marker','marker=2 sampleScope=current outDb=0',t=3000),
+                   play('output.outcome','marker=2 markOp=1 nowOp=1 heard=0',t=4000),
+                   play('output.marker','marker=3 sampleScope=current outDb=0',t=5000),
+                   play('output.action','marker=3 nowOp=1 action=seek',t=6000),
+                   play('output.outcome','marker=3 markOp=1 nowOp=1 heard=1',t=7000),
+                   play('output.marker','marker=4 sampleScope=current outDb=-120',t=8000),
+                   play('output.outcome','marker=4 markOp=1 nowOp=2 heard=1',t=9000))
+        reports = r['playback_ops'][0]['observed_output']['user_reports']
+        self.assertEqual([x['outcome'] for x in reports],['0','0','1','different_op'])
+        self.assertEqual(reports[2]['last_action'], {'kind':'seek', 'atMs':6000})
+
+    def test_host_rejected_is_not_missing_pcm(self):
+        deck = 'state=playing render=PCM(age_ms=12,in=1,out=1)'
+        for reason in ('нет_вывода_B', 'сменилась_дека'):
+            t = report(blend('05:00:00.001','PROMOTE_REJECTED',1,deck,'reason=ownership'),
+                       blend('05:00:00.002','TRANSITION_FAILED',2,deck,'reason='+reason))['transitions'][0]
+            self.assertEqual((t['reason'], t['host_refusal_at_ms'], t['first_b_pcm_signal_at_ms']), ('сменилась_дека',1,1))
+
+    def test_legacy_marker_snapshot_has_same_scope_filter_and_load_action(self):
+        for scope,db in [('preEpoch',-9),('seekPending',-999),('invalid',0),('current',-999),('missing',-11),('current',-10)]:
+            o = report(play('output.marker',f'marker=1 slot=0 sampleScope={scope} inDb={db} outDb={db}'),
+                       play('output.action','marker=1 action=load nowOp=1'))['playback_ops'][0]['observed_output']
+            for snap in [o['marker_snapshot'],o['user_reports'][0]['snapshot']]:
+                self.assertEqual('outDb' in snap, scope=='current' and db != -999)
+                self.assertEqual('inDb' in snap, scope=='current' and db != -999)
+            self.assertEqual(o['user_reports'][0]['last_action']['kind'],'load')
+
+    def test_same_epoch_but_paused_old_sample_is_not_attributed_to_marker(self):
+        for age in (-1, 1500, 16730):
+            o = report(play('output.marker',f'marker=1 sampleScope=current condition=inactive sampleAgeMs={age} inDb=-120 outDb=-120'))['playback_ops'][0]['observed_output']
+            for snap in (o['marker_snapshot'],o['user_reports'][0]['snapshot']):
+                self.assertEqual(snap['sampleAgeMs'],age)
+                self.assertNotIn('outDb',snap)
+
     def test_invalid_input_and_bound(self):
         r = analyze(io.BytesIO(b'\xff\n12:00:00.000 PLAY a\n12:00:00.000 INFO  BLEND a\n' + b'x' * 17000))
         self.assertEqual(r['counts']['input'], {'non_event_rows': 1, 'malformed_play': 1, 'malformed_blend': 1, 'oversized_rows': 1})

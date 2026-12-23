@@ -11,6 +11,8 @@ import Foundation
 final class BlendPlayerDeck: BlendDeckControl {
     static let hlsStepSec = 0.05
 
+    private static var nextTraceSerial = 0
+    let traceSerial: Int // local wrapper for this item/tap, never a pointer or provider identifier
     let player: AVQueuePlayer
     let item: AVPlayerItem
     let hls: Bool
@@ -28,6 +30,8 @@ final class BlendPlayerDeck: BlendDeckControl {
     private var renderGate = BlendRenderGate()
 
     init(player: AVQueuePlayer, item: AVPlayerItem, hls: Bool) {
+        Self.nextTraceSerial += 1
+        self.traceSerial = Self.nextTraceSerial
         self.player = player
         self.item = item
         self.hls = hls
@@ -36,6 +40,8 @@ final class BlendPlayerDeck: BlendDeckControl {
 
     /// Элемент ещё стоит в своём плеере (дек не отпущен и не заменён).
     var isLoaded: Bool { player.items().contains { $0 === item } }
+
+    private var ownsCurrentItem: Bool { player.currentItem === item }
 
     var currentTime: Double {
         get {
@@ -51,6 +57,7 @@ final class BlendPlayerDeck: BlendDeckControl {
     var rate: Double {
         get { Double(player.defaultRate) }
         set {
+            guard ownsCurrentItem else { return }
             let r = Float(newValue)
             player.defaultRate = r
             dsp.setSpeed(newValue)
@@ -83,12 +90,14 @@ final class BlendPlayerDeck: BlendDeckControl {
     }
 
     func play() {
+        guard ownsCurrentItem else { return }
         renderGate.reset()
         dsp.setSpeed(Double(player.defaultRate))
         player.playImmediately(atRate: player.defaultRate)
     }
 
     func pause() {
+        guard ownsCurrentItem else { return }
         renderGate.reset()
         player.pause()
     }
@@ -123,13 +132,14 @@ final class BlendPlayerDeck: BlendDeckControl {
         seekToken &+= 1
         let token = seekToken
         renderGate.reset()
+        guard ownsCurrentItem else { done(nil); return }
         setDip(true)
         let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
         let asked = ProcessInfo.processInfo.systemUptime
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(BlendController.dipSec * 1_000_000_000))
             guard let self else { return }
-            guard token == self.seekToken else {
+            guard token == self.seekToken, self.ownsCurrentItem else {
                 done(nil)
                 return
             }
@@ -143,10 +153,9 @@ final class BlendPlayerDeck: BlendDeckControl {
                 // обработчик AVPlayerItem — не на главном потоке: время берём тут, всё остальное — на главном акторе
                 let ready = ProcessInfo.processInfo.systemUptime
                 Task { @MainActor in
-                    if let self, self.seekToken == token {
-                        self.renderGate.reset()
-                        self.endDip(token)
-                    }
+                    guard let self, self.seekToken == token, self.ownsCurrentItem else { done(nil); return }
+                    self.renderGate.reset()
+                    self.endDip(token)
                     done(finished ? ready - asked : nil)
                 }
             }
@@ -241,7 +250,7 @@ final class BlendPlayerDeck: BlendDeckControl {
         stepper = nil
         if hls {
             // отпустили посреди провала: громкость была в нуле, а `endDip` уже не вызовется
-            if wasDipped { player.volume = Float(baseGain) }
+            if wasDipped && ownsCurrentItem { player.volume = Float(baseGain) }
             automation.start(nil)
             hlsGain = 1
         } else {
@@ -257,6 +266,7 @@ final class BlendPlayerDeck: BlendDeckControl {
             var last = Date()
             while !Task.isCancelled {
                 guard let self else { return }
+                guard self.ownsCurrentItem else { self.stepper = nil; return }
                 let now = Date()
                 let values = self.automation.step(ms: self.currentTime * 1000, dt: now.timeIntervalSince(last))
                 last = now

@@ -51,6 +51,7 @@ struct BlendPCMObservation: Sendable {
     var outputSignal: Bool?
     var inputPeak: Float?
     var outputPeak: Float?
+    var mediaStartMs: Double? // source-media timestamp of THIS callback, not acoustic delivery time
     var effectsMask: Int?
     var appliedDip: Float?
     var programActive: Bool?
@@ -303,7 +304,7 @@ final class BlendDeckDSP: @unchecked Sendable {
     /// на быстром — не чаще длины блока. Скорость взята меньшая из прошлой и нынешней, чтобы смена скорости не давала
     /// ложной дырки. Без аллокаций и ожидания: замок — только `withLockIfAvailable`. Паузу плеера отличает от дырки главный поток.
     func noteBlock(frames: Int, at now: UInt64 = mach_absolute_time(), inputSignal: Bool? = nil, outputSignal: Bool? = nil,
-                   inputPeak: Float? = nil, outputPeak: Float? = nil, effectsMask: Int? = nil) {
+                   inputPeak: Float? = nil, outputPeak: Float? = nil, effectsMask: Int? = nil, mediaStartMs: Double? = nil) {
         let previous = lastBlockTicks
         let speed = monitor.withLockIfAvailable { state in
             if frames > 0, now > state.observation.began {
@@ -313,6 +314,7 @@ final class BlendDeckDSP: @unchecked Sendable {
                 state.observation.inputPeak = inputPeak
                 state.observation.effectsMask = effectsMask
                 state.observation.outputPeak = outputPeak
+                state.observation.mediaStartMs = mediaStartMs
                 state.observation.appliedDip = dipGain
                 state.observation.programActive = !automation.isIdle
                 state.observation.validBlocks &+= 1

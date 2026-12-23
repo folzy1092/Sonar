@@ -265,14 +265,15 @@ final class TapContext: @unchecked Sendable {
         var inputSignal: Bool?, outputSignal: Bool?
         var inputPeak: Float?, outputPeak: Float?
         var effectsMask = 0
+        let sourceStart = Self.ms(range.start)
         defer {
             if valid && layout.complete {
                 blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal,
-                                 inputPeak: inputPeak, outputPeak: outputPeak, effectsMask: effectsMask)
+                                 inputPeak: inputPeak, outputPeak: outputPeak, effectsMask: effectsMask, mediaStartMs: sourceStart)
             } else { noteInvalidBlock() }
         }
         refresh()
-        let blending = blend?.begin(startMs: Self.ms(range.start), durationMs: Self.ms(range.duration) ?? 0,
+        let blending = blend?.begin(startMs: sourceStart, durationMs: Self.ms(range.duration) ?? 0,
                                     frames: frames) == true
         let levelerBusy = normalize || abs(leveler.gain - 1) > 0.001
         let space = spatializer.flatMap { $0.idle ? nil : $0 }

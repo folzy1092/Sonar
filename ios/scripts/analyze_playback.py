@@ -12,7 +12,7 @@ PLAY = re.compile(r'^op=([0-9]{1,9}) track=([0-9]{1,9}) gen=([0-9]{1,9}) lane=(c
 RATE = re.compile(r'^скорость после сведения: ([0-9]\.[0-9]{3})→([0-9]\.[0-9]{3}) · звук через ([0-9]{1,6}) мс')
 PCM = re.compile(r'\brender=PCM\(age_ms=([0-9]{1,9}),in=[01?],out=([01?])\)')
 REASONS = {'нет_вывода_B', 'потерян_вывод_B', 'таймаут_подготовки_B', 'прервано', 'нет_PCM_HLS',
-           'поздняя_загрузка', 'ошибка_B'}
+           'поздняя_загрузка', 'ошибка_B', 'сменилась_дека'}
 ISSUES = {'cancelled', 'offline', 'connection_lost', 'timeout', 'dns', 'connect', 'transport',
           'rejected_401', 'http', 'av', 'media', 'audio', 'other', 'unknown'}
 SERVICES = {'sc', 'ym', 'yt', 'vk', 'sp', 'local'}
@@ -72,8 +72,13 @@ def blend_row(transitions, match):
     elif event == 'TRANSITION_PREROLL_COMPLETED' and f.get('ok') in ('0', '1'):
         t['preroll_ok'] = f['ok'] == '1'
         t['preroll_done_at_ms'] = elapsed
+    elif event == 'PROMOTE_REJECTED' and f.get('reason') == 'ownership':
+        t['host_refusal_at_ms'] = elapsed
     elif event == 'TRANSITION_FAILED':
         t.update(status='failed', reason=allowed(f.get('reason'), REASONS))
+        # Older controllers used the generic no-output reason even after a synchronous host refusal.
+        if 'host_refusal_at_ms' in t and t['reason'] == 'нет_вывода_B':
+            t['reason'] = 'сменилась_дека'
         if f.get('reason') == 'прервано':
             t['status'] = 'interrupted'
     elif event == 'TRANSITION_COMPLETED':
@@ -88,6 +93,32 @@ def blend_row(transitions, match):
     return tid, event
 
 
+def output_snapshot(f, elapsed):
+    # Scalar allowlist. Retain the tap source time vs. item clock independently of user-reported sound.
+    snap = {'elapsedMs': elapsed}
+    for key in ('slot','epoch','deckSerial','owner','itemOwner','hasMix','audioTracks','enabledAudio','tappedTracks',
+                'tappedEnabled','sampleAgeMs','posMs','deltaMs','state','rateMilli','volumeMilli','systemVolumeMilli',
+                'muted','intent','channels','sessionPrepared','interrupted','hold','duck','externalPlayback',
+                'categoryPlayback','modeDefault','routeLatencyMs','prepares','unprepares','validBlocks','badBlocks'):
+        if (v := number(f.get(key))) is not None:
+            snap[key] = v
+    for key, vocab in (('condition', OUTPUT_STATES), ('sampleScope', {'current','preEpoch','invalid','missing','seekPending'}),
+                       ('route', {'a2dp','hfp','bt_le','speaker','receiver','headphones','none','other'})):
+        if key in f:
+            snap[key] = allowed(f[key], vocab)
+    # A same-epoch sample can be seconds old (e.g. a marker pressed on pause).
+    # Match the native stale threshold. Older partial rows without an age retain their explicit scope.
+    age = snap.get('sampleAgeMs')
+    if snap.get('sampleScope') == 'current' and (age is None or 0 <= age < 1500) and snap.get('condition') != 'staleTap':
+        for key in ('inDb','outDb'):
+            if (v := number(f.get(key))) is not None and -120 <= v <= 24:
+                snap[key] = v
+        for key in ('tapSourceMs','tapMinusItemMs','dipMilli','fxMask','program'):
+            if (v := number(f.get(key))) is not None:
+                snap[key] = v
+    return snap
+
+
 def playback_row(ops, counters, match):
     op, track, gen, lane, elapsed, event, tail = match.groups()
     # Do not silently combine different operations, even from a malformed/concatenated export.
@@ -100,6 +131,8 @@ def playback_row(ops, counters, match):
     elapsed = int(elapsed)
     p['first_ms'].setdefault(event, elapsed)
     f = fields(tail or '')
+    if event == 'handoff' and lane == 'promoted' and re.fullmatch(r't[0-9]{1,9}-[a-f0-9]{4}', f.get('blendId','')):
+        p['blend_id'] = f['blendId']  # explicit only; never join via timestamp, slot reuse or nearby metadata
     if event.startswith('output.'):
         o = p.setdefault('observed_output', {'conditions': Counter(), 'acoustic_measurement': False})
         if 'condition' in f:
@@ -107,15 +140,30 @@ def playback_row(ops, counters, match):
         age = number(f.get('sampleAgeMs'))
         if age is not None and age >= 0:
             o['max_pcm_age_ms'] = max(o.get('max_pcm_age_ms', 0), age)
-        if event == 'output.outcome' and f.get('heard') in ('0', '1', '-1'):
+        if event in ('output.attached','output.unheld','output.released','output.monitor','output.stale','output.unknown','output.dsp_silent'):
+            o.setdefault('checkpoints', {})[event] = output_snapshot(f, elapsed)  # latest per fixed stage
+        marker = number(f.get('marker'))
+        if event == 'output.marker' and marker is not None and marker > 0:
+            reports = o.setdefault('user_reports', [])
+            reports.append({'marker': marker, 'snapshot': output_snapshot(f, elapsed)})
+            del reports[:-8]  # bounded history, not just the final "heard" response
+        elif event in ('output.action','output.outcome') and marker is not None:
+            report = next((r for r in reversed(o.get('user_reports', [])) if r['marker'] == marker), None)
+            if report is not None:
+                # A deferred answer may belong to a different song. Never credit this item's recovery.
+                same_op = number(f.get('nowOp')) == key[0]
+                if event == 'output.action' and same_op:
+                    report['last_action'] = {'kind': allowed(f.get('action'), {'seek','resume','pause','load','next','previous'}), 'atMs': elapsed}
+                if event == 'output.outcome' and number(f.get('markOp')) == key[0]:
+                    report['outcome'] = allowed(f.get('heard'), {'-1','0','1'}) if same_op else 'different_op'
+        if event == 'output.outcome' and f.get('heard') in ('0', '1', '-1') and (
+                'nowOp' not in f or (number(f.get('nowOp')) == key[0] and number(f.get('markOp')) == key[0])):
             o['last_user_outcome'] = {'1': 'heard', '0': 'still_silent', '-1': 'unspecified'}[f['heard']]
         if event == 'output.marker':
             # Values at the human-reported incident, not an alleged root cause.
             o['last_mark_ms'] = elapsed
-            o['marker_snapshot'] = {k: v for k in ('slot','sampleAgeMs','inDb','outDb','systemVolumeMilli','deltaMs')
-                                    if (v := number(f.get(k))) is not None}
-            if 'sampleScope' in f:
-                o['marker_snapshot']['sampleScope'] = allowed(f['sampleScope'], {'current', 'preEpoch', 'invalid', 'missing', 'seekPending'})
+            safe = output_snapshot(f, elapsed)
+            o['marker_snapshot'] = {k: safe[k] for k in ('slot','sampleAgeMs','inDb','outDb','systemVolumeMilli','deltaMs','sampleScope') if k in safe}
         return
     service = allowed(f.get('svc'), SERVICES)
     if event == 'http.response':
