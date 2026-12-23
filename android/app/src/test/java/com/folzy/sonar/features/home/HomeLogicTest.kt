@@ -69,6 +69,18 @@ class HomeLogicTest {
     }
 
     @Test
+    fun `existing listening history with no results never gets the new listener hint`() {
+        val none = emptyList<Track>()
+        assertEquals(MixesContent.NoMatches, HomeLogic.mixes(none, none, none, false, hasPersonalizationSeeds = true))
+        assertEquals(MixesContent.Hint, HomeLogic.mixes(none, none, none, false, hasPersonalizationSeeds = false))
+        assertEquals(MixesContent.Loading, HomeLogic.mixes(none, none, none, true, hasPersonalizationSeeds = true))
+        assertEquals(MixesContent.Unavailable, HomeLogic.mixes(none, none, none, false, sourceFailed = true, hasPersonalizationSeeds = true))
+        val real = tracks(1)
+        assertEquals(MixesContent.Cards(listOf(MixCard(HomeMix.ForYou, real))),
+            HomeLogic.mixes(none, real, none, true, sourceFailed = true, hasPersonalizationSeeds = true))
+    }
+
+    @Test
     fun `any data wins over loading`() {
         val content = HomeLogic.mixes(emptyList(), tracks(3), emptyList(), loading = true)
 
@@ -108,6 +120,16 @@ class HomeLogicTest {
 
         assertEquals(20, HomeLogic.releases(all).size)
         assertEquals("ymalb:0", HomeLogic.releases(all).first().ref)
+    }
+
+    @Test
+    fun `future releases in fallback and old cache never crowd out released albums`() {
+        val today = java.time.LocalDate.of(2026, 12, 23)
+        fun album(id: String, date: String? = null, year: Int? = null) =
+            Album(ref = "ymalb:$id", title = id, artist = "A", released = date, year = year)
+        val invalid = listOf(album("tomorrow", "2026-12-24"), album("2033", year = 2033), album("bad", "2026-02-30"))
+        val released = listOf(album("today", "2026-12-23"), album("before", "2026-12-22"), album("only-year", year = 2026))
+        assertEquals(released, HomeLogic.releases(List(8) { invalid }.flatten() + released, today))
     }
 
     @Test

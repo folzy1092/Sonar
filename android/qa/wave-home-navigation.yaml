@@ -1,0 +1,33 @@
+# RU/EN · физический Android или эмулятор · отдельная копия Sonar Wave.
+# Начало: авторизованный тестовый профиль, онлайн, открыта Волна, подсказки пройдены,
+# в мини-плеере на паузе конкретная песня не из волны. TRACK_TITLE_RE — её видимое имя (regex).
+# maestro test -e TRACK_TITLE_RE='My Test Song' android/qa/wave-home-navigation.yaml
+appId: com.folzy.sonar.wavepreview
+---
+- assertVisible:
+    text: 'Волна|Wave'
+    selected: true
+- assertVisible: 'Моя волна|My Wave'
+- assertVisible: '${TRACK_TITLE_RE}'
+- assertNotVisible: 'Пауза|Pause'
+- assertNotVisible: 'Главная|Home'
+- takeScreenshot: wave-home-online
+- tapOn: 'Настроение Sonar Mix|Sonar Mix mood'
+- assertVisible: 'Настроения|Moods'
+- pressKey: Back
+- assertNotVisible: 'Настроения|Moods'
+- assertVisible:
+    text: 'Волна|Wave'
+    selected: true
+- repeat:
+    times: 2
+    commands:
+      - tapOn: 'Медиатека|Library'
+      - assertVisible:
+          text: 'Медиатека|Library'
+          selected: true
+      - assertVisible: 'Любимые|Favorites'
+      - tapOn: 'Волна|Wave'
+      - assertVisible: 'Моя волна|My Wave'
+      - assertVisible: '${TRACK_TITLE_RE}'
+      - assertNotVisible: 'Пауза|Pause'

@@ -47,6 +47,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Эксперимент устанавливается рядом с подписанным Sonar, не меняя его данные.
+            applicationIdSuffix = ".wavepreview"
+            versionNameSuffix = "-wave-preview"
+        }
         release {
             isMinifyEnabled = false
             if (keystorePath != null) signingConfig = signingConfigs.getByName("release")

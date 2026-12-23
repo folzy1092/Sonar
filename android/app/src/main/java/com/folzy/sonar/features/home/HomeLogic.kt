@@ -2,8 +2,13 @@ package com.folzy.sonar.features.home
 
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.wave.PersonalWaveAction
+import com.folzy.sonar.playback.wave.personalWaveAction
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.playback.wave.WaveState
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeParseException
 
 // Чистая логика Главной — то, что на iPhone решают вычисляемые свойства `HomeView` (`ios/Sonar/Features/Home/HomeView.swift`):
 // вопрос по времени суток, что показать вместо подборок, страницы «Недавнего», играет ли именно Sonar Mix.
@@ -26,6 +31,8 @@ sealed interface MixesContent {
 
     /** Данных нет и не ждём: подсказка «Лайкни пару треков…». */
     data object Hint : MixesContent
+    /** Лайки или история уже есть, но реальных рекомендаций для полки нет. */
+    data object NoMatches : MixesContent
     data object Unavailable : MixesContent
 
     data class Cards(val cards: List<MixCard>) : MixesContent
@@ -52,7 +59,7 @@ object HomeLogic {
     }
 
     /** Играет именно Sonar Mix, а не «Волна по треку» и не пауза. */
-    fun myWavePlaying(wave: WaveState, isPlaying: Boolean): Boolean = wave.active && wave.seed == null && isPlaying
+    fun myWavePlaying(wave: WaveState, isPlaying: Boolean): Boolean = wave.personalWaveAction(hasCurrent = true, isPlaying = isPlaying) == PersonalWaveAction.Pause
 
     /** Подборки по порядку iPhone: капсула дня, «Для вас», «Открытия»; пустые пропускаем. */
     fun mixCards(capsule: List<Track>, forYou: List<Track>, discoveries: List<Track>): List<MixCard> = listOf(
@@ -62,12 +69,20 @@ object HomeLogic {
     ).filter { it.tracks.isNotEmpty() }
 
     /** Ничего нет: пока считаем — каркас, иначе подсказка; есть хоть что-то — карточки. */
-    fun mixes(capsule: List<Track>, forYou: List<Track>, discoveries: List<Track>, loading: Boolean, sourceFailed: Boolean = false): MixesContent {
+    fun mixes(
+        capsule: List<Track>,
+        forYou: List<Track>,
+        discoveries: List<Track>,
+        loading: Boolean,
+        sourceFailed: Boolean = false,
+        hasPersonalizationSeeds: Boolean = false,
+    ): MixesContent {
         val cards = mixCards(capsule, forYou, discoveries)
         return when {
             cards.isNotEmpty() -> MixesContent.Cards(cards)
             loading -> MixesContent.Loading
             sourceFailed -> MixesContent.Unavailable
+            hasPersonalizationSeeds -> MixesContent.NoMatches
             else -> MixesContent.Hint
         }
     }
@@ -81,6 +96,15 @@ object HomeLogic {
     /** Номер трека в общем списке по странице и строке (для `player.play`). */
     fun recentIndex(page: Int, row: Int): Int = page * RECENT_PAGE + row
 
-    /** Релизы в ряду: первые [RELEASES_LIMIT], свежие первыми (порядок задаёт `HomeFeed`). */
-    fun releases(all: List<Album>): List<Album> = all.take(RELEASES_LIMIT)
+    /** У резервной выдачи и старого кэша могут быть будущие даты. Сохраняем исходный порядок. */
+    fun releases(all: List<Album>, today: LocalDate = LocalDate.now(ZoneOffset.UTC)): List<Album> =
+        all.asSequence().filter { album ->
+            val date = album.released
+            if (date == null) album.year == null || album.year <= today.year
+            else try {
+                !LocalDate.parse(date).isAfter(today)
+            } catch (_: DateTimeParseException) {
+                false
+            }
+        }.take(RELEASES_LIMIT).toList()
 }

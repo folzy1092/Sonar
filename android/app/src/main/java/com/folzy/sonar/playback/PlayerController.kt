@@ -28,6 +28,8 @@ import com.folzy.sonar.app.root.MiniPlayerState
 import com.folzy.sonar.app.root.miniPlayerState
 import com.folzy.sonar.app.root.playbackProgress
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.wave.PersonalWaveAction
+import com.folzy.sonar.playback.wave.personalWaveAction
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.core.blend.BlendRatingView
 import com.folzy.sonar.playback.blend.BlendUiState
@@ -227,12 +229,12 @@ class PlayerController internal constructor(
 
     /** Волна по лайкам в сохранённом режиме; уже играет Sonar Mix — пауза / продолжить (как `playMyWave` на iPhone). */
     fun playMyWave() {
-        val wave = waveState.value
-        if (wave.active && wave.seed == null && state.value.current != null) {
-            toggle()
-            return
+        val playback = state.value
+        when (waveState.value.personalWaveAction(playback.current != null, playback.isPlaying)) {
+            PersonalWaveAction.WaitForStart -> return // a second tap before recomposition must not toggle the outgoing queue
+            PersonalWaveAction.Pause, PersonalWaveAction.Resume -> toggle()
+            PersonalWaveAction.Start -> startWave(null)
         }
-        startWave(null)
     }
 
     /** «Волна по треку»: он первым, дальше похожие на него; режим — сохранённый. */

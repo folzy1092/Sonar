@@ -463,5 +463,7 @@
  "Встроенные": "Built-in",
  "Пресет не найден": "Preset not found",
  "Не получилось сохранить пресет": "Couldn’t save the preset",
- "Уже добавленные копии останутся в эквалайзере.": "Copies already added will stay in the equalizer."
+ "Уже добавленные копии останутся в эквалайзере.": "Copies already added will stay in the equalizer.",
+ "Моя волна": "My Wave",
+ "Пока нет рекомендаций для твоей библиотеки": "No recommendations for your library yet"
 }

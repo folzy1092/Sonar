@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.os.PowerManager
-import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
@@ -18,10 +17,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -33,6 +34,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.ContextCompat
@@ -47,9 +49,8 @@ import kotlin.math.roundToInt
 // Android — features/home/SonarField.kt, менять в обоих местах: порт `ios/Sonar/Features/Home/SonarField.swift`. Математика
 // кадра — `FieldFrame.kt`, здесь только рисование и жизненный цикл. Герой Главной: сетка точек, размер точки — яркость
 // фигуры (знак Sonar → шар со светом → две волны). Касание — фигура пружинит, как желе, и лёгкий тактильный отклик.
-// Рисует Canvas одной проходкой по ~1800 точкам без аллокаций на точку; 30 кадров/с (во время касания — 60, в энергосбережении
-// и когда приложение не на переднем плане — 15); `active = false` — пауза. Не перенесено: «Уменьшить движение» — на Android
-// это масштаб анимаций «0» (`ANIMATOR_DURATION_SCALE`): тогда поле рисуется один раз и не идёт.
+// В видимом активном окне: 30 кадров/с, при касании 60, при энергосбережении 15. Скрытая вкладка,
+// потеря фокуса, фон и системный запрет анимаций останавливают часы поля, но не воспроизведение.
 
 /** Допуск кадра, нс: на 60 Гц кадры идут через 16.7 мс, и без запаса 33.3 мс «30 кадров/с» то и дело превращались бы в 20. */
 private const val FRAME_SLACK_NANOS = 4_000_000L
@@ -69,26 +70,27 @@ fun SonarField(active: Boolean, playing: Boolean, color: Color, modifier: Modifi
     val haptics = LocalHapticFeedback.current
     val lowPower by rememberPowerSave(context)
     val foreground by rememberAppForeground()
-    val reduceMotion = remember(context, active) { animationsOff(context) }
+    // WindowRecomposer observes Android's animation scale; reading it here also honors a test override.
+    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+    val animate = SonarFieldMath.canAnimate(active, foreground, LocalWindowInfo.current.isWindowFocused, motionScale)
     var box by remember { mutableStateOf(IntSize.Zero) }
     val grid = remember(box, density) { FieldGrid(box.width / density.toDouble(), box.height / density.toDouble(), SonarFieldMath.STEP) }
     val logo = remember(grid) { FieldLogo.mask(context, grid) }
     val pokes = remember { PokeBoard() }
     var time by remember { mutableDoubleStateOf(nowSeconds()) }
     val lowPowerNow = rememberUpdatedState(lowPower)
-    val foregroundNow = rememberUpdatedState(foreground)
     val onTapNow = rememberUpdatedState(onTap)
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL } }
     val fx = remember { DotFx() }
 
-    LaunchedEffect(active, reduceMotion) {
-        if (!active || reduceMotion) return@LaunchedEffect
+    LaunchedEffect(animate) {
+        if (!animate) return@LaunchedEffect
         var last = 0L
         while (true) {
             val frame = withFrameNanos { it }
             val now = nowSeconds()
             pokes.prune(now)
-            val interval = SonarFieldMath.frameInterval(pokes.isPoking, lowPowerNow.value, foregroundNow.value)
+            val interval = SonarFieldMath.frameInterval(pokes.isPoking, lowPowerNow.value)
             if (frame - last < (interval * NANOS_PER_SECOND).toLong() - FRAME_SLACK_NANOS) continue
             last = frame
             time = now
@@ -244,7 +246,3 @@ private fun rememberAppForeground(): State<Boolean> {
     }
     return state
 }
-
-/** Системный масштаб анимаций «0» — аналог «Уменьшить движение» (`accessibilityReduceMotion`). */
-private fun animationsOff(context: Context): Boolean =
-    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f

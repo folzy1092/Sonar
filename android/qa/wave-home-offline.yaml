@@ -1,0 +1,19 @@
+# RU/EN · авторизованный тестовый профиль без сохранённых треков, офлайн В САМОМ Sonar.
+# Старт с корня любой вкладки, панель развёрнута. Не отключает офлайн и не удаляет кэш.
+# На отдельном прогоне с локальной музыкой проверять реальные загрузки, а не это пустое состояние.
+appId: com.folzy.sonar.wavepreview
+---
+- tapOn: 'Волна|Wave'
+- assertVisible:
+    text: 'Волна|Wave'
+    selected: true
+- assertVisible: 'Офлайн-режим|Offline mode'
+- assertVisible: 'Пока ничего нет\..*|Nothing here yet\..*'
+- assertNotVisible: 'Настроение Sonar Mix|Sonar Mix mood'
+- takeScreenshot: wave-home-offline-empty
+- tapOn: 'Медиатека|Library'
+- assertVisible:
+    text: 'Медиатека|Library'
+    selected: true
+- tapOn: 'Волна|Wave'
+- assertVisible: 'Офлайн-режим|Offline mode'

@@ -10,9 +10,9 @@ import kotlin.math.max
 // новое (`ChromeController` в RootScreen.kt держит его в `mutableStateOf`). Без `toTopCollapsed` / `holdCollapsed`
 // (IOS_COMPACT Э4 п. 3): тап по левому кругу свёрнутой панели только разворачивает её.
 
-/** Вкладки нижней панели (SPEC §4.5): Главная · Медиатека · Поиск · Профиль. */
+/** Вкладки нижней панели: Волна · Медиатека · Поиск · Профиль. Ключ home сохраняется для восстановления навигации. */
 enum class Tab(@DrawableRes val icon: Int, @DrawableRes val iconFill: Int) {
-    home(R.drawable.ic_home, R.drawable.ic_home_fill),
+    home(R.drawable.ic_wave, R.drawable.ic_wave_fill),
     library(R.drawable.ic_library, R.drawable.ic_library_fill),
     search(R.drawable.ic_search, R.drawable.ic_search_fill),
 
@@ -23,7 +23,7 @@ enum class Tab(@DrawableRes val icon: Int, @DrawableRes val iconFill: Int) {
     /** Переведённое название; строка-ключ задана литералом в каждой ветке, чтобы её видел сборщик словарей. */
     val title: String
         get() = when (this) {
-            home -> t("Главная")
+            home -> t("Волна")
             library -> t("Медиатека")
             search -> t("Поиск")
             profile -> t("Профиль")

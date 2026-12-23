@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="Sonar Wave" tools:replace="android:label">
+        <!-- Ссылки на аккаунт, плейлисты и настройки по-прежнему открывает основной Sonar.
+             В тестовой копии доступны обычный вход и навигация из самого приложения. -->
+        <activity android:name=".SonarActivity">
+            <intent-filter tools:node="removeAll" />
+        </activity>
+        <!-- Переключение значка не должно делать два приложения неразличимыми. -->
+        <activity-alias android:name=".MainActivity" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Flat" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Bevel" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Puff" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Block" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Echo" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Well" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Chrome" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Carved" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Light" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.Black" android:label="Sonar Wave" tools:replace="android:label" />
+        <activity-alias android:name=".icon.White" android:label="Sonar Wave" tools:replace="android:label" />
+        <receiver android:name=".features.widget.SonarWidgetReceiver"
+            android:label="Sonar Wave" tools:replace="android:label" />
+    </application>
+</manifest>

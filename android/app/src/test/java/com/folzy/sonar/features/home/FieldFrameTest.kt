@@ -180,12 +180,18 @@ class FieldFrameTest {
     // частота кадров
 
     @Test
-    fun `frame interval is 30 calm, 60 poking, 15 on saver or in background`() {
-        assertNear(1.0 / 30, SonarFieldMath.frameInterval(poking = false, lowPower = false, foreground = true))
-        assertNear(1.0 / 60, SonarFieldMath.frameInterval(poking = true, lowPower = false, foreground = true))
-        assertNear(1.0 / 15, SonarFieldMath.frameInterval(poking = true, lowPower = true, foreground = true))
-        assertNear(1.0 / 15, SonarFieldMath.frameInterval(poking = true, lowPower = false, foreground = false))
-        assertNear(1.0 / 15, SonarFieldMath.frameInterval(poking = false, lowPower = true, foreground = false))
+    fun `visible frame interval is 30 calm, 60 poking, 15 on saver`() {
+        assertNear(1.0 / 30, SonarFieldMath.frameInterval(poking = false, lowPower = false))
+        assertNear(1.0 / 60, SonarFieldMath.frameInterval(poking = true, lowPower = false))
+        assertNear(1.0 / 15, SonarFieldMath.frameInterval(poking = true, lowPower = true))
+    }
+
+    @Test
+    fun `frame clock requires visible tab, foreground, focused window and motion allowed`() {
+        val states = listOf(false, true)
+        for (tab in states) for (app in states) for (window in states) for (scale in listOf(0f, 0.5f, 1f)) {
+            assertEquals(tab && app && window && scale != 0f, SonarFieldMath.canAnimate(tab, app, window, scale))
+        }
     }
 
     // маска знака

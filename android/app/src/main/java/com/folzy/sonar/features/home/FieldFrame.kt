@@ -251,12 +251,13 @@ object SonarFieldMath {
     /** Энергосбережение или приложение не на переднем плане — поле живёт, но реже. */
     const val SAVER_INTERVAL = 1.0 / 15
 
-    /**
-     * Шаг кадра. Пока играет касание — 60 кадров/с: точки разлетаются быстро, на 30 это видно как рывки. Энергосбережение
-     * и приложение не на переднем плане важнее касания — батарея дороже плавности.
-     */
-    fun frameInterval(poking: Boolean, lowPower: Boolean, foreground: Boolean): Double {
-        if (lowPower || !foreground) return SAVER_INTERVAL
+    /** Hidden/non-interactive windows do not request frames at all. Audio state is independent. */
+    fun canAnimate(active: Boolean, foreground: Boolean, focused: Boolean, motionScale: Float): Boolean =
+        active && foreground && focused && motionScale > 0f
+
+    /** Visible frame interval: power saving wins over touch. */
+    fun frameInterval(poking: Boolean, lowPower: Boolean): Double {
+        if (lowPower) return SAVER_INTERVAL
         return if (poking) POKE_INTERVAL else CALM_INTERVAL
     }
 

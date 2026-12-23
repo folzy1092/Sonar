@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class I18nTest {
-    private val tabs = listOf("Главная", "Медиатека", "Поиск", "Профиль")
+    private val tabs = listOf("Волна", "Медиатека", "Поиск", "Профиль")
 
     /** Настоящие словари из assets (путь задаёт app/build.gradle.kts). */
     private val real: I18n by lazy {
@@ -96,11 +96,11 @@ class I18nTest {
 
     @Test
     fun tabTitlesAreActuallyTranslated() {
-        assertEquals(listOf("Home", "Library", "Search", "Profile"), tabs.map { real.translate(it, Lang.En) })
-        assertEquals(listOf("Головна", "Медіатека", "Пошук", "Профіль"), tabs.map { real.translate(it, Lang.Uk) })
-        assertEquals(listOf("Inicio", "Biblioteca", "Buscar", "Perfil"), tabs.map { real.translate(it, Lang.Es) })
-        assertEquals(listOf("Start", "Mediathek", "Suche", "Profil"), tabs.map { real.translate(it, Lang.De) })
-        assertEquals(listOf("Główna", "Biblioteka", "Szukaj", "Profil"), tabs.map { real.translate(it, Lang.Pl) })
+        assertEquals(listOf("Wave", "Library", "Search", "Profile"), tabs.map { real.translate(it, Lang.En) })
+        assertEquals(listOf("Хвиля", "Медіатека", "Пошук", "Профіль"), tabs.map { real.translate(it, Lang.Uk) })
+        assertEquals(listOf("Onda", "Biblioteca", "Buscar", "Perfil"), tabs.map { real.translate(it, Lang.Es) })
+        assertEquals(listOf("Welle", "Mediathek", "Suche", "Profil"), tabs.map { real.translate(it, Lang.De) })
+        assertEquals(listOf("Fala", "Biblioteka", "Szukaj", "Profil"), tabs.map { real.translate(it, Lang.Pl) })
     }
 
     @Test

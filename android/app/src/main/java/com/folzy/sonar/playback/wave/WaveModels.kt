@@ -241,3 +241,12 @@ data class WaveState(
     val seed: Track? = null,
     val loading: Boolean = false,
 )
+/** During loading WaveDriver publishes the pending seed, not the seed of the audible queue. */
+internal enum class PersonalWaveAction { Start, WaitForStart, Resume, Pause }
+
+internal fun WaveState.personalWaveAction(hasCurrent: Boolean, isPlaying: Boolean): PersonalWaveAction = when {
+    loading && seed == null -> PersonalWaveAction.WaitForStart
+    !active || !hasCurrent || seed != null -> PersonalWaveAction.Start
+    isPlaying -> PersonalWaveAction.Pause
+    else -> PersonalWaveAction.Resume
+}

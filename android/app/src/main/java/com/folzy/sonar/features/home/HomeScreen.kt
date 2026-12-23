@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,9 +58,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -80,6 +82,8 @@ import com.folzy.sonar.features.friends.FriendsNowStrip
 import com.folzy.sonar.features.onboarding.onboardingTip
 import com.folzy.sonar.features.stats.RecapInvite
 import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.wave.PersonalWaveAction
+import com.folzy.sonar.playback.wave.personalWaveAction
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveOptionsStore
@@ -87,6 +91,7 @@ import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ReleaseCard
 import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -97,32 +102,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Главная — порт `HomeView` iPhone (`ios/Sonar/Features/Home/HomeView.swift`): знак Sonar и колокольчик, поле точек, заголовок
-// Sonar Mix с приветствием по местному времени и кнопкой ▶, «Продолжить с ПК» и чарты, подборки «Капсула дня» · «Для вас» ·
-// «Открытия», «Недавнее» страницами по четыре трека, «Релизы»; под Sonar Mix — приглашение на итоги (`RecapInvite`,
-// колбэк `onOpenRecap`); следом — «Сейчас слушают друзья» (`FriendsNowStrip`, колбэк `onOpenFriends`; опрос друзей живёт в корне
-// экрана, пока Главная открыта, опрос входящих — общий, в `SonarApp`) и вход в «Сообщество» (`CommunityEntry`, колбэк `onOpenCommunity`). Данные — `HomeFeed`, `CapsuleStore`, `PlayHistory` на
-// устройстве. В офлайне — только шапка и поле (блок с сетью скрыт). Логика — `HomeLogic`.
-// Не перенесено: обновление
-// приложения и точка непрочитанного у колокольчика (A8), офлайн-главная (A7), страницы подборки и «Недавнего» (карточка
-// пока играет подборку с первого трека, у «Недавнего» нет ›). Свечения у кнопки ▶ нет — `docs/NOT_AI.md` п. 29.
-
-private val FieldHeight = 290.dp
-private val FieldTop = Sp.s1
-private val WaveTop = 6.dp
+// «Волна» занимает прежний маршрут Home. В офлайн-режиме RootScreen показывает OfflineHome с локальной музыкой.
 private val FriendsTop = 24.dp
 private val CommunityTop = Sp.s4
 private val ServerTop = Sp.s5
-private val MixesTop = 34.dp
 private val RecentTop = 34.dp
 private val ReleasesTop = 30.dp
 private val LogoSide = 34.dp
 private val BellBox = 44.dp
 private val BellIcon = 28.dp
-private val SettingsButton = 50.dp
-private val PlayButton = 70.dp
-private val PlayIcon = 34.dp
-private val ChipHeight = 30.dp
+private val SettingsButton = 48.dp
 private val ChipIcon = 15.dp
 private val ChipTransform = TransformOrigin(0f, 0.5f)
 private const val CHIP_SCALE = 0.8f
@@ -237,7 +226,7 @@ private fun HomeList(
     // без `distinctUntilChanged` каждый кадр прогресса будил бы всю Главную
     val isPlaying by remember(player) { player.state.map { it.isPlaying }.distinctUntilChanged() }.collectAsState(false)
     val currentRef by remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }.collectAsState(null)
-    val myWavePlaying = HomeLogic.myWavePlaying(wave, isPlaying)
+    val action = wave.personalWaveAction(currentRef != null, isPlaying)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
@@ -247,24 +236,26 @@ private fun HomeList(
         contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
     ) {
         item(key = "header") { HomeHeader() }
-        item(key = "field") {
-            SonarField(
-                active = env.active && !showModes,
-                playing = myWavePlaying && !offline,
-                color = Theme.accent,
-                modifier = Modifier.padding(top = FieldTop).fillMaxWidth().height(FieldHeight),
-            )
+        if (offline) {
+            item(key = "offline") {
+                HintCard(R.drawable.ic_cloud_off, t("Офлайн-режим"), Modifier.padding(horizontal = Sp.gutter))
+            }
+            return@LazyColumn
         }
-        if (offline) return@LazyColumn
         item(key = "wave") {
-            WaveTitle(
-                wave, myWavePlaying, onOpenModes, onPlay = player::playMyWave,
-                // подсказка первого запуска «Sonar Mix»: Главная открыта и на её корне (`env.active`)
-                tipActive = env.active && !showModes,
-                modifier = Modifier.padding(top = WaveTop),
-            )
+            WaveHeroSurface(
+                active = env.active && !showModes,
+                playing = action == PersonalWaveAction.Pause,
+                modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s2),
+            ) {
+                WaveTitle(
+                    wave, action,
+                    onOpenModes = onOpenModes, onPlay = player::playMyWave, tipActive = env.active && !showModes,
+                )
+            }
         }
         item(key = "wave-filter-notice") { WaveFilterNotice(player) }
+        item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = Sp.s4)) }
         item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
         item(key = "friends") { FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop)) }
         // вход в «Сообщество»: сам прячется без входа и в офлайне
@@ -272,7 +263,6 @@ private fun HomeList(
         item(key = "server") {
             HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
         }
-        item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = MixesTop)) }
         item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = RecentTop)) }
         item(key = "releases") { Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop)) }
     }
@@ -319,7 +309,7 @@ private fun HomeHeader() {
 @Composable
 private fun WaveTitle(
     wave: WaveState,
-    myWavePlaying: Boolean,
+    action: PersonalWaveAction,
     onOpenModes: () -> Unit,
     onPlay: () -> Unit,
     tipActive: Boolean,
@@ -339,46 +329,81 @@ private fun WaveTitle(
         else -> ""
     }
 
+    Column(
+        modifier.fillMaxWidth().onboardingTip("mix", active = tipActive),
+        verticalArrangement = Arrangement.spacedBy(Sp.s2),
+    ) {
+        Text(
+            text = buildAnnotatedString {
+                append(hello)
+                if (name.isNotEmpty()) {
+                    append(", ")
+                    withStyle(SpanStyle(color = accent)) { append(name) }
+                }
+            },
+            style = TypeScale.body.style().copy(lineHeight = 22.sp),
+            color = Theme.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = t("Моя волна"),
+            style = TypeScale.display.style(FontWeight.Black),
+            color = Theme.text,
+            modifier = Modifier.semantics { heading() },
+        )
+        if (mixLabel.isNotEmpty()) {
+            Text(t(mixLabel), style = TypeScale.small.style(), color = Theme.textSecondary)
+        }
+        AnimatedVisibility(
+            visible = HomeLogic.showModeChip(wave),
+            enter = scaleIn(spring(dampingRatio = 0.84f, stiffness = 220f), CHIP_SCALE, ChipTransform) + fadeIn(),
+            exit = scaleOut(targetScale = CHIP_SCALE, transformOrigin = ChipTransform) + fadeOut(),
+        ) { ModeChip(wave, onOpenModes) }
+        Row(
+            Modifier.fillMaxWidth().padding(top = Sp.s1),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val label = when (action) {
+                PersonalWaveAction.WaitForStart -> t("Загрузка…")
+                PersonalWaveAction.Pause -> t("Пауза")
+                PersonalWaveAction.Resume -> t("Продолжить")
+                PersonalWaveAction.Start -> t("Слушать")
+            }
+            PlayWaveButton(label, action == PersonalWaveAction.WaitForStart, action == PersonalWaveAction.Pause, onPlay, Modifier.weight(1f))
+            CircleButton(
+                R.drawable.ic_settings,
+                t("Настроение Sonar Mix"),
+                onOpenModes,
+                size = SettingsButton,
+                iconSize = 24.dp,
+            )
+        }
+    }
+}
+
+/** Та же капсула Sonar; без фиксированной высоты и maxLines, чтобы длинная подпись могла перенестись. */
+@Composable
+private fun PlayWaveButton(label: String, loading: Boolean, playing: Boolean, onClick: () -> Unit, modifier: Modifier) {
     Row(
-        modifier.fillMaxWidth().padding(horizontal = Sp.gutter).onboardingTip("mix", active = tipActive),
-        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+        modifier
+            .heightIn(min = Ctl.l)
+            .pressable(enabled = !loading, onClick = onClick)
+            .background(Theme.accent, CircleShape)
+            .padding(horizontal = Sp.s3, vertical = Sp.s2),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = if (mixLabel.isEmpty()) "Sonar Mix" else "Sonar Mix · " + t(mixLabel),
-                style = TypeScale.display.style(FontWeight.Black),
-                color = Theme.text,
-                maxLines = 2,
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Theme.accentInk, strokeWidth = 2.dp)
+        } else {
+            Icon(
+                painterResource(if (playing) R.drawable.ic_pause_fill else R.drawable.ic_play_fill),
+                contentDescription = null, tint = Theme.accentInk, modifier = Modifier.size(24.dp),
             )
-            Text(
-                text = buildAnnotatedString {
-                    append(hello)
-                    if (name.isNotEmpty()) {
-                        append(", ")
-                        withStyle(SpanStyle(color = accent)) { append(name) }
-                    }
-                },
-                style = TypeScale.body.style().copy(lineHeight = 22.sp),
-                color = Theme.textSecondary,
-            )
-            AnimatedVisibility(
-                visible = HomeLogic.showModeChip(wave),
-                enter = scaleIn(spring(dampingRatio = 0.84f, stiffness = 220f), CHIP_SCALE, ChipTransform) + fadeIn(),
-                exit = scaleOut(targetScale = CHIP_SCALE, transformOrigin = ChipTransform) + fadeOut(),
-            ) {
-                ModeChip(wave, onOpenModes, Modifier.padding(top = Sp.s1))
-            }
         }
-        // настроение Sonar Mix — отдельной шестерёнкой: долгое нажатие на поле никто не находил
-        CircleButton(
-            R.drawable.ic_settings,
-            t("Настроение Sonar Mix"),
-            onOpenModes,
-            size = SettingsButton,
-            iconSize = 24.dp,
-        )
-        PlayWaveButton(loading = wave.loading, playing = myWavePlaying, onClick = onPlay)
+        Text(label, style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.accentInk)
     }
 }
 
@@ -428,7 +453,7 @@ private fun localHour(active: Boolean): Int {
 private fun ModeChip(wave: WaveState, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier
-            .height(ChipHeight)
+            .heightIn(min = Ctl.l)
             .pressable(onClick = onClick)
             .background(Theme.accentSoft, CircleShape)
             .padding(horizontal = Sp.s3),
@@ -441,32 +466,7 @@ private fun ModeChip(wave: WaveState, onClick: () -> Unit, modifier: Modifier = 
             tint = Theme.accent,
             modifier = Modifier.size(ChipIcon),
         )
-        Text(text = t(wave.mode.titleKey), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent, maxLines = 1)
-    }
-}
-
-/** Большая кнопка Sonar Mix: сама ставит на паузу или продолжает, если он уже играет. */
-@Composable
-private fun PlayWaveButton(loading: Boolean, playing: Boolean, onClick: () -> Unit) {
-    val label = if (playing) t("Пауза") else t("Включить Sonar Mix")
-    Box(
-        Modifier
-            .size(PlayButton)
-            .pressable(scale = 0.9f, onClick = onClick)
-            .semantics { contentDescription = label }
-            .background(Theme.accent, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(color = Theme.accentInk, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
-        } else {
-            Icon(
-                painterResource(if (playing) R.drawable.ic_pause_fill else R.drawable.ic_play_fill),
-                contentDescription = null,
-                tint = Theme.accentInk,
-                modifier = Modifier.size(PlayIcon),
-            )
-        }
+        Text(text = t(wave.mode.titleKey), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent)
     }
 }
 
@@ -481,7 +481,11 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
     val loading by feed.loading.collectAsState()
     val sourceFailed by feed.sourceFailed.collectAsState()
     val starters = rememberStarterShelves()
-    val base = HomeLogic.mixes(capsule, forYou, discoveries, loading, sourceFailed)
+    val likes = SonarApp.library.likedRefs
+    val history = SonarApp.history.recent
+    val hasLikes by remember(likes) { likes.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsState(likes.value.isNotEmpty())
+    val hasHistory by remember(history) { history.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsState(history.value.isNotEmpty())
+    val base = HomeLogic.mixes(capsule, forYou, discoveries, loading, sourceFailed, hasPersonalizationSeeds = hasLikes || hasHistory)
     val content = if (starters.isNotEmpty() && base !is MixesContent.Cards) MixesContent.Cards(emptyList()) else base
     when (content) {
         MixesContent.Loading -> Row(
@@ -494,6 +498,11 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
         MixesContent.Unavailable -> HintCard(
             R.drawable.ic_refresh,
             t("Сервисы не ответили — попробуй ещё раз"),
+            modifier.padding(horizontal = Sp.gutter),
+        )
+        MixesContent.NoMatches -> HintCard(
+            R.drawable.ic_wave,
+            t("Пока нет рекомендаций для твоей библиотеки"),
             modifier.padding(horizontal = Sp.gutter),
         )
         MixesContent.Hint -> HintCard(

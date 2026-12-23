@@ -13,7 +13,8 @@ class ChromeStateTest {
     @Test
     fun tabsGoInSpecOrderWithRussianTitles() {
         assertEquals(listOf(Tab.home, Tab.library, Tab.search, Tab.profile), Tab.entries)
-        assertEquals(listOf("Главная", "Медиатека", "Поиск", "Профиль"), Tab.entries.map { it.title })
+        assertEquals("home", Tab.home.name) // уже сохранённые вкладка и стек восстанавливаются по старому ключу
+        assertEquals(listOf("Волна", "Медиатека", "Поиск", "Профиль"), Tab.entries.map { it.title })
     }
 
     @Test
