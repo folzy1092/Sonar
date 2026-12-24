@@ -167,7 +167,7 @@ struct RootView: View {
             }
 
             // с клавиатурой панель прячется целиком, мини-плеер тоже (FIXES Э5б §3.1); клавиатура ушла — вернулась
-            BottomChrome(bottomInset: bottomInset) { router.playerOpen = true }
+            BottomChrome(bottomInset: bottomInset) { router.openPlayerFromMini() }
                 .padding(.bottom, BottomChrome.edgePadding)
                 .offset(y: barGone ? 190 : 0)
                 .opacity(barGone ? 0 : 1)

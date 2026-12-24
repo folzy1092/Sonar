@@ -82,6 +82,7 @@ enum AVAudioSession {enum InterruptionType {case began,ended}}
 struct SettingsStore {static let shared=Self()}
 struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {counter=0}}
 @MainActor final class Engine {
+    func closeStagedRetire() {} // this fixture has no experimental retired deck
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var offlineFadeTask:Task<Void,Never>?,endCap:Double?,endCapHit=false

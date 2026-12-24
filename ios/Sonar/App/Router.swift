@@ -66,8 +66,23 @@ final class Router {
     var trackMenu: TrackMenuItem?
     /// Запрос для поиска из другого экрана («Искать вручную» при переносе по ссылке): строка поиска берёт его и очищает.
     var searchSeed: String?
-    /// Открыт полный плеер.
-    var playerOpen = false { didSet { if playerOpen != oldValue { Journal.shared.action(playerOpen ? .open : .close, .player); Haptics.step() } } }
+    /// Открыт полный плеер. Отдельный отклик капсулы нельзя погасить предыдущим нажатием.
+    @ObservationIgnored private var openingFromMini = false
+    var playerOpen = false {
+        didSet {
+            guard playerOpen != oldValue else { return }
+            Journal.shared.action(playerOpen ? .open : .close, .player)
+            if playerOpen && openingFromMini { Haptics.playerOpened() }
+            else { Haptics.step() }
+        }
+    }
+
+    func openPlayerFromMini() {
+        guard !playerOpen else { return }
+        openingFromMini = true
+        defer { openingFromMini = false }
+        playerOpen = true
+    }
     /// Стек Профиля без пути (экраны настроек открываются ссылками-видами) — к началу его возвращает новый id.
     var profileRoot = UUID() { didSet { Haptics.step() } }
     /// Какой экземпляр корня Профиля сейчас на экране (`nil` — открыт экран настроек поверх или другая вкладка).

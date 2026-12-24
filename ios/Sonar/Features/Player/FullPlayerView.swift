@@ -80,6 +80,7 @@ struct FullPlayerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.35), value: RemoteControl.shared.isActive)
+        .onAppear { Haptics.preparePlayer() }
         .sheet(isPresented: $showDevices) {
             DevicePickerSheet()
                 .presentationDetents([.medium, .large])

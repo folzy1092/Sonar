@@ -26,7 +26,8 @@ PLAYS = {'resolve.begin', 'resolve.ok', 'resolve.failed', 'resolve.retry', 'retr
          'session.route', 'session.volume', 'session.media_lost', 'session.media_reset',
          'session.interruption.began', 'session.interruption.ended', 'session.category.failed', 'session.activate.failed', 'player.control',
          'play.requested', 'play.not_requested', 'output.flight', 'output.monitor', 'output.stale', 'output.dsp_silent', 'output.unknown',
-         'output.recovered', 'output.marker', 'output.outcome', 'output.action', 'output.attached', 'output.unheld', 'output.released'}
+         'output.recovered', 'output.marker', 'output.outcome', 'output.action', 'output.attached', 'output.unheld', 'output.released',
+         'retire.armed','retire.ineligible','retire.park','retire.pause','retire.detach','retire.legacy','output.retire_park','output.retire_pause'}
 ROUTE_FAMILIES = {'a2dp','hfp','bt_le','speaker','receiver','headphones','none','other'}
 OUTPUT_STATES = {'inactive', 'hls', 'settling', 'seeking', 'noTap', 'invalidBuffer', 'noBlock', 'staleTap', 'quietInput',
                  'attenuated', 'liveTap', 'unmeasured', 'delayedPoll'}
@@ -127,11 +128,13 @@ FLIGHT_INTS = set('''oldOp path slot deckSerial epoch graphAgeMs fenceAgeMs seek
 volumeMilli muted intent interrupted hold duck ramp systemVolumeMilli captureMs livePhase liveAgeMs
 bufferAheadMs itemStatus empty keepUp ranges fromMs toMs bins otherGraph crossEdge dropTotal
 firstMs lastMs valid invalid unknown quiet atten signal frames requested drops cadenceMs budgetMs sourceMs
-dspMs cadenceEndMs sourceCode firstMediaMs lastMediaMs programBlocks dipBlocks geomMask sourceFlags inputMaxDb outputMaxDb reduced omitted detail heard'''.split())
+dspMs cadenceEndMs sourceCode firstMediaMs lastMediaMs programBlocks dipBlocks geomMask sourceFlags inputMaxDb outputMaxDb reduced omitted detail heard routeChannels systemMono routeSampleRateHz routeBufferUsec routeLatencyUsec
+channelMask layoutMask prePairs preRejected preLDb preRDb preCorrMilli preHotLMilli preHotRMilli postPairs postRejected postLDb postRDb postCorrMilli postHotLMilli postHotRMilli'''.split())
 CONTROL_EVENTS = {'handoff','player.control','item.status','resolve.begin','resolve.ok','resolve.failed','ready.rejected',
                   'rate.result','rate.return','output.action','output.marker','output.outcome','session.volume',
                   'session.route','session.interruption.began','session.interruption.ended','session.media_lost',
-                  'session.media_reset','play.requested','play.not_requested'}
+                  'session.media_reset','play.requested','play.not_requested',
+                  'retire.armed','retire.ineligible','retire.park','retire.pause','retire.detach','retire.legacy','output.retire_park','output.retire_pause'}
 
 
 def bounded_scalar(key, raw):
@@ -144,9 +147,13 @@ def bounded_scalar(key, raw):
     n = number(raw)
     if n is None:
         return None
-    if key in {'inputMaxDb','outputMaxDb'}:
+    if key in {'inputMaxDb','outputMaxDb','preLDb','preRDb','postLDb','postRDb'}:
         return n if -120<=n<=24 else None
-    if key in {'muted','intent','interrupted','hold','duck','ramp','seekPending','keepUp','empty','shouldResume','sameItem','detail','protectedMute'}:
+    if key in {'preCorrMilli','postCorrMilli'}:
+        return n if -1000<=n<=1000 else None
+    if key in {'preHotLMilli','preHotRMilli','postHotLMilli','postHotRMilli'}:
+        return n if 0<=n<=1000 else None
+    if key in {'muted','intent','interrupted','hold','duck','ramp','seekPending','keepUp','empty','shouldResume','sameItem','detail','protectedMute','applied','forced','delayedPause','systemMono'}:
         return n if n in (0,1) else None
     if key in {'slot','path','state','itemStatus','livePhase','heard','phase'}:
         return n if -1 <= n <= 8 else None
@@ -169,7 +176,7 @@ def view_control(p, event, f, elapsed):
     for k in ('rateMilli','previousMilli','actualMilli','goalMilli','temporaryMilli','systemVolumeMilli',
               'heard','marker','nowOp','markOp','sameItem','reason','shouldResume','state','channels',
               'bufferAheadMs','keepUp','itemStatus','empty','ranges','waitedMs','writeMs','step','protectedMute',
-              'requestedMilli','fromMilli'):
+              'requestedMilli','fromMilli','applied','forced','delayedPause','tailMediaMs'):
         if (v := bounded_scalar(k,f.get(k))) is not None:
             row[k] = v
     for k, vocab in (('waiting',{'buffer_rate','minimize_stalls','no_item','none','other'}),('route', ROUTE_FAMILIES),
@@ -320,7 +327,7 @@ def playback_row(ops, counters, match):
         age = number(f.get('sampleAgeMs'))
         if age is not None and age >= 0:
             o['max_pcm_age_ms'] = max(o.get('max_pcm_age_ms', 0), age)
-        if event in ('output.attached','output.unheld','output.released','output.monitor','output.stale','output.unknown','output.dsp_silent'):
+        if event in ('output.attached','output.unheld','output.released','output.monitor','output.stale','output.unknown','output.dsp_silent','output.retire_park','output.retire_pause'):
             o.setdefault('checkpoints', {})[event] = output_snapshot(f, elapsed)  # latest per fixed stage
         marker = number(f.get('marker'))
         if event == 'output.marker' and marker is not None and marker > 0:
@@ -397,6 +404,7 @@ def legacy_notice(counters, msg):
 PCM100_SECTION = b'PCM100 (relative ms; no acoustic output)'
 PCM100_KEYS = 'op gen phase marker atMs slot path serial epoch graphAgeMs windowMs otherGraph edge dropTotal rows omitted'.split()
 PCM100_COLS = 'firstMs,lastMs,valid,invalid,unknown,signal,quiet,reduced,atten,inputMaxDb,outputMaxDb,cadenceMs,budgetMs,cadenceEndMs,sourceMs,dspMs,drops,sourceCode,geomMask'
+PCM100_V2_COLS = PCM100_COLS + ',channelMask,layoutMask,prePairs,preRejected,preLDb,preRDb,preCorrMilli,preHotLMilli,preHotRMilli,postPairs,postRejected,postLDb,postRDb,postCorrMilli,postHotLMilli,postHotRMilli'
 def pcm100_index(lines, include):
     idx, cur, columns, active, last = [], None, False, False, None
     for line in lines:
@@ -407,7 +415,8 @@ def pcm100_index(lines, include):
             continue
         if not active:
             continue
-        if line.startswith(b'PCM100 v1 '):
+        if line.startswith((b'PCM100 v1 ', b'PCM100 v2 ')):
+            schema = PCM100_V2_COLS if line.startswith(b'PCM100 v2 ') else PCM100_COLS
             cur, columns, last = None, False, None
             if len(line)>768 or len(idx)>=6:
                 continue
@@ -427,32 +436,33 @@ def pcm100_index(lines, include):
                     and meta['windowMs']==40000 and 0<=meta['path']<=4 and -1<=meta['slot']<=1):
                 continue
             cur = dict(meta, valid_rows=0, malformed_rows=0)
+            expected_cols = schema.split(',')
             if include:
-                cur['columns'] = PCM100_COLS.split(',')
+                cur['columns'] = expected_cols
                 cur['data'] = []
             idx.append(cur)
             continue
         if cur is None:
             continue
-        if line == PCM100_COLS.encode():
+        if line == schema.encode():
             columns = True
             continue
         if not (line.startswith(b'B,') and columns):
             cur, columns = None, False
             continue
         raw = line[2:].split(b',') if len(line)<=512 else []
-        if len(raw)!=19 or cur['valid_rows']>=cur['rows']:
+        if len(raw)!=len(expected_cols) or cur['valid_rows']>=cur['rows']:
             cur['malformed_rows']+=1
             continue
         vals=[]
         for i,v in enumerate(raw):
-            if v==b'?' and 9<=i<=15:
+            if v==b'?' and (9<=i<=15 or i in (23,24,25,26,27,30,31,32,33,34)):
                 vals.append(None)
             elif re.fullmatch(rb'-?[0-9]{1,19}',v):
                 vals.append(int(v))
             else:
                 break
-        ok=len(vals)==19
+        ok=len(vals)==len(expected_cols)
         if ok:
             a,b=vals[:2]; numbers=vals[2:9]+[vals[16]]
             ok= (-40000<=a<=b<=0 and (last is None or a>=last)
@@ -461,6 +471,16 @@ def pcm100_index(lines, include):
                  and all(n is None or 0<=n<=999999999 for n in [vals[11],vals[12],vals[14],vals[15]])
                  and (vals[13] is None or -999999999<=vals[13]<=0)
                  and -2**31<=vals[17]<2**31 and 0<=vals[18]<=255)
+        if ok and len(vals)==35:
+            ok = 0<=vals[19]<=255 and 0<=vals[20]<=3
+            for offset in (21,28):
+                count,reject,left,right,corr,hot_l,hot_r = vals[offset:offset+7]
+                ok = ok and (0<=count<=2**31-1 and 0<=reject<=2**31-1 and
+                    all(n is None or -120<=n<=24 for n in (left,right)) and
+                    (corr is None or -1000<=corr<=1000) and
+                    all(n is None or 0<=n<=1000 for n in (hot_l,hot_r)) and
+                    ((count > 0) == all(n is not None for n in (left,right,hot_l,hot_r))) and
+                    (count > 0 or all(n is None for n in (left,right,corr,hot_l,hot_r))))
         if not ok:
             cur['malformed_rows']+=1
             continue

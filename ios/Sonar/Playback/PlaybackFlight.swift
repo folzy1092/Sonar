@@ -20,6 +20,11 @@ enum PlaybackFlight {
         return Int(max(-999_999_999, min(999_999_999, (seconds * 1000).rounded())))
     }
     static let csvColumns = "firstMs,lastMs,valid,invalid,unknown,signal,quiet,reduced,atten,inputMaxDb,outputMaxDb,cadenceMs,budgetMs,cadenceEndMs,sourceMs,dspMs,drops,sourceCode,geomMask"
+    static let stereoColumns = "channelMask,layoutMask,prePairs,preRejected,preLDb,preRDb,preCorrMilli,preHotLMilli,preHotRMilli,postPairs,postRejected,postLDb,postRDb,postCorrMilli,postHotLMilli,postHotRMilli"
+    private static func stereoValues(_ s: BlendPCMFlightBucket.Stereo) -> [Int?] {
+        [s.pairs, s.rejected, PlaybackOutputWatch.db(s.leftRMS), PlaybackOutputWatch.db(s.rightRMS),
+         s.correlationMilli, s.hotLMilli, s.hotRMilli]
+    }
     /// Runs on the journal queue, not on the audio thread. Whole measured bins only; '?' is not 0.
     /// The caller records capture/slot/graph/fence in the header, never guessed from a media title.
     static func csv(_ report: BlendPCMFlightReport?, now: Double, graph: Double?, phase: PlaybackFlightPhase,
@@ -30,10 +35,12 @@ enum PlaybackFlight {
             $0.firstSec >= start && $0.lastSec >= $0.firstSec && $0.lastSec <= now }
         let other = all.filter { graph != nil && $0.graphStartSec != graph }.count
         let edges = all.filter { $0.firstSec < start && $0.lastSec >= start || $0.firstSec <= now && $0.lastSec > now }.count
-        let base = "PCM100 v1 op=\(op) gen=\(gen) phase=\(phase.rawValue) marker=\(marker) atMs=\(at) slot=\(slot) path=\(path) serial=\(serial) epoch=\(epoch) graphAgeMs=\(graph.map { ms(now-$0) } ?? -1) windowMs=40000 otherGraph=\(other) edge=\(edges) dropTotal=\(report?.droppedTotal ?? -1)"
+        let stereo = eligible.contains { $0.channelMask != 0 }
+        let columns = stereo ? csvColumns + "," + stereoColumns : csvColumns
+        let base = "PCM100 v\(stereo ? 2 : 1) op=\(op) gen=\(gen) phase=\(phase.rawValue) marker=\(marker) atMs=\(at) slot=\(slot) path=\(path) serial=\(serial) epoch=\(epoch) graphAgeMs=\(graph.map { ms(now-$0) } ?? -1) windowMs=40000 otherGraph=\(other) edge=\(edges) dropTotal=\(report?.droppedTotal ?? -1)"
         // Reserve exact framing plus the largest possible count text. On overflow prefer the recent
         // tail, explicitly reporting every excluded eligible row. Formatting never invents empty bins.
-        var left = PlaybackTrace.CompactFlights.chunkLimit - (base + " rows=450 omitted=450\n" + csvColumns).utf8.count
+        var left = PlaybackTrace.CompactFlights.chunkLimit - (base + " rows=450 omitted=450\n" + columns).utf8.count
         var rows: [String] = []
         func time(_ ms: Double) -> String { ms >= 0 && ms.isFinite ? String(Self.ms(ms/1000)) : "?" }
         for b in eligible.suffix(450).reversed() {
@@ -42,12 +49,14 @@ enum PlaybackFlight {
             let timing = [time(b.maxCadenceMs),time(b.budgetAtMaxCadenceMs),
                 b.cadenceEndSec > 0 ? String(ms(b.cadenceEndSec-now)) : "?",time(b.maxSourceMs),time(b.maxDSPMs)]
             let tail = [b.droppedBeforeOrWithin,Int(b.lastError),Int(b.invalidMask)].map(String.init)
-            let row = "B," + (counts.map(String.init) + levels + timing + tail).joined(separator: ",")
+            let shapes = stereo ? ([b.channelMask, b.layoutMask].map(String.init) +
+                (stereoValues(b.beforeStereo) + stereoValues(b.afterStereo)).map { $0.map(String.init) ?? "?" }) : []
+            let row = "B," + (counts.map(String.init) + levels + timing + tail + shapes).joined(separator: ",")
             let cost = row.utf8.count+1
             guard cost <= left else { break }
             left -= cost; rows.append(row)
         }
-        let head = base + " rows=\(rows.count) omitted=\(eligible.count-rows.count)\n" + csvColumns
+        let head = base + " rows=\(rows.count) omitted=\(eligible.count-rows.count)\n" + columns
         return ([head] + rows.reversed()).joined(separator: "\n")
     }
 
@@ -83,6 +92,19 @@ enum PlaybackFlight {
                 .init("sourceMs", peakMs(good.map(\.maxSourceMs).max())), .init("dspMs", peakMs(good.map(\.maxDSPMs).max()))]
             if let worst, worst.maxCadenceMs >= 0, worst.cadenceEndSec > 0 {
                 fields.append(.init("cadenceEndMs", ms(worst.cadenceEndSec-now)))
+            }
+            let channelMask = good.reduce(0) { $0 | $1.channelMask }
+            if channelMask != 0 {
+                var pre = BlendPCMFlightBucket.Stereo(), post = BlendPCMFlightBucket.Stereo()
+                for b in good { pre.merge(b.beforeStereo); post.merge(b.afterStereo) }
+                let keys: [StaticString] = ["channelMask", "layoutMask", "prePairs", "preRejected", "preLDb", "preRDb",
+                    "preCorrMilli", "preHotLMilli", "preHotRMilli", "postPairs", "postRejected", "postLDb", "postRDb",
+                    "postCorrMilli", "postHotLMilli", "postHotRMilli"]
+                let values = [channelMask, good.reduce(0) { $0 | $1.layoutMask }].map(Optional.some) +
+                    stereoValues(pre) + stereoValues(post)
+                for (key, value) in zip(keys, values) {
+                    if let value { fields.append(.init(key, value)) }
+                }
             }
             // Maxima may come from different frames/blocks. NEVER subtract them to infer attenuation.
             if let db = PlaybackOutputWatch.db(good.compactMap(\.maxInputPeak).max()) { fields.append(.init("inputMaxDb", db)) }

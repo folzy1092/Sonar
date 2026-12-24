@@ -46,7 +46,9 @@ final class InstalledBuildAccess {
         let installed = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init)
         self.init(enforced: bundle.object(forInfoDictionaryKey: "SonarEnforceBuildAccess") as? String == "1",
                   build: installed, defaults: defaults, offline: { OfflineFlag.isOn },
-                  stopPlayback: { PlaybackEngine.shared.suspendForBuildAccess() })
+                  stopPlayback: {
+                      if !SingleOutputLabLaunch.stopIfActive() { PlaybackEngine.shared.suspendForBuildAccess() }
+                  })
     }
 
     init(enforced: Bool, build: Int?, defaults: UserDefaults, session: (() -> Session)? = nil,

@@ -88,6 +88,8 @@ protocol BlendHost: AnyObject {
     /// A rejected/stale preload must not retire A or publish a successful transition.
     func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void)
     /// Дек больше не нужен: остановить (хвост эха уже отзвучал или срезан рампой).
+    /// Host owns DSP reset after physical pause. Controller must not restore unity gain after release:
+    /// the outgoing player may still render while its native retirement is staged.
     func release(_ deck: any BlendDeckControl)
     /// Retire B and let the normal queue path open the next item.
     func preparePlainNext(_ deck: any BlendDeckControl)
@@ -487,7 +489,6 @@ final class BlendController {
             return
         }
         releaseA(l, pair.deckA)
-        pair.deckA.blendStart(nil, echoDelaySec: 0)
         l.deckB?.blendStart(nil, echoDelaySec: 0)
         l.deckB?.blendShift(1)
         flushStalls(l)
@@ -1158,7 +1159,6 @@ final class BlendController {
         deckA.blendRamp(.gain(0, seconds: sec))
         later(sec) { [weak self] in
             self?.releaseA(l, deckA)
-            deckA.blendStart(nil, echoDelaySec: 0)
         }
         if let deckB = l.deckB {
             // к концу перехода поправка громкости уже 1 (`BlendTimeline.trim`); оборвали раньше — остаток уходит плавно

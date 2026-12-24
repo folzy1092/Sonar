@@ -4,11 +4,16 @@ import SwiftUI
 /// токены сервисов в Keychain, данные на устройстве.
 @main
 struct SonarApp: App {
+    private let outputLab: Bool
+
     init() {
         // журнал сбоев — первым делом: ловит сбои и читает отчёт прошлого запуска
         CrashLog.start()
+        outputLab = SingleOutputLabLaunch.consumeOnLaunch()
         // офлайн-режим — до любого запроса: сторож сети и флаг из настроек (docs/OFFLINE.md §4.1)
         OfflineMode.bootstrap()
+        // Do not create the ordinary playback graph, remote commands or background services in the laboratory.
+        guard !outputLab else { return }
         // статистика запусков и сбоев (system.reliability_consent, по умолчанию выкл.): наблюдение начинается сразу после журнала
         LaunchTelemetryLive.shared.start()
         // дистанционное отключение функций (сведение; Core/RemoteFlags): сохранённое — сразу, запрос — раз в 30 минут и только онлайн
@@ -17,6 +22,19 @@ struct SonarApp: App {
         ReleaseNotifier.installDelegate()
     }
 
+    var body: some Scene {
+        WindowGroup {
+            if outputLab { SingleOutputPairTestView() }
+            else { SonarMainContent() }
+        }
+        .backgroundTask(.appRefresh(ReleaseNotifier.taskID)) {
+            if !outputLab { await ReleaseNotifier.shared.runInBackground() }
+        }
+    }
+}
+
+/// Constructed only in the normal process mode; its PlaybackEngine is never initialized by the lab view.
+private struct SonarMainContent: View {
     @State private var chrome = ChromeState()
     @State private var settings = SettingsStore.shared
     @State private var checker = UpdateChecker.shared
@@ -70,8 +88,7 @@ struct SonarApp: App {
         DeepLink.handle(url, router: router, chrome: chrome)
     }
 
-    var body: some Scene {
-        WindowGroup {
+    var body: some View {
             RootView()
                 .environment(chrome)
                 .environment(settings)
@@ -154,10 +171,5 @@ struct SonarApp: App {
                     // sonar://play/<liked|wave|quick> (виджет), sonar://auth/<code>, album и track (новинки)
                     receive(url)
                 }
-        }
-        // фоновое обновление iOS: новинки исполнителей, пока Sonar закрыт (ReleaseNotifier)
-        .backgroundTask(.appRefresh(ReleaseNotifier.taskID)) {
-            await ReleaseNotifier.shared.runInBackground()
-        }
     }
 }

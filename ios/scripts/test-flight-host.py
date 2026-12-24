@@ -25,7 +25,8 @@ typealias AVQueuePlayer = P
 class P {var currentItem:AVPlayerItem?; var timeControlStatus=Raw();var rate:Float=1;var volume:Float=1;var isMuted=false}
 struct Raw { var rawValue=2 }
 struct Port {var portType=1};struct Route {var outputs=[Port()]}
-class AVAudioSession { static func sharedInstance()->AVAudioSession{AVAudioSession()}; var outputVolume:Float=0.3;var currentRoute=Route() }
+@MainActor enum UIAccessibility {static var isMonoAudioEnabled = false}
+class AVAudioSession { static func sharedInstance()->AVAudioSession{AVAudioSession()}; var outputVolume:Float=0.3;var currentRoute=Route();var outputNumberOfChannels=2; var sampleRate=48000.0; var ioBufferDuration=0.01; var outputLatency=0.2 }
 class DSP {var report:BlendPCMFlightReport!;var pcmObservation=(began:UInt64(40),extra:0)
  func pcmFlight(since:Double)->BlendPCMFlightReport {report} }
 class BlendPlayerDeck {let player=P(),item=AVPlayerItem(),dsp=DSP(); var traceSerial=7, hls=false}
@@ -69,6 +70,11 @@ test("automatic windows without mark once per milestone",Journal.shared.history.
 e.flightStarted=(1,70,0);e.poll(140);test("late wake does not fake early or middle samples",Journal.shared.history.last!.0 == 5 && Journal.shared.history.count==5)
 e.export();let exp=strings(Journal.shared.history.last!.2)
 test("active manual export samples immediately without marker",exp[0].contains("phase=8") && exp[0].contains("marker=0"))
+test("system mono separate from 2-channel route, read only",exp[0].contains("routeChannels=2") && exp[0].contains("systemMono=0"))
+UIAccessibility.isMonoAudioEnabled = true
+e.export()
+test("mono setting captured even when route has two channels",strings(Journal.shared.history.last!.2)[0].contains("systemMono=1") && strings(Journal.shared.history.last!.2)[0].contains("routeChannels=2"))
+UIAccessibility.isMonoAudioEnabled = false
 test("inflight source/pending retained without claiming sound",exp[0].contains("livePhase=1") && exp[0].contains("liveAgeMs=900"))
 test("independent measured maxima in regular and anomaly bins",exp.contains{$0.contains("inputMaxDb=-12") && $0.contains("outputMaxDb=-18") && $0.contains("detail=1")} && exp.contains{$0.contains("bins=") && $0.contains("inputMaxDb=-12")})
 test("separate near-by callback holes kept",exp.filter{$0.contains("detail=1")}.count==2)
@@ -107,6 +113,30 @@ let manual = PlaybackFlight.csv(.init(livePhase:0,liveEntrySec:0,liveGraphStartS
  now:100,graph:40,phase:.marker,op:1,gen:2,marker:1,at:0,slot:0,path:0,serial:3,epoch:1)!
 test("unmeasured peaks/timing encoded as ?, not zero",manual.contains("B,-39940,-39920,1,0,1,0,0,0,0,?,?,?,?"))
 // Stress serialization with very wide realistic schema fields and explicit clipping before a row.
+func shape(_ pair: (Int) -> (Float,Float)) -> BlendPCMFlightBucket.Stereo {
+ BlendPCMFlightBucket.Stereo.measure(frames:64,read:pair)
+}
+let left = shape{_ in (0.5,0)}, right = shape{_ in (0,0.5)}
+test("left/right-only remains distinct; silent channel correlation unknown",left.leftRMS==0.5 && left.rightRMS==0 && left.correlationMilli==nil && right.leftRMS==0 && right.rightRMS==0.5)
+let same = shape{ i in (i%2==0 ? 0.5 : -0.5, i%2==0 ? 0.5 : -0.5)}
+let anti = shape{ i in (i%2==0 ? 0.5 : -0.5, i%2==0 ? -0.5 : 0.5)}
+let independent = shape{ i in (i%2==0 ? 0.5 : -0.5, i%4<2 ? 0.5 : -0.5)}
+test("mono-like duplication, anti-phase, independent are not conflated",same.correlationMilli==1000 && anti.correlationMilli == -1000 && independent.correlationMilli==0)
+let hot = shape{ i in (i%2==0 ? 1 : 0.5,0.1)}
+test("sampled level above limiter knee separately per channel",hot.hotLMilli==500 && hot.hotRMilli==0)
+let bounded = BlendPCMFlightBucket.Stereo.measure(frames:100000){_ in (1,Float.nan)}
+test("decimation <=64, nonfinite pairs rejected not silence",bounded.pairs==0 && bounded.rejected<=64 && bounded.rejected>0 && bounded.correlationMilli==nil && bounded.leftRMS==nil)
+var stereoBin=bins[0];stereoBin.channelMask=2;stereoBin.layoutMask=1;stereoBin.beforeStereo=independent;stereoBin.afterStereo=hot
+let stereoReport=BlendPCMFlightReport(livePhase:0,liveEntrySec:0,liveGraphStartSec:40,droppedTotal:0,buckets:[stereoBin])
+let stereoCSV=PlaybackFlight.csv(stereoReport,now:100,graph:40,phase:.marker,op:1,gen:2,marker:1,at:0,slot:0,path:0,serial:3,epoch:1)!
+test("v2 includes actual sampled shapes and keeps v1 compatible",stereoCSV.hasPrefix("PCM100 v2 ") && manual.hasPrefix("PCM100 v1 ") && stereoCSV.contains("preCorrMilli") && strings(PlaybackFlight.rows(stereoReport,now:100,graph:40,phase:.marker,context:[])).contains{$0.contains("preCorrMilli=0") && $0.contains("postHotLMilli=500")})
+var stereoMany=bins
+for i in stereoMany.indices {
+ stereoMany[i].graphStartSec=40;stereoMany[i].channelMask=2;stereoMany[i].layoutMask=1
+ stereoMany[i].beforeStereo=independent;stereoMany[i].afterStereo=hot
+}
+let stereoFull=PlaybackFlight.csv(.init(livePhase:0,liveEntrySec:0,liveGraphStartSec:40,droppedTotal:0,buckets:stereoMany),now:100,graph:40,phase:.marker,op:1,gen:2,marker:1,at:0,slot:0,path:0,serial:3,epoch:1)!
+test("realistic v2 399-bin capture fits existing 64KiB budget",stereoFull.utf8.count<=PlaybackTrace.CompactFlights.chunkLimit && stereoFull.contains("rows=399 omitted=0"))
 var wide=[BlendPCMFlightBucket]()
 for i in 0..<399 {
  var b=bins[i];b.graphStartSec=40;b.valid=Int.max;b.invalid=Int.max;b.unknown=Int.max/4
@@ -125,7 +155,7 @@ let native=ExportFixture();native.flights=full;native.compactFlights=big
 native.playback.add(String(repeating:"p",count:native.playback.limit-1))
 let delivered=native.sessionText()
 test("production sessionText cap, whole UTF8 and both saturated archives survive", delivered.utf8.count<=PlaybackTrace.exportBytes && delivered.contains("PLAYBACK FLIGHTS") && delivered.contains("PCM100 (relative ms; no acoustic output)") && delivered.contains(big.text) && delivered.contains(full.text) && delivered.hasSuffix(native.actions.text))
-print("CSVROUNDTRIP\\nPCM100 (relative ms; no acoustic output)\\n" + manual + "\\n" + clipped + "\\nCSVEND")
+print("CSVROUNDTRIP\\nPCM100 (relative ms; no acoustic output)\\n" + manual + "\\n" + clipped + "\\n" + stereoCSV + "\\nCSVEND")
 print("Executed",n,"host/retention tests")
 '''
 swift += """
@@ -151,7 +181,9 @@ with tempfile.TemporaryDirectory() as d:
     before, sample = out.split('CSVROUNDTRIP\n'); sample, after = sample.split('\nCSVEND\n')
     print(before+after,end='')
     captures=analyze(io.BytesIO(sample.encode()),include_pcm100=True)['pcm100']
-    assert len(captures)==2 and all(c['complete_encoding'] for c in captures)
+    assert len(captures)==3 and all(c['complete_encoding'] for c in captures)
     assert captures[0]['data'][0][9:11]==[None,None] and captures[1]['omitted']>0
     assert len(captures[1]['data'])+captures[1]['omitted']==399
+    stereo = dict(zip(captures[2]['columns'],captures[2]['data'][0]))
+    assert stereo['channelMask']==2 and stereo['preCorrMilli']==0 and stereo['postHotLMilli']==500
     print('PASS native CSV → offline decoder, including measured values, nulls and oldest-row truncation')

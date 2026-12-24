@@ -88,6 +88,55 @@ struct BlendPCMObservation: Sendable {
 
 /// Diagnostics on the input of an individual AVAudioMix track. Never the final device output.
 struct BlendPCMFlightBucket: Sendable {
+    /// Bounded, decimated statistics at the tap only. No PCM samples survive the callback.
+    /// Measurements are weighted by sampled frame pairs, not duration or acoustic output.
+    struct Stereo: Sendable {
+        var pairs = 0, rejected = 0, hotL = 0, hotR = 0
+        var energyL = 0.0, energyR = 0.0, cross = 0.0
+
+        static func measure(frames: Int, read: (Int) -> (Float, Float)) -> Stereo {
+            var result = Stereo()
+            guard frames > 0 else { return result }
+            let step = (frames - 1) / 64 + 1
+            var i = 0
+            while i < frames {
+                let (l, r) = read(i)
+                if l.isFinite && r.isFinite {
+                    let x = Double(l), y = Double(r)
+                    result.pairs += 1
+                    result.energyL += x * x
+                    result.energyR += y * y
+                    result.cross += x * y
+                    if abs(x) > 0.9 { result.hotL += 1 }
+                    if abs(y) > 0.9 { result.hotR += 1 }
+                } else { result.rejected += 1 }
+                i += step
+            }
+            return result
+        }
+
+        mutating func merge(_ rhs: Stereo) {
+            pairs += rhs.pairs; rejected += rhs.rejected
+            hotL += rhs.hotL; hotR += rhs.hotR
+            energyL += rhs.energyL; energyR += rhs.energyR; cross += rhs.cross
+        }
+
+        // All logarithms and strings are computed on the journal queue.
+        var leftRMS: Float? { pairs > 0 ? Float(min(Double(Float.greatestFiniteMagnitude), sqrt(energyL / Double(pairs)))) : nil }
+        var rightRMS: Float? { pairs > 0 ? Float(min(Double(Float.greatestFiniteMagnitude), sqrt(energyR / Double(pairs)))) : nil }
+        var correlationMilli: Int? {
+            guard pairs > 0, energyL / Double(pairs) > 1e-8, energyR / Double(pairs) > 1e-8 else { return nil }
+            let value = cross / sqrt(energyL * energyR)
+            guard value.isFinite else { return nil }
+            return Int((max(-1, min(1, value)) * 1000).rounded())
+        }
+        var hotLMilli: Int? { pairs > 0 ? (hotL * 1000 / pairs) : nil }
+        var hotRMilli: Int? { pairs > 0 ? (hotR * 1000 / pairs) : nil }
+    }
+    // A bit per actual validated tap channel count (1...8), and per layout (1 interleaved, 2 planar).
+    var channelMask = 0, layoutMask = 0
+    var beforeStereo = Stereo(), afterStereo = Stereo()
+
     var firstSec = 0.0, lastSec = 0.0, graphStartSec = 0.0, cadenceEndSec = 0.0
     var valid = 0, invalid = 0, unknown = 0, quiet = 0, attenuated = 0, reduced = 0, signal = 0, frames = 0
     var droppedBeforeOrWithin = 0
@@ -168,7 +217,9 @@ final class BlendPCMFlight: @unchecked Sendable {
 
     func record(_ t: BlendPCMFlightTiming, ended: UInt64, frames: Int, sampleRate: Double, speed: Double,
                 invalidMask: UInt8 = 0, error: Int32 = 0, mediaMs: Double? = nil,
-                input: Float? = nil, output: Float? = nil, program: Bool = false, dipped: Bool = false) {
+                input: Float? = nil, output: Float? = nil, program: Bool = false, dipped: Bool = false,
+                tapChannels: Int = 0, tapLayout: Int = 0, beforeStereo: BlendPCMFlightBucket.Stereo? = nil,
+                afterStereo: BlendPCMFlightBucket.Stereo? = nil) {
         let captured = cursor.withLockIfAvailable { c -> Bool in
             let graph = epoch.load(ordering: .acquiring)
             guard t.entered > graph, t.entered > c.lastEntry, t.sourceReady >= t.entered, ended >= t.sourceReady else { return false }
@@ -204,6 +255,13 @@ final class BlendPCMFlight: @unchecked Sendable {
                 if error != 0 { b.pointee.lastError = error }
             } else {
                 b.pointee.valid &+= 1
+                if (1...8).contains(tapChannels) {
+                    b.pointee.channelMask |= 1 << (tapChannels - 1)
+                    b.pointee.layoutMask |= tapLayout
+                }
+                if let beforeStereo { b.pointee.beforeStereo.merge(beforeStereo) }
+                if let afterStereo { b.pointee.afterStereo.merge(afterStereo) }
+
                 b.pointee.frames &+= max(0, frames)
                 if let mediaMs, mediaMs.isFinite {
                     if b.pointee.firstMediaMs == nil { b.pointee.firstMediaMs = mediaMs }
@@ -323,10 +381,14 @@ final class BlendDeckDSP: @unchecked Sendable {
     // Only the tap callback reads audio-thread-owned speed/dip/automation values.
     func recordFlight(_ timing: BlendPCMFlightTiming, ended: UInt64, frames: Int, rate: Double,
                       mask: UInt8 = 0, error: Int32 = 0, mediaMs: Double? = nil,
-                      input: Float? = nil, output: Float? = nil) {
+                      input: Float? = nil, output: Float? = nil, tapChannels: Int = 0, tapLayout: Int = 0,
+                      beforeStereo: BlendPCMFlightBucket.Stereo? = nil,
+                      afterStereo: BlendPCMFlightBucket.Stereo? = nil) {
         flight.record(timing, ended: ended, frames: frames, sampleRate: rate, speed: speedSeen,
                       invalidMask: mask, error: error, mediaMs: mediaMs, input: input, output: output,
-                      program: !automation.isIdle, dipped: dipGain < 0.999)
+                      program: !automation.isIdle, dipped: dipGain < 0.999,
+                      tapChannels: tapChannels, tapLayout: tapLayout,
+                      beforeStereo: beforeStereo, afterStereo: afterStereo)
     }
 
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())

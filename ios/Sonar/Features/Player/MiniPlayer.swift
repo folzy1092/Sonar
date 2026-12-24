@@ -74,6 +74,7 @@ struct MiniPlayer: View {
                 .onChange(of: track.ref) { _, _ in queueChanged() }
                 .onDisappear { reset() }
             }
+            .onAppear { Haptics.preparePlayer() }
             .sheet(isPresented: $showSpeed) {
                 SpeedSheet()
                     .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])

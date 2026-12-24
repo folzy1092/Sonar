@@ -108,6 +108,22 @@ BlendClock.tick.store(53_200, ordering:.relaxed)
 let history=snap().buckets
 check("fixed-size ring wraps in chronological order",history.count==450 && history.first!.firstSec < history.last!.firstSec && zip(history,history.dropFirst()).allSatisfy{$0.lastSec <= $1.firstSec})
 check("bounded recent selection",f.snapshot(since:52).buckets.allSatisfy{$0.lastSec>=52})
+let stereo = BlendPCMFlight()
+stereo.resetGraph(at:53001)
+let firstShape = BlendPCMFlightBucket.Stereo.measure(frames:64) { _ in (0.25, 0.5) }
+let secondShape = BlendPCMFlightBucket.Stereo.measure(frames:64) { _ in (0.25, -0.5) }
+for (i,shape) in [firstShape,secondShape].enumerated() {
+    let entry = UInt64(53010 + i*10)
+    stereo.record(.init(entered:entry,sourceReady:entry+1,requested:64,flags:0),ended:entry+2,
+         frames:64,sampleRate:48000,speed:1,tapChannels:2,tapLayout:1,beforeStereo:shape,afterStereo:shape)
+}
+let shapeBin=stereo.snapshot(since:53).buckets.last!
+check("per-bucket stereo sums retain counts, energy and cross; no raw samples",shapeBin.channelMask==2 && shapeBin.layoutMask==1 && shapeBin.beforeStereo.pairs==128 && shapeBin.beforeStereo.correlationMilli==0 && shapeBin.afterStereo.leftRMS==0.25)
+stereo.resetGraph(at:53030)
+stereo.record(.init(entered:53040,sourceReady:53041,requested:64,flags:0),ended:53042,
+    frames:64,sampleRate:48000,speed:1,tapChannels:1,tapLayout:0)
+let monoBin=stereo.snapshot(since:53).buckets.last!
+check("graph reset and actual mono source cannot inherit previous stereo",monoBin.channelMask==1 && monoBin.beforeStereo.pairs==0 && monoBin.beforeStereo.leftRMS==nil)
 BlendClock.tick.store(100_000, ordering:.relaxed)
 check("idle/stalled tap does not fabricate current windows",snap().buckets.isEmpty)
 '''

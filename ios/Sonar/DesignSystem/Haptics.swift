@@ -9,6 +9,7 @@ import UIKit
 enum Haptics {
     static let key = "general.haptics"
     private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let playerLight = UIImpactFeedbackGenerator(style: .light)
     private static let soft = UIImpactFeedbackGenerator(style: .soft)
     private static let medium = UIImpactFeedbackGenerator(style: .medium)
 
@@ -20,13 +21,33 @@ enum Haptics {
         light.impactOccurred(intensity: 0.6)
     }
 
-    /// Ручной шаг по очереди: один едва заметный импульс после смены позиции, не при касании.
+    /// Один лёгкий, различимый импульс UIKit, без почти незаметного soft 0.16.
+    /// Подготавливаем генератор на экране и после каждого события; prepare сам не вибрирует.
+    static func preparePlayer() {
+        guard enabled else { return }
+        playerLight.prepare()
+    }
+
+    private static func playerPulse() {
+        guard enabled else { return }
+        playerLight.impactOccurred()
+        playerLight.prepare()
+    }
+
+    /// Ручной шаг по очереди: один импульс после принятой смены позиции, не при касании.
     /// Позиция, а не ref: две одинаковые песни могут быть разными строками очереди.
     static func trackStep(at position: @autoclosure () -> Int, _ move: () -> Void) {
         let before = position()
+        preparePlayer()
         move()
-        guard position() != before, enabled else { return }
-        soft.impactOccurred(intensity: 0.16)
+        guard position() != before else { return }
+        playerPulse()
+    }
+
+    /// Открытие из капсулы — самостоятельное принятое действие, не часть предыдущей навигации.
+    static func playerOpened() {
+        playerPulse()
+        lastStep = Date()
     }
 
     /// Мягкий толчок — касание живой картинки (поле точек героя).

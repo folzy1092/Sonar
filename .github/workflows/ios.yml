@@ -87,9 +87,21 @@ jobs:
       - name: Регрессии аудиоперехода
         run: |
           python3 scripts/test-dj-live-handoff.py
+          python3 scripts/test-staged-retire-host.py
+          swiftc -swift-version 6 -parse-as-library scripts/test-staged-retire.swift Sonar/Playback/PlaybackStagedRetire.swift -o "$RUNNER_TEMP/sonar-staged-retire"
+          "$RUNNER_TEMP/sonar-staged-retire"
           python3 scripts/test-offline-end.py
           python3 scripts/test-retired-slot.py
           python3 scripts/test-tap-source-contract.py
+          python3 scripts/test-flight-host.py
+          python3 scripts/test-pcm-flight.py
+          python3 scripts/test_analyze_playback.py
+          python3 scripts/test-track-haptics.py
+          python3 scripts/test-output-rewrite-wiring.py
+          swiftc -swift-version 6 Sonar/Playback/SingleOutputPairPlan.swift scripts/test-output-rewrite-plan.swift -o "$RUNNER_TEMP/sonar-output-plan"
+          "$RUNNER_TEMP/sonar-output-plan"
+          swiftc -swift-version 6 Sonar/App/SingleOutputLabLaunch.swift scripts/test-output-rewrite-launch.swift -o "$RUNNER_TEMP/sonar-output-launch"
+          for a in 0 1; do for b in 0 1; do for c in 0 1; do for d in 0 1; do "$RUNNER_TEMP/sonar-output-launch" "$a" "$b" "$c" "$d"; done; done; done; done
 
       - name: XcodeGen
         run: |

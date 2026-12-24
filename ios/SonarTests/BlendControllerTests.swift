@@ -105,8 +105,9 @@ private final class FakeDeck: BlendDeckControl {
     /// Остановить время файла на `sec` (как буферизация).
     func stall(_ sec: Double) { frozen = sec }
 
+    private(set) var neutralProgramWrites = 0
     func blendStart(_ program: BlendDeckProgram?, echoDelaySec: Double) {
-        if program != nil { nonemptyPrograms += 1 }
+        if program != nil { nonemptyPrograms += 1 } else { neutralProgramWrites += 1 }
         automation.start(program)
         // как `BlendDeckDSP`: новая программа сразу со своего значения, B не хлопает на старте
         _ = automation.step(ms: currentTime * 1000, dt: 0)
@@ -224,6 +225,7 @@ private final class Rig: BlendHost {
     private(set) var notes: [String] = []
     private(set) var promoted: [(deck: FakeDeck, listenedMs: Double)] = []
     private(set) var released: [FakeDeck] = []
+    var deferReleaseReset = false // host will reset only when the old native output has actually stopped
     private(set) var plainNext: [FakeDeck] = []
     /// События перехода (`blendEvent`): имя, поля и ID перехода на момент события.
     private(set) var events: [(name: String, extra: String, id: String)] = []
@@ -320,7 +322,7 @@ private final class Rig: BlendHost {
 
     func release(_ deck: any BlendDeckControl) {
         let d = deck as! FakeDeck
-        d.pause()
+        if !deferReleaseReset { d.pause(); d.blendStart(nil, echoDelaySec: 0) }
         released.append(d)
         timeline.append(d === deckA ? "release:A" : "release:B")
     }
@@ -1035,6 +1037,24 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(Rig.fields(try XCTUnwrap(s.events.last).extra)["aborted"], "1")
         XCTAssertFalse(names.contains("TRANSITION_FAILED"))
         XCTAssertEqual(names.filter { $0 == "TRANSITION_COMPLETED" }.count, 1)
+    }
+
+    func testHostAloneOwnsRetiringDSPReset() throws {
+        for abort in [false, true] {
+            let s = Rig(.init(type: .echo))
+            s.deferReleaseReset = true
+            try s.toPreroll()
+            try s.until { !s.promoted.isEmpty }
+            let before = s.deckA.neutralProgramWrites
+            if abort { s.ctl.abort() } else { try s.until { s.released.contains { $0 === s.deckA } } }
+            XCTAssertTrue(s.released.contains { $0 === s.deckA })
+            // Before the host has actually paused the outgoing player, resetting its DSP would
+            // restore unity gain. The former controller did so immediately on both exit paths.
+            XCTAssertEqual(s.deckA.neutralProgramWrites, before)
+            s.deckA.pause()
+            s.deckA.blendStart(nil, echoDelaySec: 0)
+            XCTAssertEqual(s.deckA.neutralProgramWrites, before + 1)
+        }
     }
 
     /// abort() до передачи дека — `TRANSITION_FAILED reason=прервано`, без `TRANSITION_COMPLETED`.
