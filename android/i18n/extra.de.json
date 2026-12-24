@@ -496,5 +496,6 @@
  "SoundCloud: неверный идентификатор трека": "SoundCloud: ungültige Titel-ID",
  "SoundCloud: нет разрешения на поток": "SoundCloud: Stream-Berechtigung fehlt",
  "SoundCloud: поток недоступен": "SoundCloud: Stream nicht verfügbar",
- "SoundCloud: публичный поток недоступен": "SoundCloud: öffentlicher Stream nicht verfügbar"
+ "SoundCloud: публичный поток недоступен": "SoundCloud: öffentlicher Stream nicht verfügbar",
+ "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Als „Gefällt mir nicht“ markierte Titel erscheinen nicht in Sonar Mix oder ähnlichen Titeln"
 }

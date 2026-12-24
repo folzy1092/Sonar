@@ -719,7 +719,7 @@ struct FullPlayerView: View {
             lyricsHeaderCapsule
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
-                // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку T
+                // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку текста
                 Button {
                     touched()
                     if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
@@ -950,6 +950,7 @@ struct FullPlayerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
+                .accessibilityLabel(t("Свернуть"))
                 .padding(.leading, m.backEdge)
                 Spacer(minLength: 0)
                 Button {
@@ -1204,7 +1205,7 @@ struct FullPlayerView: View {
         .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
     }
 
-    /// Одна капсула из пяти равных колонок: ♥ · ＋ · Т · звук · «1×». Колонка нажимается вся, подписей нет.
+    /// Одна капсула из пяти равных колонок: Любимые, плейлист, текст песни, звук, скорость. Колонка нажимается вся.
     private var iconCapsule: some View {
         let c = PlayerMetrics.Bottom.IconCapsule.self
         return HStack(spacing: 0) {
@@ -1256,11 +1257,11 @@ struct FullPlayerView: View {
         .accessibilityLabel(t("Добавить в плейлист"))
     }
 
-    /// Т: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом — белый круг. Нет текста — серая.
+    /// Значок текста: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом — белый круг. Нет текста — серая.
     @ViewBuilder
     private var lyricsButton: some View {
         let c = PlayerMetrics.Bottom.IconCapsule.self
-        // текста нет (поиск закончился ничем) — «Т» серая и не открывает пустой экран; «Найти заново» — в меню текста
+        // текста нет (поиск закончился ничем) — значок текста серый и не открывает пустой экран; «Найти заново» — в меню текста
         // (долгое нажатие), FIXES Э5б §1.5. Пока ищется — обычная, по тапу экран загрузки
         let noLyrics = !showLyrics && !lyricsStore.loading && lyricsStore.failed != nil
             && lyricsStore.trackRef == engine.current?.ref
@@ -1270,7 +1271,7 @@ struct FullPlayerView: View {
                     Circle().fill(Color(c.lyricsActiveCircleFill))
                         .frame(width: c.lyricsActiveCircle, height: c.lyricsActiveCircle)
                 }
-                SonarIcon(.letterT, size: showLyrics ? c.lyricsActiveIcon : c.lyricsIcon)
+                SonarIcon(.lyrics, size: showLyrics ? c.lyricsActiveIcon : c.lyricsIcon)
                     .foregroundStyle(showLyrics ? Color(c.lyricsActiveIconColor)
                         : noLyrics ? capsuleIconColor.opacity(0.5) : capsuleIconColor)
             }
@@ -1586,9 +1587,10 @@ struct SpeedSheet: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             Divider().overlay(Theme.line)
-            toggleRow(t("Пространство ✦"),
+            toggleRow(t("Пространство"),
                       t("Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках"),
-                      isOn: Binding(get: { engine.space > 0 }, set: { engine.setSpaceOn($0) }))
+                      isOn: Binding(get: { engine.space > 0 }, set: { engine.setSpaceOn($0) }),
+                      titleIcon: .sparkles)
             if engine.space > 0 {
                 // как ПК: шесть чипов по опорным точкам таблицы (`SpaceParams.table`), промежуточные D — из синка
                 HStack(spacing: 6) {
@@ -1643,20 +1645,27 @@ struct SpeedSheet: View {
                 .foregroundStyle(Theme.text)
                 .frame(width: 36, height: 36)
                 .background(Color.white.opacity(0.08), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.88))
         .accessibilityLabel(label)
     }
 
-    private func toggleRow(_ title: String, _ subtitle: String, isOn: Binding<Bool>) -> some View {
+    private func toggleRow(_ title: String, _ subtitle: String, isOn: Binding<Bool>, titleIcon: IconName? = nil) -> some View {
         Toggle(isOn: Binding(get: { isOn.wrappedValue }, set: { value in
             withAnimation(Motion.spring) { isOn.wrappedValue = value }
             Haptics.select()
         })) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.system(size: 16, weight: .medium))
+                    if let titleIcon {
+                        SonarIcon(titleIcon, size: 15)
+                    }
+                }
+                .foregroundStyle(Theme.text)
                 Text(subtitle)
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)

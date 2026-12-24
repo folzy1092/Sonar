@@ -135,7 +135,9 @@ struct CommunityScreen: View {
                 NavigationLink {
                     GroupChatScreen(chat: g.id).toolbar(.hidden, for: .navigationBar)
                 } label: {
-                    chatRow(icon: true, title: t(g.id.title), preview: groupPreview(g), unread: groups.unread(g.id), name: g.id.title)
+                    let preview = groupPreview(g)
+                    chatRow(icon: true, title: t(g.id.title), preview: preview.text, unread: groups.unread(g.id), name: g.id.title,
+                            previewIcon: preview.icon)
                 }
                 .buttonStyle(PressableStyle(scale: 0.98))
             }
@@ -146,7 +148,8 @@ struct CommunityScreen: View {
                     let name = th.peer.flatMap { dm.names[$0] } ?? th.peer ?? t("Чат комнаты")
                     let last = DMCore.timeline(dm.messages, thread: th.id).last
                     chatRow(icon: false, title: name, preview: last.map { $0.deleted ? t("Сообщение удалено") : ($0.text.isEmpty ? t("Трек") : $0.text) } ?? "",
-                            unread: dm.unread(th), name: name)
+                            unread: dm.unread(th), name: name,
+                            previewIcon: last.map { !$0.deleted && $0.text.isEmpty } == true ? .music : nil)
                 }
                 .buttonStyle(PressableStyle(scale: 0.98))
             }
@@ -156,15 +159,17 @@ struct CommunityScreen: View {
         }
     }
 
-    private func groupPreview(_ g: GroupChat) -> String {
+    private func groupPreview(_ g: GroupChat) -> (text: String, icon: IconName?) {
         let last = groups.messages.last { $0.threadID == GroupsCore.thread(g.id) } ?? g.last
-        guard let last else { return t("Пока пусто") }
-        if last.deleted { return t("Сообщение удалено") }
+        guard let last else { return (t("Пока пусто"), nil) }
+        if last.deleted { return (t("Сообщение удалено"), nil) }
         let who = last.from == groups.me ? t("Ты") : groups.name(last.from)
-        return "\(who): \(last.text.isEmpty ? "🎵 " + t("Трек") : last.text)"
+        let trackOnly = last.text.isEmpty
+        return ("\(who): \(trackOnly ? t("Трек") : last.text)", trackOnly ? .music : nil)
     }
 
-    private func chatRow(icon: Bool, title: String, preview: String, unread: Int, name: String) -> some View {
+    private func chatRow(icon: Bool, title: String, preview: String, unread: Int, name: String,
+                         previewIcon: IconName? = nil) -> some View {
         HStack(spacing: Sp.s3) {
             if icon {
                 SonarIcon(.globe, size: 18).foregroundStyle(Theme.accent)
@@ -174,7 +179,13 @@ struct CommunityScreen: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
-                Text(preview).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                HStack(spacing: 4) {
+                    if let previewIcon {
+                        SonarIcon(previewIcon, size: 13)
+                    }
+                    Text(preview).sonarFont(.meta).lineLimit(1)
+                }
+                .foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 0)
             if unread > 0 {

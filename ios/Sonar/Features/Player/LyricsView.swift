@@ -138,10 +138,17 @@ struct LyricsView: View {
                 if line.isPause, lyrics.synced {
                     // проигрыш: три точки наливаются, пока он идёт
                     GapDots(progress: isCurrent ? LyricsClock.gapProgress(lyrics.lines, at: t) : 0, time: isCurrent ? t : 0)
+                } else if line.text.isEmpty {
+                    HStack {
+                        SonarIcon(.music, size: look.size.points)
+                            .foregroundStyle(Color.white)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(t("Проигрыш"))
                 } else if isCurrent, look.words {
                     karaoke(line, t: t)
                 } else {
-                    Text(line.text.isEmpty ? "♪" : line.text)
+                    Text(line.text)
                         .foregroundStyle(Color.white)
                 }
             }

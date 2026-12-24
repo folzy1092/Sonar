@@ -39,7 +39,7 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Строка трека компактного вида — порт `TrackRow` iPhone (`DesignSystem/Components/TrackRow.swift`): высота от 56,
-// обложка 44, название `body` medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Меню трека
+// обложка 44, название `body` medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 20 в отдельной Android-цели 48×48. Меню трека
 // открывают «⋯» и долгое нажатие (как на iPhone) — через `LocalTrackMenu`. Значок «скачан» и кольцо прогресса —
 // `TrackRowBadge`; недоступный в офлайне трек приглушён. Свайпы — на экранах списков. ✕ у удалённых на SoundCloud — `RemovedTracks` (правило CLAUDE.md). ♥ в строке на iPhone нет (лайк — в меню
 // и жесте), поэтому и здесь нет.
@@ -50,8 +50,9 @@ private val CoverRadius = 6.dp
 private val DurationMinWidth = 32.dp
 private val ExplicitSide = 13.dp
 private val RemovedIconSide = 14.dp
-private val MoreWidth = 36.dp
-private val MoreHeight = 44.dp
+// A separate 48dp menu target avoids competing with the neighboring play action.
+private val MoreWidth = 48.dp
+private val MoreHeight = 48.dp
 private val MoreIconSide = 20.dp
 private const val EXPLICIT_SP = 9f
 

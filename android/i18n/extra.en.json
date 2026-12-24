@@ -496,5 +496,6 @@
  "SoundCloud: неверный идентификатор трека": "SoundCloud: invalid track identifier",
  "SoundCloud: нет разрешения на поток": "SoundCloud: stream authorization missing",
  "SoundCloud: поток недоступен": "SoundCloud: stream unavailable",
- "SoundCloud: публичный поток недоступен": "SoundCloud: public stream unavailable"
+ "SoundCloud: публичный поток недоступен": "SoundCloud: public stream unavailable",
+ "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Tracks marked as disliked stay out of Sonar Mix and similar tracks"
 }

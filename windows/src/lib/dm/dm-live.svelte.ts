@@ -216,7 +216,7 @@ class DMLive {
         this.perThread.set(m.thread_id, (this.perThread.get(m.thread_id) ?? 0) + 1)
         if (seen && known) void this.loadThread(m.thread_id)
         if (!seen) {
-          toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: '🎵 ' + t('Трек'), other: t('Вложение') }), 4000)
+          toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: t('Трек'), other: t('Вложение') }), 4000)
         }
       }
       if (!known) void this.load()

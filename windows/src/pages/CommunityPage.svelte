@@ -6,6 +6,7 @@
   // раздела нет (сервер комнат ждёт замера, docs/ROOMS_MEASURE.md).
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
+  import ChatPreviewLine from '../components/ChatPreviewLine.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import UserFace from '../components/UserFace.svelte'
   import Nick from '../components/profile/Nick.svelte'
@@ -75,7 +76,6 @@
   const hours = (h: number) => t('{n} ч', { n: hoursLabel(h, lang()) })
   const plays = (n: number) => `${n} ${tn(n, ['прослушивание', 'прослушивания', 'прослушиваний'])}`
   const nameOf = (u: string) => dmLive.names.get(u) ?? u
-  const preview = (text: string, kind: boolean) => (text.trim() || (kind ? '🎵 ' + t('Трек') : t('Вложение')))
 </script>
 
 <div class="community">
@@ -135,7 +135,7 @@
                     <span class="grp" aria-hidden="true"><Icon name="world" size={18} /></span>
                     <span class="meta">
                       <b>{t(GROUP_TITLES[g.id])}</b>
-                      <small>{last ? (last.deleted ? t('Сообщение удалено') : `${last.from === me ? t('Ты') : (groups.authors.get(last.from)?.display_name ?? last.from)}: ${preview(last.text, last.attachments[0]?.kind === 'track')}`) : t('Пока пусто')}</small>
+                      <small><ChatPreviewLine message={last ?? null} prefix={last ? `${last.from === me ? t('Ты') : (groups.authors.get(last.from)?.display_name ?? last.from)}: ` : ''} /></small>
                     </span>
                     {#if unread}<span class="badge" title={t('Непрочитанные')}>{unread}</span>{/if}
                   </button>
@@ -147,7 +147,7 @@
                     <UserFace url={null} name={nameOf(c.th.peer ?? '?')} size={40} />
                     <span class="meta">
                       <b>{c.th.room_id ? t('Чат комнаты') : nameOf(c.th.peer ?? '')}</b>
-                      <small>{c.last ? (c.last.deleted ? t('Сообщение удалено') : preview(c.last.text, c.last.attachments[0]?.kind === 'track')) : t('Пока пусто')}</small>
+                      <small><ChatPreviewLine message={c.last} /></small>
                     </span>
                     {#if c.unread}<span class="badge" title={t('Непрочитанные')}>{c.unread}</span>{/if}
                   </button>

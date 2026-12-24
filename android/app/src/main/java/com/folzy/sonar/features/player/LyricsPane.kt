@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,9 +47,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -347,9 +351,26 @@ private fun LyricLineRow(
                 progress = { if (isCurrent) LyricsClock.gapProgress(lyrics.lines, time()) else 0.0 },
                 time = { if (isCurrent) time() else 0.0 },
             )
+            line.isPause -> InstrumentalNote()
             isCurrent -> KaraokeText(line, lyrics.wordSynced, time)
-            else -> LineText(line.text.ifEmpty { "♪" })
+            else -> LineText(line.text)
         }
+    }
+}
+
+/** Non-synced empty lyric line: a vector note, with the original text line's metrics. */
+@Composable
+private fun InstrumentalNote() {
+    val style = LocalTextStyle.current.merge(TypeScale.display.style(FontWeight.Bold)
+        .copy(fontSize = LyricsPaneLogic.FONT_SP.sp))
+    val measurer = rememberTextMeasurer()
+    val lineHeight = with(LocalDensity.current) {
+        measurer.measure(AnnotatedString(" "), style = style).size.height.toDp()
+    }
+    val noteSide = with(LocalDensity.current) { LyricsPaneLogic.FONT_SP.sp.toDp() * 0.75f }
+    Box(Modifier.height(maxOf(lineHeight, noteSide)), contentAlignment = Alignment.CenterStart) {
+        Icon(painterResource(R.drawable.ic_music), contentDescription = t("Проигрыш"),
+            tint = Theme.text, modifier = Modifier.size(noteSide))
     }
 }
 

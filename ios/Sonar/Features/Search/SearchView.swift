@@ -219,12 +219,14 @@ struct SearchView: View {
                         : Text(query).foregroundStyle(Theme.text) + Text(suggestion.tail).foregroundStyle(Theme.textSecondary))
                         .lineLimit(1)
                         .truncationMode(.head)
-                    Text("↗").foregroundStyle(Theme.textSecondary)
+                    SonarIcon(.arrowRight, size: 18).foregroundStyle(Theme.textSecondary)
                 }
                 .sonarFont(.body, weight: .medium)
                 .padding(.horizontal, 16)
                 .frame(height: 36)
                 .background(Theme.raised.opacity(0.7), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.95))
             .accessibilityLabel(t("Дописать: {text}", ["text": suggestion.full]))

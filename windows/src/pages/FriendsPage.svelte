@@ -103,10 +103,13 @@
   const open = (u: string) => router.go('user', u)
 </script>
 
-{#snippet person(m: Member, meta?: string)}
+{#snippet person(m: Member, meta?: string, listening = false)}
   <button class="who" onclick={() => open(m.username)}>
     {#if m.avatar_url}<img src={offline.src(m.avatar_url, 40)} alt="" draggable="false" />{:else}<span class="ph">{(m.display_name || m.username)[0]?.toUpperCase()}</span>{/if}
-    <span class="name"><b>{m.display_name || m.username}</b><small>@{m.username}{meta ? ` · ${meta}` : ''}</small></span>
+    <span class="name">
+      <b>{m.display_name || m.username}</b>
+      <small>@{m.username}{#if meta}{' · '}{#if listening}<span class="now-icon" role="img" aria-label={t('Сейчас слушает')}><Icon name="music" size={13} /></span>{/if}{meta}{/if}</small>
+    </span>
   </button>
 {/snippet}
 
@@ -164,7 +167,7 @@
         {#each friends.list as f (f.username)}
           {@const np = playing.get(f.username)}
           <li>
-            {@render person(f, np ? `♪ ${np.title} — ${np.artist}` : undefined)}
+            {@render person(f, np ? `${np.title} — ${np.artist}` : undefined, !!np)}
             {#if np}<ReactRow username={f.username} track={np} />{/if}
           </li>
         {/each}
@@ -260,9 +263,11 @@
     padding: 0;
     list-style: none;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-1);
   }
   .list li {
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -312,6 +317,7 @@
     color: var(--text-3);
     font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
+  .now-icon { display: inline-flex; vertical-align: middle; margin-inline: 2px 4px; }
   .pill {
     height: var(--ctl-s);
     padding: 0 var(--sp-3);

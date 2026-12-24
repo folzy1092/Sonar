@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -226,13 +228,16 @@ private fun TabButton(
                 scaleX = lerp(HIDDEN_ICON_SCALE, 1f, shown) * (if (selected) SELECTED_ICON_SCALE else 1f)
                 scaleY = scaleX
             }
-            .semantics { contentDescription = title; this.selected = selected }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = visible,
-                role = Role.Tab,
-                onClick = onClick,
+            .then(
+                if (visible) Modifier
+                    .semantics { contentDescription = title; this.selected = selected }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = onClick,
+                    )
+                else Modifier.clearAndSetSemantics { hideFromAccessibility() },
             ),
         contentAlignment = Alignment.Center,
     ) {

@@ -496,5 +496,6 @@
  "SoundCloud: неверный идентификатор трека": "SoundCloud: nieprawidłowy identyfikator utworu",
  "SoundCloud: нет разрешения на поток": "SoundCloud: brak uprawnień do strumienia",
  "SoundCloud: поток недоступен": "SoundCloud: strumień niedostępny",
- "SoundCloud: публичный поток недоступен": "SoundCloud: strumień publiczny niedostępny"
+ "SoundCloud: публичный поток недоступен": "SoundCloud: strumień publiczny niedostępny",
+ "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Utwory oznaczone jako „Nie lubię” nie trafiają do Sonar Mix ani do podobnych utworów"
 }

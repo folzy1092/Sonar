@@ -102,7 +102,7 @@ enum PlayerMetrics {
             static let addIcon: CGFloat = 26 // PLAYER_D4 §2.1
             static let lyricsIcon: CGFloat = 24 // PLAYER_D4 §2.1
             static let equalizerIcon: CGFloat = 24 // PLAYER_D4 §2.1
-            /// Т при открытом тексте: белый круг.
+            /// Значок текста при открытом тексте: белый круг.
             static let lyricsActiveCircle: CGFloat = 40 // PLAYER_D4 §2.1
             static let lyricsActiveIcon: CGFloat = 22 // PLAYER_D4 §2.1
             static let lyricsActiveCircleFill = PlayerMetrics.pureWhite // PLAYER_D4 §2.1 (макет)

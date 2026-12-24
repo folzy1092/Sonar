@@ -247,7 +247,7 @@
   {#each LINKS as l (l.label)}
     <button class="row link" onclick={() => open(l.url)}>
       <span class="txt"><b>{t(l.label)}</b></span>
-      <span class="out" aria-hidden="true">↗</span>
+      <span class="out" aria-hidden="true"><Icon name="externalLink" size={16} /></span>
     </button>
   {/each}
 </Card>
@@ -463,12 +463,17 @@
     color: var(--text-2);
   }
   .out {
-    font-size: calc(15px * var(--fs, 1));
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    flex: none;
     color: var(--text-3);
     transition:
       transform var(--fast) var(--ease),
       color var(--fast) var(--ease);
   }
+  .link:focus-visible .out { color: var(--text); }
   .link:hover .out {
     color: var(--text);
     transform: translate(2px, -2px);

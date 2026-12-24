@@ -658,7 +658,7 @@ struct PlaylistScreen: View {
 
     private var emptyText: String {
         switch source {
-        case .liked: "Нажми ♥ у трека — он появится здесь"
+        case .liked: t("Добавь трек в Любимые, и он появится здесь")
         case .downloaded: "Скачанные треки играют без интернета. Скачать — в меню трека или плейлиста"
         case .recent: "Здесь будут треки, которые ты слушал"
         case .service: offline.isOn ? t("Плейлисты сервисов открываются только с сетью.") : "В плейлисте пусто"

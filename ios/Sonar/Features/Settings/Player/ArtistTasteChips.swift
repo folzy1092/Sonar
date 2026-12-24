@@ -214,7 +214,7 @@ struct TasteSettingsView: View {
             .animation(Motion.spring, value: shown.map(\.id))
             .cascade(1)
 
-            PlayerCard(title: t("Не нравится"), footer: t("Треки с 👎 не попадают в Sonar Mix и похожие")) {
+            PlayerCard(title: t("Не нравится"), footer: t("Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие")) {
                 if library.disliked.isEmpty {
                     note(t("Таких треков нет"))
                 } else {

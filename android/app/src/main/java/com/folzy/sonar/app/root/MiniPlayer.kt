@@ -55,7 +55,7 @@ import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Theme
 
 // Мини-плеер — порт ios/Sonar/Features/Player/MiniPlayer.swift и MiniPlayerSurface (MiniStyle.swift), вид «Капсула»
-// по умолчанию, компактный размер IOS_COMPACT Э4: обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40,
+// по умолчанию, компактный размер IOS_COMPACT Э4: обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ с видимым значком 22 и Android-целью 48,
 // полоска прогресса 2 внизу внутри. Размер и место задаёт `BottomChrome` (modifier), скругление — половина высоты.
 // Менять в обоих местах: размеры и подложка.
 
@@ -100,7 +100,8 @@ fun miniPlayerState(
 
 private val CoverSide = 40.dp
 private val CoverRadius = 8.dp
-private val ButtonSide = 40.dp
+// Keep the 22dp drawing; reserve a real Android touch area, distinct from the capsule action.
+private val ButtonSide = 48.dp
 private val IconSide = 22.dp
 private val ProgressHeight = 2.dp
 private val ProgressBottom = 5.dp
@@ -145,7 +146,7 @@ fun MiniPlayer(
                 .playerSurface(PlayerSurfaceRole.Mini, shape)
                 .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
                 .clip(shape)
-                .clickable(onClick = onOpen),
+                .clickable(role = Role.Button, onClickLabel = t("Открыть"), onClick = onOpen),
         ) {
             Row(
                 Modifier

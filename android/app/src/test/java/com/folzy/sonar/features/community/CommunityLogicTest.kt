@@ -55,7 +55,10 @@ class CommunityLogicTest {
     fun `group preview falls back to the chat summary, track and empty chat`() {
         assertEquals("Пока пусто", CommunityLogic.groupPreview(chat(), emptyList(), "me", names))
         assertEquals("Bob: привет", CommunityLogic.groupPreview(chat(msg("bob", "привет")), emptyList(), "me", names))
-        assertEquals("Ann: 🎵 Трек", CommunityLogic.groupPreview(chat(), listOf(msg("ann", "")), "me", names))
+        assertEquals("Ann: Трек", CommunityLogic.groupPreview(chat(), listOf(msg("ann", "")), "me", names))
+        // Emoji from real messages belong to the author; only the UI-generated
+        // fallback label loses its decorative glyph.
+        assertEquals("Ann: 🎵 мой трек", CommunityLogic.groupPreview(chat(), listOf(msg("ann", "🎵 мой трек")), "me", names))
         assertEquals("Сообщение удалено", CommunityLogic.groupPreview(chat(), listOf(msg("ann", "x", deleted = true)), "me", names))
     }
 

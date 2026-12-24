@@ -496,5 +496,6 @@
  "SoundCloud: неверный идентификатор трека": "SoundCloud: identificador de pista no válido",
  "SoundCloud: нет разрешения на поток": "SoundCloud: falta autorización de reproducción",
  "SoundCloud: поток недоступен": "SoundCloud: reproducción no disponible",
- "SoundCloud: публичный поток недоступен": "SoundCloud: reproducción pública no disponible"
+ "SoundCloud: публичный поток недоступен": "SoundCloud: reproducción pública no disponible",
+ "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Las canciones marcadas como «No me gusta» no aparecen en Sonar Mix ni en canciones similares"
 }

@@ -80,6 +80,7 @@ struct RemotePlayerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.88))
+            .accessibilityLabel(t("Свернуть"))
             Spacer()
             HStack(spacing: 8) {
                 SonarIcon(.computer, size: 15)
@@ -230,7 +231,11 @@ struct RemotePlayerView: View {
             queueControl(.cycleRepeat, icon: repeatMode == .one ? .repeatOne : .repeatAll, selected: repeatMode != .off,
                          title: repeatMode == .off ? t("Повтор выключен") : t("Повтор включён"))
             Spacer(minLength: 0)
-            Button { remote.send(.prev) } label: { SonarIcon(.prev, filled: true, size: 30) }
+            Button { remote.send(.prev) } label: {
+                SonarIcon(.prev, filled: true, size: 30)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
                 .accessibilityLabel(t("Предыдущий"))
             Spacer(minLength: 0)
             Button { remote.send(.toggle) } label: {
@@ -243,7 +248,11 @@ struct RemotePlayerView: View {
             }
             .accessibilityLabel(playing ? t("Пауза") : t("Играть"))
             Spacer(minLength: 0)
-            Button { remote.send(.next) } label: { SonarIcon(.next, filled: true, size: 30) }
+            Button { remote.send(.next) } label: {
+                SonarIcon(.next, filled: true, size: 30)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
                 .accessibilityLabel(t("Следующий"))
             Spacer(minLength: 0)
             queueControl(.toggleShuffle, icon: .shuffle, selected: state?.shuffle == true,
@@ -284,6 +293,8 @@ struct RemotePlayerView: View {
                     SonarIcon(.heart, filled: liked, size: 26)
                         .foregroundStyle(liked ? Theme.accent : Theme.text)
                         .scaleEffect(liked ? 1.08 : 1)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.85))
                 .accessibilityLabel(liked ? t("Убрать из Любимых") : t("В Любимые"))

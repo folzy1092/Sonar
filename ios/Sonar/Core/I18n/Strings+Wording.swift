@@ -3,6 +3,8 @@
 
 extension I18n {
     static let wordingEN: [String: String] = [
+        "Добавь трек в Любимые, и он появится здесь": "Add a track to Favorites and it will appear here",
+        "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Disliked tracks stay out of Sonar Mix and similar tracks",
         "Нет связи. Показаны последние известные чаты": "No connection. Showing the last known chats",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Queue partly moved: {n} more {word} on {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Pick up to four lines and you get an image, Genius style",
@@ -79,6 +81,8 @@ extension I18n {
     ]
 
     static let wordingUK: [String: String] = [
+        "Добавь трек в Любимые, и он появится здесь": "Додай трек до Улюблених, і він з’явиться тут",
+        "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Треки з позначкою «Не подобається» не потрапляють у Sonar Mix і схожі",
         "Нет связи. Показаны последние известные чаты": "Немає зв’язку. Показано останні відомі чати",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Перенесено частину черги: ще {n} {word} на {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Вибери до чотирьох рядків, і вийде картинка, як у Genius",
@@ -155,6 +159,8 @@ extension I18n {
     ]
 
     static let wordingES: [String: String] = [
+        "Добавь трек в Любимые, и он появится здесь": "Añade una canción a Favoritos y aparecerá aquí",
+        "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Las canciones marcadas como No me gusta no aparecen en Sonar Mix ni en similares",
         "Нет связи. Показаны последние известные чаты": "Sin conexión. Se muestran los últimos chats conocidos",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Se movió parte de la cola: {n} {word} más en {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Elige hasta cuatro líneas y obtén una imagen al estilo Genius",
@@ -231,6 +237,8 @@ extension I18n {
     ]
 
     static let wordingDE: [String: String] = [
+        "Добавь трек в Любимые, и он появится здесь": "Füge einen Titel zu deinen Favoriten hinzu, dann erscheint er hier",
+        "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Mit „Gefällt mir nicht“ markierte Titel erscheinen nicht in Sonar Mix oder ähnlichen Titeln",
         "Нет связи. Показаны последние известные чаты": "Keine Verbindung. Es werden die zuletzt bekannten Chats gezeigt",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Warteschlange teilweise übernommen: {n} weitere {word} auf {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Wähle bis zu vier Zeilen, daraus wird ein Bild im Genius-Stil",
@@ -307,6 +315,8 @@ extension I18n {
     ]
 
     static let wordingPL: [String: String] = [
+        "Добавь трек в Любимые, и он появится здесь": "Dodaj utwór do Ulubionych, a pojawi się tutaj",
+        "Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие": "Utwory oznaczone jako „Nie lubię” nie trafiają do Sonar Mix ani do podobnych",
         "Нет связи. Показаны последние известные чаты": "Brak połączenia. Pokazuję ostatnio znane czaty",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Przeniesiono część kolejki: jeszcze {n} {word} na {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Wybierz do czterech wersów, a powstanie obraz w stylu Genius",

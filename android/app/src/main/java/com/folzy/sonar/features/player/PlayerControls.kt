@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
@@ -27,18 +30,25 @@ import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Theme
 
 // Кнопки управления полного плеера — порт `transport` из ios/Sonar/Features/Player/FullPlayerView.swift и
-// ControlsLayout.swift, размеры IOS_COMPACT Э5 п.3: без подложки-капсулы, ⤮ 44 · ⏮ 56 · ⏯ 72 (белый круг) · ⏭ 56 · 🔁 44.
+// ControlsLayout.swift, размеры IOS_COMPACT Э5 п.3: без подложки-капсулы, ⤮ 48 · ⏮ 56 · ⏯ 72 (белый круг) · ⏭ 56 · 🔁 48 (Android-цели не меньше 48).
 // Менять в обоих местах: размеры и порядок кнопок.
 
-private val SmallSide = 44.dp
-private val MidSide = 56.dp
-private val PlaySide = 72.dp
+private val SmallSide = 48.dp
 private val SmallIcon = 22.dp
 private val MidIcon = 34.dp
 private val PlayIcon = 32.dp
 private val RowHeight = 80.dp
 private val PlayInkDark = Color(0xFF111111)
 private const val LIGHT_PLATE_ALPHA = 0.08f
+
+/** Transport buttons keep five real 48dp targets whenever the row can fit 240dp.
+ * On split-screen/narrow devices shrink the larger layouts first, never their glyphs. */
+internal data class TransportButtonSizes(val middle: Float, val play: Float)
+internal fun transportButtonSizes(available: Float): TransportButtonSizes {
+    val middle = if (available >= 280f) 56f else 48f
+    val play = (available - 96f - middle * 2f).coerceIn(48f, 72f)
+    return TransportButtonSizes(middle, play)
+}
 
 @Composable
 fun PlayerControls(
@@ -52,30 +62,47 @@ fun PlayerControls(
     onRepeat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().height(RowHeight),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ControlButton(
-            icon = R.drawable.ic_shuffle,
-            side = SmallSide,
-            iconSide = SmallIcon,
-            tint = if (shuffle) Theme.accent else Theme.textSecondary,
-            description = t("Перемешивание"),
-            onClick = onShuffle,
-        )
-        ControlButton(R.drawable.ic_prev_fill, MidSide, MidIcon, Theme.text, t("Предыдущий трек"), onPrevious)
-        PlayButton(isPlaying, onToggle)
-        ControlButton(R.drawable.ic_next_fill, MidSide, MidIcon, Theme.text, t("Следующий трек"), onNext)
-        ControlButton(
-            icon = if (repeat == RepeatMode.One) R.drawable.ic_repeat_one else R.drawable.ic_repeat_all,
-            side = SmallSide,
-            iconSide = SmallIcon,
-            tint = if (repeat == RepeatMode.Off) Theme.textSecondary else Theme.accent,
-            description = t("Повтор"),
-            onClick = onRepeat,
-        )
+    BoxWithConstraints(modifier.fillMaxWidth().height(RowHeight)) {
+        val sizes = transportButtonSizes(maxWidth.value)
+        val middleSide = sizes.middle.dp
+        val playSide = sizes.play.dp
+        Row(
+            Modifier.fillMaxWidth().height(RowHeight),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ControlButton(
+                icon = if (shuffle) R.drawable.ic_shuffle_fill else R.drawable.ic_shuffle,
+                side = SmallSide,
+                iconSide = SmallIcon,
+                tint = if (shuffle) Theme.accent else Theme.textSecondary,
+                description = t("Перемешивание"),
+                onClick = onShuffle,
+                active = shuffle,
+                state = if (shuffle) t("Включено") else t("Выключено"),
+            )
+            ControlButton(R.drawable.ic_prev_fill, middleSide, MidIcon, Theme.text, t("Предыдущий трек"), onPrevious)
+            PlayButton(isPlaying, playSide, onToggle)
+            ControlButton(R.drawable.ic_next_fill, middleSide, MidIcon, Theme.text, t("Следующий трек"), onNext)
+            ControlButton(
+                icon = when (repeat) {
+                    RepeatMode.Off -> R.drawable.ic_repeat_all
+                    RepeatMode.All -> R.drawable.ic_repeat_all_fill
+                    RepeatMode.One -> R.drawable.ic_repeat_one_fill
+                },
+                side = SmallSide,
+                iconSide = SmallIcon,
+                tint = if (repeat == RepeatMode.Off) Theme.textSecondary else Theme.accent,
+                description = t("Повтор"),
+                onClick = onRepeat,
+                active = repeat != RepeatMode.Off,
+                state = t(when (repeat) {
+                    RepeatMode.Off -> "Повтор: выкл"
+                    RepeatMode.All -> "Повтор: всё"
+                    RepeatMode.One -> "Повтор: один трек"
+                }),
+            )
+        }
     }
 }
 
@@ -87,13 +114,19 @@ private fun ControlButton(
     tint: Color,
     description: String,
     onClick: () -> Unit,
+    active: Boolean? = null,
+    state: String? = null,
 ) {
     Box(
         Modifier
             .size(side)
             .clip(CircleShape)
             .pressable(scale = 0.88f, onClick = onClick)
-            .semantics { contentDescription = description },
+            .semantics {
+                contentDescription = description
+                if (active != null) selected = active
+                if (state != null) stateDescription = state
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(iconSide))
@@ -102,12 +135,12 @@ private fun ControlButton(
 
 /** ⏯: белый круг 72 с чёрным значком (на светлой теме — серая подложка и тёмный значок), как на iPhone. */
 @Composable
-private fun PlayButton(isPlaying: Boolean, onClick: () -> Unit) {
+private fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit) {
     val light = Theme.tokens.light
     val description = if (isPlaying) t("Пауза") else t("Играть")
     Box(
         Modifier
-            .size(PlaySide)
+            .size(side)
             .pressable(scale = 0.92f, onClick = onClick)
             .semantics { contentDescription = description }
             .background(if (light) Color.Black.copy(alpha = LIGHT_PLATE_ALPHA) else Color.White, CircleShape),
