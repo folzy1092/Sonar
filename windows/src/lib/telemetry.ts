@@ -135,7 +135,7 @@ export interface OutcomeInput {
 
 /**
  * `finish` — дослушан: ≥ 90 % длины (без длины — ≥ 150 с); сменился сам, без пропуска, — с 80 % (сведение и
- * кроссфейд режут конец раньше). Иначе `skip` — до 30 с, `partial` — после 30 с.
+ * кроссфейд режут конец раньше). Иначе skip — только ручной пропуск до 30 с, остальные исходы — partial.
  */
 export function outcomeOf(o: OutcomeInput): Outcome {
   const listened = Math.max(0, o.listenedMs)
@@ -145,7 +145,7 @@ export function outcomeOf(o: OutcomeInput): Outcome {
   } else if (listened >= FINISH_UNKNOWN_MS) {
     return 'finish'
   }
-  return listened < EARLY_MS ? 'skip' : 'partial'
+  return o.skipped && listened < EARLY_MS ? 'skip' : 'partial'
 }
 
 // ——— накопитель ———

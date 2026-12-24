@@ -1,5 +1,7 @@
 package com.folzy.sonar.playback.wave
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +23,7 @@ object WaveStore {
 
     /** Сохранённый режим; незнакомое значение — «Обычное». */
     fun storedMode(context: Context): WaveMode =
-        WaveMode.stored(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null))
+        WaveMode.stored(LocalSettings[KEY_MODE] as? String ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null))
 
     /** Подтянуть сохранённый режим в [state] (пока волна не играет — на экране он же). */
     fun loadMode(context: Context) {
@@ -31,6 +33,7 @@ object WaveStore {
 
     /** Запомнить режим; в покое — показать его сразу. Играющую волну перезапускает вызывающий (`PlayerController.setWaveMode`). */
     fun saveMode(context: Context, mode: WaveMode) {
+        LocalSettings.drop(KEY_MODE)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MODE, mode.raw).apply()
         flow.value = flow.value.let { if (it.active || it.loading) it else it.copy(mode = mode) }
     }

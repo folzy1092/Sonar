@@ -1,5 +1,7 @@
 package com.folzy.sonar.playback.blend
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.SharedPreferences
 import com.folzy.sonar.core.blend.BlendKeyNames
 import com.folzy.sonar.core.blend.BlendKeys
@@ -39,6 +41,6 @@ internal class DecksPrefs(private val read: (String) -> Any?) {
     companion object {
         const val MAX_CROSSFADE_SEC = 12.0
 
-        fun of(prefs: SharedPreferences): DecksPrefs = DecksPrefs { key -> prefs.all[key] }
+        fun of(prefs: SharedPreferences): DecksPrefs = DecksPrefs { key -> LocalSettings[key] ?: prefs.all[key] }
     }
 }

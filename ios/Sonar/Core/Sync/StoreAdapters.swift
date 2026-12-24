@@ -380,12 +380,12 @@ final class SettingsSyncAdapter: SyncAdapter {
         }
         if change.key == ArtistPrefs.key {
             let value = SettingValue.string(ArtistPrefs.encode(ArtistPrefs.parse(change.value)))
-            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            if settings.storedValues[change.key] != value { settings.set(change.key, value, fromSync: true) }
             return true
         }
         if change.key == CustomStyles.key {
             let value = SettingValue.string(CustomStyles.encode(CustomStyles.parse(change.value)))
-            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            if settings.storedValues[change.key] != value { settings.set(change.key, value, fromSync: true) }
             return true
         }
         if change.key == HiddenPlaylists.key {
@@ -396,7 +396,7 @@ final class SettingsSyncAdapter: SyncAdapter {
             }
             // список целиком (последняя правка побеждает, как на ПК): убранный id не должен вернуться слиянием
             let value = SettingValue.string(HiddenPlaylists.encode(HiddenPlaylists.parse(change.value)))
-            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            if settings.storedValues[change.key] != value { settings.set(change.key, value, fromSync: true) }
             return true
         }
         if ReleaseMemory.keys.contains(change.key) {
@@ -406,11 +406,11 @@ final class SettingsSyncAdapter: SyncAdapter {
             if case let .string(raw)? = settings.storedValues[change.key] { local = ReleaseMemory.decode(raw) }
             let merged = ReleaseMemory.merge(incoming: ReleaseMemory.parse(change.value), local: local)
             let value = SettingValue.string(ReleaseMemory.encode(merged))
-            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            if settings.storedValues[change.key] != value { settings.set(change.key, value, fromSync: true) }
             return true
         }
         guard let value = Self.setting(change.value) else { return false }
-        if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+        if settings.storedValues[change.key] != value { settings.set(change.key, value, fromSync: true) }
         return true
     }
 }

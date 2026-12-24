@@ -76,6 +76,7 @@ class AccountStore(
     /** Before publishing a new session, even if a fresh login has the same account id. Never runs for a routine /me. */
     private val onSessionBoundary: () -> Unit = {},
     private val detailedCheck: (suspend () -> String)? = null,
+    private val selectLocalSettings: (String?) -> Unit = {},
 ) {
     private data class Core(
         val user: AccountUser? = null,
@@ -460,6 +461,7 @@ class AccountStore(
         if (newSession || next.user?.id != before.user?.id) {
             _ownerGeneration.value += 1
             onSessionBoundary()
+            selectLocalSettings(next.user?.id)
         }
         core = next
         publish()

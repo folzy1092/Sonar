@@ -266,6 +266,32 @@ final class TelemetryLiveTests: XCTestCase {
         }
     }
 
+    func testDeliveryRechecksConsentBeforeNextDay() async {
+        @MainActor final class Session {
+            weak var live: TelemetryLive?
+            var days: [String] = []
+            func revoke(_ day: String) {
+                days.append(day)
+                live?.wipe()
+            }
+        }
+        let session = Session()
+        let env = Env()
+        let live = TelemetryLive(file: env.file, enabled: { true }, signedIn: { true },
+                                 offline: { false }, now: { env.now }, version: "test",
+                                 send: { body in await session.revoke(body.day) }, sessionEnded: { _ in })
+        session.live = live
+        for day in [10, 11] {
+            env.now = Env.date(day)
+            live.mixServed(mode: "own")
+        }
+        env.now = Env.date(12)
+        await live.flush()
+        XCTAssertEqual(session.days, ["2026-12-10"])
+        XCTAssertTrue(live.store?.isEmpty == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: env.file.path))
+    }
+
     func testFlushSendsFinishedDaysAndKeepsToday() async {
         let env = Env()
         let live = env.make()

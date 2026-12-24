@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import android.content.SharedPreferences
 import android.text.format.DateFormat
@@ -92,6 +94,7 @@ object SleepButtonSetting {
 
     /** Выключили — запущенный таймер не должен тихо остановить музыку (как на iPhone). */
     fun set(context: Context, on: Boolean) {
+        LocalSettings.drop(KEY)
         prefs(context).edit().putBoolean(KEY, on).apply()
         if (!on) PlaybackService.commands.setSleep(null)
     }
@@ -108,7 +111,8 @@ object SleepButtonSetting {
             prefs.registerOnSharedPreferenceChangeListener(listener)
             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
-        return on
+        val local by LocalSettings.values.collectAsState()
+        return local[KEY] as? Boolean ?: on
     }
 }
 

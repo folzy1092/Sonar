@@ -341,6 +341,7 @@ final class BlendDeckDSP: @unchecked Sendable {
         var shift = 1.0
         /// Цель множителя «провала» перед перемоткой: 0 — тишина, 1 — без провала.
         var dip: Float = 1
+        var returnEdge: (delta: Double, at: UInt64)?
         var version = 0
     }
 
@@ -421,6 +422,38 @@ final class BlendDeckDSP: @unchecked Sendable {
     /// Провал перед перемоткой: множитель громкости поверх кривых (не рампа — рампы после конца «держатся»).
     private var dipTarget: Float = 1
     private var dipGain: Float = 1
+    private var graphBegan: UInt64 = 0
+    private var edge: Double = 0
+
+    // После единственной команды varispeed смягчаем границу на первом свежем блоке.
+    // Привязка обоих концов исключает сдвиг времени и накопление задержки.
+    func returnEdge(_ delta: Double) {
+        inbox.withLock {
+            $0.returnEdge = abs(delta) <= 0.12 && delta != 0 ? (delta, mach_absolute_time()) : nil
+            $0.version &+= 1
+        }
+    }
+
+    func takeReturnEdge() -> Double {
+        defer { edge = 0 }
+        return edge
+    }
+
+    static func smooth(_ data: UnsafeMutablePointer<Float>, stride: Int, frames: Int, delta: Double) {
+        guard frames >= 128, stride > 0, abs(delta) <= 0.12, delta != 0 else { return }
+        let last = frames - 1
+        // x + d x(1−x)^6. Начальная производная 1+d, конечная 1.
+        // Читаем только ещё не изменённые отсчёты. Один закон времени для L и R.
+        for k in 1..<last {
+            let i = delta > 0 ? k : last - k
+            let u = 1 - Double(i) / Double(last)
+            let cube = u * u * u
+            let x = Double(i) * (1 + delta * cube * cube)
+            let j = min(last - 1, Int(x))
+            let t = Float(x - Double(j))
+            data[i * stride] = data[j * stride] * (1 - t) + data[(j + 1) * stride] * t
+        }
+    }
     private var pitchMix: Float = 0
     private var lastValues = BlendDeckAutomation.rest
     private var lastFilters = Filters()
@@ -468,6 +501,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             $0.ramps = []
             $0.shift = 1
             $0.dip = 1
+            $0.returnEdge = nil
             $0.version &+= 1
         }
     }
@@ -622,6 +656,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             flight.resetGraph(at: boundary)
             $0.observation = BlendPCMObservation(began: boundary)
         }
+        graphBegan = mach_absolute_time()
         lastBlockTicks = 0
         sampleRate = rate > 0 ? rate : 44100
         channels = min(max(0, count), Self.maxChannels)
@@ -649,6 +684,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             $0.observation = BlendPCMObservation(began: boundary)
         }
         lastBlockTicks = 0
+        edge = 0
         ready = false
     }
 
@@ -656,6 +692,7 @@ final class BlendDeckDSP: @unchecked Sendable {
     /// startMs — время файла первого кадра (nil — неизвестно), durationMs — сколько файла в блоке.
     func begin(startMs: Double?, durationMs: Double, frames: Int) -> Bool {
         guard ready, frames > 0, let subs else { return false }
+        edge = 0
         pullInbox()
         guard !automation.isIdle || shift != 1 || pitchMix > 0 || tailFrames > 0 || dipGain != 1 || dipTarget != 1 else {
             return false
@@ -730,6 +767,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             let out = box
             box.ramps = []
             box.restart = false
+            box.returnEdge = nil
             return out
         }
         guard let got = taken, let box = got, box.version != seen else { return }
@@ -743,6 +781,10 @@ final class BlendDeckDSP: @unchecked Sendable {
         for ramp in box.ramps { automation.enqueue(ramp) }
         shift = box.shift
         dipTarget = box.dip
+        if let request = box.returnEdge, !box.restart, shift == 1, dipTarget == 1 {
+            let now = mach_absolute_time()
+            if request.at >= graphBegan, now >= request.at, BlendClock.seconds(ticks: now - request.at) <= 0.1 { edge = request.delta }
+        }
     }
 
     private func clear() {

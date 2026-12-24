@@ -561,6 +561,10 @@ impl Core {
   }
 
   pub async fn disconnect(&self, service: &str) -> Result<()> {
+    self.disconnect_with(service, secrets::delete).await
+  }
+
+  pub(crate) async fn disconnect_with(&self, service: &str, erase: impl FnOnce(&str) -> Result<()>) -> Result<()> {
     let Some(info) = by_key(service) else { bail!("неизвестный сервис {service}") };
     match info.id {
       ServiceId::Sc => {
@@ -578,7 +582,7 @@ impl Core {
       ServiceId::Sp => self.forget_spotify().await,
       _ => bail!("неизвестный сервис {service}"),
     }
-    secrets::delete(info.key)
+    erase(info.key)
   }
 
   /// Клиент сервиса по id; убранный сервис (VK) — «недоступен», чтобы трек ушёл в резерв.

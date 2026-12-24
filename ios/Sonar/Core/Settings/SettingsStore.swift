@@ -33,7 +33,11 @@ enum SettingValue: Codable, Equatable, Sendable {
 @MainActor
 @Observable
 final class SettingsStore {
-    static let shared = SettingsStore()
+    static let shared = SettingsStore(owner: {
+        let account = AccountStore.shared
+        guard let id = account.user?.id else { return "guest" }
+        return "user." + Data(((account.apiBaseURL?.absoluteString ?? "") + "\n" + id).utf8).base64EncodedString()
+    })
 
     /// Умолчания. Новый раздел — сначала строка в SETTINGS.md, потом сюда.
     /// Умолчания: общие здесь + по разделам (`SettingsDefaults+*.swift` — у каждого раздела свой файл).
@@ -72,7 +76,13 @@ final class SettingsStore {
     var waveOptionsRevision: UInt64 { wavePickRevision.value }
     @ObservationIgnored private let storage: UserDefaults
 
-    init(storage: UserDefaults = .standard) {
+    @ObservationIgnored private let owner: @MainActor () -> String
+    @ObservationIgnored private var cachedScope = ""
+    @ObservationIgnored private var cachedOverrides: [String: SettingValue] = [:]
+    private var overlayRevision = 0
+
+    init(storage: UserDefaults = .standard, owner: @escaping @MainActor () -> String = { "guest" }) {
+        self.owner = owner
         self.storage = storage
         if let data = storage.data(forKey: Self.storageKey),
            let saved = try? JSONDecoder().decode([String: SettingValue].self, from: data) {
@@ -80,6 +90,38 @@ final class SettingsStore {
         } else {
             values = [:]
         }
+        // При создании shared ещё может инициализироваться AccountStore.
+        wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { key in
+            if case let .string(s) = values[key] ?? Self.defaults[key] { return s }
+            return ""
+        }.joined(separator: ":"))
+    }
+
+    private var overrides: [String: SettingValue] {
+        _ = overlayRevision
+        let scope = "sonar.local.profile.2." + owner()
+        if scope != cachedScope {
+            cachedScope = scope
+            cachedOverrides = storage.data(forKey: scope).flatMap {
+                try? JSONDecoder().decode([String: SettingValue].self, from: $0)
+            }?.filter { SettingsFileV2.valid($0.key, $0.value) } ?? [:]
+        }
+        return cachedOverrides
+    }
+
+    var hasLocalProfile: Bool { !overrides.isEmpty }
+
+    private func saveOverrides(_ next: [String: SettingValue]) {
+        guard let data = try? JSONEncoder().encode(next) else { return }
+        if next.isEmpty { storage.removeObject(forKey: cachedScope) }
+        else { storage.set(data, forKey: cachedScope) }
+        cachedOverrides = next
+        overlayRevision &+= 1
+    }
+
+    func clearProfile() {
+        guard hasLocalProfile else { return }
+        saveOverrides([:])
         observeWaveSettings()
     }
 
@@ -88,7 +130,8 @@ final class SettingsStore {
     }
 
     func value(_ key: String) -> SettingValue? {
-        values[key] ?? Self.defaults[key]
+        if SettingsFileV2.keys.contains(key), let local = overrides[key] { return local }
+        return values[key] ?? Self.defaults[key]
     }
 
     func bool(_ key: String) -> Bool {
@@ -110,7 +153,10 @@ final class SettingsStore {
         }
     }
 
-    func set(_ key: String, _ value: SettingValue) {
+    func set(_ key: String, _ value: SettingValue, fromSync: Bool = false) {
+        if !fromSync, SettingsFileV2.keys.contains(key), overrides[key] != nil {
+            saveOverrides(overrides.filter { $0.key != key })
+        }
         values[key] = value
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
@@ -121,6 +167,12 @@ final class SettingsStore {
 
     /// Импорт изменяет снимок целиком до уведомления синка. Несвязанные ключи не переписываем.
     func apply(_ profile: SettingsProfile) {
+        if let local = profile.local {
+            saveOverrides(overrides.merging(local) { _, new in new })
+            observeWaveSettings()
+            return
+        }
+        if hasLocalProfile { saveOverrides(overrides.filter { profile.updates[$0.key] == nil }) }
         let changed = profile.updates.filter { value($0.key) != $0.value }
         guard !changed.isEmpty else { return }
         values.merge(changed) { _, next in next }
@@ -133,6 +185,7 @@ final class SettingsStore {
 
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).
     func reset() {
+        clearProfile()
         values = [:]
         observeWaveSettings()
         storage.removeObject(forKey: Self.storageKey)

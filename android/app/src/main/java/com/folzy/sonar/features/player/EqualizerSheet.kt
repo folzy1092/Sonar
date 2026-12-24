@@ -56,6 +56,7 @@ import com.folzy.sonar.features.settings.rememberCommunityEqOwner
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
+import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.playback.fx.EqMath
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.NameDialog
@@ -100,7 +101,11 @@ internal fun EqualizerContent() {
     val prefs = remember { SoundPrefs.of(context) }
     val presetStore = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
     val sound by prefs.state.collectAsState()
-    var mine by remember { mutableStateOf(EqualizerUserPresets.load(presetStore)) }
+    val local by LocalSettings.values.collectAsState()
+    val localPresets = local[EqualizerUserPresets.KEY] as? String
+    var mine by remember(localPresets) {
+        mutableStateOf(if (localPresets == null) EqualizerUserPresets.load(presetStore) else EqualizerUserPresets.parse(localPresets))
+    }
     var naming by remember { mutableStateOf(false) }
     var showCommunity by remember { mutableStateOf(false) }
     val owner = rememberCommunityEqOwner()
@@ -114,6 +119,7 @@ internal fun EqualizerContent() {
     fun saveMine(list: List<EqMath.Preset>) {
         mine = list
         EqualizerUserPresets.save(presetStore, list)
+        LocalSettings.drop(EqualizerUserPresets.KEY)
     }
 
     // In the shorter player sheet even the presets/curve scroll away to make all 12 bands reachable.

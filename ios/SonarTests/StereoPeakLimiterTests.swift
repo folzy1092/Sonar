@@ -84,6 +84,62 @@ final class StereoPeakLimiterTests: XCTestCase {
         }
     }
 
+    func testStereoMatrixAcrossEffectsAndLayouts() throws {
+        // Пространство намеренно даёт перекрёстный сигнал. Проверяем ширину и обе раскладки.
+        let n = 2048
+        for mask in 0..<8 {
+            for space in 0...16 {
+                let eq = mask & 1 != 0, normalize = mask & 2 != 0, mixing = mask & 4 != 0
+                func render(_ packed: Bool, _ right: Bool) throws -> [Float] {
+                    let fmt = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+                                                         channels: 2, interleaved: packed))
+                    let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n)))
+                    pcm.frameLength = AVAudioFrameCount(n)
+                    let buffers = UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList)
+                    let l = try XCTUnwrap(buffers[0].mData).assumingMemoryBound(to: Float.self)
+                    let r = packed ? l + 1 : try XCTUnwrap(buffers[1].mData).assumingMemoryBound(to: Float.self)
+                    let stride = packed ? 2 : 1
+                    let params = AudioTapParams(), deck = mixing ? BlendDeckDSP() : nil
+                    var gains = Equalizer.flat
+                    gains[3] = 5
+                    params.update(gains: gains, eqEnabled: eq, normalize: normalize)
+                    params.updateEffects(pitchRatio: 1, reverb: 0, space: space)
+                    let tap = TapContext(params: params, leveler: true, blend: deck)
+                    tap.prepare(format: fmt.streamDescription.pointee, maxFrames: n)
+                    deck?.ramp(.gain(0.72, seconds: 0.08))
+                    var result: [Float] = []
+                    for block in 0..<3 {
+                        for i in 0..<n {
+                            let v = Float(i * 43 % 113 - 56) / 128
+                            l[i * stride] = right ? 0 : v
+                            r[i * stride] = right ? v : 0
+                        }
+                        let range = CMTimeRange(start: CMTime(value: Int64(block * n), timescale: 48000),
+                                                duration: CMTime(value: Int64(n), timescale: 48000))
+                        XCTAssertTrue(tap.process(pcm.mutableAudioBufferList, frames: n, range: range))
+                        if block == 2 {
+                            for i in 0..<n {
+                                result.append(l[i * stride])
+                                result.append(r[i * stride])
+                            }
+                        }
+                    }
+                    return withExtendedLifetime(pcm) { result }
+                }
+                let left = try render(false, false), right = try render(false, true)
+                for (signal, isRight) in [(left, false), (right, true)] {
+                    XCTAssertTrue(signal == (try render(true, isRight)))
+                    XCTAssertTrue(signal.allSatisfy { $0.isFinite && abs($0) <= 1 })
+                    XCTAssertTrue((0..<n).contains { abs(signal[2*$0] - signal[2*$0+1]) > 0.01 })
+                    if space == 0 {
+                        XCTAssertTrue((0..<n).allSatisfy { signal[2*$0 + (isRight ? 0 : 1)] == 0 })
+                    }
+                }
+                XCTAssertTrue(left != right)
+            }
+        }
+    }
+
     func testActualEQHotAsymmetricStereoBothNativeBufferLayouts() throws {
         // Constant numeric samples, not music or a hardware output test.
         // The 32 Hz shelf boosts both channels to well above the knee; their unequal

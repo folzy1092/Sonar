@@ -31,6 +31,8 @@ protocol RateReturnDeck: AnyObject {
     var isSteady: Bool { get }
     /// Скорость дека: всегда скорость «по умолчанию», у играющего — ещё и одна запись в плеер.
     func setRate(_ rate: Float)
+    func softenReturn(from: Float, to: Float)
+    func cancelSmoothing()
     /// Провал громкости: true — в тишину (файл: в тапе за 10 мс; HLS: `player.volume` в ноль), false — обратно
     /// (у HLS плавно).
     func duck(_ down: Bool)
@@ -41,6 +43,8 @@ protocol RateReturnDeck: AnyObject {
 }
 
 extension RateReturnDeck {
+    func softenReturn(from: Float, to: Float) {}
+    func cancelSmoothing() {}
     var rateCallbackNote: String? { nil }
 }
 
@@ -179,6 +183,7 @@ final class BlendRateReturn {
     /// Начинается следующий переход (`hold(true)`): прошлый возврат не ждёт — шаг сейчас, пока B ещё тихо грузится.
     /// План уже посчитан от цели (`rateA`), A должен идти на ней.
     func transitionStarting() {
+        deck?.cancelSmoothing()
         guard phase == .held || phase == .waiting else { return }
         generation += 1
         cancelTimer()
@@ -189,6 +194,7 @@ final class BlendRateReturn {
     /// Пауза или перемотка: сразу к цели одной записью — на паузе она тихая (только скорость «по умолчанию», плеер не
     /// запускается), при перемотке тонет в её же перестройке. Без провала громкости.
     func settle() {
+        deck?.cancelSmoothing()
         if let deck, temporary != nil, deck.isCurrent {
             let goal = target()
             if goal.isFinite, goal > 0, !Self.same(deck.playingRate, goal) { deck.setRate(goal) }
@@ -198,6 +204,7 @@ final class BlendRateReturn {
 
     /// Новый трек, новая очередь, ручная скорость: скорость ставит сам плеер, возврат забыть.
     func cancel() {
+        deck?.cancelSmoothing()
         finish()
     }
 
@@ -242,6 +249,9 @@ final class BlendRateReturn {
         let owner = generation
         write(value)
         guard generation == owner else { return }
+        if !ducked, deck.isCurrent, deck.isPlaying {
+            deck.softenReturn(from: from, to: value)
+        }
         phase = .writing
         schedule(Self.pollSec) { [weak self] in self?.poll() }
     }
@@ -361,6 +371,13 @@ final class PlayerRateDeck: RateReturnDeck {
     var hasTap: Bool { dsp != nil }
     var isSteady: Bool { player.timeControlStatus == .playing }
 
+    func cancelSmoothing() { dsp?.returnEdge(0) }
+
+    func softenReturn(from: Float, to: Float) {
+        guard isCurrent, item?.audioTimePitchAlgorithm == .varispeed,
+              abs(player.rate - to) < 1e-5, to > 0 else { return }
+        dsp?.returnEdge(Double(from) / Double(to) - 1)
+    }
     func setRate(_ rate: Float) {
         guard isCurrent else { return }
         dsp?.markRateRequest()

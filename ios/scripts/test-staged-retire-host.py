@@ -88,6 +88,13 @@ swift+=r"""
  var n=0
  func ok(_ test:Bool,_ msg:String){n+=1;if !test{print("FAIL: \(msg)");exit(1)}}
  func transfer(_ e:Host,_ b:BlendPlayerDeck){var accepted=false;e.promote(b,listenedMs:2400){accepted=true};ok(accepted && e.currentItem===b.item,"real host promo accepted B")}
+ let pending=Host(),(_,candidate)=pending.seed(), alias=BlendPlayerDeck(candidate.item,candidate.player)
+ pending.release(alias)
+ ok(pending.preloaded?.item===candidate.item && candidate.isLoaded && alias.stops==0,"stale wrapper cannot release the next owner's preload")
+ var wrong=false
+ pending.promote(alias,listenedMs:1){wrong=true}
+ ok(!wrong && pending.currentItem !== candidate.item,"stale wrapper cannot promote another owner's preload")
+ transfer(pending,candidate)
  let e=Host(),(a,b)=e.seed();transfer(e,b);e.release(a)
  ok(a.player.currentItem===a.item && a.player.pauses==0 && a.player.volume==0,"old A parked instead of immediate teardown")
  ok(e.jobs.map(\.at)==[0.75,2],"separate pause and detach times")

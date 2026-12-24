@@ -80,7 +80,8 @@ class DailySummaryTest {
     fun outcomeWithoutDurationFinishesFromOneHundredFiftySeconds() {
         assertEquals(TelemetryOutcome.Finish, DS.outcomeOf(150_000, 0, skipped = true))
         assertEquals(TelemetryOutcome.Partial, DS.outcomeOf(149_999, 0, skipped = true))
-        assertEquals(TelemetryOutcome.Skip, DS.outcomeOf(10_000, -1, skipped = false))
+        assertEquals(TelemetryOutcome.Partial, DS.outcomeOf(10_000, -1, skipped = false))
+        assertEquals(TelemetryOutcome.Partial, DS.outcomeOf(10_000, 200_000, skipped = false))
     }
 
     // --- значения под контракт

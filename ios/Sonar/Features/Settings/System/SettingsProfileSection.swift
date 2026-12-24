@@ -8,7 +8,7 @@ private struct SettingsProfileDocument: FileDocument {
 
     let data: Data
 
-    init(_ profile: SettingsProfile) { self.data = profile.fileData }
+    @MainActor init(_ store: SettingsStore) throws { data = try SettingsFileV2.export(store) }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents, SettingsProfile(file: data) != nil else {
@@ -40,7 +40,8 @@ struct SettingsProfileSection: View {
             }
             RowDivider()
             SystemButtonRow(icon: .arrowUp, title: t("Сохранить профиль в файл")) {
-                document = SettingsProfileDocument(.snapshot(settings))
+                guard let saved = try? SettingsProfileDocument(settings) else { router.say(t("Не удалось сохранить настройки")); return }
+                document = saved
                 exporting = true
             }
             RowDivider()
@@ -48,6 +49,13 @@ struct SettingsProfileSection: View {
                 fileIntent = SettingsProfileInbox.shared.begin()
                 pickedFile = nil
                 importing = true
+            }
+            if settings.hasLocalProfile {
+                RowDivider()
+                SystemButtonRow(icon: .refresh, title: t("Использовать настройки аккаунта")) {
+                    settings.clearProfile()
+                    PlaybackEngine.shared.refreshProfileMode()
+                }
             }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: SettingsProfileDocument.type,
@@ -80,10 +88,122 @@ struct SettingsProfileReviewSheet: View {
     @State private var document: SettingsProfileDocument?
     @State private var exportFailed = false
 
+    private static let titles = [
+        "appearance.animations": "Анимации",
+        "appearance.background": "Фон приложения",
+        "appearance.bg_blur": "Размытие",
+        "appearance.bg_dim": "Затемнение",
+        "appearance.corner_radius": "Скругления",
+        "appearance.cover_shape": "Форма обложки",
+        "appearance.cover_strength": "Сила цвета обложки",
+        "appearance.cover_theme": "Под трек",
+        "appearance.glass": "Стекло",
+        "appearance.glass_type": "Тип стекла",
+        "appearance.mini_background": "Фон мини-плеера",
+        "appearance.mode": "Тема",
+        "appearance.opacity": "Непрозрачность",
+        "appearance.preset": "Цветовая тема",
+        "appearance.progress_indicator": "Индикатор прогресса",
+        "appearance.style": "Стиль",
+        "appearance.surface": "Поверхности",
+        "appearance.tab_style": "Стиль вкладок",
+        "appearance.tint": "Подкраска интерфейса",
+        "audio.blend": "Сведение",
+        "audio.blend_cut": "Можно срезать",
+        "audio.blend_key": "Подгонять тональность",
+        "audio.blend_length": "Длина перехода",
+        "audio.blend_start_before": "До конца трека",
+        "audio.blend_tempo": "Допуск темпа",
+        "audio.blend_timing": "Момент перехода",
+        "audio.blend_type": "Вид сведения",
+        "audio.crossfade": "Кроссфейд",
+        "audio.eq": "Эквалайзер",
+        "audio.eq_enabled": "Эквалайзер включён",
+        "audio.eq_presets": "Свои пресеты эквалайзера",
+        "audio.gapless": "Бесшовное воспроизведение",
+        "audio.normalize": "Нормализация громкости",
+        "audio.on_interruption": "При прерывании",
+        "audio.quality": "Качество звука",
+        "audio.space": "Пространственный звук",
+        "audio.yt_quality": "Качество YouTube Music",
+        "general.add_position": "Добавление",
+        "general.haptics": "Тактильный отклик",
+        "general.restore": "Продолжить с прошлого раза",
+        "general.similar_autoplay": "Продолжать очередь",
+        "lyrics.animation": "Анимация текста",
+        "lyrics.mode": "Текст по строкам или словам",
+        "lyrics.reupload_display": "Названия перезаливов",
+        "lyrics.size": "Размер текста",
+        "lyrics.style": "Стиль текста",
+        "player.artist_avatars": "Фото артистов",
+        "player.background": "Фон плеера",
+        "player.pitch": "Тон",
+        "player.pitch_linked": "Связь тона со скоростью",
+        "player.play_button": "Кнопка воспроизведения",
+        "player.reverb": "Реверберация",
+        "player.sleep_button": "Кнопка таймера",
+        "player.slider": "Вид ползунка",
+        "player.style": "Вид плеера",
+        "player.surface_material": "Материал плеера",
+        "player.surface_opacity": "Непрозрачность",
+        "player.title_align": "Заголовок",
+        "player.wave_why": "Почему этот трек",
+        "queue.add_following": "Добавлять следующие",
+        "queue.preview": "Предпросмотр очереди",
+        "queue.view": "Вид очереди",
+        "tabs.adapt": "Подстраивать вкладки",
+        "tabs.collapse": "Сворачивать вкладки",
+        "wave.discovery": "Новые исполнители",
+        "wave.genre": "Жанр",
+        "wave.mode": "Настроение Mix",
+        "wave.track_language": "Язык треков",
+    ]
+
+    private func label(_ key: String) -> String {
+        if let title = Self.titles[key] { return t(title) }
+        for context in GestureContext.allCases {
+            for direction in SwipeDirection.allCases where key == Gestures.key(context, direction) {
+                return t(context.title) + " · " + t(direction.title)
+            }
+        }
+        for tap in CoverTap.allCases where key == Gestures.key(tap) { return t(tap.title) }
+        return key
+    }
+
+    private func display(_ key: String, _ value: SettingValue) -> String {
+        switch value {
+        case .bool(let on): return t(on ? "Включено" : "Выключено")
+        case .int(let n): return key.hasSuffix("opacity") ? "\(n)%" : String(n)
+        case .double(let n): return n.formatted()
+        case .string(let raw):
+            if key == EqualizerUserPresets.key {
+                let names = EqualizerUserPresets.parse(raw).map(\.name)
+                return names.isEmpty ? "—" : names.joined(separator: ", ")
+            }
+            if key.hasPrefix("gestures."), let action = GestureAction(rawValue: raw) { return t(action.title) }
+            if let field = SettingsProfile.Field.allCases.first(where: { $0.key == key }) { return t(field.display(raw)) }
+            switch raw {
+            case "glass": return t("Стекло")
+            case "matte": return t("Матовый")
+            case "light": return t("Светлая")
+            case "dark": return t("Тёмная")
+            default: return raw.isEmpty ? "—" : raw
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
+                    if let local = request.profile.local {
+                        ForEach(local.keys.sorted(), id: \.self) { key in
+                            if let value = local[key] {
+                                LabeledContent(label(key), value: display(key, value))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                     ForEach(SettingsProfile.Field.allCases, id: \.self) { field in
                         if let value = request.profile.values[field] {
                             LabeledContent(t(field.title), value: t(field.display(value)))
@@ -95,18 +215,19 @@ struct SettingsProfileReviewSheet: View {
                     Text(t("Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл."))
                 }
                 Section {
-                    if AccountStore.shared.signedIn {
+                    if request.profile.local == nil && AccountStore.shared.signedIn {
                         Text(t("Общие настройки могут измениться и на других устройствах, если включена синхронизация."))
                             .font(.footnote)
                     }
                     Button(t("Сохранить профиль в файл")) {
-                        document = SettingsProfileDocument(.snapshot(settings))
+                        guard let saved = try? SettingsProfileDocument(settings) else { exportFailed = true; return }
+                        document = saved
                         exporting = true
                     }
                     Button(t("Применить настройки"), role: .destructive) {
                         if SettingsProfileInbox.shared.apply(request, to: settings) {
                             router.say(t("Настройки применены"))
-                        }
+                        } else { router.say(t("Профиль повреждён или предназначен для другой платформы")) }
                         dismiss()
                     }
                 }

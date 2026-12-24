@@ -346,18 +346,23 @@ class TelemetryLive(
 
     /** Отправить завершённые дни ([DailySummary.flush]). Любая ошибка — остановиться и повторить в следующий час. */
     suspend fun flush() {
-        synchronized(lock) {
+        val generation = synchronized(lock) {
             if (sending || !collecting || offline()) return
             sending = true
+            epoch
         }
         try {
             // файл ещё не читали (отправка раньше `start()`) — читаем здесь, вне замка и не на вызывающем потоке
             if (!isLoaded) withContext(Dispatchers.IO) { loadNow() }
             val before = synchronized(lock) { store } ?: return
-            val result = DailySummary.flush(before, today(), version) { body -> post(body) }
+            val result = DailySummary.flush(before, today(), version) { body ->
+                // После каждого ответа сверяем согласие до следующего запроса.
+                check(synchronized(lock) { generation == epoch && collecting && !offline() })
+                post(body)
+            }
             // за время запроса настройку могли выключить — стёртое не воскрешаем
             val changed = synchronized(lock) {
-                if (!collecting || result.erase.isEmpty()) {
+                if (generation != epoch || !collecting || result.erase.isEmpty()) {
                     false
                 } else {
                     store = (store ?: before) - result.erase.toSet()

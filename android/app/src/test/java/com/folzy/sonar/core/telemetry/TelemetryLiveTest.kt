@@ -415,6 +415,38 @@ class TelemetryLiveTest {
     }
 
     @Test
+    fun revokeAndReenableOrGoOfflineDuringFirstDayStopsSecondDelivery() = runTest {
+        for (revoke in listOf(false, true)) {
+            val env = Env()
+            var attempts = 0
+            lateinit var live: TelemetryLive
+            live = TelemetryLive(file = env.file, scope = env.scope, enabled = { env.enabled },
+                signedIn = { true }, offline = { env.offline }, version = "1", now = { env.nowMs }, zone = { utc },
+                send = {
+                    attempts++
+                    if (revoke) {
+                        env.enabled = false
+                        live.wipe()
+                        env.enabled = true
+                        env.nowMs = at(11)
+                        live.mixServed("own")
+                        env.nowMs = at(13)
+                    } else env.offline = true
+                })
+            live.loadNow()
+            for (day in 11..12) {
+                env.nowMs = at(day)
+                live.mixServed("own")
+            }
+            env.nowMs = at(13)
+            live.flush()
+            assertEquals(1, attempts)
+            assertNotNull(live.snapshot?.get(if (revoke) "2026-12-11" else "2026-12-12"))
+            live.stop()
+        }
+    }
+
+    @Test
     fun settingTurnedOffDuringSendLeavesStoreAndDiskAlone() = runTest {
         val env = Env()
         val live = TelemetryLive(

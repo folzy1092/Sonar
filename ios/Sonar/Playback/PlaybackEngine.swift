@@ -663,6 +663,7 @@ final class PlaybackEngine {
     /// Сколько треков подряд не открылось: прошли всю очередь — стоп, а не круг мгновенных сбоев
     /// (очередь из одних треков Spotify при «повторять всё»).
     @ObservationIgnored private var failStreak = 0
+    @ObservationIgnored private var failedListening = false
     @ObservationIgnored private var itemStatus: AnyCancellable?
     @ObservationIgnored private var sessionSignals: [AnyCancellable] = []
     @ObservationIgnored private var timeControls: [AnyCancellable] = []
@@ -924,6 +925,16 @@ final class PlaybackEngine {
                                       previous: previous)
                 // наушники вынули — пауза, как у всех плееров
                 if reason == .oldDeviceUnavailable { self?.pause() } else { self?.armOutputWatch() }
+            }
+        })
+        // После приостановки процесса старые таймеры больше не доказывают владение выходом.
+        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.sessionActivation.interrupted || !self.loadIntent.autoplay ||
+                    self.player.currentItem !== self.currentItem else { return }
+                self.closeStagedRetire()
+                self.blend.invalidateHandoff("восстановление")
+                self.rateReturn.cancel()
             }
         })
         // ушли в фон — запомнить, где остановились (iOS может выгрузить приложение)
@@ -2073,6 +2084,7 @@ final class PlaybackEngine {
     private func failed(_ track: Track, _ error: Error, retryPosition: Double? = nil) {
         lastFailedRef = track.ref
         if provisionalItem != nil { return }
+        failedListening = true
         if FallbackGate.keepsCurrent(error) {
             // Keep the row/position. Clear the unusable item so the next explicit Play resolves this track
             // again instead of calling playImmediately on a failed item. No automatic queue walk/retry loop.
@@ -2587,6 +2599,7 @@ final class PlaybackEngine {
     // MARK: - История и сигналы
 
     private func resetListening() {
+        failedListening = false
         listenedMs = 0
         lastTick = nil
         counted = false
@@ -2612,6 +2625,10 @@ final class PlaybackEngine {
     /// Трек сменился: дослушан / пропущен — в историю, исход — волне. Вызывать до смены позиции.
     private func finishPlay(skipped: Bool, toWave: Bool = true) {
         guard let track = current, listenedMs > 0 else { return }
+        if failedListening || currentItem?.status == .failed {
+            resetListening()
+            return
+        }
         // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
         if isRecapQueue {
             resetListening()
@@ -2659,6 +2676,10 @@ final class PlaybackEngine {
     /// «Волна по треку»: он первым, дальше — похожие на него (стиль держится всю сессию).
     func playWave(from track: Track) {
         startWave(seed: track)
+    }
+
+    func refreshProfileMode() {
+        waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
     }
 
     /// Сменить режим волны и запомнить; если волна играет или ещё грузится — перезапустить её в новом режиме (волна по
@@ -2877,6 +2898,8 @@ final class PlaybackEngine {
             sessionActivation.beganInterruption()
             stopOutputWatch()
             blend.invalidateHandoff("прерывание_аудио")
+            // Отложенная команда возврата не должна вызвать playImmediately во время звонка.
+            rateReturn.cancel()
             if playingBeforeInterruption { pausedOutsideRoom = true }
             isPlaying = false
         case .ended?:
@@ -3741,6 +3764,7 @@ extension PlaybackEngine: BlendHost {
     func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
         guard let next = preloaded, next.forBlend, next.onStandby,
               let incoming = deck as? BlendPlayerDeck, incoming.item === next.item,
+              blendDecks[ObjectIdentifier(next.item)] === incoming,
               incoming.player === standby, standby.currentItem === next.item,
               preloadTargetMatches(next.pos, ref: next.ref), loadIntent.autoplay else { return }
         closeStagedRetire()
@@ -3826,7 +3850,8 @@ extension PlaybackEngine: BlendHost {
                 && deck.player.currentItem === deck.item && deck.player.items().count == 1
             // Synchronous drain may follow native gapless advancement of B. Exact old item + inactive
             // sole slot is sufficient for that drain; asynchronous timers need the original generation too.
-            let owned = ownsRetiredSlot && (sameHandoff || cut)
+            let registered = self.blendDecks[ObjectIdentifier(deck.item)]
+            let owned = ownsRetiredSlot && (registered == nil || registered === deck) && (sameHandoff || cut)
             var applied = false
             let event: StaticString
             switch stage {
@@ -3863,41 +3888,39 @@ extension PlaybackEngine: BlendHost {
     }
 
     func release(_ deck: any BlendDeckControl) {
-        guard let deck = deck as? BlendPlayerDeck else { return }
+        guard let deck = deck as? BlendPlayerDeck, deck.item !== currentItem else { return }
+        // Владение проверяется до сброса preload, даже если item остался в том же слоте.
+        let key = ObjectIdentifier(deck.item)
+        if let registered = blendDecks[key], registered !== deck { return }
+        guard blendDecks[key] === deck || stagedRetire.owns(deck) else { return }
         if preloaded?.item === deck.item {
             preloaded = nil
             preloadStatus = nil
         }
         let started = now()
         let index = decks.firstIndex { $0 === deck.player }
-        // У запоздалого release нет прав на DSP и регистрацию уже переданного B.
-        if deck.item !== currentItem {
-            let key = ObjectIdentifier(deck.item)
-            // Controller jobs may arrive after an owner has been destroyed or replaced.
-            guard deck.isLoaded || blendDecks[key] === deck || stagedRetire.owns(deck) else { return }
-            if deck.item === flightOldItem, let live = flightNextItem, live === currentItem,
-               live === player.currentItem, let trace = currentTrace {
-                flightOldItem = nil; flightNextItem = nil
-                recordFlight(trace, .retiring, item: deck.item, deck: deck, hls: deck.hls, oldOp: flightOldOp)
-            }
-            if stageOldDeckIfOwned(deck) { return }
-            // Сначала пауза, потом `stop()`: `stop` кладёт цепочку тапа в обход (громкость 1) — пока дек ещё играет,
-            // тап между этими двумя вызовами мог отдать блок уходящего A на полной громкости (щелчок после промоута).
-            if deck.player.currentItem === deck.item {
-                deck.player.pause()
-                if deck.hls { deck.player.volume = 0 }
-            }
-            deck.stop(cancelPendingPositioning: true)
-            if blend.traceActive, let index, index == traceDeckA {
-                blendEvent("PROMOTE_OLD_DECK_STOPPED", "op=\(Int(((now() - started) * 1000).rounded()))")
-            }
-            if deck.isLoaded { deck.player.remove(deck.item) }
-            if let index { traceReleased[index] = true }
-            if blendDecks[key] === deck { blendDecks[key] = nil }
-            if blend.traceActive, index == traceDeckA { outputSnapshot("output.released") }
-            if blend.traceActive, let index, index == traceDeckA {
-                blendEvent("PROMOTE_OLD_DECK_RELEASED", "op=\(Int(((now() - started) * 1000).rounded()))")
-            }
+        if deck.item === flightOldItem, let live = flightNextItem, live === currentItem,
+           live === player.currentItem, let trace = currentTrace {
+            flightOldItem = nil; flightNextItem = nil
+            recordFlight(trace, .retiring, item: deck.item, deck: deck, hls: deck.hls, oldOp: flightOldOp)
+        }
+        if stageOldDeckIfOwned(deck) { return }
+        // Сначала пауза, потом `stop()`: `stop` кладёт цепочку тапа в обход (громкость 1) — пока дек ещё играет,
+        // тап между этими двумя вызовами мог отдать блок уходящего A на полной громкости (щелчок после промоута).
+        if deck.player.currentItem === deck.item {
+            deck.player.pause()
+            if deck.hls { deck.player.volume = 0 }
+        }
+        deck.stop(cancelPendingPositioning: true)
+        if blend.traceActive, let index, index == traceDeckA {
+            blendEvent("PROMOTE_OLD_DECK_STOPPED", "op=\(Int(((now() - started) * 1000).rounded()))")
+        }
+        if deck.isLoaded { deck.player.remove(deck.item) }
+        if let index { traceReleased[index] = true }
+        if blendDecks[key] === deck { blendDecks[key] = nil }
+        if blend.traceActive, index == traceDeckA { outputSnapshot("output.released") }
+        if blend.traceActive, let index, index == traceDeckA {
+            blendEvent("PROMOTE_OLD_DECK_RELEASED", "op=\(Int(((now() - started) * 1000).rounded()))")
         }
     }
 

@@ -475,10 +475,10 @@ final class BlendController {
         return true
     }
 
-    /// The outgoing item was still current when a route/interruption changed.
+    /// До передачи остаётся A. После передачи только B имеет право продолжать.
     func invalidateHandoff(_ reason: String) {
-        guard let l = live, !l.promoted else { return }
-        fallBackToPlainNext(reason)
+        guard let l = live else { return }
+        if l.promoted { abort() } else { fallBackToPlainNext(reason) }
     }
 
     /// Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу.

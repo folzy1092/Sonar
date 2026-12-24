@@ -5,6 +5,58 @@ import XCTest
 final class SettingsProfileTests: XCTestCase {
     private let fixture = "v1.ios.mode=focus~discovery=high~language=en~genre=rap~lyricsSize=XL~lyricsMode=lines~lyricsStyle=cinema~animations=off"
 
+    @MainActor
+    func testFullProfileV2PreviewCancelApplyRestartAndRestore() throws {
+        let suite = "local-profile-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let source = SettingsStore(storage: defaults)
+        source.set("player.surface_material", .string("glass"))
+        source.set("player.surface_opacity", .int(65))
+        source.set("appearance.mode", .string("light"))
+        source.set("audio.eq", .string("-3,2,1,-1,0,1,-1,-4,-2,3,0,0"))
+        source.set("audio.eq_enabled", false)
+        source.set(EqualizerUserPresets.key, .string(EqualizerUserPresets.encode([
+            .init(name: "Бас", gains: Array(repeating: 2, count: 12))
+        ])))
+        source.set("profile.name", .string("private-sentinel"))
+        let data = try SettingsFileV2.export(source)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-sentinel"))
+        let invalid = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "Бас", with: "file:///name")
+        XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
+        let profile = try XCTUnwrap(SettingsProfile(file: data))
+        XCTAssertEqual(Set(profile.updates.keys), SettingsFileV2.keys)
+        source.reset()
+        let target = SettingsStore(storage: defaults, owner: { "A" })
+        // Отменённый просмотр не пишет ни одного ключа.
+        _ = try XCTUnwrap(SettingsProfile(file: data))
+        XCTAssertFalse(target.hasLocalProfile)
+        var writes = 0
+        target.onChange = { _ in writes += 1 }
+        target.apply(profile)
+        XCTAssertEqual(writes, 0)
+        XCTAssertTrue(target.storedValues.isEmpty)
+        let restarted = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(try SettingsFileV2.export(restarted), data)
+        XCTAssertFalse(SettingsStore(storage: defaults, owner: { "B" }).hasLocalProfile)
+        restarted.set("appearance.mode", .string("system"), fromSync: true)
+        XCTAssertEqual(restarted.string("appearance.mode"), "light")
+        restarted.set("player.surface_opacity", .int(85))
+        XCTAssertEqual(restarted.double("player.surface_opacity"), 85)
+        XCTAssertFalse(restarted.bool("audio.eq_enabled"))
+        restarted.clearProfile()
+        XCTAssertEqual(restarted.string("appearance.mode"), "system")
+        XCTAssertTrue(restarted.bool("audio.eq_enabled"))
+        XCTAssertFalse(SettingsStore(storage: defaults, owner: { "A" }).hasLocalProfile)
+    }
+
+    func testInvalidV2IsRejectedAsAWhole() {
+        for extra in [#""profile.name","x""#, #""appearance.mode","dark""#, #""audio.eq",[1,2]"#,
+                      #""audio.eq_enabled",1"#, #""player.surface_opacity",4"#, #""audio.eq",{}"#] {
+            XCTAssertNil(SettingsProfile(file: Data(#"["sonarprefs",2,"ios",[["appearance.mode","light"],[\#(extra)]]]"#.utf8)))
+        }
+    }
+
     func testCanonicalFileAndLinks() throws {
         let p = try XCTUnwrap(SettingsProfile(fixture))
         XCTAssertEqual(p.raw, fixture)

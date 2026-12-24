@@ -158,6 +158,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var failures = 0
     private var failure: TrackFailure? = null
+    private var failedListening = false
     private lateinit var loadLock: LoadWakeLock
 
     // подгрузка следующего
@@ -958,6 +959,7 @@ class PlaybackService : MediaLibraryService() {
     private fun failCurrent(cause: Throwable) {
         shared?.let { finishShared(it.result, false); return }
         failures += 1
+        discardFailedListening()
         val track = currentTrack
         // текст бережём до следующего заигравшего трека: при пропуске его покажет приложение, как тост iPhone
         failure = track?.let { TrackFailure(it.title, Service.fromRef(it.ref), cause) }
@@ -1153,6 +1155,7 @@ class PlaybackService : MediaLibraryService() {
                 exo.prepare()
                 return
             }
+            discardFailedListening()
             // офлайн включили, пока трек грузился / играл из сети, и поток оборвался: не повторяем и не пропускаем (иначе трек
             // «проезжается» до конца затухания и стартует следующий) — встаём на нём, как при ошибке запроса в `loadCurrent`
             val ref = currentTrack?.ref
@@ -1171,6 +1174,7 @@ class PlaybackService : MediaLibraryService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             ticker?.cancel()
             if (!isPlaying) return
+            failedListening = false
             startTicker()
         }
 
@@ -1283,6 +1287,7 @@ class PlaybackService : MediaLibraryService() {
         // `applySound` под удержанием параметры не пишет
         if (blendPromote) holdSound.onPromoted(SoundPrefs.of(this).state.value)
         applySound()
+        failedListening = false
         // как countListening: итоги не накручивают историю сами себе
         if (listenedMs > 0 && !recap.isActive) currentTrack?.let { track ->
             val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0
@@ -1296,8 +1301,13 @@ class PlaybackService : MediaLibraryService() {
     // История прослушиваний
 
     /** Тик плеера: копим реально прослушанное; порог пройден — трек в историю и журнал. */
+    private fun discardFailedListening() {
+        failedListening = true
+        guardHistory { listening.discardFailure() }
+    }
+
     private fun countListening() {
-        if (loading || recap.isActive) return
+        if (loading || failedListening || recap.isActive) return
         val track = currentTrack ?: return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0
         guardHistory { listening.tick(track, exo.currentPosition, exo.isPlaying, duration) }
@@ -1306,6 +1316,7 @@ class PlaybackService : MediaLibraryService() {
     /** Трек сменился (вызывать до смены позиции): дослушан или пропущен — в историю, оценка исхода — волне ([toWave]). */
     internal fun endListening(manualSkip: Boolean, toWave: Boolean = true) {
         val track = currentTrack
+        if (failedListening || exo.playerError != null) return
         val outcome = guardHistory { listening.endWithListened(manualSkip) }
         if (toWave && track != null && outcome != null) waveDriver.ended(track, outcome.reward, manualSkip, outcome.listenedMs)
     }

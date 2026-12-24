@@ -42,6 +42,8 @@ final class BlendDeckDSP{
     let flight=Flight();var beginCount=0;var good=0,bad=0;var lastMedia:Double?;var blending=true
     func prepare(sampleRate:Double,channels:Int,maxFrames:Int){};func unprepare(){}
     func begin(startMs:Double?,durationMs:Double,frames:Int)->Bool{beginCount+=1;return blending}
+    func takeReturnEdge()->Double{0}
+    static func smooth(_ data:UnsafeMutablePointer<Float>,stride:Int,frames:Int,delta:Double){ fatalError("no return scheduled") }
     func process(_ x:Float,channel:Int,frame:Int)->Float{x*0.5}
     func noteInvalidBlock(){bad+=1}
     func noteBlock(frames:Int,at:UInt64,inputSignal:Bool?,outputSignal:Bool?,inputPeak:Float?,outputPeak:Float?,effectsMask:Int?,mediaStartMs:Double?){good+=1;lastMedia=mediaStartMs}

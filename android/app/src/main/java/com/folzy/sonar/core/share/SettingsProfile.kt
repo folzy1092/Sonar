@@ -39,18 +39,21 @@ internal object SettingsProfile {
     fun fromLink(link: String): Map<String, String>? =
         if (link.startsWith(SCHEME) && link.length <= SCHEME.length + MAX_RAW) parse(link.substring(SCHEME.length)) else null
 
-    /** Read no more than 2051 bytes from SAF, including on streams without a declared length. */
+    /** Уже при чтении сохраняем старую границу v1. Для JSON допускается до 64 КиБ. */
     fun readFile(input: InputStream): Map<String, String>? {
-        val bytes = ByteArray(MAX_RAW + 3)
+        val bytes = ByteArray(SettingsFileV2.LIMIT + 1)
+        var limit = MAX_RAW + 3
         var used = 0
-        while (used < bytes.size) {
-            val n = input.read(bytes, used, bytes.size - used)
+        while (used < limit) {
+            val n = input.read(bytes, used, limit - used)
             if (n < 0) break
             if (n == 0) return null
             used += n
+            if (bytes[0].toInt().toChar() in "[ \t\r\n") limit = bytes.size
         }
-        if (used == bytes.size) return null
-        val text = String(bytes, 0, used, Charsets.US_ASCII)
+        if (used == limit) return null
+        val text = runCatching { bytes.decodeToString(0, used, throwOnInvalidSequence = true) }.getOrNull() ?: return null
+        if (limit == bytes.size) return SettingsFileV2.decode(text)?.mapValues { it.value.toString() }
         val raw = if (text.endsWith("\r\n")) text.dropLast(2) else text.removeSuffix("\n")
         return parse(raw)
     }

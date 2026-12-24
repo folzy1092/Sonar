@@ -1,5 +1,7 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import android.content.SharedPreferences
 import com.folzy.sonar.playback.fx.EqMath
@@ -84,7 +86,7 @@ class SoundPrefs(private val store: SoundStore) {
         val next = mutableState.updateAndGet { now ->
             if (now.pitchLinked) now.copy(rate = SoundMath.rateForLinkedPitch(value, now.rate), deckRate = null) else now.copy(pitch = value)
         }
-        if (!next.pitchLinked) store.putString(PITCH_KEY, next.pitch.toString())
+        if (!next.pitchLinked) store.putString(PITCH_KEY, next.pitch.toString()).also { LocalSettings.drop(PITCH_KEY) }
     }
 
     /**
@@ -96,7 +98,8 @@ class SoundPrefs(private val store: SoundStore) {
         if (on == before.pitchLinked) return
         val next = before.copy(pitchLinked = on, pitch = if (on) before.pitch else SoundMath.linkedSemitones(before.exactRate))
         mutableState.value = next
-        store.putString(PITCH_KEY, next.pitch.toString())
+        store.putString(PITCH_KEY, next.pitch.toString()).also { LocalSettings.drop(PITCH_KEY) }
+        LocalSettings.drop(PITCH_LINKED_KEY)
         store.putBoolean(PITCH_LINKED_KEY, on)
     }
 
@@ -104,21 +107,28 @@ class SoundPrefs(private val store: SoundStore) {
     fun setEqGains(gains: List<Double>) {
         val normalized = EqMath.normalize(gains)
         mutableState.update { it.copy(eqGains = normalized) }
+        LocalSettings.drop(EqMath.GAINS_KEY)
         store.putString(EqMath.GAINS_KEY, EqMath.encode(normalized))
     }
 
     fun setEqEnabled(on: Boolean) {
         mutableState.update { it.copy(eqEnabled = on) }
+        LocalSettings.drop(EqMath.ENABLED_KEY)
         store.putBoolean(EqMath.ENABLED_KEY, on)
     }
 
+    internal fun reloadProfile() {
+        val next = load()
+        mutableState.update { next.copy(rate = it.rate, deckRate = it.deckRate) }
+    }
+
     private fun load(): SoundState {
-        val pitch = store.getString(PITCH_KEY)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(SoundMath::clampPitch) ?: 0.0
+        val pitch = LocalSettings[PITCH_KEY] as? Double ?: store.getString(PITCH_KEY)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(SoundMath::clampPitch) ?: 0.0
         return SoundState(
             pitch = pitch,
-            pitchLinked = store.getBoolean(PITCH_LINKED_KEY, false),
-            eqGains = EqMath.parse(store.getString(EqMath.GAINS_KEY).orEmpty()),
-            eqEnabled = store.getBoolean(EqMath.ENABLED_KEY, true),
+            pitchLinked = LocalSettings[PITCH_LINKED_KEY] as? Boolean ?: store.getBoolean(PITCH_LINKED_KEY, false),
+            eqGains = EqMath.parse(LocalSettings[EqMath.GAINS_KEY] as? String ?: store.getString(EqMath.GAINS_KEY).orEmpty()),
+            eqEnabled = LocalSettings[EqMath.ENABLED_KEY] as? Boolean ?: store.getBoolean(EqMath.ENABLED_KEY, true),
         )
     }
 

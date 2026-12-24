@@ -424,6 +424,7 @@ def test_local_job_and_cli_restore_without_external_tools(source, tmp_path, monk
     from sonar import backup_cli, backup_jobs
     from sonar.config import Settings
 
+    attachment = _add_attachment(source)
     root, _, _ = source
     monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no external command"))
@@ -438,6 +439,11 @@ def test_local_job_and_cli_restore_without_external_tools(source, tmp_path, monk
     assert backup_cli.main(["verify", str(archive), "--output", str(restored)]) == 0
     with sqlite3.connect(restored / "sonar.db") as con:
         assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+        assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert set(con.execute("SELECT type, key FROM sync_rows WHERE value_json IS NOT NULL")) == {
+            ("playlist", "album"), ("playlist_item", "entry"), ("like", "sc:1")}
+        assert con.execute("SELECT path FROM support_files").fetchone() == (str(restored / "support_files" / attachment.name),)
+    assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
     assert backup_cli.main(["mark-verified", str(archive), "--remote", "local",
                             "--local-dir", str(settings.backup_directory)]) == 0
     assert (settings.backup_directory / (archive.name + ".verified")).is_file()

@@ -331,6 +331,15 @@ final class TapContext: @unchecked Sendable {
         refresh()
         let blending = blend?.begin(startMs: sourceStart, durationMs: Self.ms(range.duration) ?? 0,
                                     frames: frames) == true
+        if let edge = blend?.takeReturnEdge(), edge != 0, channels == 2, !pitchOn {
+            let length = min(frames, Int(sampleRate * 0.08))
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for c in 0..<channelsPerBuffer {
+                    BlendDeckDSP.smooth(data + c, stride: channelsPerBuffer, frames: length, delta: edge)
+                }
+            }
+        }
         let levelerBusy = normalize || abs(leveler.gain - 1) > 0.001
         let space = spatializer.flatMap { $0.idle ? nil : $0 }
         let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn

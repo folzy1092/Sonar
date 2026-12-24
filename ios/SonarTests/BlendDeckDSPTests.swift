@@ -21,6 +21,47 @@ final class BlendDeckDSPTests: XCTestCase {
         BlendDeckProgram(curves: curves(b: b), side: .b, gainMul: 1, map: BlendBarMap(bar0: 0, ms0: 0, msPerBar: 1000))
     }
 
+    func testReturnEdgeCannotCrossGraphOrManualCancellation() {
+        let d = BlendDeckDSP()
+        d.prepare(sampleRate: 48000, channels: 2, maxFrames: 512)
+        func block() -> Double {
+            _ = d.begin(startMs: nil, durationMs: 10, frames: 480)
+            return d.takeReturnEdge()
+        }
+        d.returnEdge(0.08)
+        XCTAssertEqual(block(), 0.08)
+        XCTAssertEqual(block(), 0)
+        d.returnEdge(-0.07)
+        d.unprepare()
+        d.prepare(sampleRate: 44100, channels: 2, maxFrames: 512)
+        XCTAssertEqual(block(), 0)
+        d.returnEdge(0.05)
+        d.returnEdge(0)
+        XCTAssertEqual(block(), 0)
+    }
+
+    func testOneWriteRateEdgeAgainstStepAndLinearRamp() {
+        for delta in [0.083, -0.038, 0.077, -0.1] {
+            let n = 2048
+            // Индекс исходного кадра даёт мгновенную скорость через первую разность.
+            var xy = (0..<n).flatMap { [Float($0), -Float($0)] }
+            xy.withUnsafeMutableBufferPointer { samples in
+                for c in 0...1 {
+                    BlendDeckDSP.smooth(samples.baseAddress! + c, stride: 2, frames: n, delta: delta)
+                }
+            }
+            let v = (1..<n).map { Double(xy[2*$0] - xy[2*$0-2]) }
+            XCTAssertEqual(v[0], 1 + delta, accuracy: 0.001)
+            XCTAssertEqual(v.last!, 1, accuracy: 0.001)
+            XCTAssertTrue(zip(v, v.dropFirst()).allSatisfy { abs($0 - $1) < 0.002 })
+            XCTAssertTrue(v.allSatisfy { $0 > 0 && abs($0 - 1) <= abs(delta) + 0.001 })
+            XCTAssertEqual(xy[2*n-2], Float(n-1))
+            XCTAssertTrue((0..<n).allSatisfy { xy[2*$0] == -xy[2*$0+1] })
+            let linearDrift = delta * Double(n-1) / 2
+            XCTAssertGreaterThan(abs(linearDrift), 30)
+        }
+    }
+
     func testPCMLayoutRequiresAllFramesAndChannelsButNotNonzeroSamples() {
         var planar = BlendPCMLayout(frames: 8, channels: 2)
         XCTAssertFalse(planar.complete)

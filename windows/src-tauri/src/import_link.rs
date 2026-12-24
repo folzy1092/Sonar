@@ -148,8 +148,8 @@ mod tests {
     assert_eq!(refs, vec!["sc:1", "ym:2", "yt:3"]);
   }
 
-  #[test]
-  fn reimport_after_restart_keeps_local_edits_and_has_no_spurious_sync() {
+  #[tokio::test]
+  async fn reimport_after_restart_keeps_local_edits_and_has_no_spurious_sync() {
     let dir = crate::local::fixtures::temp_dir("import-restart");
     let db = dir.join("library.db");
     let mut store = Store::open(&db).unwrap();
@@ -161,6 +161,16 @@ mod tests {
     store.offline_put("sc:1", "fixture", "audio/mpeg", 100, crate::store::OFFLINE_KIND_PINNED).unwrap();
     let original = store.playlist(&id).unwrap().unwrap();
     store.mark_pushed(store.pending_ops(500).unwrap().upto).unwrap();
+    let core = Core::with_soundcloud(crate::providers::soundcloud::Creds {
+      client_id: "fixture".into(), oauth_token: None,
+    });
+    assert!(core.status().await.soundcloud.connected);
+    core.disconnect_with("soundcloud", |key| {
+      assert_eq!(key, "soundcloud");
+      Ok(())
+    }).await.unwrap();
+    assert!(!core.status().await.soundcloud.connected);
+    assert_eq!(store.playlist(&id).unwrap().unwrap(), original);
     drop(store);
 
     let mut store = Store::open(&db).unwrap();

@@ -1,5 +1,7 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import com.folzy.sonar.core.onboarding.starterWire
 import com.folzy.sonar.core.onboarding.PersistentStarterEvents
 import com.folzy.sonar.app.RemoteGraph
@@ -253,6 +255,17 @@ class SonarApp : Application() {
      */
     internal val accountEpoch = java.util.concurrent.atomic.AtomicLong()
 
+    private fun selectLocalSettings(id: String?) {
+        LocalSettings.select(this, id)
+        refreshLocalSettings()
+    }
+
+    internal fun refreshLocalSettings() {
+        waveOptions.reloadProfile()
+        com.folzy.sonar.playback.SoundPrefs.of(this).reloadProfile()
+        com.folzy.sonar.playback.wave.WaveStore.loadMode(this)
+    }
+
     val accountStore: AccountStore by lazy {
         AccountStore(
             vault = sessionVault,
@@ -262,13 +275,14 @@ class SonarApp : Application() {
             detailedCheck = { connectivityCheck.run() },
             onboarding = { onboardingStore },
             onProfile = { user -> if (user == null) buildChannels.clear() else buildChannels.save(user.buildChannels) },
+            selectLocalSettings = ::selectLocalSettings,
             onSessionBoundary = {
                 accountEpoch.incrementAndGet()
                 if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
                 com.folzy.sonar.core.share.SettingsProfileInbox.invalidate()
                 if (BuildConfig.SONAR_INSTALLED_BUILD_GATE) installedBuild.invalidate()
             },
-        )
+        ).also { selectLocalSettings(it.user?.id) }
     }
 
     /**

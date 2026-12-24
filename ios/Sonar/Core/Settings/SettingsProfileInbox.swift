@@ -87,7 +87,14 @@ final class SettingsProfileInbox {
         guard review?.id == request.id, current(request.intent) else { return false }
         review = nil
         active = nil
+        if let local = request.profile.local {
+            if SonarDeep.locked(SonarDeep.mine()) {
+                if local["audio.blend"] == .bool(true) { return false }
+                if case let .int(space) = local["audio.space"], space >= SonarDeep.deepSpaceFrom { return false }
+            }
+        }
         settings.apply(request.profile)
+        if request.profile.local != nil { PlaybackEngine.shared.refreshProfileMode() }
         if let raw = request.profile.values[.mode] { PlaybackEngine.shared.setWaveMode(WaveMode.stored(raw)) }
         return true
     }

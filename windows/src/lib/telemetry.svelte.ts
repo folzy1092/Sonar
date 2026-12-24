@@ -180,6 +180,7 @@ class Telemetry {
     try {
       this.version ??= await getVersion().catch(() => '0')
       const changed = await flushStore(store, this.today(), this.version, async (body) => {
+        if (this.store !== store || !this.collecting || offline.on) throw new Error('send suspended')
         await invoke<'sent' | 'dropped'>('account_telemetry', { body })
       })
       // за время запроса настройку могли выключить — стёртое не воскрешаем

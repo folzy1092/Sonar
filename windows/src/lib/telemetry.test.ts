@@ -62,6 +62,8 @@ const COUNT_KEYS = ['finished', 'served', 'skipped']
 describe('исход трека', () => {
   it('до 30 с — пропуск, после — partial, дослушан — finish', () => {
     expect(outcomeOf({ listenedMs: 5_000, durationMs: 200_000, skipped: true })).toBe('skip')
+    expect(outcomeOf({ listenedMs: 10_000, durationMs: -1, skipped: false })).toBe('partial')
+    expect(outcomeOf({ listenedMs: 10_000, durationMs: 200_000, skipped: false })).toBe('partial')
     expect(outcomeOf({ listenedMs: 29_999, durationMs: 200_000, skipped: true })).toBe('skip')
     expect(outcomeOf({ listenedMs: 30_000, durationMs: 200_000, skipped: true })).toBe('partial')
     expect(outcomeOf({ listenedMs: 120_000, durationMs: 200_000, skipped: true })).toBe('partial')

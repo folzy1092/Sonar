@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -25,6 +27,9 @@ import androidx.compose.ui.platform.LocalContext
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.share.SettingsProfile
+import com.folzy.sonar.core.share.SettingsFileV2
+import com.folzy.sonar.features.player.blend.BlendDeepLock
+import com.folzy.sonar.playback.fx.EqMath
 import com.folzy.sonar.core.share.SettingsProfileInbox
 import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.playback.wave.WaveMode
@@ -47,7 +52,38 @@ private fun snapshot(context: Context): String {
         "pitchLinked" to if (pitch) "on" else "off"))
 }
 
+private fun fullSnapshot(context: Context): String {
+    val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    val sound = SoundPrefs.of(context).state.value
+    val options = SonarApp.waveMixOptions.choices.value
+    val fields = SettingsFileV2.defaults.mapValues { (key, fallback) ->
+        when (key) {
+            "player.pitch" -> sound.pitch
+            "player.pitch_linked" -> sound.pitchLinked
+            "audio.eq_presets" -> LocalSettings[key] ?: context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(key, "").orEmpty()
+            "audio.eq" -> EqMath.encode(sound.eqGains)
+            "audio.eq_enabled" -> sound.eqEnabled
+            "wave.mode" -> WaveStore.storedMode(context).raw
+            "wave.track_language" -> options.language
+            "wave.genre" -> options.genre
+            "wave.discovery" -> options.discovery
+            else -> LocalSettings[key] ?: when (fallback) {
+                is Boolean -> prefs.getBoolean(key, fallback)
+                is Int -> prefs.getInt(key, fallback)
+                else -> prefs.getString(key, fallback.toString()) ?: fallback
+            }
+        }
+    }
+    return SettingsFileV2.encode(fields)
+}
+
 private fun applyConfirmed(context: Context, values: Map<String, String>) {
+    if (values.keys.all { it in SettingsFileV2.defaults }) {
+        LocalSettings.layer.replace(LocalSettings.values.value + SettingsFileV2.parseValues(values))
+        (context.applicationContext as SonarApp).refreshLocalSettings()
+        return
+    }
     val mix = SonarApp.waveMixOptions
     values["mode"]?.let { WaveStore.saveMode(context, WaveMode.stored(it)) }
     values["discovery"]?.let { mix.set(WaveOptionsStore.DISCOVERY, it) }
@@ -103,11 +139,20 @@ internal fun SettingsProfileSection() {
         ActionRow(t("Сохранить профиль в файл"), onClick = {
             if (writeTicket == null) {
                 writeTicket = SettingsProfileInbox.begin()
-                output = snapshot(context)
+                output = runCatching { fullSnapshot(context) }.getOrNull()
+                if (output == null) { writeTicket = null; context.notice(SAVE_ERROR); return@ActionRow }
                 create.launch("Sonar-Android.sonarprefs")
             }
         })
         RowDivider()
+        val local by LocalSettings.values.collectAsState()
+        if (local.isNotEmpty()) {
+            ActionRow(t("Использовать настройки аккаунта"), onClick = {
+                LocalSettings.layer.replace(emptyMap())
+                (context.applicationContext as SonarApp).refreshLocalSettings()
+            })
+            RowDivider()
+        }
         ActionRow(t("Открыть файл настроек"), onClick = {
             // One outstanding launch per registry key: an earlier callback cannot borrow a later ticket.
             if (readTicket == null) {
@@ -118,7 +163,47 @@ internal fun SettingsProfileSection() {
     }
 }
 
+private val profileLabels = mapOf(
+    "audio.blend" to "Сведение",
+    "audio.blend_cut" to "Можно срезать",
+    "audio.blend_key" to "Подгонять тональность",
+    "audio.blend_length" to "Длина перехода",
+    "audio.blend_start_before" to "До конца трека",
+    "audio.blend_tempo" to "Допуск темпа",
+    "audio.blend_timing" to "Момент перехода",
+    "audio.blend_type" to "Вид сведения",
+    "audio.crossfade" to "Кроссфейд",
+    "audio.eq" to "Эквалайзер",
+    "audio.eq_enabled" to "Эквалайзер включён",
+    "audio.eq_presets" to "Свои пресеты эквалайзера",
+    "general.restore" to "Продолжить с прошлого раза",
+    "player.pitch" to "Тон",
+    "player.pitch_linked" to "Связь тона со скоростью",
+    "player.sleep_button" to "Кнопка таймера",
+    "player.surface_material" to "Материал плеера",
+    "player.surface_opacity" to "Непрозрачность",
+    "wave.discovery" to "Новые исполнители",
+    "wave.genre" to "Жанр",
+    "wave.mode" to "Настроение Mix",
+    "wave.track_language" to "Язык треков",
+)
+
 private fun describe(key: String, value: String): String {
+    profileLabels[key]?.let { title ->
+        val display = when (key) {
+            "audio.eq_presets" -> com.folzy.sonar.features.player.EqualizerUserPresets.parse(value)
+                .joinToString { it.name }.ifEmpty { "—" }
+            "player.surface_opacity" -> "$value%"
+            "player.surface_material" -> t(if (value == "glass") "Стекло" else "Матовый")
+            "wave.mode" -> t(WaveMode.stored(value).titleKey)
+            else -> when (value) {
+                "true" -> t("Включено")
+                "false" -> t("Выключено")
+                else -> value.ifEmpty { "—" }
+            }
+        }
+        return t(title) + " — " + display
+    }
     val label = when (key) { "mode" -> "Настроение Mix"; "language" -> "Язык треков"; "discovery" -> "Новые исполнители"; "genre" -> "Жанр"; else -> "Связь тона со скоростью" }
     val name = when (key) {
         "mode" -> WaveMode.stored(value).titleKey
@@ -139,6 +224,7 @@ internal fun SettingsProfileHost() {
         onDismissRequest = { SettingsProfileInbox.take(shown) },
         title = { Text(t("Применить этот профиль?")) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("Android")
             for ((key, value) in shown.values) Text(describe(key, value))
             if (shown.values.keys.any { it == "language" || it == "genre" || it == "discovery" })
                 Text(t("Общие настройки могут измениться и на других устройствах, если включена синхронизация."))
@@ -147,6 +233,8 @@ internal fun SettingsProfileHost() {
         } },
         dismissButton = { TextButton(onClick = { SettingsProfileInbox.take(shown) }) { Text(t("Отмена")) } },
         confirmButton = { TextButton(onClick = {
+            // Не берём блокировку аккаунта внутри подтверждения. При смене сессии ticket уже отозван.
+            if (shown.values["audio.blend"] == "true" && BlendDeepLock.refused(SonarApp.account.user)) return@TextButton
             if (SettingsProfileInbox.take(shown) { applyConfirmed(context, shown.values) }) {
                 context.notice("Настройки применены")
             }

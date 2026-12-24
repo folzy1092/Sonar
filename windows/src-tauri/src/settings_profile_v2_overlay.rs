@@ -132,6 +132,40 @@ mod tests {
   }
 
   #[test]
+  fn complete_file_survives_cancel_reopen_and_reset() {
+    let source=setup();
+    for (k,v) in [("player.surface_material",json!("glass")),("player.surface_opacity",json!(65)),
+        ("audio.eq",json!([-3,2,1,-1,0,1,-1,-4,-2,3,0,0])),("audio.eq_enabled",json!(false))] {
+      source.execute("INSERT INTO settings(user_id,key,value_json,rev) VALUES('local',?1,?2,17)",
+          [k,&v.to_string()]).unwrap();
+    }
+    let bytes=encode(&snapshot(&source,"guest","local",None).unwrap()).unwrap();
+    let file=parse(&bytes).unwrap();
+    assert_eq!(file["player.surface_material"],"glass");
+    assert_eq!(file["player.surface_opacity"],65);
+    assert_eq!(file["audio.eq"][0],-3);
+    let path=std::env::temp_dir().join(format!("sonar-profile-{}-{}.sqlite",
+        std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut db=setup();
+    db.execute("VACUUM INTO ?1",[path.to_str().unwrap()]).unwrap();
+    db=Connection::open(&path).unwrap();
+    let original=snapshot(&db,"A","local",None).unwrap();
+    let preview=codec::plan_import(&original,&file).unwrap();
+    drop(preview);
+    assert_eq!(snapshot(&db,"A","local",None).unwrap(),original);
+    apply(&mut db,"A","local",None,&file).unwrap();
+    drop(db);
+    let db=Connection::open(&path).unwrap();
+    assert_eq!(snapshot(&db,"A","local",None).unwrap(),file);
+    assert_eq!(snapshot(&db,"B","local",None).unwrap(),original);
+    clear(&db,"A").unwrap();
+    let restored=snapshot(&db,"A","local",None).unwrap();
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored,original);
+  }
+
+  #[test]
   fn snapshot_and_apply_do_not_expose_unlisted_or_touch_sync() {
     let mut db=setup();
     let c=Pairs::from([("appearance.mode".into(),json!("light")),("player.style".into(),json!("large"))]);

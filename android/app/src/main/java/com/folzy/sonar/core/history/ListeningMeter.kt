@@ -108,6 +108,9 @@ class ListeningRecorder(
      */
     fun end(manualSkip: Boolean): Double? = endWithListened(manualSkip)?.reward
 
+    /** Ошибка транспорта не является оценкой. Повтор того же ref начинает новый замер. */
+    fun discardFailure() = meter.reset()
+
     /** То же, что [end], и сколько реально прослушано, мс (для суточной сводки Sonar Mix — исход трека). */
     fun endWithListened(manualSkip: Boolean): EndedReward? {
         val done = meter.finish() ?: return null

@@ -192,6 +192,17 @@ class ListeningRecorderTest {
     }
 
     @Test
+    fun failureThenNextAndRetryCannotReuseOldListening() {
+        val (recorder, history) = recorder()
+        recorder.playTo(10_000)
+        recorder.discardFailure()
+        assertNull(recorder.end(manualSkip = true))
+        assertEquals(0, history.signals.size)
+        recorder.playTo(5_000)
+        assertEquals(5_000, recorder.endWithListened(manualSkip = true)?.listenedMs)
+    }
+
+    @Test
     fun earlyManualSkipWritesSkipAndReturnsReward() {
         val (recorder, history) = recorder()
         recorder.playTo(10_000)

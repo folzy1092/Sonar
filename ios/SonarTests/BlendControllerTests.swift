@@ -1015,6 +1015,21 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(gate.accept(block: 103, age: 0.02))
     }
 
+    func testInterruptedTailReleasesOnlyAOnce() throws {
+        for reason in ["смена_выхода", "прерывание_аудио", "восстановление"] {
+            let s = Rig(.init(type: .echo))
+            try s.toPreroll()
+            try s.until { !s.promoted.isEmpty }
+            s.ctl.invalidateHandoff(reason)
+            s.ctl.invalidateHandoff(reason)
+            XCTAssertEqual(s.ctl.phase, .idle)
+            XCTAssertEqual(s.released.filter { $0 === s.deckA }.count, 1)
+            XCTAssertEqual(s.released.count, 1)
+            XCTAssertEqual(s.promoted.count, 1)
+            XCTAssertEqual(s.held, [true, false])
+        }
+    }
+
     func testNextAfterPromoteAbortRestsBothChains() throws {
         let s = Rig(.init(type: .echo))
         try s.toPreroll()

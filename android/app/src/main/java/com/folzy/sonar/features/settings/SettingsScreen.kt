@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -195,7 +197,8 @@ private fun PlayerMaterialRow() {
 private fun RestoreModeRow() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    var mode by remember { mutableStateOf(RestoreMode.read(prefs)) }
+    val local by LocalSettings.values.collectAsState()
+    var mode by remember(local) { mutableStateOf(RestoreMode.read(prefs)) }
     InfoRow(R.drawable.ic_queue, t("При запуске"), t("Что вернуть при открытии приложения"))
     Segments(
         options = listOf(

@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -64,14 +66,18 @@ internal object PlayerSurfacePreferences {
             spec = read(prefs)
             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
-        return spec
+        val local by LocalSettings.values.collectAsState()
+        return PlayerSurfaceSpec.read(local[PlayerSurfaceSpec.MATERIAL] as? String ?: spec.material.raw,
+            local[PlayerSurfaceSpec.OPACITY] as? Int ?: spec.opacity)
     }
 
     fun setMaterial(context: Context, material: PlayerMaterial) {
+        LocalSettings.drop(PlayerSurfaceSpec.MATERIAL)
         prefs(context).edit().putString(PlayerSurfaceSpec.MATERIAL, material.raw).apply()
     }
 
     fun setOpacity(context: Context, opacity: Int) {
+        LocalSettings.drop(PlayerSurfaceSpec.OPACITY)
         prefs(context).edit().putInt(PlayerSurfaceSpec.OPACITY, opacity.coerceIn(PlayerSurfaceSpec.MIN_OPACITY, PlayerSurfaceSpec.MAX_OPACITY)).apply()
     }
 }

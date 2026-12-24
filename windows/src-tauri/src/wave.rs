@@ -2086,6 +2086,66 @@ mod tests {
     assert!(mood_fit("focus", &lofi) > mood_fit("sleep", &lofi));
   }
 
+  // Только синтетика. Фиксированные пулы повторно пропускаются через настоящий подбор.
+  #[test]
+  fn mix_offline_baseline() {
+    let mut history = [(0_u32, 0_u32); 2];
+    let mut known = 0;
+    let mut failures = 0;
+    let mut unknown = 0;
+    let mut repeats = 0;
+    let mut loss = 0.0;
+    let mut global_loss = 0.0;
+    let mut served = 0;
+    for day in 1..=10_u64 {
+      for (mode_id, mode) in ["own", "popular"].iter().enumerate() {
+        for session in 0..8 {
+          let seed = 20261225 + day * 100 + session;
+          let pool: Vec<_> = (0..64).map(|i| {
+            let mut track = t(&format!("sc:{i}"), &format!("artist{}", i % 21));
+            track.plays = Some((i + 1) * 10000);
+            track
+          }).collect();
+          let rank = || pick(pool.clone(), &Taste::default(), &Origin::default(), &Session::default(),
+              &Filter::default(), None, mode, 16, false, &mut Rng::new(seed));
+          let ranked = rank();
+          assert_eq!(ranked.len(), 16);
+          // Оценка и темп появятся только после выдачи. Предсказание заморожено на днях 1–7.
+          let (skip, total) = history[mode_id];
+          let p = (skip + 1) as f64 / (total + 2) as f64;
+          let global = (history[0].0 + history[1].0 + 1) as f64 / (history[0].1 + history[1].1 + 2) as f64;
+          for (i, track) in ranked.iter().enumerate() {
+            let id = track.ref_.strip_prefix("sc:").unwrap().parse::<u64>().unwrap();
+            let outcome = (id * 37 + seed * 13 + i as u64 * 7) % 100;
+            if day > 7 {
+              served += 1;
+              if ranked[i.saturating_sub(10)..i].iter().any(|old| old.artist == track.artist) { repeats += 1; }
+            }
+            if outcome < 5 { if day > 7 { failures += 1; } continue; }
+            if outcome < 15 { if day > 7 { unknown += 1; } continue; }
+            let skipped = outcome < [45, 30][mode_id];
+            if day <= 7 {
+              history[mode_id].0 += u32::from(skipped);
+              history[mode_id].1 += 1;
+            } else {
+              let y = u32::from(skipped) as f64;
+              known += 1;
+              loss += (p - y).powi(2);
+              global_loss += (global - y).powi(2);
+            }
+          }
+          let ids = |tracks: Vec<Track>| tracks.into_iter().map(|t| t.ref_).collect::<Vec<_>>();
+          assert_eq!(ids(ranked), ids(rank()));
+        }
+      }
+    }
+    assert_eq!(served, 768);
+    assert_eq!(known + failures + unknown, served);
+    assert!(known > 0 && failures > 0 && unknown > 0);
+    println!("Mix baseline: served={served} known={known} failures={failures} unknown={unknown} repeats10={repeats} brier_mode={:.6} brier_global={:.6}",
+        loss / f64::from(known), global_loss / f64::from(known));
+  }
+
   #[test]
   fn popular_prefers_many_plays() {
     assert_eq!(popularity(&t("ym:1", "a")), 0.0, "нет числа — не штраф");

@@ -48,3 +48,30 @@ it('загрузка Любимых не показывает подсказку
   expect(liked).toContain('skeleton')
   expect(liked).not.toContain('Пока пусто')
 })
+
+it.each(['dark', 'light'] as const)('реальные настройки и пустая Главная в теме %s', (mode) => {
+  const keys = ['appearance.mode', 'appearance.style', 'appearance.surface', 'appearance.font_size'] as const
+  try {
+    settings.mirror('appearance.mode', mode)
+    settings.mirror('player.surface_material', 'glass')
+    for (const style of ['classic', 'sonar'] as const) {
+      settings.mirror('appearance.style', style)
+      settings.mirror('appearance.surface', style === 'classic' ? 'classic' : 'echo')
+      for (const size of [12, 16, 20]) {
+        settings.mirror('appearance.font_size', size)
+        const panel = render(PlayerView).body
+        const slider = panel.match(/<input[^>]+aria-label="Непрозрачность фона плеера"[^>]*>/)?.[0]
+        expect(slider).toContain('type="range"')
+        expect(slider).not.toMatch(/disabled|tabindex="-1"/)
+        offline.on = true
+        const empty = render(Home).body
+        expect(empty).toContain('Пока ничего нет')
+        expect(empty).toMatch(/<svg[^>]+i-wifiOff[^>]+aria-hidden="true"/)
+        expect(empty).toMatch(/<button[^>]*>Выключить офлайн-режим/)
+        expect(empty).not.toContain('Повторить')
+      }
+    }
+  } finally {
+    for (const key of keys) settings.mirror(key, DEFAULTS[key])
+  }
+})

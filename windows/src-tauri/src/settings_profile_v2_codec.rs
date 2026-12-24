@@ -169,6 +169,8 @@ catalog!(
   ("player.title_align","player","Заголовок",Enum("left|center|right"),r#""center""#),
   ("player.artist_avatars","player","Фото артистов",Bool,"true"),
   ("player.visualizer","player","Визуализатор",Enum("off|bar|cover|slider"),r#""bar""#),
+  ("player.surface_material","player","Материал плеера",Enum("matte|glass"),r#""matte""#),
+  ("player.surface_opacity","player","Непрозрачность",IntSet(&[5,10,15,20,25,30,35,40,45,50,55,60,65,70,75,80,85,90,95,100]),"35"),
   ("player.style","player","Вид плеера",Enum("standard|vinyl|large"),r#""standard""#),
   ("player.visualizer_style","player","Стиль визуализатора",Enum("wave|bars"),r#""wave""#),
   ("player.visualizer_full","player","Визуализатор в полном плеере",Bool,"false"),

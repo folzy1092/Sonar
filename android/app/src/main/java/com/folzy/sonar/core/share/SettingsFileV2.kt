@@ -1,0 +1,152 @@
+package com.folzy.sonar.core.share
+
+import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.features.player.EqualizerUserPresets
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.*
+
+/** Плоские, проверенные значения. Передача по ссылке остаётся на v1. */
+internal object SettingsFileV2 {
+    const val LIMIT = 65536
+    private val choices = mapOf(
+        "player.surface_material" to "matte glass",
+        "general.restore" to "queue none track",
+        "wave.mode" to "own fun calm sad hard night sleep popular focus fresh",
+        "wave.discovery" to "medium low high", "wave.track_language" to "any en ru", "wave.genre" to "any rap",
+        "audio.blend_type" to "auto bass filter echo smooth drop",
+        "audio.blend_timing" to "auto cutLimit startBefore",
+    )
+    private val ranges = mapOf(
+        "player.surface_opacity" to 5..100, "audio.crossfade" to 0..12,
+        "audio.blend_length" to 6..16, "audio.blend_start_before" to 1..45, "audio.blend_cut" to 0..45,
+        "audio.blend_tempo" to 0..12,
+    )
+    val defaults: Map<String, Any> = choices.mapValues { it.value.substringBefore(' ') } + mapOf(
+        "audio.eq_presets" to "", "audio.eq_enabled" to true, "audio.eq" to EqMath.encode(EqMath.flat), "player.pitch" to 0.0,
+        "player.pitch_linked" to false, "player.surface_opacity" to 35, "player.sleep_button" to false,
+        "audio.blend" to false, "audio.blend_key" to true, "audio.crossfade" to 0,
+        "audio.blend_length" to 10, "audio.blend_cut" to 16, "audio.blend_start_before" to 16, "audio.blend_tempo" to 8,
+    )
+
+    private fun native(key: String, el: JsonElement): Any {
+        if (key == EqualizerUserPresets.KEY) {
+            val seen = mutableSetOf<String>()
+            require(el.jsonArray.size <= 128)
+            return EqualizerUserPresets.encode(el.jsonArray.map { row ->
+                val pair = row.jsonArray
+                require(pair.size == 2 && pair[0].jsonPrimitive.isString)
+                val name = pair[0].jsonPrimitive.content
+                require(name.length in 1..EqualizerUserPresets.MAX_NAME && name == name.trim() && seen.add(name))
+                require(name.none { it.isISOControl() || it in "/\\:@[]{}" })
+                EqMath.Preset(name, EqMath.parse(native("audio.eq", pair[1]) as String))
+            })
+        }
+        if (key == "audio.eq") {
+            val values = el.jsonArray.map { require(!it.jsonPrimitive.isString); it.jsonPrimitive.double }
+            require(values.size == 12 && values.all { it in -12.0..12.0 } && EqMath.normalize(values) == values)
+            return EqMath.encode(values)
+        }
+        val v = el.jsonPrimitive
+        if (key in choices) {
+            require(v.isString && v.content in choices.getValue(key).split(' '))
+            return v.content
+        }
+        require(!v.isString && v !== JsonNull)
+        if (key in ranges) {
+            val n = v.int
+            require(n in ranges.getValue(key) && (key != "audio.blend_length" || n in listOf(6, 10, 16)))
+            return n
+        }
+        if (key == "player.pitch") return v.double.also { require(it in -12.0..12.0) }
+        require(defaults[key] is Boolean)
+        return v.boolean
+    }
+
+    fun parseValues(values: Map<String, String>): Map<String, Any> = values.mapValues { (key, raw) ->
+        when (key) {
+            "audio.eq", EqualizerUserPresets.KEY -> raw
+            "player.pitch" -> raw.toDouble()
+            in choices -> raw
+            in ranges -> raw.toInt()
+            else -> raw.toBooleanStrict()
+        }
+    }
+
+    fun encode(values: Map<String, Any>): String {
+        require(values.isNotEmpty())
+        val pairs = values.toSortedMap().map { (key, value) ->
+            val el = when (value) {
+                is Boolean -> JsonPrimitive(value)
+                is Number -> JsonPrimitive(value)
+                is String -> when (key) {
+                    EqualizerUserPresets.KEY -> JsonArray(EqualizerUserPresets.parse(value).map { preset ->
+                        JsonArray(listOf(JsonPrimitive(preset.name), JsonArray(preset.gains.map { JsonPrimitive(it) })))
+                    })
+                    "audio.eq" -> JsonArray(EqMath.parse(value).map { JsonPrimitive(it) })
+                    else -> JsonPrimitive(value)
+                }
+                else -> error("type")
+            }
+            require(native(key, el) == value)
+            JsonArray(listOf(JsonPrimitive(key), el))
+        }
+        return JsonArray(listOf(JsonPrimitive("sonarprefs"), JsonPrimitive(2), JsonPrimitive("android"), JsonArray(pairs)))
+            .toString().also { require(it.toByteArray().size <= LIMIT) }
+    }
+
+    fun decode(raw: String): Map<String, Any>? = runCatching {
+        require(raw.length <= LIMIT && raw.toByteArray().size <= LIMIT)
+        // Каталог не содержит строк со скобками. Ограничиваем вложенность до разбора.
+        var depth = 0
+        for (c in raw) when (c) {
+            '{', '}' -> error("object")
+            '[' -> require(++depth <= 6)
+            ']' -> require(--depth >= 0)
+        }
+        val a = Json.parseToJsonElement(raw).jsonArray
+        require(a.size == 4 && a[0] == JsonPrimitive("sonarprefs") && a[1] == JsonPrimitive(2) &&
+            a[2] == JsonPrimitive("android") && a[3].jsonArray.isNotEmpty())
+        val out = linkedMapOf<String, Any>()
+        for (entry in a[3].jsonArray) {
+            val pair = entry.jsonArray
+            require(pair.size == 2 && pair[0].jsonPrimitive.isString)
+            val key = pair[0].jsonPrimitive.content
+            require(key !in out)
+            out[key] = native(key, pair[1])
+        }
+        out
+    }.getOrNull()
+}
+
+/** Отдельный файл SharedPreferences. Для синка по-прежнему читается только базовое значение. */
+internal class ProfileLayer(private val read: (String) -> String?, private val write: (String, String?) -> Unit) {
+    private var scope = ""
+    val values = MutableStateFlow<Map<String, Any>>(emptyMap())
+    @Synchronized fun select(id: String?) {
+        scope = id?.let { "account.$it" } ?: "guest"
+        values.value = read(scope)?.let(SettingsFileV2::decode).orEmpty()
+    }
+    @Synchronized fun replace(next: Map<String, Any>) {
+        check(scope.isNotEmpty())
+        val raw = if (next.isEmpty()) null else SettingsFileV2.encode(next)
+        write(scope, raw)
+        values.value = next.toMap()
+    }
+    @Synchronized fun drop(vararg keys: String) {
+        if (keys.any { it in values.value }) replace(values.value - keys.toSet())
+    }
+}
+
+internal object LocalSettings {
+    private var prefs: android.content.SharedPreferences? = null
+    val layer = ProfileLayer({ prefs?.getString(it, null) }, { key, raw ->
+        checkNotNull(prefs).edit().putString(key, raw).apply()
+    })
+    val values get() = layer.values
+    operator fun get(key: String) = values.value[key]
+    fun drop(vararg keys: String) = layer.drop(*keys)
+    fun select(context: android.content.Context, id: String?) {
+        prefs = context.getSharedPreferences("settings.profile.v2", android.content.Context.MODE_PRIVATE)
+        layer.select(id)
+    }
+}
