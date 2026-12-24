@@ -35,13 +35,11 @@ final class SoundCloudRelogin {
             MainActor.assumeIsolated { SoundCloudRelogin.shared.show() }
         }
         servicesObserver = NotificationCenter.default.addObserver(forName: .servicesChanged, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                Task {
-                    let epoch = MusicCore.shared.soundCloudSessionEpoch()
-                    let needs = await MusicCore.shared.soundCloudShouldShowWarning()
-                    guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
-                    if !needs { SoundCloudRelogin.shared.dismiss() }
-                }
+            Task<Void, Never> { @MainActor in
+                let epoch = MusicCore.shared.soundCloudSessionEpoch()
+                let needs = await MusicCore.shared.soundCloudShouldShowWarning()
+                guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
+                if !needs { SoundCloudRelogin.shared.dismiss() }
             }
         }
         if await MusicCore.shared.soundCloudShouldShowWarning() { show() }
