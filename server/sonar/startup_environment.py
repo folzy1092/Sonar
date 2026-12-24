@@ -319,6 +319,44 @@ def inspect_promo_payment_policy(con, settings, existing: tuple[Finding, ...]) -
     return (Finding("SONAR_PROMOTIONS_ENABLED", reason, "Проверь доступность покупки с промокодом"),)
 
 
+def _ci_file_comparison(effective: str) -> tuple[str, bool]:
+    """Compare only metadata; mimic sync.py's first assignment, not dotenv's last-value rule."""
+    home = _value("SONAR_HOME")
+    if not home:
+        return "Ключ из корневого .env не проверен: запуск вне хостинга.", False
+    try:
+        path = Path(home) / ".env"
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+            return "Ключ из .env не проверен: файл недоступен или сложен.", False
+        values = []
+        with path.open(encoding="utf-8-sig") as stream:
+            for raw in stream:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key.strip().removeprefix("export ").strip() != "SONAR_CI_TOKEN":
+                    continue
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+                values.append(value.strip())
+    except (OSError, UnicodeError, ValueError):
+        return "Ключ из .env не удалось проверить.", False
+    if not values:
+        return "SONAR_CI_TOKEN отсутствует в корневом .env.", False
+    first = values[0]
+    same = first == effective
+    summary = f"SONAR_CI_TOKEN: процесс — {len(effective)} символов; .env — {len(first)}; "
+    summary += "совпадают." if same else "различаются. Приоритет у панели или наследованного окружения."
+    if len(values) > 1:
+        summary += f" В .env {len(values)} назначений; sync.py берет первое."
+    # The one-shot operator request is only for the specific 10-character INVALID
+    # value when a real valid token is present in the hosted file.
+    return summary, not same and ci_token.issue(first) is None
+
+
 def configured_log_group() -> int | None:
     """Reuse the operational log group if no override is set; never fall back on an invalid override."""
     raw = _value("SONAR_LOG_CHAT_ID")
@@ -350,13 +388,24 @@ def schedule_group(bot, issues: tuple[Finding, ...], *, logs=None) -> asyncio.Ta
         log.info("Настройки запуска Sonar: %s", layout.message())
         if not chat_id:
             return False
-        return await group(bot, chat_id, issues, layout=layout, logs=logs)
+        effective = _value("SONAR_CI_TOKEN")
+        ci_summary, eligible = await asyncio.to_thread(_ci_file_comparison, effective) if ci_token.issue(effective) else (None, False)
+        sent = await group(bot, chat_id, issues, layout=layout, logs=logs, ci_summary=ci_summary)
+        if sent and eligible and logs is not None and logs.chat_id == chat_id == config.LOG_CHAT_ID:
+            # Never include raw values in the ordinary report or console.
+            # The exceptional, one-time owner-only message is independently gated.
+            if len(effective) == 10 and effective.isascii() and all(33 <= ord(c) <= 126 for c in effective):
+                try:
+                    await asyncio.wait_for(logs.once_invalid_ci_value(effective), SEND_TIMEOUT_S * 2)
+                except Exception:
+                    log.warning("Одноразовая диагностика CI не завершилась")
+        return sent
 
     return asyncio.create_task(report(), name="startup-environment-report")
 
 
 async def group(bot, chat_id: int | None, issues: tuple[Finding, ...],
-                *, layout: env_sort.Result | None = None, logs=None) -> bool:
+                *, layout: env_sort.Result | None = None, logs=None, ci_summary: str | None = None) -> bool:
     if not chat_id or (not issues and layout is None):
         return False
     sections = {}
@@ -371,6 +420,8 @@ async def group(bot, chat_id: int | None, issues: tuple[Finding, ...],
     else:
         for title, lines in sections.items():
             text += "\n\n" + title + "\n" + "\n".join(f"• {line}" for line in lines)
+    if ci_summary:
+        text += "\n\n" + ci_summary
     try:
         if logs is not None:
             if logs.chat_id != chat_id:

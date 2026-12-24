@@ -157,3 +157,85 @@ def test_startup_environment_topic_fallback_is_same_chat(con, monkeypatch):
     issues = (startup.Finding("SONAR_BACKUP_REMOTE", "не задано", "нет бэкапа"),)
     assert run(startup.group(bot, startup.configured_log_group(), issues, logs=lg))
     assert calls == [(lg.chat_id, None)]
+
+
+class PrivateCIBot(FakeBot):
+    id = 100
+
+    def __init__(self):
+        super().__init__()
+        self.count = 2
+        self.public_name = None
+        self.linked = None
+        self.owner_present = True
+        self.options = []
+
+    async def get_chat(self, chat_id):
+        return SimpleNamespace(type="supergroup", username=self.public_name, linked_chat_id=self.linked)
+
+    async def get_chat_member(self, chat_id, user_id):
+        return SimpleNamespace(user=SimpleNamespace(id=user_id, is_bot=user_id==self.id),
+                               status="administrator" if user_id==self.id or self.owner_present else "left")
+
+    async def get_chat_member_count(self, chat_id):
+        return self.count
+
+    async def send_message(self, chat_id, message_thread_id, text, **kw):
+        self.options.append(kw)
+        await super().send_message(chat_id, message_thread_id, text, **kw)
+
+
+def test_invalid_ci_value_only_once_private_owner_and_bot(con):
+    bot=PrivateCIBot()
+    lg=LogGroup(bot, con, -100, owner_id=7)
+    assert run(lg.once_invalid_ci_value("fake10char"))
+    assert not run(lg.once_invalid_ci_value("fake10char"))
+    assert len(bot.sent)==1 and "fake10char" in bot.sent[0][1]
+    assert bot.options[0]["protect_content"] is True
+    assert bot.options[0]["parse_mode"] is None
+
+
+@pytest.mark.parametrize("field,value", [("count", 3), ("public_name", "public"), ("linked", -123), ("owner_present", False)])
+def test_invalid_ci_value_never_goes_to_unverified_group(con, field, value):
+    bot=PrivateCIBot();setattr(bot,field,value)
+    assert not run(LogGroup(bot, con, -100, owner_id=7).once_invalid_ci_value("fake10char"))
+    assert not bot.sent
+
+
+@pytest.mark.parametrize("value", ["a"*32,"a"*64,"a"*9,"a bbbbbbbb","a\nbbbbbbbb"])
+def test_invalid_ci_value_never_reveals_other_values(con,value):
+    bot=PrivateCIBot()
+    assert not run(LogGroup(bot, con,-100,owner_id=7).once_invalid_ci_value(value))
+    assert not bot.sent
+
+
+def test_ci_startup_reports_file_mismatch_and_one_off_only_if_valid_file(con, monkeypatch, tmp_path, caplog):
+    from sonar import config, startup_environment as startup, env_sort
+    monkeypatch.setenv("SONAR_HOME",str(tmp_path))
+    monkeypatch.delenv("SONAR_LOG_CHAT_ID",raising=False)
+    invalid="fake10char"; valid="a"*64
+    monkeypatch.setenv("SONAR_CI_TOKEN",invalid)
+    (tmp_path/".env").write_text(f"SONAR_CI_TOKEN='{valid}'\nSONAR_CI_TOKEN=other\n")
+    monkeypatch.setattr(env_sort,"sort_host_file",lambda: env_sort.Result("missing"))
+    bot=PrivateCIBot();lg=LogGroup(bot,con,config.LOG_CHAT_ID,owner_id=7)
+    async def trial():
+        assert await startup.schedule_group(bot, (), logs=lg)
+        assert await startup.schedule_group(bot, (), logs=lg)
+    run(trial())
+    assert len(bot.sent)==3
+    report=bot.sent[0][1]
+    assert "процесс — 10 символов; .env — 64" in report and "2 назначений" in report
+    assert invalid not in report and valid not in report
+    assert invalid in bot.sent[1][1] and valid not in bot.sent[1][1]
+    assert invalid not in bot.sent[2][1] and invalid not in caplog.text and valid not in caplog.text
+
+
+def test_invalid_ci_value_failed_send_is_not_repeated_or_logged(con, caplog):
+    class FailedBot(PrivateCIBot):
+        async def send_message(self, chat_id, message_thread_id, text, **kw):
+            self.options.append(kw)
+            raise RuntimeError(text)
+    bot=FailedBot();lg=LogGroup(bot,con,-100,owner_id=7)
+    assert not run(lg.once_invalid_ci_value("fake10char"))
+    assert not run(lg.once_invalid_ci_value("fake10char"))
+    assert len(bot.options)==1 and "fake10char" not in caplog.text

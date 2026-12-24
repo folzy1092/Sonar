@@ -149,6 +149,42 @@ class LogGroup:
             raise RuntimeError("Не задана лог-группа")
         await self._send(TOPIC, self.bot.send_message, text=text)
 
+    async def once_invalid_ci_value(self, value: str) -> bool:
+        """One-off operator-requested inspection of a specifically rejected 10-character value.
+
+        Fail closed: no normal secret, public chat, linked discussion, extra members,
+        no console payload, no resend on an ambiguous delivery. Store only an attempt flag.
+        """
+        if not self.chat_id or not self.owner_id or len(value) != 10 or not value.isascii() or not all(33 <= ord(c) <= 126 for c in value):
+            return False
+        key = "startup:ci-invalid10-inspection-2026-12-24"
+        try:
+            if kv_get(self.con, key):
+                return False
+            thread = await self.thread(TOPIC)
+            chat = await self.bot.get_chat(self.chat_id)
+            if (chat.type not in ("group", "supergroup") or getattr(chat, "username", None)
+                    or getattr(chat, "active_usernames", None) or getattr(chat, "linked_chat_id", None)):
+                return False
+            owner = await self.bot.get_chat_member(self.chat_id, self.owner_id)
+            own_bot = await self.bot.get_chat_member(self.chat_id, self.bot.id)
+            if (owner.user.id != self.owner_id or owner.user.is_bot or owner.status not in ("creator", "administrator", "member")
+                    or own_bot.user.id != self.bot.id or not own_bot.user.is_bot
+                    or own_bot.status not in ("administrator", "member")
+                    or await self.bot.get_chat_member_count(self.chat_id) != 2):
+                return False
+            # Reserve before network send; an uncertain result must not repeat the value.
+            if kv_get(self.con, key):
+                return False
+            kv_set(self.con, key, "attempted")
+            await self.bot.send_message(chat_id=self.chat_id, message_thread_id=thread,
+                text="Одноразовая диагностика SONAR_CI_TOKEN (сервер отклоняет это значение):\n" + value,
+                parse_mode=None, protect_content=True, link_preview_options={"is_disabled": True})
+            return True
+        except Exception:
+            log.warning("Одноразовая диагностика CI не отправлена")
+            return False
+
     async def backup_notice(self, state: str, message: str) -> None:
         """Только статус, в существующие темы. Планировщик должен узнать об отказе Telegram."""
         if not self.chat_id:
