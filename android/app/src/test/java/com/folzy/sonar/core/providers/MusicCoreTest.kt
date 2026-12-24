@@ -129,9 +129,9 @@ class MusicCoreTest {
         )
 
     private fun scTrack(id: Long, plays: Int = 0, policy: String = "ALLOW") =
-        """{"id": $id, "title": "T$id", "policy": "$policy", "playback_count": $plays, "track_authorization": "auth",
+        """{"id": $id, "title": "T$id", "policy": "$policy", "sharing": "public", "streamable": true, "playback_count": $plays, "track_authorization": "auth",
             "user": {"id": 5, "username": "U"},
-            "media": {"transcodings": [{"url": "${base("/v2/media/$id")}", "preset": "aac_160k", "snipped": false,
+            "media": {"transcodings": [{"url": "${base("/v2/media/$id")}", "preset": "aac_160k", "snipped": ${policy == "SNIP"},
               "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}}]}}"""
 
     private fun collection(vararg items: String) = """{"collection": [${items.joinToString(",")}]}"""
@@ -248,10 +248,10 @@ class MusicCoreTest {
     }
 
     @Test
-    fun soundCloudSearchWithOwnKeysSendsToken() = runBlocking<Unit> {
+    fun personalSoundCloudSearchSendsToken() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         handler = { ok(collection(scTrack(1))) }
-        core().search("q", Service.Soundcloud)
+        core().withSoundCloud { it.search("q", 30) }
         assertEquals(oldId, hits.single().clientId)
         assertEquals("OAuth tok", hits.single().auth)
     }
@@ -317,9 +317,9 @@ class MusicCoreTest {
     @Test
     fun ownKeys401TakesNewClientIdAndSavesIt() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
-        handler = { hit -> if (hit.clientId == newId) ok(collection(scTrack(1))) else reply(401, "{}") }
+        handler = { hit -> if (hit.clientId == newId) ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
         val core = core(clients(publicId = { newId }))
-        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(1, core.withSoundCloud { it.search("q", 30) }.size)
         assertEquals(SoundCloudCreds(newId, "tok"), storedSoundCloud().creds)
         assertEquals(42.toString(), storedSoundCloud().account.uid)
         assertEquals("tok", core.soundCloudToken())
@@ -328,11 +328,11 @@ class MusicCoreTest {
     @Test
     fun ownKeys401FallsBackToSilentLogin() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
-        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
         val asked = CopyOnWriteArrayList<String?>()
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin({ old -> asked += old; SoundCloudRepair.Silent.Fresh("fresh") }, { true })
-        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(1, core.withSoundCloud { it.search("q", 30) }.size)
         assertEquals(listOf<String?>("tok"), asked)
         assertEquals(SoundCloudCreds(oldId, "fresh"), storedSoundCloud().creds)
         assertEquals("fresh", core.soundCloudToken())
@@ -341,46 +341,27 @@ class MusicCoreTest {
     @Test
     fun ownKeys401TakesLoginFromServer() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
-        handler = { hit -> if (hit.auth == "OAuth remote") ok(collection(scTrack(1))) else reply(401, "{}") }
+        handler = { hit -> if (hit.auth == "OAuth remote") ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
         val core = core(clients(publicId = { oldId }), serverCreds = { SoundCloudCreds(oldId, "remote") })
-        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(1, core.withSoundCloud { it.search("q", 30) }.size)
         assertEquals("remote", core.soundCloudToken())
     }
 
     @Test
-    fun secondRefusalShowsReloginBanner() = runBlocking<Unit> {
+    fun confirmedAccountRefusalShowsBannerWithoutRepeat() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         handler = { reply(401, "{}") }
         val asked = AtomicInteger()
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin({ asked.incrementAndGet(); SoundCloudRepair.Silent.Same }, { true })
         val banner = async(start = CoroutineStart.UNDISPATCHED) { core.reloginNeeded.first() }
-
-        // первый отказ — плашки ещё нет
-        val first = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
-        assertEquals(SoundCloudRepair.RETRY_MESSAGE, first.message)
-        assertFalse(banner.isCompleted)
-
-        // запрос той же пачки сразу после — отказом не считается и ничего не чинит
-        now += 10_000
-        val burst = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
-        assertEquals(SoundCloudRepair.RETRY_MESSAGE, burst.message)
-        assertEquals(1, asked.get())
-
-        // отказ на следующей пачке — плашка
-        now += 31_000
-        val second = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
-        assertEquals(SoundCloudRepair.RELOGIN_MESSAGE, second.message)
+        val first = assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
+        assertEquals(SoundCloudRepair.RELOGIN_MESSAGE, first.message)
         withTimeout(5_000) { banner.await() }
-
-        // дальше — без новых попыток, пока человек не войдёт заново
-        val askedBefore = asked.get()
-        val hitsBefore = hits.size
-        now += 120_000
-        val stale = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
-        assertEquals(SoundCloudRepair.RELOGIN_MESSAGE, stale.message)
-        assertEquals(askedBefore, asked.get())
-        assertEquals(hitsBefore + 1, hits.size)
+        val count = hits.size
+        assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
+        assertEquals(count, hits.size)
+        assertEquals(1, asked.get())
     }
 
     @Test
@@ -389,14 +370,14 @@ class MusicCoreTest {
         handler = { reply(401, "{}") }
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { true })
-        assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
         now += 31_000
-        assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
         assertFalse(core.soundCloudSignedIn())
 
         handler = { hit -> if (hit.path == "/v2/me") ok(me) else ok(collection(scTrack(1))) }
         core.connectSoundCloud(SoundCloudCreds(newId, "new-token"))
-        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(1, core.withSoundCloud { it.search("q", 30) }.size)
         assertTrue(core.soundCloudSignedIn())
     }
 
@@ -408,27 +389,27 @@ class MusicCoreTest {
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { ready })
 
-        val background = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        val background = assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
         assertTrue(background.message.contains("HTTP 401"))
 
         // Sonar открыли: это первый отказ, а не второй
         ready = true
         now += 31_000
-        val opened = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
-        assertEquals(SoundCloudRepair.RETRY_MESSAGE, opened.message)
+        val opened = assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
+        assertEquals(SoundCloudRepair.RELOGIN_MESSAGE, opened.message)
     }
 
     @Test
     fun parallel401sShareOneSilentLogin() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
-        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
         val asked = AtomicInteger()
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin(
             { asked.incrementAndGet(); delay(150); SoundCloudRepair.Silent.Fresh("fresh") },
             { true },
         )
-        val results = (1..3).map { async { core.search("q", Service.Soundcloud) } }.map { it.await() }
+        val results = (1..3).map { async { core.withSoundCloud { it.search("q", 30) } } }.map { it.await() }
         assertTrue(results.all { it.size == 1 })
         assertEquals(1, asked.get())
         assertEquals("fresh", core.soundCloudToken())
@@ -438,8 +419,8 @@ class MusicCoreTest {
     fun missingHookCountsAsFailedSilentLogin() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         handler = { reply(401, "{}") }
-        val error = assertFailsWith<ServiceError> { core(clients(publicId = { oldId })).search("q", Service.Soundcloud) }
-        assertEquals(SoundCloudRepair.RETRY_MESSAGE, error.message)
+        val error = assertFailsWith<ServiceError> { core(clients(publicId = { oldId })).withSoundCloud { it.search("q", 30) } }
+        assertTrue(error.message.contains("HTTP 401"))
     }
 
     @Test
@@ -447,7 +428,7 @@ class MusicCoreTest {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         handler = { reply(500, "{}") }
         val core = core(clients(publicId = { error("client_id не нужен") }))
-        val error = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        val error = assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
         assertTrue(error.message.contains("HTTP 500"))
         assertEquals(1, hits.size)
     }
@@ -469,7 +450,7 @@ class MusicCoreTest {
         handler = { reply(401, "{}") }
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { true })
-        assertTrue(core.soundCloudSignedIn()) // первый отказ — ещё не «вход слетел»
+        assertFalse(core.soundCloudSignedIn())
         now += 31_000
         assertFalse(core.soundCloudSignedIn())
     }
@@ -533,16 +514,16 @@ class MusicCoreTest {
                 "/v2/users/5" -> ok("""{"id": 5, "username": "Art"}""")
                 "/v2/users/5/toptracks" -> ok(collection(scTrack(9)))
                 "/v2/users/5/albums" -> ok(collection())
-                "/v2/tracks/9" -> reply(500, "{}")
+                "/v2/tracks/9" -> ok(scTrack(9))
                 "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
                 else -> reply(404, "{}")
             }
         }
         val core = core()
         assertEquals(listOf("sc:9"), core.artist("sca:5").tracks.map { it.ref })
-        // JSON запомнен ядром: поток открывается без повторного запроса трека
+        // Публичное воспроизведение заново получает авторизованную метадату.
         assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), core.stream("sc:9"))
-        assertEquals(0, count("/v2/tracks/9"))
+        assertEquals(1, count("/v2/tracks/9"))
     }
 
     @Test
@@ -671,21 +652,89 @@ class MusicCoreTest {
     }
 
     @Test
-    fun soundCloudStreamIsCachedForFourMinutes() = runBlocking<Unit> {
+    fun publicPlaybackAndSearchIgnoreRejectedPersonalToken() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit ->
+            if (hit.auth != null) reply(401, "{}") else when (hit.path) {
+                "/v2/tracks/9" -> ok(scTrack(9))
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                "/v2/search/tracks" -> ok(collection(scTrack(9)))
+                else -> reply(404, "{}")
+            }
+        }
+        val core = core()
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), core.stream("sc:9"))
+        assertTrue(hits.none { it.auth != null })
+        assertEquals("tok", core.soundCloudToken())
+    }
+
+    @Test
+    fun privateOrBlockedPublicMetadataDoesNotAuthorizeStream() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/tracks/9" -> ok(scTrack(9, policy = "BLOCK"))
+                "/v2/media/9" -> error("Blocked track must not request stream")
+                else -> reply(401, "{}")
+            }
+        }
+        assertFailsWith<Unplayable> { core().stream("sc:9") }
+        assertEquals(0, count("/v2/media/9"))
+    }
+
+    @Test
+    fun guestRequiresExactIdentityAndFreshAuthorization() = runBlocking<Unit> {
+        val privateJson = scTrack(9).replace("\"sharing\": \"public\"", "\"sharing\": \"private\"")
+        val missingGrant = scTrack(9).replace("\"track_authorization\": \"auth\",", "")
+        for (metadata in listOf(scTrack(10), privateJson, missingGrant,
+            scTrack(9, policy = "SNIP").replace("\"snipped\": true", "\"snipped\": false"))) {
+            handler = { hit -> if (hit.path == "/v2/tracks/9") ok(metadata) else error("Invalid metadata cannot resolve media") }
+            assertFailsWith<Unplayable> { core().stream("sc:9") }
+        }
+        assertEquals(0, count("/v2/media/9"))
+    }
+
+    @Test
+    fun backgroundRefusalRechecksOnForegroundEvenAfterPublicPlayback() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit ->
+            if (hit.auth != null) reply(401, "{}") else when (hit.path) {
+                "/v2/tracks/9" -> ok(scTrack(9))
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        val core = core(clients(publicId = { oldId }))
+        var foreground = false
+        core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { foreground })
+        val banner = async(start = CoroutineStart.UNDISPATCHED) { core.reloginNeeded.first() }
+        assertFailsWith<ServiceError> { core.withSoundCloud { it.account() } }
+        assertFalse(banner.isCompleted)
+        assertIs<StreamSource.Hls>(core.stream("sc:9"))
+        foreground = true
+        core.checkSoundCloudOnForeground()
+        withTimeout(5_000) { banner.await() }
+        assertFalse(core.soundCloudSignedIn())
+    }
+
+    @Test
+    fun deniedResourceWithHealthyAccountDoesNotShowBanner() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.path == "/v2/me") ok(me) else reply(403, "{}") }
+        val core = core()
+        assertFailsWith<ServiceError> { core.withSoundCloud { it.trackJson("9") } }
+        assertTrue(core.soundCloudSignedIn())
+    }
+
+    @Test
+    fun soundCloudStreamObtainsFreshGrantForEveryResolution() = runBlocking<Unit> {
         streamHandler()
         val core = core()
         val expected = StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160")
-        assertEquals(expected, core.stream("sc:9"))
-        assertEquals(expected, core.stream("sc:9"))
-        assertEquals(1, count("/v2/media/9"))
-
-        now += MusicCore.STREAM_TTL_MS - 1
-        core.stream("sc:9")
-        assertEquals(1, count("/v2/media/9"))
-
-        now += 2
-        core.stream("sc:9")
-        assertEquals(2, count("/v2/media/9"))
+        repeat(3) { assertEquals(expected, core.stream("sc:9")) }
+        assertEquals(3, count("/v2/tracks/9"))
+        assertEquals(3, count("/v2/media/9"))
     }
 
     @Test
@@ -711,7 +760,7 @@ class MusicCoreTest {
         assertEquals(2, count("/v2/media/9"))
         core.configure(maxKbps = 192, soundCloudViaYandex = true)
         core.stream("sc:9")
-        assertEquals(2, count("/v2/media/9"))
+        assertEquals(3, count("/v2/media/9"))
     }
 
     @Test
@@ -891,7 +940,7 @@ class MusicCoreTest {
         val gate = CountDownLatch(1)
         val core = MusicCore(gatedStore(gate), clients(), clockMs = { now })
 
-        val search = async { core.search("q", Service.Soundcloud) }
+        val search = async { core.withSoundCloud { it.search("q", 30) } }
         delay(100)
         assertFalse(search.isCompleted)
         gate.countDown()
@@ -918,7 +967,7 @@ class MusicCoreTest {
     @Test
     fun cancelledReloginHookDoesNotBlockNextAttempt() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
-        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
         val asked = AtomicInteger()
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin(
@@ -926,10 +975,10 @@ class MusicCoreTest {
             { true },
         )
 
-        assertFailsWith<CancellationException> { core.search("q", Service.Soundcloud) }
+        assertFailsWith<CancellationException> { core.withSoundCloud { it.search("q", 30) } }
         assertEquals(1, asked.get())
 
-        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(1, core.withSoundCloud { it.search("q", 30) }.size)
         assertEquals(2, asked.get())
         assertEquals("fresh", core.soundCloudToken())
     }
@@ -937,7 +986,7 @@ class MusicCoreTest {
     @Test
     fun crashedReloginHookDoesNotBlockNextAttempt() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
-        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
         val asked = AtomicInteger()
         val core = core(clients(publicId = { oldId }))
         core.setSoundCloudRelogin(
@@ -945,10 +994,10 @@ class MusicCoreTest {
             { true },
         )
 
-        assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertFailsWith<ServiceError> { core.withSoundCloud { it.search("q", 30) } }
         now += 60_000 // мимо повтора исхода «окно не вышло»
 
-        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(1, core.withSoundCloud { it.search("q", 30) }.size)
         assertEquals(2, asked.get())
     }
 

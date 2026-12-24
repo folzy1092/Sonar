@@ -430,7 +430,7 @@ struct RouteScreen: View {
         case .liked: PlaylistScreen(source: .liked)
         case .downloaded: PlaylistScreen(source: .downloaded)
         case .recent: PlaylistScreen(source: .recent)
-        case let .playlist(playlist): PlaylistScreen(source: .service(playlist))
+        case let .playlist(playlist, scope): PlaylistScreen(source: .service(playlist), originScope: scope)
         case let .sonarPlaylist(id): PlaylistScreen(source: .sonar(id))
         case let .smartPlaylist(id): SmartPlaylistScreen(id: id)
         case let .artist(ref, name): ArtistScreen(ref: ref, name: name)

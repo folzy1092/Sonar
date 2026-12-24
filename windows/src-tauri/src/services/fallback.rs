@@ -379,7 +379,7 @@ impl Core {
     let json = match (cached, &sc_id, meta) {
       (Some(j), _, _) => Some(j),
       (None, Some(id), None) => {
-        let creds = self.sc_creds(false).await.ok()?.0;
+        let creds = self.sc_public_creds(false).await.ok()?;
         soundcloud::SoundCloud { http: &self.http(), creds: &creds }.track_json(id).await.ok()
       }
       _ => None,

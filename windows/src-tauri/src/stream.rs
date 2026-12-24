@@ -521,7 +521,7 @@ pub async fn fetch_into(
   cap: Option<u64>,
   stop: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<(), FetchErr> {
-  match core.resolve(track_ref, false).await.map_err(failed)? {
+  match core.resolve_for_download(track_ref).await.map_err(failed)? {
     Source::Hls { url, .. } => {
       let up = core.http().get(&url).header("User-Agent", UA).send().await.map_err(failed)?;
       if !up.status().is_success() {

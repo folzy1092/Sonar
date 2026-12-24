@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -33,6 +34,14 @@ enum LinkItem: Sendable {
 /// трек SoundCloud → тот же на Яндексе ради FLAC / 320. Экраны и плеер ходят в сервисы
 /// только через него. В сервисы ходит сам телефон, со своего IP (SPEC §9).
 /// Android-порт: `android/app/src/main/java/com/folzy/sonar/core/providers/MusicCore.kt` (+ `SoundCloudSession.kt`, `Links.kt`; `myPlaylists` / `playlist(_ ref)` — `MusicCorePlaylists.kt`) — **менять в обоих местах**.
+/// The UI can synchronously fence an import commit against a provider/account replacement.
+private final class SoundCloudEpochBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var epoch = UUID()
+    func value() -> UUID { lock.withLock { epoch } }
+    func rotate() { lock.withLock { epoch = UUID() } }
+}
+
 actor MusicCore {
     /// «Все треки» исполнителей, открытых последними (IOS_COMPACT Э6).
     var artistTracksCache: [String: [ArtistTrack]] = [:]
@@ -46,6 +55,44 @@ actor MusicCore {
     var yandex: StoredService<YandexCreds>?
     /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
     private var publicClientId: String?
+    private var publicRefreshAt: Date?
+    private var publicRefreshTask: Task<String, Error>?
+    private var accountForegroundCheckAt: Date?
+    private static let soundCloudPendingKey = "sonar.soundcloud.account_check_pending"
+    private static let soundCloudStaleKey = "sonar.soundcloud.account_rejected"
+    private static let soundCloudScopeKey = "sonar.soundcloud.account_health_scope"
+    /// Local-only opaque binding to the exact saved credential; never expose or synchronize it.
+    private static func healthScope(_ stored: StoredService<SoundCloudCreds>?) -> String? {
+        guard let stored, let token = stored.creds.oauthToken, !token.isEmpty else { return nil }
+        let bytes = Data(((stored.account.uid ?? "") + "|" + token).utf8)
+        return Data(SHA256.hash(data: bytes)).base64EncodedString()
+    }
+    private func persistSoundCloudHealthScope() {
+        let defaults = UserDefaults.standard
+        let scope = Self.healthScope(soundCloud)
+        if defaults.string(forKey: Self.soundCloudScopeKey) != scope {
+            defaults.set(false, forKey: Self.soundCloudPendingKey)
+            defaults.set(false, forKey: Self.soundCloudStaleKey)
+            defaults.set(scope, forKey: Self.soundCloudScopeKey)
+        }
+    }
+    private var soundCloudPending: Bool {
+        get {
+            guard let scope = Self.healthScope(soundCloud),
+                  UserDefaults.standard.string(forKey: Self.soundCloudScopeKey) == scope else { return false }
+            return UserDefaults.standard.bool(forKey: Self.soundCloudPendingKey)
+        }
+        set {
+            persistSoundCloudHealthScope()
+            UserDefaults.standard.set(newValue, forKey: Self.soundCloudPendingKey)
+        }
+    }
+    private func clearSoundCloudPlaybackCaches() {
+        soundCloudRaw.removeAll()
+        streams = streams.filter { !$0.key.hasPrefix("sc:") }
+        aliases.removeAll()
+        routed.removeAll()
+    }
     /// Тихий вход SoundCloud (скрытый WKWebView, `SoundCloudSilentLogin`) — ставит приложение, у ядра
     /// нет WebView. Прежний `oauth_token` → исход (`SoundCloudRepair.Silent`).
     private var soundCloudRelogin: (@Sendable (String?) async -> SoundCloudRepair.Silent)?
@@ -59,26 +106,30 @@ actor MusicCore {
     /// а не открывает окно ещё на 20 с (как ПК `login::soundcloud_silent`).
     private var lastSilent: (at: Date, old: String?, outcome: SoundCloudRepair.Silent)?
     private static let silentReuse: TimeInterval = 30
-    /// Отказы токена подряд — плашка только со второго (PACK_3 §2.4, `SoundCloudRepair.Strikes`).
-    private var soundCloudStrikes = SoundCloudRepair.Strikes()
     /// Починить не вышло — до нового входа плашку не повторяем и тихий вход не зовём.
     private var soundCloudStale = false
+    private var soundCloudPendingWarning = false
     private enum RepairDecision: Sendable {
         case retry(SoundCloudCreds), profileValid, failure(any Error)
     }
-    private var soundCloudEpoch = UUID()
+    private nonisolated let soundCloudEpochBox = SoundCloudEpochBox()
+    private var soundCloudEpoch: UUID { soundCloudEpochBox.value() }
     private var repairFlight = SoundCloudRepair.Flight<RepairDecision>()
     private var repairBackoff: (at: ContinuousClock.Instant, foreground: Bool, decision: RepairDecision)?
 
     private func resetSoundCloudSession() {
-        soundCloudEpoch = UUID()
+        soundCloudEpochBox.rotate()
         repairFlight = .init()
         repairBackoff = nil
         soundCloudReloginTask?.cancel()
         soundCloudReloginTask = nil
         lastSilent = nil
-        soundCloudStrikes = .init()
         soundCloudStale = false
+        UserDefaults.standard.set(false, forKey: Self.soundCloudStaleKey)
+        soundCloudPending = false
+        soundCloudPendingWarning = false
+        accountForegroundCheckAt = nil
+        clearSoundCloudPlaybackCaches()
     }
     /// Сырой JSON треков SoundCloud — в нём варианты потока.
     var soundCloudRaw: [String: JSONValue] = [:]
@@ -103,7 +154,11 @@ actor MusicCore {
     private var youTubeHigh = true
 
     init() {
-        soundCloud = ServiceVault.load(Service.soundcloud.info.key)
+        let stored: StoredService<SoundCloudCreds>? = ServiceVault.load(Service.soundcloud.info.key)
+        soundCloud = stored
+        let scope = Self.healthScope(stored)
+        soundCloudStale = scope != nil && UserDefaults.standard.string(forKey: Self.soundCloudScopeKey) == scope &&
+            UserDefaults.standard.bool(forKey: Self.soundCloudStaleKey)
         yandex = ServiceVault.load(Service.yandex.info.key)
         youtube = ServiceVault.load(Service.youtube.info.key)
     }
@@ -152,7 +207,12 @@ actor MusicCore {
         let creds = SoundCloudCreds(clientId: creds.clientId.trimmingCharacters(in: .whitespacesAndNewlines),
                                     oauthToken: creds.oauthToken?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty)
         guard creds.clientId.count >= 20 else { throw ServiceError(message: "client_id SoundCloud — строка из 32 символов") }
-        let account = try await SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken).account()
+        let epoch = soundCloudEpoch
+        let account = try await HTTP.$fresh.withValue(true) { try await SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken).account() }
+        guard epoch == soundCloudEpoch else { throw CancellationError() }
+        guard creds.oauthToken?.isEmpty != false || account.uid?.isEmpty == false else {
+            throw SoundCloudRepair.VerificationPending()
+        }
         let stored = StoredService(creds: creds, account: account)
         ServiceVault.save("soundcloud", stored)
         soundCloud = stored
@@ -171,13 +231,32 @@ actor MusicCore {
             guard epoch == soundCloudEpoch, let uid = profile.uid, !uid.isEmpty,
                   stored.account.uid == nil || stored.account.uid == uid else { return !soundCloudStale }
             soundCloudStale = false
-            soundCloudStrikes = .init()
+            UserDefaults.standard.set(false, forKey: Self.soundCloudStaleKey)
+            soundCloudPending = false
+            if soundCloudPendingWarning {
+                soundCloudPendingWarning = false
+                NotificationCenter.default.post(name: .servicesChanged, object: nil)
+            }
             repairBackoff = nil
             return true
         } catch { return !soundCloudStale }
     }
 
     func soundCloudNeedsLogin() -> Bool { soundCloudStale }
+    func soundCloudShouldShowWarning() -> Bool { soundCloudStale || soundCloudPendingWarning }
+    func soundCloudAccountRefreshPending() -> Bool { soundCloud?.creds.oauthToken?.isEmpty == false && soundCloudPending && !soundCloudStale }
+    nonisolated func soundCloudSessionEpoch() -> UUID { soundCloudEpochBox.value() }
+    /// A failed background account check is replayed on foreground independently of guest playback.
+    func recheckSoundCloudOnForeground() async {
+        guard !soundCloudStale, let stored = soundCloud,
+              stored.creds.oauthToken?.isEmpty == false else { return }
+        if !soundCloudPending, let last = accountForegroundCheckAt, Date().timeIntervalSince(last) < 300 { return }
+        accountForegroundCheckAt = Date()
+        let epoch = soundCloudEpoch
+        let entry = repairFlight.join { await self.recoverSoundCloud(stored.creds, epoch: epoch) }
+        _ = await entry.task.value
+        repairFlight.finish(entry.id)
+    }
 
     func setSoundCloudRelogin(_ hook: @escaping @Sendable (String?) async -> SoundCloudRepair.Silent,
                               ready: @escaping @Sendable () async -> Bool) {
@@ -239,10 +318,51 @@ actor MusicCore {
         return (SoundCloud(clientId: id), true)
     }
 
+    /// The public client never carries the account credential. Refresh its ID once, coalescing requests
+    /// and respecting a retry cooldown. No authenticated response cache is used in this lane.
+    private func publicSoundCloudClient(renew: Bool = false) async throws -> SoundCloud {
+        if !renew, let id = publicClientId ?? soundCloud?.creds.clientId {
+            return SoundCloud(clientId: id, oauthToken: nil)
+        }
+        if let task = publicRefreshTask {
+            return SoundCloud(clientId: try await task.value, oauthToken: nil)
+        }
+        if renew, let last = publicRefreshAt, Date().timeIntervalSince(last) < 60 {
+            throw ServiceError.http("SoundCloud", 401)
+        }
+        publicRefreshAt = Date()
+        let task = Task { try await SoundCloud.publicClientId() }
+        publicRefreshTask = task
+        defer { publicRefreshTask = nil }
+        let id = try await task.value
+        publicClientId = id
+        return SoundCloud(clientId: id, oauthToken: nil)
+    }
+
+    func withPublicSoundCloud<T: Sendable>(_ call: @Sendable (SoundCloud) async throws -> T) async throws -> T {
+        let epoch = soundCloudEpoch
+        func run(_ client: SoundCloud) async throws -> T {
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            let value = try await HTTP.$fresh.withValue(true) { try await call(client) }
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            return value
+        }
+        let client = try await publicSoundCloudClient()
+        do { return try await run(client) }
+        catch where Self.isAuthError(error) {
+            let refreshed = try await publicSoundCloudClient(renew: true)
+            guard refreshed.clientId != client.clientId else { throw error }
+            return try await run(refreshed)
+        }
+    }
+
     /// Вызов SoundCloud с починкой ключей при 401/403: публичный client_id — берём свежий; свои ключи —
     /// свежий client_id, тихий вход, иначе плашка «Войди заново» (`SoundCloudRepair`).
     func withSoundCloud<T: Sendable>(_ call: @Sendable (SoundCloud) async throws -> T) async throws -> T {
         let epoch = soundCloudEpoch, stored = soundCloud?.creds
+        if soundCloudStale, stored?.oauthToken?.isEmpty == false {
+            throw ServiceError(message: SoundCloudRepair.reloginMessage)
+        }
         func run(_ client: SoundCloud) async throws -> T {
             guard epoch == soundCloudEpoch else { throw CancellationError() }
             let value = try await call(client)
@@ -315,7 +435,10 @@ actor MusicCore {
             let account = try await HTTP.$fresh.withValue(true) {
                 try await SoundCloud(clientId: creds.clientId, oauthToken: creds.oauthToken).account()
             }
-            guard let uid = account.uid, !uid.isEmpty, stored.account.uid == nil || uid == stored.account.uid else {
+            guard let uid = account.uid, !uid.isEmpty else { throw SoundCloudRepair.VerificationPending() }
+            // Legacy unknown owner may validate the same credential, never import a different account token.
+            guard stored.account.uid == uid ||
+                  (stored.account.uid == nil && creds.oauthToken == failed.oauthToken) else {
                 throw SoundCloudRepair.VerificationPending()
             }
         }
@@ -324,14 +447,19 @@ actor MusicCore {
         do {
             try await verify(failed)
             guard soundCloudEpoch == epoch, soundCloud?.creds == failed else { return .failure(CancellationError()) }
-            soundCloudStrikes = .init()
+            soundCloudPending = false
+            if soundCloudPendingWarning {
+                soundCloudPendingWarning = false
+                NotificationCenter.default.post(name: .servicesChanged, object: nil)
+            }
             return hold(.profileValid)
         } catch {
             guard soundCloudEpoch == epoch, soundCloud?.creds == failed else { return .failure(CancellationError()) }
             guard Self.isAuthError(error) else { return hold(.failure(SoundCloudRepair.inconclusive(error))) }
             refusal = error
+            soundCloudPending = true
+            clearSoundCloudPlaybackCaches()
         }
-        if soundCloudStrikes.inBurst(Date()) { return hold(.failure(SoundCloudRepair.VerificationPending())) }
         let out = await SoundCloudRepair.repair(
             old: failed, error: refusal, call: verify, freshId: { try await SoundCloud.publicClientId() },
             relogin: { ready ? await self.silentSoundCloudLogin($0) : .windowFailed },
@@ -343,24 +471,40 @@ actor MusicCore {
             let updated = StoredService(creds: save.creds, account: stored.account)
             ServiceVault.save("soundcloud", updated)
             soundCloud = updated
-            soundCloudStrikes = .init()
+            UserDefaults.standard.set(false, forKey: Self.soundCloudStaleKey)
+            soundCloudPending = false
+            if soundCloudPendingWarning {
+                soundCloudPendingWarning = false
+                NotificationCenter.default.post(name: .servicesChanged, object: nil)
+            }
             repairBackoff = nil
-            streams.removeAll()
+            clearSoundCloudPlaybackCaches()
             CrashLog.note(save.fix.journal)
             return .retry(save.creds)
         }
-        if !out.relogin || !ready || !stillReady {
-            if !ready || !stillReady { CrashLog.note(SoundCloudRepair.journalDeferred) }
-            if !out.relogin, case .failure(let reason) = out.result { return hold(.failure(reason)) }
+        // The /me refusal and completed repair chain establish account rejection (not a track
+        // denial). If the login window cannot run, persist the deferred check and replay on active.
+        if !ready || !stillReady {
+            CrashLog.note(SoundCloudRepair.journalDeferred)
             return hold(.failure(SoundCloudRepair.VerificationPending()))
         }
-        soundCloudStrikes = soundCloudStrikes.refused(Date())
-        if !soundCloudStrikes.plaqueDue {
-            CrashLog.note(SoundCloudRepair.journalFirstStrike)
+        if SoundCloudRepair.confirmedWindowFailure(out.notes) {
+            // Account access was rejected, but the window didn't open. Make this actionable
+            // without freezing the account into a permanent stale state.
+            if !soundCloudPendingWarning {
+                soundCloudPendingWarning = true
+                NotificationCenter.default.post(name: SoundCloudRepair.reloginNeeded, object: nil)
+            }
+            return hold(.failure(SoundCloudRepair.VerificationPending()))
+        }
+        guard out.relogin else {
+            if case .failure(let reason) = out.result { return hold(.failure(reason)) }
             return hold(.failure(SoundCloudRepair.VerificationPending()))
         }
         CrashLog.warn(SoundCloudRepair.journalRelogin)
         soundCloudStale = true
+        UserDefaults.standard.set(true, forKey: Self.soundCloudStaleKey)
+        clearSoundCloudPlaybackCaches()
         NotificationCenter.default.post(name: SoundCloudRepair.reloginNeeded, object: nil)
         return .failure(ServiceError(message: SoundCloudRepair.reloginMessage))
     }
@@ -383,6 +527,7 @@ actor MusicCore {
     /// заранее — чтобы в фоне (экран заблокирован, играют треки) он не протух. Сайт отдал тот же токен —
     /// ничего не меняем. Ошибки молча: это профилактика, не починка.
     func refreshSoundCloudIfOld(maxAge: TimeInterval = 6 * 3600) async {
+        if soundCloudPending { return }
         guard let stored = soundCloud, let old = stored.creds.oauthToken, !old.isEmpty, !soundCloudStale else { return }
         let epoch = soundCloudEpoch
         let last = UserDefaults.standard.double(forKey: Self.refreshedKey)
@@ -394,11 +539,12 @@ actor MusicCore {
         // новый токен сохраняем, только если он рабочий
         guard let verified = try? await HTTP.$fresh.withValue(true, operation: {
             try await SoundCloud(clientId: creds.clientId, oauthToken: token).account()
-        }), let uid = verified.uid, !uid.isEmpty, stored.account.uid == nil || stored.account.uid == uid,
+        }), let uid = verified.uid, !uid.isEmpty, stored.account.uid == uid,
             epoch == soundCloudEpoch, soundCloud?.creds == stored.creds else { return }
         ServiceVault.save("soundcloud", StoredService(creds: creds, account: stored.account))
         soundCloud = StoredService(creds: creds, account: stored.account)
-        streams.removeAll()
+        soundCloudPending = false
+        clearSoundCloudPlaybackCaches()
         CrashLog.note("SoundCloud: вход освежён заранее при открытии Sonar")
     }
 
@@ -457,7 +603,7 @@ actor MusicCore {
     func search(_ query: String, in service: Service, limit: Int = 30) async throws -> [Track] {
         switch service {
         case .soundcloud:
-            let found = try await withSoundCloud { try await $0.search(query, limit: limit) }
+            let found = try await withPublicSoundCloud { try await $0.search(query, limit: limit) }
             return keep(found.map(\.json))
         case .yandex:
             return try await yandexClient().search(query, limit: limit)
@@ -468,7 +614,7 @@ actor MusicCore {
 
     func searchMore(_ query: String, in service: Service, limit: Int = 12) async throws -> SearchResults {
         let found = switch service {
-        case .soundcloud: try await withSoundCloud { try await $0.searchMore(query, limit: limit) }
+        case .soundcloud: try await withPublicSoundCloud { try await $0.searchMore(query, limit: limit) }
         case .yandex: try await yandexClient().searchMore(query, limit: limit)
         case .youtube: try await youTubeClient().searchMore(query, limit: limit)
         }
@@ -501,7 +647,7 @@ actor MusicCore {
             throw ServiceError(message: "Apple Music: перенос плейлиста по ссылке пока только на ПК")
         case let .soundCloud(short):
             let url = try await expandedSoundCloud(short)
-            let json = try await withSoundCloud { try await $0.resolve(url) }
+            let json = try await withPublicSoundCloud { try await $0.resolve(url) }
             let nothing = ServiceError(message: "SoundCloud: по ссылке ничего не нашлось")
             switch json["kind"].string {
             case "track":
@@ -546,7 +692,7 @@ actor MusicCore {
         let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return [] }
         switch parts[0] {
-        case "sc": return keep(try await withSoundCloud { try await $0.related(parts[1], limit: limit) })
+        case "sc": return keep(try await withPublicSoundCloud { try await $0.related(parts[1], limit: limit) })
         case "ym": return try await yandexClient().similar(parts[1])
         case "yt": return Array(try await youTubeClient().similar(parts[1]).prefix(limit))
         default: return []
@@ -578,7 +724,7 @@ actor MusicCore {
         let (kind, id) = try Self.split(ref)
         switch kind {
         case "sca":
-            let (user, top, albums) = try await withSoundCloud { client in
+            let (user, top, albums) = try await withPublicSoundCloud { client in
                 async let user = client.user(id)
                 async let top = try? client.topTracks(id, limit: 10)
                 async let albums = try? client.userAlbums(id)
@@ -604,8 +750,17 @@ actor MusicCore {
         let (kind, id) = try Self.split(ref)
         switch kind {
         case "scalb":
-            let (head, raw) = try await withSoundCloud { try await $0.playlist(id) }
-            guard let album = SoundCloud.parseAlbum(head) else { throw ServiceError(message: "SoundCloud: альбом не найден") }
+            let epoch = soundCloudEpoch
+            let (head, raw): (head: JSONValue, tracks: [JSONValue])
+            do { (head, raw) = try await withPublicSoundCloud { try await $0.playlist(id) } }
+            catch {
+                guard epoch == soundCloudEpoch else { throw CancellationError() }
+                guard !soundCloudStale, !soundCloudPending, soundCloud?.creds.oauthToken?.isEmpty == false,
+                      SoundCloudRepair.mayTryPersonalPlayback(after: error) else { throw error }
+                (head, raw) = try await withSoundCloud { try await $0.playlist(id) }
+            }
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            guard head["id"].idString == id, let album = SoundCloud.parseAlbum(head) else { throw ServiceError(message: "SoundCloud: альбом не найден") }
             return (album, keep(raw))
         case "ymalb":
             return try await yandexClient().album(id)
@@ -622,7 +777,7 @@ actor MusicCore {
     func artistTop(_ ref: String, limit: Int) async throws -> [Track] {
         let (kind, id) = try Self.split(ref)
         switch kind {
-        case "sca": return keep(try await withSoundCloud { try await $0.topTracks(id, limit: limit) })
+        case "sca": return keep(try await withPublicSoundCloud { try await $0.topTracks(id, limit: limit) })
         case "yma": return Array(try await yandexClient().artist(id).top.prefix(limit))
         case "yta": return Array(try await youTubeClient().artist(id).top.prefix(limit))
         case "spa": return Array(try await SpotifyCore.shared.artist(id).tracks.prefix(limit))
@@ -634,14 +789,14 @@ actor MusicCore {
     func artistReposts(_ ref: String, limit: Int) async throws -> [Track] {
         let (kind, id) = try Self.split(ref)
         guard kind == "sca" else { return [] }
-        return keep(try await withSoundCloud { try await $0.userReposts(id, limit: limit) })
+        return keep(try await withPublicSoundCloud { try await $0.userReposts(id, limit: limit) })
     }
 
     /// Альбомы и синглы исполнителя — для «Релизов».
     func artistAlbums(_ ref: String) async throws -> [Album] {
         let (kind, id) = try Self.split(ref)
         switch kind {
-        case "sca": return try await withSoundCloud { try await $0.userAlbums(id) }
+        case "sca": return try await withPublicSoundCloud { try await $0.userAlbums(id) }
         case "yma": return try await yandexClient().artist(id).albums
         case "yta": return try await youTubeClient().artist(id).albums
         case "spa": return try await SpotifyCore.shared.artistAlbums(id)
@@ -687,11 +842,24 @@ actor MusicCore {
     /// Свои плейлисты подключённых сервисов для Медиатеки: сначала SoundCloud (первым — «Лайки
     /// SoundCloud», нужен OAuth-токен), потом Яндекс («Мне нравится» первым), потом YouTube Music
     /// («Лайки YouTube Music» первыми, нужен вход), Spotify («Любимые треки» первыми) — последним. Ошибка одного сервиса не мешает другому.
-    func myPlaylists() async -> [ServicePlaylist] {
+    struct ServicePlaylistsSnapshot: Sendable {
+        let playlists: [ServicePlaylist]
+        let failures: [ServiceID: String]
+    }
+
+    func myPlaylists() async -> [ServicePlaylist] { await myPlaylistsSnapshot().playlists }
+
+    func myPlaylistsSnapshot() async -> ServicePlaylistsSnapshot {
         var out: [ServicePlaylist] = []
+        var failures: [ServiceID: String] = [:]
         if let soundCloud, soundCloud.creds.oauthToken?.isEmpty == false, let uid = soundCloud.account.uid {
-            out.append(ServicePlaylist(ref: "scpl:likes", title: "Лайки SoundCloud", owner: soundCloud.account.name ?? "", coverURL: nil, trackCount: 0))
-            out += (try? await withSoundCloud { try await $0.userPlaylists(uid) }) ?? []
+            do {
+                let lists = try await withSoundCloud { try await $0.userPlaylists(uid) }
+                out.append(ServicePlaylist(ref: "scpl:likes", title: "Лайки SoundCloud", owner: soundCloud.account.name ?? "", coverURL: nil, trackCount: 0))
+                out += lists
+            } catch {
+                failures[.sc] = "SoundCloud: обновление библиотеки приостановлено"
+            }
         }
         if let yandex, let uid = yandex.account.uid {
             out.append(ServicePlaylist(ref: "ympl:likes", title: "Мне нравится", owner: yandex.account.name ?? "", coverURL: nil, trackCount: 0))
@@ -704,7 +872,7 @@ actor MusicCore {
             out.append(ServicePlaylist(ref: Self.youTubeLikesRef, title: YouTube.likesTitle, owner: youtube.account.name ?? "", coverURL: nil, trackCount: 0))
             out += (try? await YouTube(creds: youtube.creds).libraryPlaylists()) ?? []
         }
-        return out + (await SpotifyCore.shared.playlists())
+        return ServicePlaylistsSnapshot(playlists: out + (await SpotifyCore.shared.playlists()), failures: failures)
     }
 
     /// «Лайки YouTube Music» («Понравившиеся», нужен вход).
@@ -726,8 +894,17 @@ actor MusicCore {
             return (ServicePlaylist(ref: ref, title: "Лайки SoundCloud", owner: soundCloud.account.name ?? "",
                                     coverURL: tracks.first?.coverURL, trackCount: tracks.count), tracks)
         case ("scpl", _):
-            let (head, raw) = try await withSoundCloud { try await $0.playlist(id) }
-            guard let playlist = SoundCloud.parsePlaylist(head) else { throw ServiceError(message: "SoundCloud: плейлист не найден") }
+            let epoch = soundCloudEpoch
+            let (head, raw): (head: JSONValue, tracks: [JSONValue])
+            do { (head, raw) = try await withPublicSoundCloud { try await $0.playlist(id) } }
+            catch {
+                guard epoch == soundCloudEpoch else { throw CancellationError() }
+                guard !soundCloudStale, !soundCloudPending, soundCloud?.creds.oauthToken?.isEmpty == false,
+                      SoundCloudRepair.mayTryPersonalPlayback(after: error) else { throw error }
+                (head, raw) = try await withSoundCloud { try await $0.playlist(id) }
+            }
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            guard head["id"].idString == id, let playlist = SoundCloud.parsePlaylist(head) else { throw ServiceError(message: "SoundCloud: плейлист не найден") }
             return (playlist, keep(raw))
         case ("ympl", "likes"):
             guard let yandex, let uid = yandex.account.uid else { throw ServiceError(message: "Яндекс Музыка не подключена — открой Профиль → Сервисы") }
@@ -775,37 +952,33 @@ actor MusicCore {
             return source
         case "sc":
             if soundCloudViaYandex, let source = await twinDownload(ref, id: id) { return source }
-            var json = soundCloudRaw[ref]
-            if json == nil {
-                json = try await withSoundCloud { try await $0.trackJSON(id) }
-                soundCloudRaw[ref] = json
-            }
-            if let json, let progressive = SoundCloud.pickProgressive(json) {
-                var stream = try? await withSoundCloud { try await $0.stream(json, transcoding: progressive) }
-                if stream == nil, let fresh = try? await withSoundCloud({ try await $0.trackJSON(id) }),
-                   let again = SoundCloud.pickProgressive(fresh) {
-                    // в сохранённом JSON могла протухнуть track_authorization
-                    soundCloudRaw[ref] = fresh
-                    stream = try? await withSoundCloud { try await $0.stream(fresh, transcoding: again) }
+            if let source = try await withSoundCloud({ client -> DownloadSource? in
+                let json = try await HTTP.$fresh.withValue(true) { try await client.trackJSON(id) }
+                if let progressive = SoundCloud.pickProgressive(json) {
+                    do {
+                        if let source = DownloadSource.from(try await client.stream(json, transcoding: progressive)) { return source }
+                    } catch where !Self.isAuthError(error) {
+                        let again = try await HTTP.$fresh.withValue(true) { try await client.trackJSON(id) }
+                        if let transcoding = SoundCloud.pickProgressive(again) {
+                            do {
+                                if let source = DownloadSource.from(try await client.stream(again, transcoding: transcoding)) { return source }
+                            } catch where !Self.isAuthError(error) { }
+                        }
+                    }
                 }
-                if let stream, let source = DownloadSource.from(stream) { return source }
-            }
-            if let source = await soundCloudHLS(ref) { return source }
+                guard let transcoding = SoundCloud.pickTranscoding(json),
+                      transcoding["format"]["protocol"].string == "hls", transcoding["snipped"].bool != true else { return nil }
+                do {
+                    guard case let .hls(url, quality) = try await client.stream(json, transcoding: transcoding) else { return nil }
+                    let mpeg = transcoding["format"]["mime_type"].string == "audio/mpeg"
+                    return DownloadSource(url: url, fileExtension: mpeg ? "mp3" : "m4a", quality: quality, isHLS: true)
+                } catch where !Self.isAuthError(error) { return nil }
+            }) { return source }
             if !soundCloudViaYandex, let source = await twinDownload(ref, id: id) { return source }
             throw cannot
         default:
             throw ServiceError(message: "Неизвестный источник в \(ref)")
         }
-    }
-
-    /// Лучший HLS SoundCloud (AAC → mp3), не превью — склеить в файл.
-    private func soundCloudHLS(_ ref: String) async -> DownloadSource? {
-        guard let json = soundCloudRaw[ref], let transcoding = SoundCloud.pickTranscoding(json),
-              transcoding["format"]["protocol"].string == "hls", transcoding["snipped"].bool != true,
-              case let .hls(url, quality)? = try? await withSoundCloud({ try await $0.stream(json, transcoding: transcoding) })
-        else { return nil }
-        let mpeg = transcoding["format"]["mime_type"].string == "audio/mpeg"
-        return DownloadSource(url: url, fileExtension: mpeg ? "mp3" : "m4a", quality: quality, isHLS: true)
     }
 
     /// Тот же трек на Яндексе файлом (сверка и память пар — общие с резервом).
@@ -833,10 +1006,10 @@ actor MusicCore {
             case "yt": try await youTubeStream(parts[1], fresh: true)
             default: try await soundCloudStream(ref, id: parts[1], fresh: true)
             }
-            streams[ref] = (source, Date())
+            if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
             return source
         }
-        if !fresh, let cached = streams[ref], Date().timeIntervalSince(cached.at) < Self.streamTTL {
+        if !fresh, !ref.hasPrefix("sc:"), let cached = streams[ref], Date().timeIntervalSince(cached.at) < Self.streamTTL {
             return cached.source
         }
         let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
@@ -852,30 +1025,53 @@ actor MusicCore {
         default:
             throw ServiceError(message: "Неизвестный источник в \(ref)")
         }
-        streams[ref] = (source, Date())
+        if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
         return source
     }
 
     /// Поток SoundCloud. Только отрывок (`policy: SNIP`, обрезанный вариант) — `Unplayable` с превью:
     /// резерв найдёт полный трек, а нет — сыграет отрывок.
     private func soundCloudStream(_ ref: String, id: String, fresh: Bool) async throws -> StreamSource {
-        let cached = fresh ? nil : soundCloudRaw[ref]
-        let played: (json: JSONValue, source: StreamSource)
+        let epoch = soundCloudEpoch
+        // Guest resolution never reads account-derived raw track JSON, authorizations or stream URLs.
         do {
-            played = try await withSoundCloud { client in
-                let json = if let cached, !HTTP.fresh { cached } else { try await client.trackJSON(id) }
-                return (json, try await client.stream(json))
+            let played = try await withPublicSoundCloud { try await $0.publicPlayback(id) }
+            if SoundCloud.isSnippet(played.json) {
+                throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок", preview: played.source)
             }
-        } catch where cached != nil && FallbackGate.mayRetryOwn(error) {
-            // в сохранённом JSON могла протухнуть track_authorization — берём трек заново
-            let json = try await withSoundCloud { try await $0.trackJSON(id) }
-            played = (json, try await withSoundCloud { try await $0.stream(json) })
+            return played.source
+        } catch {
+            // Access-restricted tracks retain the existing authenticated route only if the
+            // user actually has a connected, non-rejected account. No guest denial is bypassed.
+            guard epoch == soundCloudEpoch, !soundCloudStale, !soundCloudPending,
+                  soundCloud?.creds.oauthToken?.isEmpty == false,
+                  SoundCloudRepair.mayTryPersonalPlayback(after: error) else { throw error }
+            let guestError = error
+            do {
+                let played = try await withSoundCloud { client in
+                    let json = try await HTTP.$fresh.withValue(true) { try await client.trackJSON(id) }
+                    guard json["id"].idString == id, json["policy"].string != "BLOCK" else {
+                        throw Unplayable(reason: .unavailable, message: "SoundCloud: у трека нет доступного потока")
+                    }
+                    return (json, try await client.stream(json))
+                }
+                if SoundCloud.isSnippet(played.0) {
+                    throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок", preview: played.1)
+                }
+                return played.1
+            } catch {
+                // A failed personal path cannot invalidate an already authorized public preview.
+                guard epoch == soundCloudEpoch else { throw CancellationError() }
+                try Task.checkCancellation()
+                if let preview = guestError as? Unplayable, preview.reason == .preview, preview.preview != nil {
+                    throw guestError
+                }
+                if error is SoundCloudRepair.VerificationPending || soundCloudStale || soundCloudPending {
+                    throw guestError
+                }
+                throw error
+            }
         }
-        soundCloudRaw[ref] = played.json
-        if SoundCloud.isSnippet(played.json) {
-            throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок", preview: played.source)
-        }
-        return played.source
     }
 
     /// Поток YouTube Music берётся гостем (клиент VISIONOS cookie не принимает). Не открылся — ещё
@@ -941,7 +1137,7 @@ extension MusicCore {
         let list: [ArtistTrack]
         switch kind {
         case "sca":
-            let raw = try await withSoundCloud { try await $0.allUserTracks(id, max: Self.artistTracksMax) }
+            let raw = try await withPublicSoundCloud { try await $0.allUserTracks(id, max: Self.artistTracksMax) }
             // в `soundCloudRaw` не складываем: тысяча сырых ответов вытеснила бы JSON треков очереди
             list = ArtistTrackSort.popular.apply(raw.compactMap { json in
                 SoundCloud.parseTrack(json).map { ArtistTrack(track: $0, released: SoundCloud.releaseDate(json)) }
@@ -960,7 +1156,7 @@ extension MusicCore {
     func similarArtists(_ ref: String) async -> [Artist] {
         guard let (kind, id) = try? Self.split(ref) else { return [] }
         switch kind {
-        case "sca": return (try? await withSoundCloud { try await $0.relatedArtists(id) }) ?? []
+        case "sca": return (try? await withPublicSoundCloud { try await $0.relatedArtists(id) }) ?? []
         case "yma": return (try? await yandexClient().similarArtists(id)) ?? []
         default: return []
         }

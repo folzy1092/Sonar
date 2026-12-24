@@ -30,7 +30,7 @@ extension MusicCore {
         var out: [DatedTrack] = []
         if ref.hasPrefix("sca:") {
             let id = String(ref.dropFirst(4))
-            let raw = (try? await withSoundCloud { try await $0.userTracks(id, limit: 6) }) ?? []
+            let raw = (try? await withPublicSoundCloud { try await $0.userTracks(id, limit: 6) }) ?? []
             let dates = Dictionary(raw.compactMap { json -> (String, String)? in
                 guard let id = json["id"].int, let date = ReleaseMath.soundCloudDate(json) else { return nil }
                 return ("sc:\(id)", date)
@@ -54,7 +54,7 @@ extension MusicCore {
         }
         guard ref.hasPrefix("sca:") else { return out }
         let id = String(ref.dropFirst(4))
-        let raw = (try? await withSoundCloud { try await $0.userTracks(id, limit: 6) }) ?? []
+        let raw = (try? await withPublicSoundCloud { try await $0.userTracks(id, limit: 6) }) ?? []
         let dates = Dictionary(raw.compactMap { json -> (String, String)? in
             guard let id = json["id"].int, let date = ReleaseMath.soundCloudDate(json) else { return nil }
             return ("sc:\(id)", date)

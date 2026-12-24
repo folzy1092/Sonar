@@ -122,6 +122,7 @@ private struct SonarMainContent: View {
                     if !offline.isOn {
                         // SoundCloud: тихий вход и плашка «Войди заново», если ключи перестали работать
                         await SoundCloudRelogin.shared.start()
+                        Task { await MusicCore.shared.recheckSoundCloudOnForeground() }
                         // сервер: синхронизация и версия устройства — без включённого сервера ничего не делают
                         SyncService.shared.start()
                         // реакции и предложения друзей (PACK_2 §12–§13): раз в минуту, пока Sonar на экране
@@ -148,7 +149,10 @@ private struct SonarMainContent: View {
                     if phase == .active, !offline.isOn {
                         checker.checkIfStale(settings: settings)
                         // SoundCloud: освежить вход заранее, пока Sonar на экране (в фоне тихий вход ненадёжен)
-                        Task { await MusicCore.shared.refreshSoundCloudIfOld() }
+                        Task {
+                            await MusicCore.shared.recheckSoundCloudOnForeground()
+                            await MusicCore.shared.refreshSoundCloudIfOld()
+                        }
                         // новинки любимых исполнителей — не чаще раза в 3 ч (notify.releases)
                         Task { await releases.checkIfStale() }
                         InboxStore.shared.startPolling()

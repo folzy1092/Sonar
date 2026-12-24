@@ -92,17 +92,8 @@ impl Core {
   /// лучше честная кнопка, чем 30 секунд на сайте.
   async fn sc_is_full(&self, sc_ref: &str) -> bool {
     let Some(id) = sc_ref.strip_prefix("sc:") else { return false };
-    let cached = self.sc_raw.lock().unwrap().get(sc_ref).cloned();
-    let json = match cached {
-      Some(j) => j,
-      None => {
-        let Ok((creds, _)) = self.sc_creds(false).await else { return false };
-        match (soundcloud::SoundCloud { http: &self.http(), creds: &creds }).track_json(id).await {
-          Ok(j) => j,
-          Err(_) => return false,
-        }
-      }
-    };
-    json["policy"].as_str() != Some("BLOCK") && !soundcloud::is_snippet(&json)
+    let Ok(creds) = self.sc_public_creds(false).await else { return false };
+    let Ok(json) = (soundcloud::SoundCloud { http: &self.http(), creds: &creds }).track_json(id).await else { return false };
+    soundcloud::public_playback_metadata(&json) && !soundcloud::is_snippet(&json)
   }
 }

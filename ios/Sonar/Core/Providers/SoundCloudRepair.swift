@@ -10,12 +10,37 @@ import Foundation
 /// 3. не помогло — взять вход с сервера (`GET /services/credentials`, IOS_COMPACT Э9): ПК освежает свой вход сам, и
 ///    свежий токен почти всегда уже там (у iPhone своей сессии soundcloud.com может и не быть — вход пришёл синком);
 /// 4. и это не помогло — запрос отклонён. Плашка «Войди в SoundCloud заново» (`SoundCloudRepair.reloginNeeded`) —
-///    только когда токен отклонён так на двух разных запросах подряд (PACK_3 §2.4): один отказ бывает случайным.
+///    после отказа проверки аккаунта и полного безуспешного восстановления; отказ одного трека не меняет вход.
 /// Каждый шаг — строка в журнале сбоев, без значений ключей.
 enum SoundCloudRepair {
     struct ResourceDenied: LocalizedError, Sendable {
         let status: Int
         var errorDescription: String? { "Нет доступа (HTTP \(status))" }
+    }
+
+    /// Metadata is contradictory, malformed or explicitly BLOCKed. It is not a request
+    /// for a different identity and cannot trigger another account-based stream lookup.
+    struct PublicAdmissionDenied: LocalizedError, Sendable {
+        var errorDescription: String? { "SoundCloud: у трека нет доступного потока" }
+    }
+
+    /// We reached the end of the account repair after a verified refusal, but the login
+    /// window couldn't be opened. Other failures (transport, 429/5xx) are inconclusive.
+    static func confirmedWindowFailure(_ notes: [String]) -> Bool {
+        notes.contains(SilentNote.windowFailed.rawValue) &&
+            (notes.last == journalServerNone || notes.last == journalServerStill401)
+    }
+
+    /// The personal account is a distinct, already-authorized access route. Never turn
+    /// transport or throttling into a second stream request using a different identity.
+    static func mayTryPersonalPlayback(after error: any Error) -> Bool {
+        if let denied = error as? Unplayable {
+            return denied.reason == .unavailable || denied.reason == .preview
+        }
+        if let status = (error as? ServiceError)?.httpStatus {
+            return [401, 403, 404].contains(status)
+        }
+        return false
     }
 
     /// Что обновили — для строки журнала.
@@ -73,7 +98,8 @@ enum SoundCloudRepair {
         }
     }
 
-    /// Сколько отказов токена подряд (на разных запросах) нужно для плашки.
+    /// Исторический счетчик двух отказов (совместимые тесты прежней стратегии). Новая клиентская
+    /// политика использует подтверждение отдельного /me и завершенного восстановления.
     static let strikesToPlaque = 2
     /// Отказы в пределах этого окна после прошлого — та же пачка запросов одной страницы: заново не чиним и вторым
     /// отказом не считаем (как ПК `sc_repair::BURST`).

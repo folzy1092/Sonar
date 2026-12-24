@@ -18,6 +18,7 @@ struct PlaylistScreen: View {
     }
 
     let source: Source
+    var originScope: RemoteLibraryScope? = nil
     @Environment(PlaybackEngine.self) private var engine
     @Environment(LibraryStore.self) private var library
     @Environment(ChromeState.self) private var chrome
@@ -26,6 +27,9 @@ struct PlaylistScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var loaded: [Track] = []
+    @State private var loadedRemoteScope: RemoteLibraryScope?
+    @State private var remoteLoadID = UUID()
+    @State private var remoteInvalidated = false
     @State private var loading = false
     @State private var failed: String?
     @State private var searching = false
@@ -108,7 +112,7 @@ struct PlaylistScreen: View {
         case .liked: library.liked
         case .downloaded: downloads.downloaded
         case .recent: PlayHistory.shared.recent
-        case .service: loaded
+        case .service: validRemoteRoute && loadedRemoteScope?.isCurrent() == true ? loaded : []
         case .sonar: own?.tracks ?? []
         case .mix(.forYou): HomeFeed.shared.forYou
         case .mix(.discoveries): HomeFeed.shared.discoveries
@@ -157,7 +161,23 @@ struct PlaylistScreen: View {
 
     // MARK: - Вид
 
+    private var validRemoteRoute: Bool {
+        if case .service = source { return !remoteInvalidated && originScope?.isCurrent() == true }
+        return true
+    }
+
     var body: some View {
+        if validRemoteRoute {
+            page
+        } else {
+            // Do not render the former account's title, cover, tracks, sheets or menus.
+            Color.clear
+                .pageBackground()
+                .task { dismiss() }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 artwork
@@ -219,6 +239,8 @@ struct PlaylistScreen: View {
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
         .task(id: source) { await load() }
+        .onChange(of: RemoteLibraryScope.ownerKey) { _, _ in invalidateRemotePage() }
+        .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in invalidateRemotePage() }
         .task(id: glowCovers) { await loadLikedGlow() }
         .onChange(of: own == nil) { _, gone in
             // свой плейлист удалили (здесь или синком) — назад
@@ -293,7 +315,11 @@ struct PlaylistScreen: View {
             .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $addAllToPlaylist) {
-            AddToPlaylistSheet(tracks: tracks) { message in
+            let scope = loadedRemoteScope
+            AddToPlaylistSheet(tracks: tracks, stillCurrent: {
+                if case .service = source { return scope?.isCurrent() == true }
+                return true
+            }) { message in
                 addAllToPlaylist = false
                 router.say(message)
             }
@@ -566,7 +592,9 @@ struct PlaylistScreen: View {
         let open: (String) -> Void = { id in router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome) }
         switch source {
         case let .service(playlist):
-            SaveToMine.save(name: playlist.title, tracks: allTracks, source: playlist.ref, router: router, open: open)
+            guard let scope = loadedRemoteScope, scope.isCurrent() else { return }
+            SaveToMine.save(name: playlist.title, tracks: allTracks, source: playlist.ref, router: router,
+                            stillCurrent: { scope.isCurrent() }, open: open)
         case .mix, .recent:
             SaveToMine.save(name: t(title), tracks: allTracks, router: router, open: open)
         case .sonar:
@@ -892,6 +920,7 @@ struct PlaylistScreen: View {
     private var menuRows: [PlaylistSheet.Row] {
         var rows: [PlaylistSheet.Row] = []
         let list = tracks
+        let remoteScope = loadedRemoteScope
         if !list.isEmpty {
             rows.append(.init(icon: .next, title: t("Следующими"), subtitle: t("Сыграют после текущего")) {
                 // каждый встаёт сразу за текущим — идём с конца, чтобы порядок сохранился
@@ -904,6 +933,7 @@ struct PlaylistScreen: View {
             })
             if source != .liked {
                 rows.append(.init(icon: .heart, title: t("Лайкнуть все треки"), subtitle: t("Все — в Любимые")) {
+                    if case .service = source, remoteScope?.isCurrent() != true { return }
                     let missing = list.filter { !library.isLiked($0) }
                     guard !missing.isEmpty else {
                         router.say(t("Все треки уже в Любимых"))
@@ -915,6 +945,7 @@ struct PlaylistScreen: View {
                 })
             }
             rows.append(.init(icon: .listCheck, title: t("Добавить в плейлист"), subtitle: t("Все треки списка")) {
+                if case .service = source, remoteScope?.isCurrent() != true { return }
                 addAllToPlaylist = true
             })
             if list.count >= 2 {
@@ -1019,10 +1050,17 @@ struct PlaylistScreen: View {
     private func refresh() async {
         switch source {
         case let .service(playlist):
+            guard validRemoteRoute else { return }
             do {
+                guard let scope = originScope, scope.isCurrent(),
+                      loadedRemoteScope == nil || loadedRemoteScope == scope else { return }
+                let request = UUID()
+                remoteLoadID = request
                 let fresh = try await HTTP.$fresh.withValue(true) { try await MusicCore.shared.playlist(playlist.ref).tracks }
+                guard scope.isCurrent(), remoteLoadID == request, !Task.isCancelled else { return }
                 withAnimation(Motion.spring) {
                     loaded = fresh
+                    loadedRemoteScope = scope
                     failed = nil
                 }
             } catch {
@@ -1037,16 +1075,35 @@ struct PlaylistScreen: View {
         }
     }
 
+    private func invalidateRemotePage() {
+        guard case .service = source else { return }
+        remoteLoadID = UUID()
+        remoteInvalidated = true
+        loadedRemoteScope = nil
+        loaded = []
+        loading = false
+        addAllToPlaylist = false
+        // The route may now refer to the prior account's private list; require reopening it.
+        failed = t("Не удалось обновить")
+    }
+
     private func load() async {
         // Перенесённые любимые без обложек и длины — добить лениво, текущий трек первым
         if source == .liked { TrackBackfiller.shared.fillLiked(first: engine.current?.ref) }
-        guard case let .service(playlist) = source, !offline.isOn else { return }
+        guard case let .service(playlist) = source, !offline.isOn, validRemoteRoute else { return }
+        guard let scope = originScope, scope.isCurrent() else { return }
+        let request = UUID()
+        remoteLoadID = request
         loading = true
-        defer { loading = false }
+        defer { if remoteLoadID == request { loading = false } }
         do {
-            loaded = try await MusicCore.shared.playlist(playlist.ref).tracks
+            let fresh = try await MusicCore.shared.playlist(playlist.ref).tracks
+            guard scope.isCurrent(), remoteLoadID == request, !Task.isCancelled else { return }
+            loaded = fresh
+            loadedRemoteScope = scope
             failed = nil
         } catch {
+            guard scope.isCurrent(), remoteLoadID == request, !Task.isCancelled else { return }
             failed = ServiceErrorText.text(error, service: Service(ref: playlist.ref), subject: .list)
         }
     }

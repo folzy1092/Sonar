@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // Вызовы SoundCloud с починкой ключей: часть `MusicCore`, вынесенная из него (порт `MusicCore+SoundCloud` и
 // `SoundCloudRepair` из `ios/Sonar/Core/Providers/`). Публичный API — у `MusicCore` (`withSoundCloud`, `setSoundCloudRelogin`,
@@ -20,7 +22,7 @@ internal interface SoundCloudHost {
     fun stored(): StoredService<SoundCloudCreds>?
 
     /** Новые ключи вместо прежних, аккаунт тот же: в хранилище и в памяти, кэш потоков сброшен. false — входа уже нет. */
-    suspend fun replaceCreds(creds: SoundCloudCreds): Boolean
+    suspend fun replaceCreds(expected: StoredService<SoundCloudCreds>, creds: SoundCloudCreds): Boolean
 }
 
 internal class SoundCloudSession(
@@ -40,16 +42,6 @@ internal class SoundCloudSession(
 
     private class LastSilent(val atMs: Long, val old: String?, val outcome: SoundCloudRepair.Silent)
 
-    private sealed interface Verdict {
-        data object Stale : Verdict
-
-        data object Burst : Verdict
-
-        data object FirstStrike : Verdict
-
-        data object Plaque : Verdict
-    }
-
     private sealed interface SilentPlan {
         class Done(val outcome: SoundCloudRepair.Silent) : SilentPlan
 
@@ -57,6 +49,15 @@ internal class SoundCloudSession(
     }
 
     private val lock = Any()
+    private val repairMutex = Mutex()
+    private var lastProbeMs: Long? = null
+    private var pendingForeground = false
+    private var pendingNotice = false
+    private var deferredAtMs: Long? = null
+    private var deferredReady = false
+    private var lastVerified: Pair<StoredService<SoundCloudCreds>, Long>? = null
+    private var repairedFrom: StoredService<SoundCloudCreds>? = null
+    private var repairedTo: StoredService<SoundCloudCreds>? = null
 
     /** Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки). */
     private var publicClientId: String? = null
@@ -71,15 +72,13 @@ internal class SoundCloudSession(
 
     /** Тихий вход уже идёт — остальные 401 ждут его же, второе окно не открываем. */
     private var reloginJob: Deferred<SoundCloudRepair.Silent>? = null
+    private var loginEpoch = 0L
 
     /**
      * Последний исход тихого входа: следующий 401 на том же токене в ближайшие `SILENT_REUSE_MS` берёт его же, а не открывает
      * окно ещё на 20 с (как ПК `login::soundcloud_silent`).
      */
     private var lastSilent: LastSilent? = null
-
-    /** Отказы токена подряд — плашка только со второго (`SoundCloudRepair.Strikes`). */
-    private var strikes = SoundCloudRepair.Strikes()
 
     /** Починить не вышло — до нового входа плашку не повторяем и тихий вход не зовём. */
     private var stale = false
@@ -90,8 +89,17 @@ internal class SoundCloudSession(
     fun reset() {
         locked {
             stale = false
-            strikes = SoundCloudRepair.Strikes()
+            loginEpoch++
+            reloginJob?.cancel()
+            reloginJob = null
             lastSilent = null
+            pendingForeground = false
+            pendingNotice = false
+            deferredAtMs = null
+            lastVerified = null
+            repairedFrom = null
+            repairedTo = null
+            lastProbeMs = null
         }
     }
 
@@ -106,8 +114,8 @@ internal class SoundCloudSession(
     }
 
     /** Ключи SoundCloud: свои, иначе публичный client_id с сайта. public — их можно взять заново при 401/403. */
-    private suspend fun client(renew: Boolean = false): ClientPick {
-        val own = host.stored()?.creds
+    private suspend fun client(renew: Boolean = false, anonymous: Boolean = false): ClientPick {
+        val own = if (anonymous) null else host.stored()?.creds
         if (own != null) return ClientPick(clients.soundCloud(own), isPublic = false)
         val known = if (renew) null else locked { publicClientId }
         if (known != null) return ClientPick(clients.soundCloud(SoundCloudCreds(known)), isPublic = true)
@@ -116,93 +124,140 @@ internal class SoundCloudSession(
         return ClientPick(clients.soundCloud(SoundCloudCreds(id)), isPublic = true)
     }
 
+    /** Public calls use a distinct anonymous client; never borrow personal credentials. */
+    suspend fun <T> publicCall(call: suspend (SoundCloud) -> T): T {
+        try {
+            return call(client(anonymous = true).client)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (!MusicCore.isAuthError(error)) throw error
+            return call(client(renew = true, anonymous = true).client)
+        }
+    }
+
+    /** Recheck a known rejection on return even if anonymous playback is working. */
+    suspend fun checkOnForeground() {
+        val stored = host.stored() ?: return
+        if (stored.creds.oauthToken.isNullOrEmpty() || isStale()) return
+        val now = clockMs()
+        val check = locked {
+            if (!pendingForeground && lastProbeMs?.let { now - it < 30_000L } == true) false
+            else { lastProbeMs = now; true }
+        }
+        if (!check) return
+        try { call { it.account() } } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) {}
+    }
+
     /**
      * Вызов SoundCloud с починкой ключей при 401/403: публичный client_id — берём свежий; свои ключи — свежий client_id,
      * тихий вход, вход с сервера, иначе плашка «Войди заново» (`SoundCloudRepair`).
      */
     suspend fun <T> call(call: suspend (SoundCloud) -> T): T {
-        val stored = host.stored()?.creds
-        val pick = client()
+        val stored = host.stored()
+        if (!stored?.creds?.oauthToken.isNullOrEmpty() && isStale()) throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
+        val pick = if (stored != null) ClientPick(clients.soundCloud(stored.creds), false) else client(anonymous = true)
         try {
             val value = call(pick.client)
-            if (!pick.isPublic) locked { strikes = SoundCloudRepair.Strikes() }
+            if (host.stored() !== stored) throw CancellationException()
             return value
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             if (!MusicCore.isAuthError(error)) throw error
-            if (pick.isPublic || stored == null) return call(client(renew = true).client)
+            if (pick.isPublic || stored == null) {
+                val value = call(client(renew = true, anonymous = true).client)
+                if (host.stored() != null) throw CancellationException()
+                return value
+            }
             return repair(stored, error, call)
         }
     }
 
-    private suspend fun <T> repair(failed: SoundCloudCreds, error: Exception, call: suspend (SoundCloud) -> T): T {
-        // пока ждали, ключи уже починил другой запрос
-        val current = host.stored()?.creds
-        if (current != null && current != failed) return call(clients.soundCloud(current))
-        if (locked { stale }) throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
-        // остальные запросы той же страницы после отказа — не чиним заново и вторым отказом не считаем
-        if (locked { strikes.inBurst(clockMs()) }) throw ServiceError(SoundCloudRepair.RETRY_MESSAGE)
-        val ready = locked { reloginReady }?.invoke() ?: true
-        val out = SoundCloudRepair.repair(
-            old = failed,
-            error = error,
-            call = { call(clients.soundCloud(it)) },
-            freshId = { clients.publicClientId() },
-            relogin = { silentLogin(it) },
-            server = serverCreds,
-        )
-        out.notes.forEach(journal::note)
-        out.save?.let { save ->
-            if (saveRepaired(save.creds)) journal.note(save.fix.journal)
-        }
-        if (!out.relogin) return out.result.getOrThrow()
-        if (!ready) {
-            // в фоне тихий вход не пробовали — вход не «устарел», повторим, когда Sonar откроют
-            journal.note(SoundCloudRepair.JOURNAL_DEFERRED)
-            throw error
-        }
-        return when (verdict()) {
-            Verdict.Stale -> throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
-            Verdict.Burst -> throw ServiceError(SoundCloudRepair.RETRY_MESSAGE)
-            Verdict.FirstStrike -> {
-                // один отказ бывает случайным — плашку покажем, если откажет и следующий запрос
-                journal.note(SoundCloudRepair.JOURNAL_FIRST_STRIKE)
-                throw ServiceError(SoundCloudRepair.RETRY_MESSAGE)
+    private suspend fun <T> repair(failed: StoredService<SoundCloudCreds>, error: Exception, call: suspend (SoundCloud) -> T): T {
+        val creds = repairMutex.withLock {
+            val current = host.stored() ?: throw CancellationException()
+            if (current !== failed) {
+                if (locked { repairedFrom === failed && repairedTo === current }) return@withLock current.creds
+                throw CancellationException()
             }
-            Verdict.Plaque -> {
-                journal.warn(SoundCloudRepair.JOURNAL_RELOGIN)
-                onReloginNeeded()
-                out.result.getOrThrow()
-            }
-        }
-    }
-
-    /** Починка нашла рабочие ключи — сохранить. false — входа уже нет (вышли, пока чинили). */
-    private suspend fun saveRepaired(creds: SoundCloudCreds): Boolean {
-        if (!host.replaceCreds(creds)) return false
-        locked { strikes = SoundCloudRepair.Strikes() }
-        return true
-    }
-
-    /** Пока шла починка, отказ уже мог засчитать параллельный запрос той же пачки. */
-    private fun verdict(): Verdict {
-        val now = clockMs()
-        return locked {
-            when {
-                stale -> Verdict.Stale
-                strikes.inBurst(now) -> Verdict.Burst
-                else -> {
-                    strikes = strikes.refused(now)
-                    if (strikes.plaqueDue) {
-                        stale = true
-                        Verdict.Plaque
-                    } else {
-                        Verdict.FirstStrike
-                    }
+            val old = failed.creds
+            val ready = locked { reloginReady }?.invoke() ?: true
+            if (locked { pendingForeground && deferredReady == ready && deferredAtMs?.let { clockMs() - it < 30_000L } == true }) throw error
+            if (old.oauthToken.isNullOrEmpty()) return@withLock SoundCloudCreds(clients.publicClientId())
+            if (locked { stale }) throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
+            if (locked { lastVerified?.let { it.first === failed && clockMs() - it.second < 30_000L } == true }) return@withLock old
+            // A resource-specific refusal is not an account verdict.
+            suspend fun verify(candidate: SoundCloudCreds): Unit {
+                val account = clients.soundCloud(candidate).account()
+                if (account.uid.isNullOrEmpty() || account.uid != failed.account.uid) {
+                    throw ServiceError("SoundCloud: не удалось проверить аккаунт")
                 }
             }
+            try {
+                verify(old)
+                if (host.stored() !== failed) throw CancellationException()
+                locked { pendingForeground = false; lastVerified = failed to clockMs() }
+                return@withLock old
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (verification: Exception) {
+                if (!MusicCore.isAuthError(verification)) throw verification
+            }
+            if (host.stored() !== failed) throw CancellationException()
+            // A confirmed /me refusal with inconclusive recovery must be retried after foreground,
+            // not recorded as stale or interpreted as a rejected account credential candidate.
+            var windowFailed = false
+            val out = try {
+                val freshId = clients.publicClientId()
+                SoundCloudRepair.repair(
+                old = old, error = error, call = { verify(it) },
+                freshId = { freshId },
+                relogin = { (if (ready) silentLogin(it) else SoundCloudRepair.Silent.WindowFailed).also { windowFailed = it == SoundCloudRepair.Silent.WindowFailed } },
+                server = serverCreds,
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (inconclusive: Exception) {
+                locked { pendingForeground = true; deferredReady = ready; deferredAtMs = clockMs() }
+                throw inconclusive
+            }
+            if (host.stored() !== failed) throw CancellationException()
+            out.notes.forEach(journal::note)
+            val save = out.save
+            if (save != null && out.result.isSuccess) {
+                if (!host.replaceCreds(failed, save.creds)) throw CancellationException()
+                val replacement = host.stored()
+                locked { pendingForeground = false; repairedFrom = failed; repairedTo = replacement }
+                journal.note(save.fix.journal)
+                return@withLock save.creds
+            }
+            if (!out.relogin) {
+                locked { pendingForeground = true; deferredReady = ready; deferredAtMs = clockMs() }
+                throw out.result.exceptionOrNull() ?: error
+            }
+            val stillReady = locked { reloginReady }?.invoke() ?: true
+            if (!ready || !stillReady || windowFailed) {
+                val show = locked {
+                    pendingForeground = true
+                    deferredReady = ready && stillReady
+                    deferredAtMs = clockMs()
+                    if (ready && stillReady && !pendingNotice) { pendingNotice = true; true } else false
+                }
+                journal.note(SoundCloudRepair.JOURNAL_DEFERRED)
+                if (show) onReloginNeeded()
+                throw error
+            }
+            locked { stale = true; pendingForeground = false }
+            journal.warn(SoundCloudRepair.JOURNAL_RELOGIN)
+            onReloginNeeded()
+            throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
         }
+        val current = host.stored()
+        if (current == null || current.account.uid != failed.account.uid || (current !== failed && current.creds != creds)) throw CancellationException()
+        val value = call(clients.soundCloud(creds))
+        if (host.stored() !== current) throw CancellationException()
+        return value
     }
 
     /**
@@ -226,14 +281,14 @@ internal class SoundCloudSession(
         val creds = SoundCloudCreds(stored.creds.clientId, token)
         // новый токен сохраняем, только если он рабочий
         try {
-            clients.soundCloud(creds).account()
+            clients.soundCloud(creds).account().also { if (it.uid.isNullOrEmpty() || it.uid != stored.account.uid) throw ServiceError("SoundCloud: не удалось проверить аккаунт") }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             return
         }
         try {
-            if (!host.replaceCreds(creds)) return
+            if (!host.replaceCreds(stored, creds)) return
         } catch (_: ServiceError) {
             return
         }
@@ -254,7 +309,8 @@ internal class SoundCloudSession(
                 last != null && last.old == old && clockMs() - last.atMs < SILENT_REUSE_MS -> SilentPlan.Done(last.outcome)
                 hook == null -> SilentPlan.Done(SoundCloudRepair.Silent.WindowFailed)
                 else -> {
-                    val job = scope.async { runHook(hook, old) }
+                    val epoch = loginEpoch
+                    val job = scope.async { runHook(hook, old, epoch) }
                     reloginJob = job
                     SilentPlan.Join(job)
                 }
@@ -266,7 +322,7 @@ internal class SoundCloudSession(
         }
     }
 
-    private suspend fun runHook(hook: suspend (String?) -> SoundCloudRepair.Silent, old: String?): SoundCloudRepair.Silent {
+    private suspend fun runHook(hook: suspend (String?) -> SoundCloudRepair.Silent, old: String?, epoch: Long): SoundCloudRepair.Silent {
         try {
             val outcome = try {
                 hook(old)
@@ -275,11 +331,11 @@ internal class SoundCloudSession(
             } catch (_: Exception) {
                 SoundCloudRepair.Silent.WindowFailed
             }
-            locked { lastSilent = LastSilent(clockMs(), old, outcome) }
+            locked { if (loginEpoch == epoch) lastSilent = LastSilent(clockMs(), old, outcome) }
             return outcome
         } finally {
             // отмена и исключение не оставляют мёртвый `Deferred`: иначе все следующие 401 вечно ждали бы его
-            locked { reloginJob = null }
+            locked { if (loginEpoch == epoch) reloginJob = null }
         }
     }
 

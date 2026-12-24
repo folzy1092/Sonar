@@ -56,7 +56,7 @@ impl Core {
     let ids: Vec<String> = refs.iter().map(|r| r["sc:".len()..].to_owned()).collect();
     let http = &self.http();
     let ids = &ids;
-    let raw = self.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.tracks_by_ids(ids).await }).await?;
+    let raw = self.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.tracks_by_ids(ids).await }).await?;
     Ok(self.sc_keep(raw).into_iter().filter(|t| refs.iter().any(|r| **r == t.ref_)).collect())
   }
 

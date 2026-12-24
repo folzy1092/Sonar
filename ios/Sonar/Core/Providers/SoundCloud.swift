@@ -19,6 +19,9 @@ struct SoundCloud: Sendable {
         request.setValue(HTTP.browserAgent, forHTTPHeaderField: "User-Agent")
         if let token = oauthToken, !token.isEmpty {
             request.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")
+        } else {
+            request.httpShouldHandleCookies = false
+            request.cachePolicy = .reloadIgnoringLocalCacheData
         }
         return try JSONValue(data: await HTTP.data(request, service: "SoundCloud", session: session))
     }
@@ -176,6 +179,41 @@ struct SoundCloud: Sendable {
             out.append(contentsOf: try await get("\(Self.api)/tracks", [("ids", chunk)]).items)
         }
         return out
+    }
+
+    /// Exact public metadata must be obtained by this guest client, never from an authenticated cache.
+    /// Unknown/private/blocked policies are not a grant. SNIP is allowed only as an offered preview.
+    static func permitsPublicPlayback(_ track: JSONValue, id: String) -> Bool {
+        track["id"].idString == id && track["sharing"].string == "public" &&
+        track["streamable"].bool == true && ["ALLOW", "SNIP"].contains(track["policy"].string ?? "") &&
+        track["track_authorization"].string?.isEmpty == false
+    }
+
+    func publicPlayback(_ id: String) async throws -> (json: JSONValue, source: StreamSource) {
+        guard oauthToken?.isEmpty != false else {
+            throw ServiceError(message: "SoundCloud: неверный режим публичного доступа")
+        }
+        let json = try await HTTP.$fresh.withValue(true) { try await trackJSON(id) }
+        guard json["id"].idString == id, json["policy"].string != "BLOCK" else {
+            throw SoundCloudRepair.PublicAdmissionDenied()
+        }
+        if json["sharing"].string == "private" {
+            throw Unplayable(reason: .unavailable, message: "SoundCloud: у трека нет доступного потока")
+        }
+        guard Self.permitsPublicPlayback(json, id: id) else {
+            throw SoundCloudRepair.PublicAdmissionDenied()
+        }
+        guard let transcoding = Self.pickTranscoding(json),
+              let address = transcoding["url"].string.flatMap(URL.init(string:)),
+              address.scheme == "https", address.host == "api-v2.soundcloud.com",
+              address.user == nil, address.password == nil, address.port == nil else {
+            throw SoundCloudRepair.PublicAdmissionDenied()
+        }
+        // Never attempt a full transcoding for SNIP: the service must explicitly mark it as a preview.
+        if json["policy"].string == "SNIP", transcoding["snipped"].bool != true {
+            throw Unplayable(reason: .preview, message: "SoundCloud: доступен только отрывок")
+        }
+        return (json, try await HTTP.$fresh.withValue(true) { try await stream(json, transcoding: transcoding) })
     }
 
     /// JSON трека → ссылка на поток (вариант выбирает `pickTranscoding`).

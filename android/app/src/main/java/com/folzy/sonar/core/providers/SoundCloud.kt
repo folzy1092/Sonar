@@ -198,6 +198,7 @@ class SoundCloud(
 
     /** JSON трека → ссылка на поток (вариант выбирает `pickTranscoding`). */
     suspend fun stream(track: JsonElement): StreamSource {
+        if (track["policy"].string == "BLOCK") throw Unplayable(FallbackReason.Unavailable, "SoundCloud: поток недоступен")
         val transcoding = pickTranscoding(track)
             ?: throw Unplayable(FallbackReason.Unavailable, "SoundCloud: у трека нет доступного потока")
         return stream(track, transcoding)
@@ -206,7 +207,20 @@ class SoundCloud(
     /** Ссылка на поток выбранного варианта (для скачивания — `pickProgressive`). */
     suspend fun stream(track: JsonElement, transcoding: JsonElement): StreamSource {
         val url = transcoding["url"].string ?: throw ServiceError("SoundCloud: пустая ссылка потока")
-        val data = get(url, listOf("track_authorization" to (track["track_authorization"].string ?: "")))
+        val endpoint = url.toHttpUrlOrNull() ?: throw ServiceError("SoundCloud: неверная ссылка потока")
+        val origin = apiBase.toHttpUrlOrNull() ?: throw ServiceError("SoundCloud: неверный адрес API")
+        // Production API is HTTPS; loopback MockWebServer uses exactly its injected origin.
+        if (endpoint.scheme != origin.scheme || endpoint.host != origin.host || endpoint.port != origin.port ||
+            endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty() ||
+            (apiBase == API && (endpoint.scheme != "https" || endpoint.port != 443))) {
+            throw ServiceError("SoundCloud: неверный адрес потока")
+        }
+        if (track["policy"].string == "BLOCK" || track["policy"].string == "SNIP" && transcoding["snipped"].bool != true) {
+            throw Unplayable(FallbackReason.Unavailable, "SoundCloud: поток недоступен")
+        }
+        val auth = track["track_authorization"].string?.takeIf { it.isNotBlank() }
+            ?: throw ServiceError("SoundCloud: нет разрешения на поток")
+        val data = get(url, listOf("track_authorization" to auth))
         val link = data["url"].string?.takeIf { it.toHttpUrlOrNull() != null } ?: throw ServiceError("SoundCloud: поток без ссылки")
         val quality = qualityLabel(transcoding)
         return if (transcoding["format"]["protocol"].string == "progressive") {
@@ -329,6 +343,16 @@ class SoundCloud(
                 .mapNotNull { t -> score(t)?.let { it to t } }
                 .maxByOrNull { it.first }?.second
         }
+
+        /** Only affirmative public metadata, same ID and available full non-DRM variant. */
+        fun publicStreamTrack(track: JsonElement, id: String): Boolean =
+            track["id"].idString == id && track["policy"].string in setOf("ALLOW", "SNIP") &&
+                track["sharing"].string == "public" && track["streamable"].bool == true &&
+                !track["track_authorization"].string.isNullOrBlank() && pickTranscoding(track) != null &&
+                (track["policy"].string != "SNIP" || pickTranscoding(track)?.get("snipped")?.bool == true)
+
+        fun publicFullTrack(track: JsonElement, id: String): Boolean =
+            publicStreamTrack(track, id) && track["policy"].string == "ALLOW" && !isSnippet(track)
 
         /** Играть можно только отрывок: `policy: SNIP` (без Go+) или лучший вариант потока — обрезанный. */
         fun isSnippet(track: JsonElement): Boolean =

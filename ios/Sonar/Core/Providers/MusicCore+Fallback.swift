@@ -87,7 +87,7 @@ extension MusicCore {
             for service in FallbackPlan.candidates(order: fallback.order, from: from, skip: skip) where canSearch(service) {
                 // Do not query the denied origin a third time merely to search another catalog.
                 if let played = await tryAlias(track, from: from, in: service, reason: reason, fresh: fresh,
-                                               allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied)) { return played }
+                                               allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied) && !(failure is SoundCloudRepair.PublicAdmissionDenied)) { return played }
             }
         }
         if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil) }
@@ -174,7 +174,7 @@ extension MusicCore {
             let id = String(ref.dropFirst("sc:".count))
             let cached = soundCloudRaw[ref]
             let json: JSONValue? = if let cached { cached }
-                else if allowOriginFetch { try? await withSoundCloud { try await $0.trackJSON(id) } }
+                else if allowOriginFetch { try? await withPublicSoundCloud { try await $0.trackJSON(id) } }
                 else { nil }
             if let json {
                 soundCloudRaw[ref] = json

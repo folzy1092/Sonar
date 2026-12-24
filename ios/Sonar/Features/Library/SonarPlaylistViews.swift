@@ -50,6 +50,7 @@ struct PlaylistCollage: View {
 /// Куда встаёт трек — `general.add_position` (Система → Общее → Добавление).
 struct AddToPlaylistSheet: View {
     let tracks: [Track]
+    var stillCurrent: @MainActor () -> Bool = { true }
     /// Добавили или создали — закрыть всё и показать плашку.
     let done: @MainActor (String) -> Void
     @Environment(SettingsStore.self) private var settings
@@ -97,7 +98,7 @@ struct AddToPlaylistSheet: View {
             TextField(t("Название"), text: $newName)
             Button(t("Отмена"), role: .cancel) {}
             Button(t("Создать")) {
-                guard let id = store.create(name: newName, tracks: tracks), let made = store.playlist(id) else { return }
+                guard stillCurrent(), let id = store.create(name: newName, tracks: tracks), let made = store.playlist(id) else { return }
                 done(t("Добавлено в «{name}»", ["name": made.name]))
             }
         }
@@ -106,6 +107,7 @@ struct AddToPlaylistSheet: View {
     private func row(_ playlist: SonarPlaylist) -> some View {
         let inside = single.map { store.contains($0.ref, in: playlist.id) } ?? false
         return Button {
+            guard stillCurrent() else { return }
             if let single, inside {
                 store.remove([single.ref], from: playlist.id)
                 Haptics.select()

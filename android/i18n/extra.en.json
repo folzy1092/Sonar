@@ -487,5 +487,14 @@
  "Стекло": "Glass",
  "Непрозрачность": "Opacity",
  "На этой версии Android стекло остается прозрачным, без размытия обложки. Контраст защищен.": "On this Android version, glass stays transparent without blurring the artwork. Contrast is protected.",
- "Стекло размывает фон обложки или пропускает настоящий фон с защитой контраста. Очередь остается матовой.": "Glass blurs the artwork background or shows the real background with contrast protection. The queue stays matte."
+ "Стекло размывает фон обложки или пропускает настоящий фон с защитой контраста. Очередь остается матовой.": "Glass blurs the artwork background or shows the real background with contrast protection. The queue stays matte.",
+ "SoundCloud: обновление библиотеки приостановлено": "SoundCloud: library updates paused",
+ "SoundCloud: не удалось проверить аккаунт": "SoundCloud: could not verify the account",
+ "SoundCloud: неверная ссылка потока": "SoundCloud: invalid stream link",
+ "SoundCloud: неверный адрес API": "SoundCloud: invalid API address",
+ "SoundCloud: неверный адрес потока": "SoundCloud: invalid stream address",
+ "SoundCloud: неверный идентификатор трека": "SoundCloud: invalid track identifier",
+ "SoundCloud: нет разрешения на поток": "SoundCloud: stream authorization missing",
+ "SoundCloud: поток недоступен": "SoundCloud: stream unavailable",
+ "SoundCloud: публичный поток недоступен": "SoundCloud: public stream unavailable"
 }

@@ -23,5 +23,11 @@ export function showReloginNotice(): void {
 }
 
 export function initScRelogin(): () => void {
-  return onSoundCloudRelogin(showReloginNotice)
+  let alive = true
+  let received = false
+  const off = onSoundCloudRelogin(() => { received = true; showReloginNotice() })
+  void api.servicesStatus().then((status) => {
+    if (alive && !received && status.soundcloud.reauth_required) showReloginNotice()
+  }).catch(() => {})
+  return () => { alive = false; off() }
 }

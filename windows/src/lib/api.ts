@@ -229,6 +229,7 @@ export interface PlayerState {
 
 export interface ServiceStatus {
   connected: boolean
+  reauth_required?: boolean
   name: string | null
   avatar_url: string | null
   /** Подписка (Яндекс Плюс); у SoundCloud всегда null. */
@@ -258,6 +259,7 @@ export interface ServiceState {
   implemented: boolean
   connected: boolean
   account_name: string | null
+  reauth_required?: boolean
   avatar_url: string | null
   premium: boolean | null
 }

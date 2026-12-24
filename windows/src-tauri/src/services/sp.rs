@@ -46,7 +46,7 @@ impl Core {
         return Err(e);
       }
     };
-    let stored = Stored { creds, account };
+    let stored = Stored { creds, account, reauth_required: false };
     secrets::save(ServiceId::Sp.key(), &stored)?;
     *self.sp.write().await = Some(stored.clone());
     self.streams.lock().unwrap().clear();

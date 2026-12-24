@@ -24,14 +24,17 @@ enum SaveToMine {
     /// Одна кнопка ⊕. Свой плейлист, подборка, сет — всегда новая копия; сервис и ссылка (`source`) — один раз, второй —
     /// тост «Уже в твоих плейлистах» с «Открыть» и «Ещё копия». → id созданного плейлиста или nil.
     @discardableResult
-    static func save(name: String, tracks: [Track], source: String? = nil, router: Router, open: @escaping (String) -> Void) -> String? {
-        guard !tracks.isEmpty else { return nil }
+    static func save(name: String, tracks: [Track], source: String? = nil, router: Router, stillCurrent: @escaping @MainActor () -> Bool = { true }, open: @escaping (String) -> Void) -> String? {
+        guard !tracks.isEmpty, stillCurrent() else { return nil }
         guard let source else { return plainCopy(name: name, tracks: tracks, router: router, open: open) }
         let store = PlaylistStore.shared
         if let have = store.playlist(source: source) {
             router.say(t("Уже в твоих плейлистах"), seconds: toastSeconds, actions: [
                 opener(have.id, open),
-                Router.ToastAction(label: t("Ещё копия")) { plainCopy(name: name, tracks: tracks, router: router, open: open) },
+                Router.ToastAction(label: t("Ещё копия")) {
+                    guard stillCurrent() else { return }
+                    plainCopy(name: name, tracks: tracks, router: router, open: open)
+                },
             ])
             return nil
         }

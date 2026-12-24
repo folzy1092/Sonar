@@ -49,6 +49,10 @@ struct LibraryView: View {
     @State private var searching = false
     @State private var query = ""
     @State private var playlists: [ServicePlaylist] = []
+    @State private var playlistFailures: [ServiceID: String] = [:]
+    @State private var loadedSoundCloudUID: String?
+    @State private var loadedScope: RemoteLibraryScope?
+    @State private var playlistLoadID = UUID()
     @State private var creating = false
     @State private var smartEditor: SmartDraft?
     @State private var loadingPlaylists = false
@@ -92,11 +96,15 @@ struct LibraryView: View {
                 // плейлисты сервисов — только с сетью (docs/OFFLINE.md §6)
                 if section == .all || section == .playlists, !offline.isOn {
                     ServicePlaylistsBlock(
-                        playlists: playlists.filter { matches($0.title) || matches($0.owner) },
+                        playlists: visibleRemotePlaylists.filter { matches($0.title) || matches($0.owner) },
                         moved: Set(store.playlists.compactMap(\.sourceRef)),
+                        failures: visibleRemoteFailures,
                         loading: loadingPlaylists,
                         grid: section == .playlists,
-                        open: { router.push(.playlist($0), on: .library, chrome: chrome) },
+                        open: { playlist in
+                            guard let loadedScope, loadedScope.isCurrent() else { return }
+                            router.push(.playlist(playlist, scope: loadedScope), on: .library, chrome: chrome)
+                        },
                         connect: { connectService = ServiceSheetItem(id: $0) }
                     )
                     .padding(.top, 30)
@@ -139,11 +147,16 @@ struct LibraryView: View {
         .onAppear { Task { await reloadPlaylists(force: false) } }
         .pullRefresh { await reloadPlaylists(force: true) }
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in
+            invalidateRemoteShelf()
+            Task { await reloadPlaylists(force: true) }
+        }
+        .onChange(of: remoteShelfOwner) { _, _ in
+            invalidateRemoteShelf()
             Task { await reloadPlaylists(force: true) }
         }
         .onChange(of: offline.isOn) { _, on in if !on { Task { await reloadPlaylists(force: false) } } }
         .sheet(isPresented: $showImport) {
-            ImportPlaylistsSheet(playlists: playlists) { id in
+            ImportPlaylistsSheet(playlists: visibleRemotePlaylists, failures: visibleRemoteFailures, scope: loadedScope) { id in
                 connectService = ServiceSheetItem(id: id)
             }
             .presentationDetents([.large])
@@ -266,16 +279,52 @@ struct LibraryView: View {
 
     /// Плейлисты сервисов: при первом показе, после подключения сервиса (другой набор аккаунтов) и не чаще
     /// раза в 5 минут; потянул вниз — сразу.
+    private var remoteShelfOwner: String { RemoteLibraryScope.ownerKey }
+    private var visibleRemotePlaylists: [ServicePlaylist] { loadedScope?.isCurrent() == true ? playlists : [] }
+    private var visibleRemoteFailures: [ServiceID: String] { loadedScope?.isCurrent() == true ? playlistFailures : [:] }
+
+    private func invalidateRemoteShelf() {
+        playlistLoadID = UUID()
+        loadingPlaylists = false
+        playlists = []
+        playlistFailures = [:]
+        loadedFor = nil
+        loadedScope = nil
+        loadedSoundCloudUID = nil
+    }
+
     private func reloadPlaylists(force: Bool) async {
         guard !offline.isOn else { return }
+        guard let scope = RemoteLibraryScope.capture(soundCloud: true) else { return }
         let status = await MusicCore.shared.status()
+        guard scope.isCurrent() else { return }
         let key = [status.soundCloud, status.yandex, status.youtube].map { $0?.uid ?? $0?.name ?? "-" }.joined(separator: "|")
-        guard force || key != loadedFor || Date().timeIntervalSince(loadedAt) > 300, !loadingPlaylists else { return }
+        guard force || key != loadedFor || scope != loadedScope || Date().timeIntervalSince(loadedAt) > 300,
+              force || !loadingPlaylists else { return }
+        let scUID = status.soundCloud?.uid
+        let canRetain = LibraryServices.sameSoundCloudOwner(oldOwner: loadedScope?.owner, newOwner: scope.owner,
+                                                           oldUID: loadedSoundCloudUID, newUID: scUID) && loadedScope == scope
+        if !canRetain {
+            playlists.removeAll { ServiceRegistry.service(of: $0.ref) == .sc }
+            playlistFailures[.sc] = nil
+        }
+        let previous = playlists
+        let loadID = UUID()
+        playlistLoadID = loadID
         loadingPlaylists = true
-        defer { loadingPlaylists = false }
-        let list = await MusicCore.shared.myPlaylists()
-        withAnimation(Motion.spring) { playlists = list }
+        defer { if playlistLoadID == loadID { loadingPlaylists = false } }
+        let snapshot = await MusicCore.shared.myPlaylistsSnapshot()
+        let latest = await MusicCore.shared.status()
+        guard scope.isCurrent(), playlistLoadID == loadID, status == latest, !offline.isOn else { return }
+        withAnimation(Motion.spring) {
+            playlists = LibraryServices.mergeSoundCloudSnapshot(fresh: snapshot.playlists, previous: previous,
+                                                               failed: snapshot.failures[.sc] != nil,
+                                                               sameOwner: canRetain)
+            playlistFailures = snapshot.failures
+        }
         loadedFor = key
+        loadedScope = scope
+        loadedSoundCloudUID = scUID
         loadedAt = Date()
     }
 

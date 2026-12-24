@@ -127,7 +127,7 @@ pub struct Repaired<T> {
 
 /// Ключи сработали, если ответ — не 401/403 (404 и прочее — уже не про ключи).
 fn passed<T>(r: &Result<T>) -> bool {
-  !matches!(r, Err(e) if super::is_auth_error(e))
+  r.is_ok()
 }
 
 /// Починка после 401/403 на ключах `old`. `call` — сам запрос; `fresh_id` — публичный client_id
@@ -148,16 +148,20 @@ where
   R: FnOnce() -> RFut,
   RFut: Future<Output = Silent>,
   S: FnOnce() -> SFut,
-  SFut: Future<Output = Option<Creds>>,
+  SFut: Future<Output = Result<Option<Creds>>>,
 {
   let mut notes = Vec::new();
-  let id = fresh_id().await.unwrap_or_else(|_| old.client_id.clone());
+  let id = match fresh_id().await {
+    Ok(id) => id,
+    Err(e) => return Repaired { result: Err(e), save: None, relogin: false, notes },
+  };
   if id != old.client_id {
     let creds = Creds { client_id: id.clone(), oauth_token: old.oauth_token.clone() };
     let r = call(creds.clone()).await;
     if passed(&r) {
       return Repaired { result: r, save: Some((creds, Fix::ClientId)), relogin: false, notes };
     }
+    if matches!(&r, Err(e) if !super::is_auth_error(e)) { return Repaired { result: r, save: None, relogin: false, notes }; }
   }
   let Some(old_token) = old.oauth_token.clone() else {
     // без токена входить нечем — ошибка как есть
@@ -176,11 +180,16 @@ where
     if passed(&r) {
       return Repaired { result: r, save: Some((creds, Fix::Token)), relogin: false, notes };
     }
+    if matches!(&r, Err(e) if !super::is_auth_error(e)) { return Repaired { result: r, save: None, relogin: false, notes }; }
     notes.push(NOTE_NEW_COOKIE_401);
   } else if let Some(note) = silent.note() {
     notes.push(note);
   }
-  let remote = server().await.and_then(|c| c.oauth_token.clone().filter(|t| !t.is_empty() && !tried.contains(t)).map(|t| (c.client_id, t)));
+  let remote = match server().await {
+    Ok(remote) => remote,
+    Err(e) => return Repaired { result: Err(e), save: None, relogin: false, notes },
+  };
+  let remote = remote.and_then(|c| c.oauth_token.clone().filter(|t| !t.is_empty() && !tried.contains(t)).map(|t| (c.client_id, t)));
   match remote {
     Some((remote_id, token)) => {
       // client_id — свежий, если он у нас есть; иначе тот, что пришёл с сервера
@@ -190,6 +199,7 @@ where
       if passed(&r) {
         return Repaired { result: r, save: Some((creds, Fix::Server)), relogin: false, notes };
       }
+      if matches!(&r, Err(e) if !super::is_auth_error(e)) { return Repaired { result: r, save: None, relogin: false, notes }; }
       notes.push(NOTE_SERVER_401);
     }
     None => notes.push(NOTE_SERVER_NONE),
@@ -220,12 +230,34 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn server_unreachable_does_not_mark_account_stale() {
+    let seen = Mutex::new(vec![]);
+    let call = server("x", "y", &seen);
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call,
+      || async { Ok("old".into()) }, || async { Silent::WindowFailed },
+      || async { Err(anyhow!("server unavailable")) }).await;
+    assert!(!r.relogin && r.save.is_none());
+    assert!(r.result.unwrap_err().to_string().contains("server unavailable"));
+  }
+
+  #[tokio::test]
+  async fn transient_account_check_is_not_success_or_rejection() {
+    for code in [429, 500, 503] {
+      let call = |_: Creds| std::future::ready(Err::<u32,_>(anyhow!("HTTP {code}")));
+      let r = repair(&creds("old", Some("tok")), unauthorized(), &call,
+        || async { Ok("new".into()) }, || async { panic!("no silent repair after inconclusive check") },
+        || async { Ok(None) }).await;
+      assert!(!r.relogin && r.save.is_none());
+    }
+  }
+
+  #[tokio::test]
   async fn new_client_id_is_enough() {
     let seen = Mutex::new(vec![]);
     let call = server("new", "tok", &seen);
     let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async {
       panic!("тихий вход не нужен")
-    }, || async { None })
+    }, || async { Ok(None) })
     .await;
     assert_eq!(r.result.unwrap(), 7);
     assert_eq!(r.save.map(|(c, f)| (c.client_id, f)), Some(("new".into(), Fix::ClientId)));
@@ -237,7 +269,7 @@ mod tests {
   async fn falls_back_to_silent_relogin_with_new_id() {
     let seen = Mutex::new(vec![]);
     let call = server("new", "fresh", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { None })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { Ok(None) })
     .await;
     assert_eq!(r.result.unwrap(), 7);
     let (c, fix) = r.save.unwrap();
@@ -249,7 +281,7 @@ mod tests {
   async fn same_id_on_site_goes_straight_to_relogin() {
     let seen = Mutex::new(vec![]);
     let call = server("old", "fresh", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { None })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { Ok(None) })
     .await;
     assert!(r.result.is_ok());
     assert_eq!(*seen.lock().unwrap(), ["old/fresh"]);
@@ -260,7 +292,7 @@ mod tests {
     let seen = Mutex::new(vec![]);
     let call = server("x", "y", &seen);
     // тихий вход вернул тот же токен — повторять нечего
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::Fresh("tok".to_string()) }, || async { None })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::Fresh("tok".to_string()) }, || async { Ok(None) })
     .await;
     assert!(r.relogin && r.save.is_none());
     assert!(r.result.unwrap_err().to_string().contains("войди в SoundCloud заново"));
@@ -273,20 +305,20 @@ mod tests {
     let call = server("x", "y", &seen);
     let r = repair(&creds("own", None), unauthorized(), &call, || async { Err(anyhow!("нет сети")) }, || async {
       panic!("без токена входить нечем")
-    }, || async { None })
+    }, || async { Ok(None) })
     .await;
     assert!(!r.relogin && r.save.is_none());
-    assert!(r.result.unwrap_err().to_string().contains("HTTP 401"));
+    assert!(r.result.unwrap_err().to_string().contains("нет сети"));
     assert!(seen.lock().unwrap().is_empty());
   }
 
   #[tokio::test]
-  async fn other_error_with_new_id_still_saves_it() {
-    // 404 на новом id: ключ подошёл, просто трека нет — id сохраняем, ошибку отдаём
+  async fn other_error_with_new_id_does_not_save_or_relogin() {
+    // 404 на проверке аккаунта не подтверждает работоспособность ключа
     let call = |c: Creds| std::future::ready(if c.client_id == "new" { Err::<u32, _>(anyhow!("SoundCloud: HTTP 404")) } else { Err(unauthorized()) });
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::NoCookie }, || async { None }).await;
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::NoCookie }, || async { Ok(None) }).await;
     assert!(r.result.unwrap_err().to_string().contains("404"));
-    assert_eq!(r.save.map(|(_, f)| f), Some(Fix::ClientId));
+    assert!(r.save.is_none() && !r.relogin);
   }
 
   #[test]
@@ -300,7 +332,7 @@ mod tests {
   async fn server_login_goes_before_plaque() {
     let seen = Mutex::new(vec![]);
     let call = server("old", "pc", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("tok".to_string()) }, || async { Some(creds("old", Some("pc"))) })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("tok".to_string()) }, || async { Ok(Some(creds("old", Some("pc")))) })
     .await;
     assert_eq!(r.result.unwrap(), 7);
     assert_eq!(r.save.map(|(c, f)| (c.oauth_token, f)), Some((Some("pc".into()), Fix::Server)));
@@ -312,7 +344,7 @@ mod tests {
   async fn plaque_only_after_server_too() {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { Some(creds("old", Some("pc"))) })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { Ok(Some(creds("old", Some("pc")))) })
     .await;
     assert!(r.relogin);
     assert_eq!(*seen.lock().unwrap(), ["old/fresh", "old/pc"]);
@@ -324,7 +356,7 @@ mod tests {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
     let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::NoCookie }, || async {
-      Some(creds("old", Some("tok")))
+      Ok(Some(creds("old", Some("tok"))))
     })
     .await;
     assert!(r.relogin);
@@ -336,7 +368,7 @@ mod tests {
   async fn device_check_is_logged_honestly() {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::DeviceCheck }, || async { None }).await;
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::DeviceCheck }, || async { Ok(None) }).await;
     assert!(r.relogin);
     assert_eq!(r.notes, [NOTE_DEVICE_CHECK, NOTE_SERVER_NONE]);
   }
@@ -345,7 +377,7 @@ mod tests {
   async fn window_failure_is_not_called_missing_cookie() {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::WindowFailed }, || async { None }).await;
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::WindowFailed }, || async { Ok(None) }).await;
     assert_eq!(r.notes, [NOTE_WINDOW_FAILED, NOTE_SERVER_NONE]);
   }
 
@@ -353,7 +385,7 @@ mod tests {
   async fn same_cookie_reported_as_same() {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Same }, || async { None }).await;
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Same }, || async { Ok(None) }).await;
     assert_eq!(r.notes, [NOTE_SAME_COOKIE, NOTE_SERVER_NONE]);
     assert!(seen.lock().unwrap().is_empty());
   }

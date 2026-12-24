@@ -16,7 +16,7 @@ enum Route: Hashable {
     case downloaded
     /// Вся история «Недавнее».
     case recent
-    case playlist(ServicePlaylist)
+    case playlist(ServicePlaylist, scope: RemoteLibraryScope? = nil)
     /// Свой плейлист Sonar (`PlaylistStore`).
     case sonarPlaylist(id: String)
     /// Умный плейлист (`SmartPlaylistStore`, `sm_…`).
@@ -98,7 +98,15 @@ final class Router {
     }
 
     /// Открыть страницу во вкладке; из Профиля — в Медиатеке.
-    func push(_ route: Route, on tab: Tab, chrome: ChromeState) {
+    func push(_ requested: Route, on tab: Tab, chrome: ChromeState) {
+        let route: Route
+        if case let .playlist(playlist, origin) = requested {
+            let scope = origin ?? RemoteLibraryScope.capture(soundCloud: ServiceRegistry.service(of: playlist.ref) == .sc)
+            guard let scope, scope.isCurrent() else { return }
+            route = .playlist(playlist, scope: scope)
+        } else {
+            route = requested
+        }
         Journal.shared.action(.open, route.diagnostic)
         // из полного плеера (артист, меню трека) — страница под ним, плеер уезжает
         playerOpen = false

@@ -15,8 +15,10 @@ final class SoundCloudRelogin {
     var signingIn = false
     /// Токен, который SoundCloud больше не принимает, — окно входа его не возьмёт.
     private(set) var staleToken: String?
+    @ObservationIgnored private var signInEpoch: UUID?
 
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
+    @ObservationIgnored private var servicesObserver: (any NSObjectProtocol)?
 
     private init() {}
 
@@ -32,11 +34,26 @@ final class SoundCloudRelogin {
                                                           queue: .main) { _ in
             MainActor.assumeIsolated { SoundCloudRelogin.shared.show() }
         }
+        servicesObserver = NotificationCenter.default.addObserver(forName: .servicesChanged, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                Task {
+                    let epoch = MusicCore.shared.soundCloudSessionEpoch()
+                    let needs = await MusicCore.shared.soundCloudShouldShowWarning()
+                    guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
+                    if !needs { SoundCloudRelogin.shared.dismiss() }
+                }
+            }
+        }
+        if await MusicCore.shared.soundCloudShouldShowWarning() { show() }
     }
 
     private func show() {
         Task {
-            staleToken = await MusicCore.shared.soundCloudToken()
+            let epoch = MusicCore.shared.soundCloudSessionEpoch()
+            guard await MusicCore.shared.soundCloudShouldShowWarning() else { return }
+            let token = await MusicCore.shared.soundCloudToken()
+            guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
+            staleToken = token
             withAnimation(Motion.spring) { needed = true }
         }
     }
@@ -48,13 +65,17 @@ final class SoundCloudRelogin {
     func signIn() {
         dismiss()
         guard !OfflineFlag.isOn else { return }
+        signInEpoch = MusicCore.shared.soundCloudSessionEpoch()
         signingIn = true
     }
 
     /// «Войти заново» со страницы, собранной из сохранённого (PACK_3 §2.5), — окно входа сразу, без плашки.
     func signInNow() {
         Task {
-            staleToken = await MusicCore.shared.soundCloudToken()
+            let epoch = MusicCore.shared.soundCloudSessionEpoch()
+            let token = await MusicCore.shared.soundCloudToken()
+            guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
+            staleToken = token
             signIn()
         }
     }
@@ -62,9 +83,13 @@ final class SoundCloudRelogin {
     /// Окно входа отдало новый `oauth_token`: свежий публичный client_id + токен → подключение.
     func connect(token: String, router: Router) {
         signingIn = false
+        let epoch = signInEpoch
+        signInEpoch = nil
         Task {
             do {
+                guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
                 let id = try await SoundCloud.publicClientId()
+                guard epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
                 _ = try await MusicCore.shared.connectSoundCloud(SoundCloudCreds(clientId: id, oauthToken: token))
                 CrashLog.note("SoundCloud: вход заново по плашке — подключено")
                 router.say(t("SoundCloud снова подключён"))
@@ -143,7 +168,7 @@ struct SoundCloudReloginBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(t("Войди в SoundCloud заново"))
+            Text(t("SoundCloud: обновление библиотеки приостановлено"))
                 .sonarFont(.small, weight: .medium)
                 .foregroundStyle(Theme.text)
                 .lineLimit(2)

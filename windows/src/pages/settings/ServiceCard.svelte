@@ -186,6 +186,7 @@
         {#if premium}<span class="pill" transition:pop>{t('Премиум')}</span>{/if}
       </h2>
       <p>{statusText}</p>
+      {#if info.id === "sc" && current?.reauth_required}<p role="status">{t("Войди в SoundCloud заново")}</p>{/if}
     </div>
     {#if isConnected}
       {#if canLogin}

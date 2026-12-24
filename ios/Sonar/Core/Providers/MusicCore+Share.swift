@@ -69,7 +69,7 @@ extension MusicCore {
     private func soundCloudIsFull(_ ref: String) async -> Bool {
         let id = String(ref.dropFirst("sc:".count))
         let json: JSONValue?
-        if let cached = soundCloudRaw[ref] { json = cached } else { json = try? await withSoundCloud { try await $0.trackJSON(id) } }
+        if let cached = soundCloudRaw[ref] { json = cached } else { json = try? await withPublicSoundCloud { try await $0.trackJSON(id) } }
         guard let json else { return false }
         soundCloudRaw[ref] = json
         return json["policy"].string != "BLOCK" && !SoundCloud.isSnippet(json)
@@ -85,7 +85,7 @@ extension MusicCore {
         case .ym?:
             return try? await yandexClient().tracks([id]).first
         case .sc?:
-            guard let json = try? await withSoundCloud({ try await $0.trackJSON(id) }) else { return nil }
+            guard let json = try? await withPublicSoundCloud({ try await $0.trackJSON(id) }) else { return nil }
             soundCloudRaw[ref] = json
             return keep([json]).first
         case .sp?: return try? await SpotifyCore.shared.track(id)
@@ -120,7 +120,7 @@ extension MusicCore {
             }
         }
         let sc = ids(.sc)
-        if !sc.isEmpty, let raw = try? await withSoundCloud({ try await $0.tracksJSON(sc) }) {
+        if !sc.isEmpty, let raw = try? await withPublicSoundCloud({ try await $0.tracksJSON(sc) }) {
             for track in keep(raw) { out[track.ref] = track }
         }
         return out

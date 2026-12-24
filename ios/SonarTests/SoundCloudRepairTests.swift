@@ -247,6 +247,27 @@ final class SoundCloudRepairTests: XCTestCase {
         XCTAssertEqual(empty.first, SoundCloudRepair.SilentNote.noCookie.rawValue)
     }
 
+    func testDeferredNotificationRequiresCompletedAccountRepair() {
+        let window = SoundCloudRepair.SilentNote.windowFailed.rawValue
+        XCTAssertTrue(SoundCloudRepair.confirmedWindowFailure([window, SoundCloudRepair.journalServerNone]))
+        XCTAssertTrue(SoundCloudRepair.confirmedWindowFailure([window, SoundCloudRepair.journalServerStill401]))
+        XCTAssertFalse(SoundCloudRepair.confirmedWindowFailure([window, "SoundCloud: проверка входа на сервере Sonar недоступна"]))
+        XCTAssertFalse(SoundCloudRepair.confirmedWindowFailure([SoundCloudRepair.journalServerNone]))
+    }
+
+    func testPersonalPlaybackFallbackDoesNotRetryTransportOrRateLimit() {
+        for status in [401, 403, 404] {
+            XCTAssertTrue(SoundCloudRepair.mayTryPersonalPlayback(after: ServiceError.http("SoundCloud", status)))
+        }
+        for status in [429, 451, 500, 503] {
+            XCTAssertFalse(SoundCloudRepair.mayTryPersonalPlayback(after: ServiceError.http("SoundCloud", status)))
+        }
+        XCTAssertFalse(SoundCloudRepair.mayTryPersonalPlayback(after: URLError(.timedOut)))
+        XCTAssertFalse(SoundCloudRepair.mayTryPersonalPlayback(after: SoundCloudRepair.VerificationPending()))
+        XCTAssertFalse(SoundCloudRepair.mayTryPersonalPlayback(after: SoundCloudRepair.PublicAdmissionDenied()))
+        XCTAssertFalse(FallbackGate.mayRetryOwn(SoundCloudRepair.PublicAdmissionDenied()))
+    }
+
     func testSilentOutcomeIsHonest() {
         typealias S = SoundCloudRepair.Silent
         XCTAssertEqual(S.outcome(fresh: "new", deviceCheck: true, seenSame: true), .fresh("new"))

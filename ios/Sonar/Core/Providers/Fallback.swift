@@ -43,7 +43,7 @@ enum FallbackGate {
     /// ResourceDenied already includes the original request and a fresh replay. It may fall back
     /// to another service, but neither a stale-metadata retry nor ownStream should replay it again.
     static func mayRetryOwn(_ error: Error) -> Bool {
-        !keepsCurrent(error) && !(error is SoundCloudRepair.ResourceDenied)
+        !keepsCurrent(error) && !(error is SoundCloudRepair.ResourceDenied) && !(error is SoundCloudRepair.PublicAdmissionDenied)
     }
 
     /// Таймаут или нет связи — это «повторить», а не другой сервис.

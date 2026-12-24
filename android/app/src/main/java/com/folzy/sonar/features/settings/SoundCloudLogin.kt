@@ -393,12 +393,14 @@ object SoundCloudRelogin {
     private var installed = false
     private var foreground: WeakReference<Activity>? = null
     private lateinit var backend: ServicesBackend
+    private lateinit var musicCore: MusicCore
 
     /** Ядру — тихий вход, приложению — плашка. Зовётся при создании активити; повторный вызов ничего не делает. */
     fun install(music: MusicCore) {
         if (installed) return
         installed = true
         backend = MusicServices(music)
+        musicCore = music
         music.setSoundCloudRelogin(
             hook = { old -> SoundCloudSilentLogin.run(foreground?.get(), old) },
             ready = { foreground?.get() != null },
@@ -425,6 +427,7 @@ object SoundCloudRelogin {
     /** Sonar на экране: `SonarActivity.onStart`. */
     fun attach(activity: Activity) {
         foreground = WeakReference(activity)
+        if (installed && !OfflineFlag.isOn) scope.launch { musicCore.checkSoundCloudOnForeground() }
     }
 
     /** Sonar ушёл с экрана: `SonarActivity.onStop`. */
@@ -486,7 +489,7 @@ fun SoundCloudReloginHost(modifier: Modifier = Modifier) {
             exit = fadeOut() + slideOutVertically { -it },
         ) {
             // текст не пустеет, пока плашка уезжает
-            val current = if (SoundCloudRelogin.needed) t("Войди в SoundCloud заново") else notice.orEmpty()
+            val current = if (SoundCloudRelogin.needed) t("SoundCloud: обновление библиотеки приостановлено") else notice.orEmpty()
             var lastText by remember { mutableStateOf("") }
             LaunchedEffect(current) { if (current.isNotEmpty()) lastText = current }
             ReloginBanner(text = current.ifEmpty { lastText }, showSignIn = SoundCloudRelogin.needed)

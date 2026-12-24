@@ -553,8 +553,8 @@ fn set_sc_hooks(core: &Core, app: &tauri::AppHandle) {
     server: Box::new(move || {
       let app = server_app.clone();
       Box::pin(async move {
-        let core = app.try_state::<Arc<Core>>()?.inner().clone();
-        let db = app.try_state::<Db>()?;
+        let core = app.try_state::<Arc<Core>>().ok_or_else(|| anyhow::anyhow!("SoundCloud: Sonar не готов"))?.inner().clone();
+        let db = app.try_state::<Db>().ok_or_else(|| anyhow::anyhow!("SoundCloud: Sonar не готов"))?;
         cred_sync::soundcloud_from_server(&core, &db.0).await
       })
     }),
