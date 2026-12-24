@@ -14,10 +14,10 @@ const player = vi.hoisted(() => ({
   shuffle: false,
   repeat: 'off',
   onQueueEnd: null as unknown,
-  hook: null as null | ((t: unknown, ms: number, skipped: boolean) => void),
+  hook: null as null | ((t: unknown, ms: number, skipped: boolean, technical?: boolean) => void),
   command: vi.fn(),
   toggle: vi.fn(),
-  onTrackEnd(cb: (t: unknown, ms: number, skipped: boolean) => void) {
+  onTrackEnd(cb: (t: unknown, ms: number, skipped: boolean, technical?: boolean) => void) {
     this.hook = cb
     return () => {}
   },
@@ -76,7 +76,7 @@ const api = vi.hoisted(() => ({
 const selectedArtists = vi.hoisted(() => ({ selected: [] as {ref: string, name: string, source: string}[] }))
 vi.mock('../lib/first-artists.svelte', () => ({firstArtists: selectedArtists}))
 
-const telemetry = vi.hoisted(() => ({ mixServed: vi.fn(), mixEnded: vi.fn() }))
+const telemetry = vi.hoisted(() => ({ mixServed: vi.fn(), mixEnded: vi.fn(), mixGeneration: Symbol() as symbol | null }))
 
 vi.mock('../lib/telemetry.svelte', () => ({ telemetry }))
 vi.mock('./player.svelte', () => ({ player }))
@@ -535,11 +535,75 @@ describe('Sonar Mix: режим из быстрого окна', () => {
 })
 
 describe('Sonar Mix: суточная сводка (privacy.improve_mix)', () => {
+  it('пересборка после полуночи не вычитает вчерашние выдачи из сегодняшней порции', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 11, 23, 23, 59))
+      api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 4))
+      await wave.prefetch(true)
+      expect(telemetry.mixServed).not.toHaveBeenCalled()
+      await wave.start()
+      expect(telemetry.mixServed).toHaveBeenCalledTimes(10)
+      vi.setSystemTime(new Date(2026, 11, 24, 0, 1))
+      telemetry.mixServed.mockClear()
+      await wave.more()
+      skip()
+      skip()
+      await flush()
+      const net = telemetry.mixServed.mock.calls.reduce((n, [, delta]) => n + (delta ?? 1), 0)
+      // Четыре новые строки удалены, шесть вчерашних нельзя вычитать повторно.
+      expect(net).toBe(0)
+      expect(telemetry.mixServed.mock.calls.map(c => c[2])).toEqual(Array(8).fill('2026-12-24'))
+      expect(telemetry.mixEnded).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('ручная копия того же трека, повтор и восстановленный список не создают новых исходов выдачи', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a'))
+    await wave.start()
+    const first = player.current!
+    player.hook!(first, 10_000, true)
+    player.hook!(first, 200_000, false)
+    await player.addToQueue([first])
+    player.pos = player.order.length - 1
+    player.hook!(first, 200_000, false)
+    await player.playList([first], 0, 'wave')
+    player.hook!(first, 200_000, false)
+    expect(telemetry.mixEnded).toHaveBeenCalledTimes(1)
+  })
+
+  it('выключение и повторное включение сбора не связывает старую выдачу с новой сводкой', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a'))
+    await wave.start()
+    telemetry.mixGeneration = Symbol()
+    skip()
+    skip()
+    await flush()
+    expect(telemetry.mixEnded).not.toHaveBeenCalled()
+    expect(telemetry.mixServed.mock.calls.filter((c) => c[1] === -1)).toHaveLength(0)
+  })
+
+  it('сбой не становится оценкой вкуса или ручным пропуском', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a'))
+    await wave.start()
+    player.hook!(player.current!, 4_000, true, true)
+    expect(telemetry.mixEnded).not.toHaveBeenCalled()
+    expect(api.waveFeedback).not.toHaveBeenCalled()
+  })
+
+  it('исход сохраняет режим выдачи при смене настройки', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a'))
+    await wave.start()
+    settings.set('wave.mode', 'calm')
+    skip()
+    expect(telemetry.mixEnded).toHaveBeenCalledWith(expect.objectContaining({ mode: 'own' }))
+  })
+
   it('выданные треки считаются по режиму, убранные при пересборке — вычитаются', async () => {
     api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 6))
     await wave.start()
     expect(telemetry.mixServed).toHaveBeenCalledTimes(10)
-    expect(telemetry.mixServed.mock.calls.every((c) => c[0] === 'own' && c[1] === undefined)).toBe(true)
+    expect(telemetry.mixServed.mock.calls.every((c) => c[0] === 'own' && c[1] === 1)).toBe(true)
     skip()
     skip()
     await flush()
@@ -570,7 +634,7 @@ describe('Sonar Mix: суточная сводка (privacy.improve_mix)', () =>
   it('«волна по треку» — своим режимом seed', async () => {
     api.wavePortion.mockResolvedValue(batch('a'))
     await wave.start(tr('seed1'))
-    expect(telemetry.mixServed).toHaveBeenCalledWith('seed')
+    expect(telemetry.mixServed).toHaveBeenCalledWith('seed', 1, expect.any(String))
     skip()
     expect(telemetry.mixEnded).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'seed' }))
   })

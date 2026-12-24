@@ -92,7 +92,10 @@ pub fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]
       let old = store.playlist(&id)?.and_then(|p| p.tracks).unwrap_or_default();
       let have: std::collections::HashSet<&str> = old.iter().map(|t| t.track.ref_.as_str()).collect();
       let new: Vec<String> = refs.into_iter().filter(|r| !have.contains(r.as_str())).collect();
-      store.add_to_playlist(&id, &new, false)?;
+      // Пустая вставка тоже меняет updated_at и ревизию синхронизации.
+      if !new.is_empty() {
+        store.add_to_playlist(&id, &new, false)?;
+      }
       Ok(id)
     }
     None => store.create_playlist(name, &refs, Some(source)),
@@ -143,5 +146,34 @@ mod tests {
     assert_eq!(p.name, "Микс");
     let refs: Vec<String> = p.tracks.unwrap().into_iter().map(|t| t.track.ref_).collect();
     assert_eq!(refs, vec!["sc:1", "ym:2", "yt:3"]);
+  }
+
+  #[test]
+  fn reimport_after_restart_keeps_local_edits_and_has_no_spurious_sync() {
+    let dir = crate::local::fixtures::temp_dir("import-restart");
+    let db = dir.join("library.db");
+    let mut store = Store::open(&db).unwrap();
+    let source = "scpl:42";
+    let id = save_import(&mut store, source, "Список", &[track("sc:1"), track("ym:2")]).unwrap();
+    let other = save_import(&mut store, "scpl:43", "Второй", &[track("sc:1")]).unwrap();
+    store.update_playlist(&id, Some("Своё имя"), None).unwrap();
+    store.set_like("sc:1", true).unwrap();
+    store.offline_put("sc:1", "fixture", "audio/mpeg", 100, crate::store::OFFLINE_KIND_PINNED).unwrap();
+    let original = store.playlist(&id).unwrap().unwrap();
+    store.mark_pushed(store.pending_ops(500).unwrap().upto).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&db).unwrap();
+    assert!(!store.has_unpushed().unwrap());
+    for partial in [vec![], vec![track("ym:2")], vec![track("sc:1"), track("sc:1"), track("ym:2")]] {
+      assert_eq!(save_import(&mut store, source, "Источник", &partial).unwrap(), id);
+      assert!(store.pending_ops(500).unwrap().ops.is_empty());
+      assert_eq!(store.playlist(&id).unwrap().unwrap(), original);
+    }
+    assert_eq!(store.playlist(&other).unwrap().unwrap().track_count, 1);
+    assert_eq!(store.likes("track").unwrap()[0].0, "sc:1");
+    assert_eq!(store.offline_pinned_refs().unwrap(), ["sc:1"]);
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
   }
 }

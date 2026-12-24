@@ -546,3 +546,29 @@ def test_switch_to_local_resets_remote_success_and_retry(con, tmp_path, monkeypa
         await _run_loop(con, settings, alert)
         assert calls == [True]
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("code, hint", [
+    ("no_space", "свободное место"),
+    ("age_unavailable", "PATH"),
+    ("invalid_recipients", "SONAR_BACKUP_RECIPIENTS"),
+    ("sqlite_integrity", "целостность"),
+    ("missing_attachment", "вложение"),
+    ("unknown-private-fixture", "журнал"),
+])
+def test_archive_failure_gives_operator_a_safe_next_step(con, tmp_path, monkeypatch, caplog, code, hint):
+    notices = []
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    def fail(settings):
+        raise BackupError(code)
+
+    monkeypatch.setattr(backup_jobs, "run_backup", fail)
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), notify, duration=.2))
+    assert len(notices) == 1 and notices[0][0] == "archive_failed"
+    assert hint in notices[0][1]
+    assert "private-fixture" not in notices[0][1] + caplog.text
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert float(kv_get(con, backup_jobs.RETRY_AT)) > time.time()

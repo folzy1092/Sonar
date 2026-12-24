@@ -25,10 +25,13 @@ internal data class PlayerSurfaceSpec(val material: PlayerMaterial, val opacity:
         const val MIN_OPACITY = 5
         const val MAX_OPACITY = 100
         const val GLASS_MIN_SDK = 31
+        val OPACITY_STOPS = (MIN_OPACITY..MAX_OPACITY step 5).toList()
         fun read(material: String?, opacity: Int?) = PlayerSurfaceSpec(
             PlayerMaterial.stored(material), (opacity ?: DEFAULT_OPACITY).coerceIn(MIN_OPACITY, MAX_OPACITY),
         )
     }
+    // Позиция ручки не меняет уже сохранённый процент до первого движения.
+    val opacityIndex: Int get() = OPACITY_STOPS.indices.minBy { kotlin.math.abs(OPACITY_STOPS[it] - opacity) }
     val showsOpacity: Boolean get() = material == PlayerMaterial.Glass
     fun renderer(sdk: Int, artworkReady: Boolean, backdrop: PlayerBackdropKind): PlayerSurfaceRender =
         when {

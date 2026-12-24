@@ -183,9 +183,10 @@ private fun PlayerMaterialRow() {
         onSelect = { PlayerSurfacePreferences.setMaterial(context, it) },
     )
     if (settings.showsOpacity) {
-        BlendSliderRow(t("Непрозрачность"), null, settings.opacity,
-            PlayerSurfaceSpec.MIN_OPACITY..PlayerSurfaceSpec.MAX_OPACITY, settings.opacity.toString() + "%",
-            onChange = { PlayerSurfacePreferences.setOpacity(context, it) })
+        val stops = PlayerSurfaceSpec.OPACITY_STOPS
+        BlendSliderRow(t("Непрозрачность"), null, settings.opacityIndex,
+            stops.indices, settings.opacity.toString() + "%",
+            onChange = { PlayerSurfacePreferences.setOpacity(context, stops[it]) })
     }
 }
 

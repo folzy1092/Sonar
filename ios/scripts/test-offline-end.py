@@ -234,6 +234,14 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    do { let e=Engine(),b=Item();e.preloaded=Pre(item:b);e.player.currentItem=b;e.emitControl(.playing)
      e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
      test("native B playing KVO also records the existing generation",e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine();e.pause();e.finalTick()
+     test("late tick after Pause records position but cannot schedule a new transition",e.position==0.8 && e.considers==0 && e.preloads==0)
+     e.resume();e.finalTick()
+     test("Play restores transition eligibility",e.considers==1 && e.preloads==1) }
+   do { let e=Engine();e.handoffToRollingB();e.beginInterruption();e.finalTick()
+     test("late primary tick during a call cannot prime the standby slot",e.considers==0 && e.preloads==0)
+     e.endInterruption(allow:true);e.finalTick()
+     test("authorized resumption enables planning again",e.considers==1 && e.preloads==1) }
    exit(failures > 0 ? 1:0)
  }
 }

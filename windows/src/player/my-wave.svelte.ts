@@ -24,6 +24,7 @@ import { SkipSeries } from './skip-series'
 import { offline } from '../lib/offline.svelte'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext } from '../lib/rooms/room-context'
+import { dayKey } from '../lib/telemetry'
 import { telemetry } from '../lib/telemetry.svelte'
 import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_UNAVAILABLE, waveChoices, waveShortageFromError, waveShortageFromTracks, type WaveShortage } from '../lib/wave-controls'
 import { recommendationStartPending, startRecommendation } from './recommendation-start'
@@ -97,7 +98,7 @@ class Wave {
    *  для артистов берется из реальной очереди, куда также могли добавиться треки вручную. */
   private served = new Set<string>()
   /** Удалять при пересборке можно только конкретные строки, добавленные этой сессией. */
-  private generatedEntries = new Set<number>()
+  private generatedEntries = new Map<number, { mode: string; day: string; generation: symbol } | null>()
   private paused = new Set<string>()
   private skipRun = new Map<string, number>()
   /** Дослушанные / лайкнутые в сессии — сиды следующих порций (новые в конце). */
@@ -164,6 +165,7 @@ class Wave {
     })
     account.onSignedOut(() => {
       this.ownerRevision++
+      for (const id of this.generatedEntries.keys()) this.generatedEntries.set(id, null)
       settings.mirror('wave.discovery', 'medium')
       settings.mirror('wave.track_language', 'any')
       settings.mirror('wave.genre', 'any')
@@ -172,7 +174,9 @@ class Wave {
       .dislikedRefs()
       .then((r) => (this.disliked = new Set(r)))
       .catch(() => {})
-    player.onTrackEnd((t, listened, skipped) => this.onEnd(t, listened, skipped))
+    player.onTrackEnd((t, listened, skipped, technical) => {
+      if (!technical) this.onEnd(t, listened, skipped)
+    })
     // «Похожие после очереди» (`general.similar_autoplay`): очередь кончилась — волна по последнему треку
     player.onQueueEnd = (last) => {
       // в офлайне волны нет — продолжение из скачанного дописывает автоплей (autoplay.svelte.ts)
@@ -338,7 +342,11 @@ class Wave {
       toast.show(t('Sonar Mix пока нечего предложить'))
       return
     }
-    // Keep the playing session intact until the picked replacement actually has a queue.
+    // playList синхронно закрывает старый трек. До этого его режим и сессия должны оставаться прежними.
+    player.shuffle = false
+    const before = player.entryIds
+    const installing = player.playList(list, 0, WAVE_CONTEXT, seed ? t('Sonar Mix по «{title}»', { title: seed.title }) : t('Sonar Mix'))
+    if (before === player.entryIds || player.context !== WAVE_CONTEXT) return installing
     this.sid = sid
     this.served = new Set()
     this.generatedEntries.clear()
@@ -355,9 +363,6 @@ class Wave {
     this.noteFresh(list)
     // обложки — только если их ещё нет: клик по обложке выбирает стиль, сами обложки остаются
     if (!this.covers.length) this.covers = list.slice(0, 3)
-    player.shuffle = false
-    const before = player.entryIds
-    const installing = player.playList(list, 0, WAVE_CONTEXT, seed ? t('Sonar Mix по «{title}»', { title: seed.title }) : t('Sonar Mix'))
     this.tagGeneratedEntries(before)
     await installing
   }
@@ -487,7 +492,13 @@ class Wave {
     // restore or after awaiting audio: a manual edit could already be there.
     if (player.context !== WAVE_CONTEXT || before === player.entryIds) return
     // addToQueue may regenerate missing IDs, but only appends rows to tracks.
-    for (const id of player.entryIds.slice(firstAdded)) this.generatedEntries.add(id)
+    const mode = this.statMode()
+    const generation = telemetry.mixGeneration
+    const receipt = generation ? { mode, day: dayKey(new Date()), generation } : null
+    for (const id of player.entryIds.slice(firstAdded)) {
+      this.generatedEntries.set(id, receipt)
+      if (receipt) telemetry.mixServed(mode, 1, receipt.day)
+    }
   }
 
   /** Серия ранних пропусков: «Далее» подобрано под вкус, которого сейчас нет. Убираем ещё не
@@ -498,7 +509,14 @@ class Wave {
     const gone = player.dropUpNext(1, (_, i) => this.generatedEntries.has(ids[i]), false)
     if (!gone.length) return
     const remaining = new Set(player.entryIds)
-    for (const id of this.generatedEntries) if (!remaining.has(id)) this.generatedEntries.delete(id)
+    const today = dayKey(new Date())
+    for (const id of ids) {
+      if (remaining.has(id)) continue
+      const receipt = this.generatedEntries.get(id)
+      // Прошлые сутки могли уже уйти на сервер. Не трогаем их и не списываем выдачу из другого дня.
+      if (receipt && receipt.day === today && receipt.generation === telemetry.mixGeneration) telemetry.mixServed(receipt.mode, -1, today)
+      this.generatedEntries.delete(id)
+    }
     this.refillEpoch++
     // убранные не звучали — вернуть их в пул, иначе до конца сессии они выпадут из волны
     for (const t of gone) this.unserve(t)
@@ -539,7 +557,6 @@ class Wave {
   private serve(t: Track) {
     this.served.add(t.ref)
     this.servedArtists.set(t.ref, artistKey(t))
-    telemetry.mixServed(this.statMode())
   }
 
   /** Режим для суточной сводки: «волна по треку» — своим режимом `seed`, иначе настроение. */
@@ -551,7 +568,6 @@ class Wave {
   private unserve(t: Track) {
     this.served.delete(t.ref)
     this.servedArtists.delete(t.ref)
-    telemetry.mixServed(this.statMode(), -1)
   }
 
   private onEnd(t: Track, listened: number, skipped: boolean) {
@@ -565,17 +581,22 @@ class Wave {
       disliked: this.disliked.has(t.ref),
     })
     // обезличенная суточная сводка (privacy.improve_mix): исход, темп и тон из анализа сведения, если он есть в кэше; без названий и id
-    const an = player.blendAnalysisOf?.(t.ref) ?? null
-    telemetry.mixEnded({
-      mode: this.statMode(),
-      ref: t.ref,
-      listenedMs: listened,
-      durationMs: t.duration_ms,
-      skipped,
-      bpm: an?.bpm ?? null,
-      key: an?.key ?? null,
-      genre: null, // у трека на ПК жанра нет (`Track` без тегов)
-    })
+    const id = player.entryIds[player.order[player.pos]]
+    const receipt = this.generatedEntries.get(id)
+    if (receipt && receipt.generation === telemetry.mixGeneration) {
+      this.generatedEntries.set(id, null)
+      const an = player.blendAnalysisOf?.(t.ref) ?? null
+      telemetry.mixEnded({
+        mode: receipt.mode,
+        ref: t.ref,
+        listenedMs: listened,
+        durationMs: t.duration_ms,
+        skipped,
+        bpm: an?.bpm ?? null,
+        key: an?.key ?? null,
+        genre: null, // у трека на ПК жанра нет (`Track` без тегов)
+      })
+    }
     // исход каждого трека волны — в журнал `wave_events` (по нему `wave_stats` и подбор весов)
     if (this.sid) void api.waveFeedback('end', t, listened, { sessionId: this.sid, reward: r }).catch(() => {})
     // ручной пропуск с минусом — в `skips` (минус артисту и треку)

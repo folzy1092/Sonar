@@ -150,3 +150,26 @@ it('still looks for full A when the second media retry found a preview', async (
   expect(h.attach).toHaveBeenCalledOnce()
   expect(h.load).not.toHaveBeenCalled()
 })
+
+it.each(['сбой', 'отрывок', 'вручную'])('конец трека передаёт отдельный признак технического отказа (%s)', async reason => {
+  const h = start(own, 180_000, false)
+  const ended = vi.fn()
+  const off = player.onTrackEnd(ended)
+  try {
+    player['startedAt'] = Date.now()
+    player['listenedMs'] = 10_000
+    if (reason === 'отрывок') {
+      h.duration(30)
+      h.end()
+    } else {
+      h.duration(180)
+      if (reason === 'сбой') player['onError']('сеть')
+      await player.next()
+    }
+    expect(ended).toHaveBeenCalledExactlyOnceWith(player.tracks[0], 10_000, reason !== 'отрывок', reason !== 'вручную')
+  } finally {
+    off()
+    player.error = null
+    player['listenedMs'] = 0
+  }
+})

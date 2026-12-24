@@ -38,6 +38,52 @@ final class StereoPeakLimiterTests: XCTestCase {
         }
     }
 
+    func testIndependentChannelsThroughDeckEQAndLinkedLimiter() throws {
+        // Одна и та же пара в двух раскладках. Тихие прогоны каждого канала отдельно
+        // дают эталон до лимитера с той же автоматизацией и теми же фильтрами.
+        let n = 1024
+        let left = (0..<n).map { Float(($0 * 71 % 127) - 63) / 64 }
+        let right = (0..<n).map { Float(($0 * 29 % 101) - 50) / 64 }
+        for interleaved in [false, true] {
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                                    channels: 2, interleaved: interleaved))
+            func process(_ lg: Float, _ rg: Float) throws -> [(Float, Float)] {
+                let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)))
+                pcm.frameLength = AVAudioFrameCount(n)
+                let list = pcm.mutableAudioBufferList
+                let buffers = UnsafeMutableAudioBufferListPointer(list)
+                let l = try XCTUnwrap(buffers[0].mData).assumingMemoryBound(to: Float.self)
+                let r = interleaved ? l.advanced(by: 1) :
+                    try XCTUnwrap(buffers[1].mData).assumingMemoryBound(to: Float.self)
+                let step = interleaved ? 2 : 1
+                for i in 0..<n { l[i * step] = left[i] * lg; r[i * step] = right[i] * rg }
+                let params = AudioTapParams(), deck = BlendDeckDSP()
+                var gains = Equalizer.flat
+                gains[gains.count - 1] = 6
+                params.update(gains: gains, eqEnabled: true, normalize: false)
+                let tap = TapContext(params: params, leveler: false, blend: deck)
+                tap.prepare(format: format.streamDescription.pointee, maxFrames: n)
+                deck.ramp(.gain(0.85, seconds: 0.008))
+                let range = CMTimeRange(start: .zero, duration: CMTime(value: Int64(n), timescale: 48_000))
+                XCTAssertTrue(tap.process(list, frames: n, range: range))
+                return withExtendedLifetime(pcm) { (0..<n).map { (l[$0 * step], r[$0 * step]) } }
+            }
+            let a = try process(0.125, 0), b = try process(0, 0.125), pair = try process(1, 1)
+            XCTAssertTrue(a.allSatisfy { $0.1 == 0 } && b.allSatisfy { $0.0 == 0 })
+            var hot = 0
+            for i in 0..<n {
+                let x = a[i].0 * 8, y = b[i].1 * 8
+                let peak = max(abs(x), abs(y))
+                if peak > 0.9 { hot += 1 }
+                let gain: Float = peak > 0.9 ? StereoPeakLimiter.soft(peak) / peak : 1
+                XCTAssertEqual(pair[i].0, x * gain, accuracy: 0.00001)
+                XCTAssertEqual(pair[i].1, y * gain, accuracy: 0.00001)
+            }
+            XCTAssertGreaterThan(hot, 0)
+            XCTAssertLessThan(hot, n)
+        }
+    }
+
     func testActualEQHotAsymmetricStereoBothNativeBufferLayouts() throws {
         // Constant numeric samples, not music or a hardware output test.
         // The 32 Hz shelf boosts both channels to well above the knee; their unequal

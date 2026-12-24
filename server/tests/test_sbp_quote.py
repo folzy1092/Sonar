@@ -241,3 +241,33 @@ def test_unpaid_canceled_quote_owner_can_review_but_never_retry_silently(client,
     assert asyncio.run(check_order(app.state,o))=="canceled"
     assert payments.can_close_test_topup(con,payments.get(con,o.id))
     assert client.post(PATH,headers=headers).status_code==409 and payments.balance(con,uid)==0
+
+
+@pytest.mark.parametrize("nominal, charged, seller_fee, net", [
+    (10, "10.10", "0.70", "9.30"),
+    (37, "37.37", "2.59", "34.41"),
+    (150, "151.50", "10.50", "139.50"),
+    (1000, "1010.00", "70.00", "930.00"),
+])
+def test_seller_fee_does_not_reduce_topup(app, client, con, monkeypatch, nominal, charged, seller_fee, net):
+    from test_payments import HOOK as auth
+
+    # В этой фикстуре обе комиссии рассчитаны от номинала. Выплату продавцу Sonar не проводит.
+    assert Decimal(seller_fee) == nominal * Decimal("0.07")
+    assert Decimal(net) == nominal - Decimal(seller_fee)
+    uid, headers = setup(app, con, monkeypatch, quoted=Decimal(charged))
+    response = client.post(PATH, headers=headers, json={"amount": nominal})
+    assert response.status_code == 200 and response.json()["amount"] == nominal
+    sent, = app.state.platega.created
+    assert sent["amount"] == nominal
+    oid = sent["order_id"]
+    assert payments.quote_for(con, oid)["charge_minor"] == Decimal(charged) * 100
+    receipt = app.state.platega.states["tx-1"]
+    receipt.update(status="CONFIRMED", comission=seller_fee)
+    event = {"id": "tx-1", "payload": oid, "status": "CONFIRMED"}
+    for _ in range(3):
+        assert client.post(HOOK, headers=auth, json=event).status_code == 200
+        assert payments.balance(con, uid) == nominal
+    asyncio.run(check_order(app.state, payments.get(con, oid)))
+    rows = con.execute("SELECT delta FROM balance_ledger WHERE payment_id=?", (oid,))
+    assert [r[0] for r in rows] == [nominal]

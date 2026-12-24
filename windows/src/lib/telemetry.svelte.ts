@@ -89,6 +89,10 @@ class Telemetry {
 
   private today = () => dayKey(new Date())
 
+  // Только в памяти. Строки очереди, пережившие отключение сбора, не относятся к новой сводке.
+  private generation = Symbol()
+  get mixGeneration() { return this.collecting ? this.generation : null }
+
   /** Сбор не должен ронять плеер: любая ошибка внутри — в консоль и дальше. */
   private safe(what: string, run: () => void) {
     try {
@@ -99,11 +103,11 @@ class Telemetry {
   }
 
   /** Трек выдан в Sonar Mix; `n` < 0 — выдача отменена. */
-  mixServed(mode: string, n = 1) {
+  mixServed(mode: string, n = 1, day = this.today()) {
     this.safe('выдача', () => {
       const store = this.data()
       if (!store) return
-      recordServed(store, this.today(), mode, n)
+      recordServed(store, day, mode, n)
       this.save()
     })
   }
@@ -151,6 +155,7 @@ class Telemetry {
 
   /** Стереть всё накопленное (настройку выключили) и в памяти, и на диске. */
   wipe() {
+    this.generation = Symbol()
     this.store = {}
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null

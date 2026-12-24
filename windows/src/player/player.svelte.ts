@@ -112,6 +112,7 @@ function loadIntent(autoplay: boolean, startMs: number) {
   return { autoplay, startMs, issued: false, done, finish }
 }
 type LoadIntent = ReturnType<typeof loadIntent>
+type TrackEndHook = (t: Track, listenedMs: number, skipped: boolean, technical: boolean) => void
 type Fade = { el: HTMLAudioElement; hls: Hls | null; timer: ReturnType<typeof setTimeout> | null }
 
 class Player {
@@ -246,7 +247,7 @@ class Player {
   leveler: Leveler | null = null
   private effects: Effects | null = null
   /** Кто слушает конец трека (своя волна): трек, сколько прослушано, пропущен ли вручную. */
-  private endHooks = new Set<(t: Track, listenedMs: number, skipped: boolean) => void>()
+  private endHooks = new Set<TrackEndHook>()
   /** Очередь доиграла до конца: вернуть true, если кто-то продолжил (похожие после очереди). */
   onQueueEnd: ((last: Track) => boolean) | null = null
   /** Спектр звука для волны на странице плеера (Web Audio). */
@@ -567,7 +568,7 @@ class Player {
     }
   }
 
-  onTrackEnd(cb: (t: Track, listenedMs: number, skipped: boolean) => void): () => void {
+  onTrackEnd(cb: TrackEndHook): () => void {
     this.endHooks.add(cb)
     return () => this.endHooks.delete(cb)
   }
@@ -1577,7 +1578,12 @@ class Player {
     const t = this.current
     if (!t || !this.startedAt) return
     const listened = Math.round(this.listenedMs)
-    for (const cb of this.endHooks) cb(t, listened, skipped)
+    // Конец отрывка и Next после ошибки не выражают предпочтение. История прослушивания остаётся отдельной.
+    const a = this.audio
+    const technical = this.error !== null || (this.pendingLoad !== null && this.fallbackTried === this.loadToken)
+      || streamExtent(t.duration_ms, (a?.duration ?? 0) * 1000, this.explicitPreview) === 'preview'
+      || (!!a?.ended && isCutShort(t.duration_ms, a.currentTime > 0 ? a.currentTime * 1000 : this.positionMs))
+    for (const cb of this.endHooks) cb(t, listened, skipped, technical)
     // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
     if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms)) {
       void api

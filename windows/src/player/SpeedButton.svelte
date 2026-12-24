@@ -163,7 +163,8 @@
         <Switch title={t('Менять тон со скоростью')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
         <Switch title={t('Сохранять скорость и тон')} hint={t('Для следующих треков')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
         <Switch
-          title={t('Реверберация ✦')}
+          title={t('Реверберация')}
+          marker="sparkles"
           hint={locked ? t('Только с Sonar Deep') : undefined}
           on={tempo.reverbOn && !locked}
           disabled={locked}
@@ -179,7 +180,8 @@
 
       <div class="switches">
         <Switch
-          title={t('Пространство ✦')}
+          title={t('Пространство')}
+          marker="sparkles"
           hint={t('Лучше в наушниках')}
           on={tempo.space > 0}
           onchange={(v) => tempo.setSpaceOn(v, locked ? DEEP_SPACE_FROM - 1 : Infinity)}

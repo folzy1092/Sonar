@@ -42,6 +42,26 @@ STALE_AFTER_S = 26 * 3600
 VERIFICATION_MAX_AGE_DAYS = 8
 
 
+# В уведомление попадают только заранее известные подсказки, без путей и вывода утилит.
+_ARCHIVE_HINTS = {
+    "no_space": "Проверь свободное место и квоту диска для временных файлов.",
+    "filesystem": "Проверь доступ процесса к каталогу данных и временным файлам.",
+    "age_unavailable": "Проверь установку age и PATH процесса сервера.",
+    "age_timeout": "Слишком долгое шифрование. Проверь нагрузку на сервер.",
+    "invalid_recipients": "Проверь формат открытых ключей в SONAR_BACKUP_RECIPIENTS.",
+    "encrypt_failed": "Проверь запуск age и открытые ключи получателей.",
+    "sqlite_timeout": "Снимок базы не завершился вовремя. Проверь нагрузку на базу.",
+    "sqlite_snapshot": "Проверь доступ к базе и место для снимка.",
+    "sqlite_integrity": "Проверь целостность базы SQLite на отдельной копии.",
+    "sqlite_foreign_keys": "Проверь связи между таблицами на отдельной копии базы.",
+    "sqlite_playlist": "Проверь данные плейлистов на отдельной копии базы.",
+    "missing_attachment": "Не найдено вложение обращения. Проверь наличие файлов поддержки.",
+    "invalid_attachment": "Проверь размер и доступность вложений обращений.",
+    "output_exists": "Имя архива уже занято. Проверь каталог временных копий.",
+    "archive_limit": "Превышен лимит архива. Проверь размеры базы и вложений.",
+}
+
+
 def last_backup_slot(now: float) -> float:
     local = datetime.fromtimestamp(now, MSK)
     slot = local.replace(hour=4, minute=0, second=0, microsecond=0)
@@ -194,7 +214,8 @@ async def backup_loop(
             try:
                 result = await asyncio.to_thread(run_backup, settings)
             except BackupError as error:
-                failed("archive_failed", f"Не удалось создать резервную копию ({error.code}).", last)
+                hint = _ARCHIVE_HINTS.get(error.code, "Причина неизвестна. Проверь доступ к базе и временной папке, затем журнал сервера.")
+                failed("archive_failed", f"Не удалось создать резервную копию. {hint}", last)
             except BackupStoreError as error:
                 message = ("Хранилище не подтвердило наличие новой копии. Проверь доступ к списку файлов."
                            if isinstance(error, BackupNotVisible)

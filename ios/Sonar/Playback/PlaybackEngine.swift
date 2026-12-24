@@ -2170,7 +2170,9 @@ final class PlaybackEngine {
         } else {
             saveSnapshot()
         }
-        guard duration > 0 else { return }
+        // Тик, уже поставленный в очередь до паузы или звонка, ещё обновляет позицию,
+        // но не должен заново начинать подготовку B после остановки контроллера.
+        guard duration > 0, loadIntent.autoplay, !sessionActivation.interrupted else { return }
         topUpFixedTempo()
         // сведение ведёт переход само — обычная подгрузка и кроссфейд не нужны
         if considerBlend(seconds: seconds) { return }
@@ -3868,7 +3870,7 @@ extension PlaybackEngine: BlendHost {
         }
         let started = now()
         let index = decks.firstIndex { $0 === deck.player }
-        // текущий трек не трогаем: отпускают только ушедший A или так и не ставший текущим B
+        // У запоздалого release нет прав на DSP и регистрацию уже переданного B.
         if deck.item !== currentItem {
             let key = ObjectIdentifier(deck.item)
             // Controller jobs may arrive after an owner has been destroyed or replaced.
@@ -3896,10 +3898,7 @@ extension PlaybackEngine: BlendHost {
             if blend.traceActive, let index, index == traceDeckA {
                 blendEvent("PROMOTE_OLD_DECK_RELEASED", "op=\(Int(((now() - started) * 1000).rounded()))")
             }
-            return
         }
-        deck.stop()
-        blendDecks[ObjectIdentifier(deck.item)] = nil
     }
 
     func hold(_ on: Bool) {

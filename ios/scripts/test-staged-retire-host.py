@@ -46,7 +46,7 @@ struct Clock {var seconds:Double}
  init(_ i:AVPlayerItem,_ p:AVQueuePlayer){item=i;player=p}
  var rate:Double{Double(player.rate)}
  var isLoaded:Bool{player.currentItem===item}
- func stop(cancelPendingPositioning:Bool=false){}
+ var stops=0;func stop(cancelPendingPositioning:Bool=false){stops+=1}
 }
 struct Attempt {let id:Int,generation:Int}
 struct Field {init(_ k:StaticString,_ n:Int){};init(_ k:StaticString,_ n:Bool){}}
@@ -96,6 +96,11 @@ swift+=r"""
  ok(e.active==1 && e.currentItem===b.item && b.player.pauses==0 && b.player.volume==1 && b.player.rate==1,"B untouched")
  e.release(a)
  ok(a.player.removes==1 && a.player.pauses==1,"duplicate release after detach is inert")
+ e.release(b)
+ ok(b.stops==0 && e.blendDecks[ObjectIdentifier(b.item)]===b,"late release cannot reset the live DSP or remove B")
+ let stale=BlendPlayerDeck(b.item,b.player)
+ e.release(stale)
+ ok(stale.stops==0 && e.blendDecks[ObjectIdentifier(b.item)]===b,"stale wrapper cannot remove live registration")
  for variant in ["remote","inRoom","hls","roomJoined","legacy"]{
    let h=Host(),(a,b)=h.seed(local:variant != "remote");UserDefaults.standard.legacy=variant == "legacy"
    SonarDeep.amDev=true;h.inRoom=variant=="inRoom";b.hls=variant=="hls"
