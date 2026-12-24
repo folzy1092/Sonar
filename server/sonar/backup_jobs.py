@@ -28,6 +28,8 @@ LEGACY_STATE = "backup:encrypted:state"
 STATE = "backup:encrypted:notified_state_v2"
 PENDING_NOTICE = "backup:encrypted:pending_notice"
 NOTICE_RETRY_AT = "backup:encrypted:notice_retry_at"
+# One diagnostic follow-up for an incident already announced by an older build.
+DETAIL_NOTIFIED = "backup:encrypted:detail_notified"
 NOTICE_RETRY_S = 600
 VERIFIED = "backup:encrypted:verified"
 FAILURES = "backup:encrypted:failures"
@@ -90,14 +92,17 @@ async def backup_loop(
     startup_missing_logged: bool = False, startup_missing_sent: bool = False,
     startup_missing_group_explicit: bool = True,
 ) -> None:
-    def record(state: str, message: str, *, logged: bool = False) -> None:
+    def record(state: str, message: str, *, logged: bool = False, detailed: bool = False) -> None:
         current, previous = kv_get(con, CURRENT_STATE), kv_get(con, STATE)
         pending = kv_get(con, PENDING_NOTICE)
         with tx(con):
             kv_set(con, CURRENT_STATE, state)
             # Первый штатный успех не анонсируем. Учитываем прежнюю аварию при обновлении.
             first_ok = previous is None and state == "ok" and kv_get(con, LEGACY_STATE) in (None, "ok")
-            if previous == state or first_ok:
+            if state != current:
+                kv_set(con, DETAIL_NOTIFIED, "")
+            refresh = detailed and previous == state and not kv_get(con, DETAIL_NOTIFIED)
+            if (previous == state and not refresh) or first_ok:
                 kv_set(con, STATE, state)
                 if pending:
                     kv_set(con, PENDING_NOTICE, "")
@@ -123,10 +128,12 @@ async def backup_loop(
         else:
             with tx(con):
                 kv_set(con, STATE, state)
+                if state in ("upload_failed", "stale") and "Диагностика: " in message:
+                    kv_set(con, DETAIL_NOTIFIED, "1")
                 kv_set(con, PENDING_NOTICE, "")
                 kv_set(con, NOTICE_RETRY_AT, "0")
 
-    def failed(state: str, message: str, last: float) -> None:
+    def failed(state: str, message: str, last: float, *, detailed: bool = False) -> None:
         failures = int(_kv_number(con, FAILURES)) + 1
         if last > 0 and time.time() - last > STALE_AFTER_S:
             # Одно состояние на всё время простоя: смена причины не шлёт новое уведомление.
@@ -134,7 +141,7 @@ async def backup_loop(
         with tx(con):
             kv_set(con, FAILURES, str(failures))
             kv_set(con, RETRY_AT, str(time.time() + retry_delay(failures)))
-            record(state, message)
+            record(state, message, detailed=detailed)
 
     await asyncio.to_thread(remove_stale_workdirs, settings.data_dir)
     if missing := settings.backup_missing:
@@ -173,10 +180,17 @@ async def backup_loop(
                 result = await asyncio.to_thread(run_backup, settings)
             except BackupError as error:
                 failed("archive_failed", f"Не удалось создать резервную копию ({error.code}).", last)
-            except BackupNotVisible:
-                failed("upload_failed", "Хранилище не подтвердило наличие новой копии. Проверь доступ к списку файлов.", last)
-            except BackupStoreError:
-                failed("upload_failed", "Внешнее хранилище не приняло резервную копию.", last)
+            except BackupStoreError as error:
+                message = ("Хранилище не подтвердило наличие новой копии. Проверь доступ к списку файлов."
+                           if isinstance(error, BackupNotVisible)
+                           else "Резервная копия не создана: проверь настройки хранилища." if error.phase == "config"
+                           else "Не удалось отправить резервную копию во внешнее хранилище.")
+                diagnostic = error.diagnostic
+                if diagnostic:
+                    message += "\n" + diagnostic
+                    # Log every failed attempt even if the notification state hasn't changed.
+                    log.warning("Резервная копия: %s", diagnostic)
+                failed("upload_failed", message, last, detailed=bool(diagnostic))
             except OSError:
                 failed("disk_failed", "Не удалось записать временные файлы резервной копии.", last)
             except Exception as error:

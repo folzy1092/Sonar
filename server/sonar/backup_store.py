@@ -18,8 +18,75 @@ WEEKLY = 4
 RCLONE_TIMEOUT = 30 * 60
 
 
+# Only these locally defined labels and an integer exit status reach logs or chat.
+_PHASES = {
+    "config": "настройка", "copyto": "отправка", "lsf": "список",
+    "deletefile": "очистка", "hashsum": "сверка",
+}
+_REASONS = {
+    "invalid_config": "Проверь SONAR_BACKUP_REMOTE и конфигурацию rclone.",
+    "rclone_missing": "rclone не найден в PATH запущенного сервера.",
+    "rclone_unavailable": "Не удалось запустить rclone. Проверь права запуска и PATH.",
+    "auth": "Хранилище отклонило авторизацию. Проверь учетные данные rclone.",
+    "permission": "Отказано в доступе. Проверь права записи и чтения каталога.",
+    "quota": "Похоже, исчерпана квота или свободное место. Проверь сервер и хранилище.",
+    "network": "Ошибка связи с хранилищем. Проверь DNS и доступ сервера к нему.",
+    "timeout": "Истекло время ожидания хранилища.",
+    "not_visible": "Новая копия отсутствует в списке хранилища.",
+    "invalid_listing": "Не удалось прочитать список файлов хранилища.",
+    "unknown": "Точную причину rclone определить не удалось.",
+}
+
+
+def _failure_reason(stderr: bytes | None) -> str:
+    # Not an output sanitizer: source text is never interpolated into a message.
+    # Restrict classification to stable error phrases and HTTP status contexts.
+    message = (stderr or b"")[-16384:].lower()
+    if any(x in message for x in (b"quota exceeded", b"storage quota", b"storagequotaexceeded",
+                                  b"insufficient storage", b"no space left on device",
+                                  b"disk quota exceeded", b"storagefull")) or re.search(rb"\b(?:http(?: status)?|status(?: code)?|error)[: =]+507\b", message):
+        return "quota"
+    if any(x in message for x in (b"didn't find section in config file", b"config file not found",
+                                  b"failed to load config", b"couldn't find backend",
+                                  b"couldn't decrypt configuration", b"config file is encrypted",
+                                  b"unknown remote")):
+        return "invalid_config"
+    if any(x in message for x in (b"invalid_grant", b"invalid_client", b"invalid_token",
+                                  b"expired token", b"token has been expired", b"unauthorized",
+                                  b"authentication failed", b"invalid access token")) or re.search(rb"\b(?:http(?: status)?|status(?: code)?|error)[: =]+401\b", message):
+        return "auth"
+    if any(x in message for x in (b"permission denied", b"access denied", b"accessdenied",
+                                  b"forbidden", b"insufficient permissions", b"insufficientpermissions")) or re.search(rb"\b(?:http(?: status)?|status(?: code)?|error)[: =]+403\b", message):
+        return "permission"
+    if any(x in message for x in (b"i/o timeout", b"connection timed out", b"deadline exceeded",
+                                  b"tls handshake timeout", b"request timeout")):
+        return "timeout"
+    if any(x in message for x in (b"connection refused", b"connection reset", b"no such host",
+                                  b"network is unreachable", b"temporary failure in name resolution",
+                                  b"certificate signed by unknown authority", b"tls: failed to verify certificate",
+                                  b"no route to host")):
+        return "network"
+    # An unrecognized exit status alone is not proof of a particular cause.
+    return "unknown"
+
+
 class BackupStoreError(RuntimeError):
     """Короткая причина, пригодная для журнала и уведомления владельцу."""
+
+    def __init__(self, message: str, *, reason: str | None = None,
+                 phase: str = "", returncode: int | None = None):
+        super().__init__(message)
+        self.reason = reason if reason in _REASONS else None
+        self.phase = phase if phase in _PHASES else ""
+        self.returncode = returncode if type(returncode) is int else None
+
+    @property
+    def diagnostic(self) -> str:
+        if self.reason is None:
+            return ""
+        phase = _PHASES.get(self.phase, "неизвестный этап")
+        status = f"; код выхода rclone: {self.returncode}" if self.returncode is not None else ""
+        return f"Диагностика: {phase}; {_REASONS[self.reason]}{status}"
 
 
 class BackupNotVisible(BackupStoreError):
@@ -74,7 +141,8 @@ class BackupStore:
         if (not sep or not REMOTE_NAME.fullmatch(name) or not path or "\\" in path or path.startswith("//")
                 or any(segment in ("", ".", "..") for segment in path.removeprefix("/").split("/"))
                 or any(ord(char) < 32 or ord(char) == 127 for char in path) or ":" in path):
-            raise BackupStoreError("Для копий укажи отдельную папку rclone remote:path")
+            raise BackupStoreError("Для копий укажи отдельную папку rclone remote:path",
+                                   reason="invalid_config", phase="config")
         self.remote = f"{name}:{path}"
         self.config = Path(config) if config else None
         self._uploaded: str | None = None
@@ -90,10 +158,17 @@ class BackupStore:
         try:
             result = subprocess.run(
                 [*command, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=RCLONE_TIMEOUT, check=True,
+                stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT, check=True,
             )
+        except subprocess.CalledProcessError as exc:
+            raise BackupStoreError(error, reason=_failure_reason(exc.stderr),
+                                   phase=args[0], returncode=exc.returncode) from None
+        except subprocess.TimeoutExpired:
+            raise BackupStoreError(error, reason="timeout", phase=args[0]) from None
+        except FileNotFoundError:
+            raise BackupStoreError(error, reason="rclone_missing", phase=args[0]) from None
         except (OSError, subprocess.SubprocessError):
-            raise BackupStoreError(error) from None
+            raise BackupStoreError(error, reason="rclone_unavailable", phase=args[0]) from None
         return result.stdout
 
     def upload(self, encrypted: Path) -> None:
@@ -114,8 +189,13 @@ class BackupStore:
         try:
             raw = self._run("lsf", "--files-only", "--max-depth", "1", self.remote, error="Не удалось перечислить копии")
             names = set(raw.decode("utf-8").splitlines())
-        except (BackupStoreError, UnicodeDecodeError):
-            raise BackupNotVisible("Не удалось проверить наличие новой копии в хранилище") from None
+        except BackupStoreError as exc:
+            raise BackupNotVisible("Не удалось проверить наличие новой копии в хранилище",
+                                   reason=exc.reason or "unknown", phase="lsf",
+                                   returncode=exc.returncode) from None
+        except UnicodeDecodeError:
+            raise BackupNotVisible("Не удалось проверить наличие новой копии в хранилище",
+                                   reason="invalid_listing", phase="lsf") from None
         # Never let a verified plain ZIP authorize deletion of old encrypted backups (or vice versa).
         encrypted_mode = uploaded_name.endswith(".age")
         archives = {name: date for name in names if name.endswith(".age") == encrypted_mode
@@ -123,7 +203,8 @@ class BackupStore:
         verified = {name for name in archives if name + VERIFIED in names}
         self.last_verified_at = max((archives[name].timestamp() for name in verified), default=None)
         if uploaded_name not in archives:
-            raise BackupNotVisible("Хранилище не подтвердило наличие новой копии")
+            raise BackupNotVisible("Хранилище не подтвердило наличие новой копии",
+                                   reason="not_visible", phase="lsf")
         if not verified:
             return []
         keep = _retained(archives, verified, uploaded_name)

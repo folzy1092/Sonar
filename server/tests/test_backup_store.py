@@ -190,3 +190,62 @@ def test_plain_and_encrypted_retention_are_independent(tmp_path):
     assert store.prune(uploaded_name=new.name) == [old_plain]
     assert old_encrypted in store.files and old_encrypted + ".verified" in store.files
     assert verified_plain in store.files
+
+
+@pytest.mark.parametrize(("stderr", "reason"), [
+    (b"didn't find section in config file (secret-path)", "invalid_config"),
+    (b"oauth error: invalid_grant secret-token", "auth"),
+    (b"HTTP status 401 token=secret", "auth"),
+    (b"Error 403: storageQuotaExceeded, secret", "quota"),
+    (b"403 Forbidden secret-folder", "permission"),
+    (b"mkdir: permission denied secret-folder", "permission"),
+    (b"dial tcp: lookup secret-host: no such host", "network"),
+    (b"i/o timeout secret-host", "timeout"),
+    (b"unrecognized secret diagnostics\xff", "unknown"),
+])
+def test_failure_reason_is_bounded_and_never_exposes_diagnostics(tmp_path, monkeypatch, stderr, reason):
+    store = BackupStore("backup:secret-folder")
+    local = _archive(tmp_path)
+
+    def fail(*args, **kwargs):
+        assert kwargs["stderr"] == subprocess.PIPE
+        raise subprocess.CalledProcessError(1, ["rclone", "secret-folder"], stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(BackupStoreError) as caught:
+        store.upload(local)
+    assert caught.value.reason == reason
+    assert caught.value.phase == "copyto"
+    assert caught.value.returncode == 1
+    assert "код выхода rclone: 1" in caught.value.diagnostic
+    assert "secret" not in caught.value.diagnostic + str(caught.value)
+    assert caught.value.__suppress_context__
+    assert store._uploaded is None
+
+
+@pytest.mark.parametrize(("exception", "reason"), [
+    (FileNotFoundError("secret executable"), "rclone_missing"),
+    (PermissionError("secret executable"), "rclone_unavailable"),
+    (subprocess.TimeoutExpired(["secret"], 1800, stderr=b"secret"), "timeout"),
+])
+def test_launch_failure_and_timeout_are_distinguished(tmp_path, monkeypatch, exception, reason):
+    store = BackupStore("backup:secret-folder")
+    local = _archive(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise exception
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(BackupStoreError) as caught:
+        store.upload(local)
+    assert caught.value.reason == reason
+    assert "secret" not in caught.value.diagnostic + str(caught.value)
+    assert caught.value.returncode is None
+
+
+def test_invalid_config_has_pre_archive_phase():
+    with pytest.raises(BackupStoreError) as caught:
+        BackupStore("secret-invalid")
+    assert caught.value.reason == "invalid_config"
+    assert caught.value.phase == "config"
+    assert "secret" not in caught.value.diagnostic

@@ -429,3 +429,95 @@ def test_successful_copy_missing_from_remote_listing_is_not_reported_saved(con, 
     assert kv_get(con, backup_jobs.LAST) is None
     assert float(kv_get(con, backup_jobs.RETRY_AT)) > time.time()
     assert events == ["copyto", "lsf"]
+
+
+def test_existing_generic_incident_gets_one_detailed_notice_then_no_repeat(con, tmp_path, monkeypatch, caplog):
+    import subprocess
+    notices = []
+    calls = []
+
+    def fake_archive(db_path, data_dir, output, recipients):
+        output.write_bytes(b"fixture only")
+        return _ok_result().metadata
+
+    def fail(cmd, **kwargs):
+        calls.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd, stderr=b"HTTP status 401 token=secret")
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    monkeypatch.setattr(backup_jobs, "create_archive", fake_archive)
+    monkeypatch.setattr(subprocess, "run", fail)
+    # A prior version already delivered the generic upload_failed state.
+    kv_set(con, backup_jobs.CURRENT_STATE, "upload_failed")
+    kv_set(con, backup_jobs.STATE, "upload_failed")
+    kv_set(con, backup_jobs.FAILURES, "1")
+    kv_set(con, backup_jobs.RETRY_AT, str(time.time() + 3600))
+    settings = _loop_settings(tmp_path)
+
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert not calls and not notices  # startup cannot manufacture a new upload
+    kv_set(con, backup_jobs.RETRY_AT, "0")  # simulate next scheduled attempt
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert len(calls) == 1 and len(notices) == 1
+    assert notices[0][0] == "upload_failed"
+    assert "отправка" in notices[0][1] and "авторизацию" in notices[0][1]
+    assert "secret" not in notices[0][1] + caplog.text
+    assert kv_get(con, backup_jobs.DETAIL_NOTIFIED) == "1"
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert kv_get(con, backup_jobs.FAILURES) == "2"
+    assert 3590 < float(kv_get(con, backup_jobs.RETRY_AT)) - time.time() <= 3600
+    kv_set(con, backup_jobs.RETRY_AT, "0")
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert len(calls) == 2 and len(notices) == 1
+    assert kv_get(con, backup_jobs.FAILURES) == "3"
+    assert 14390 < float(kv_get(con, backup_jobs.RETRY_AT)) - time.time() <= 14400
+    assert caplog.text.count("отклонило авторизацию") >= 2
+
+
+def test_invalid_remote_is_reported_as_config_before_archive(con, tmp_path, monkeypatch):
+    notices = []
+    monkeypatch.setattr(backup_jobs, "create_archive", lambda *a, **k: pytest.fail("invalid config reached archive"))
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    settings = Settings(data_dir=tmp_path, backup_remote="secret-invalid", backup_recipients=("fixture",))
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert notices[0][0] == "upload_failed"
+    assert "настройка" in notices[0][1]
+    assert "SONAR_BACKUP_REMOTE" in notices[0][1]
+    assert "secret" not in notices[0][1]
+    assert kv_get(con, backup_jobs.LAST) is None
+
+
+def test_listing_failure_keeps_precise_stage_and_cannot_update_last(con, tmp_path, monkeypatch):
+    import subprocess
+    notices = []
+    calls = []
+
+    def fake_archive(db_path, data_dir, output, recipients):
+        output.write_bytes(b"fixture only")
+        return _ok_result().metadata
+
+    def run(cmd, **kwargs):
+        if "copyto" in cmd:
+            calls.append("copyto")
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"")
+        assert "lsf" in cmd
+        calls.append("lsf")
+        raise subprocess.CalledProcessError(1, cmd, stderr=b"HTTP status 403 secret")
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    monkeypatch.setattr(backup_jobs, "create_archive", fake_archive)
+    monkeypatch.setattr(subprocess, "run", run)
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), notify, duration=.15))
+    assert calls == ["copyto", "lsf"]
+    assert notices[0][0] == "upload_failed"
+    assert "не подтвердило наличие" in notices[0][1] and "список" in notices[0][1]
+    assert "Отказано в доступе" in notices[0][1]
+    assert "secret" not in notices[0][1]
+    assert kv_get(con, backup_jobs.LAST) is None
