@@ -83,6 +83,14 @@ class Settings:
     deep_chat_id: int | None = None
 
     @property
+    def backup_local(self) -> bool:
+        return self.backup_remote == "local"
+
+    @property
+    def backup_directory(self) -> Path:
+        return self.data_dir / ".sonar-backups"
+
+    @property
     def backup_missing(self) -> list[str]:
         missing = []
         if not self.backup_remote:

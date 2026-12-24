@@ -521,3 +521,28 @@ def test_listing_failure_keeps_precise_stage_and_cannot_update_last(con, tmp_pat
     assert "Отказано в доступе" in notices[0][1]
     assert "secret" not in notices[0][1]
     assert kv_get(con, backup_jobs.LAST) is None
+
+
+def test_switch_to_local_resets_remote_success_and_retry(con, tmp_path, monkeypatch):
+    async def exercise():
+        calls = []
+        reports = []
+        async def alert(state, message):
+            reports.append((state, message))
+        def run(settings):
+            calls.append(settings.backup_local)
+            return _ok_result()
+        monkeypatch.setattr(backup_jobs, "run_backup", run)
+        kv_set(con, backup_jobs.LAST, str(time.time()))
+        kv_set(con, backup_jobs.RETRY_AT, str(time.time() + 9999))
+        kv_set(con, backup_jobs.VERIFIED, "1234")
+        kv_set(con, backup_jobs.STATE, "ok")
+        settings = Settings(data_dir=tmp_path, backup_remote="local", backup_encryption=False)
+        await _run_loop(con, settings, alert)
+        assert calls == [True]
+        assert kv_get(con, backup_jobs.STORAGE_MODE) == "local"
+        assert kv_get(con, backup_jobs.VERIFIED) == "5"
+        assert any("Локальная резервная копия сохранена" in message for _, message in reports)
+        await _run_loop(con, settings, alert)
+        assert calls == [True]
+    asyncio.run(exercise())

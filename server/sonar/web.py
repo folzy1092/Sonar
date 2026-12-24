@@ -188,7 +188,7 @@ def _private_site_path(path: str) -> bool:
         if name.startswith(".") and not (i == 0 and name == ".well-known"):
             return True
         stem = name.removesuffix("-wal").removesuffix("-shm").removesuffix("-journal")
-        if name in _PRIVATE_SITE_NAMES or stem.endswith(_PRIVATE_SITE_ENDINGS):
+        if name.startswith("sonar-backup-") or name in _PRIVATE_SITE_NAMES or stem.endswith(_PRIVATE_SITE_ENDINGS):
             return True
     return False
 

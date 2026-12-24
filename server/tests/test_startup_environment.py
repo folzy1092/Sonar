@@ -443,3 +443,17 @@ def test_backup_encryption_explicit_opt_out(monkeypatch, tmp_path, mode, encrypt
         assert "отключено" in issues["SONAR_BACKUP_ENCRYPTION"].state
     if mode == "typo":
         assert "SONAR_BACKUP_ENCRYPTION" in issues
+
+
+def test_local_backup_does_not_require_rclone_or_age(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "local")
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", "0")
+    monkeypatch.setenv("SONAR_BACKUP_RCLONE_CONFIG", "/not-present")
+    def missing(name):
+        pytest.fail("local unencrypted mode must not check external tools")
+    monkeypatch.setattr(shutil, "which", missing)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no external command"))
+    issues = findings()
+    assert "rclone" not in issues and "age" not in issues
+    assert "SONAR_BACKUP_RCLONE_CONFIG" not in issues
+    assert "локальные копии" in issues["SONAR_BACKUP_REMOTE"].line()

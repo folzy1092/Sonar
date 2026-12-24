@@ -563,7 +563,8 @@ def test_artist_catalog_uses_only_exact_visible_credit_and_does_not_pick_a_names
 
 @pytest.mark.parametrize("name", [".env.local", "build/.env", "nested/.git/config", "private.db-wal",
                                   "export/SONAR.P12", "archive/settings.sqlite3", "rclone.conf",
-                                  ".well-known/private.key"])
+                                  ".well-known/private.key", "sonar-backup-20261224T040000Z-0123456789ab.zip",
+                                  "nested/sonar-backup-20261224T040000Z-0123456789ab.zip.age"])
 def test_public_static_excludes_private_artifacts(client, site, name):
     # Only a synthetic placeholder in tmp_path. Use the same GET/HEAD handlers as ordinary site assets.
     fixture = site / name

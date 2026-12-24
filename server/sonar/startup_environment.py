@@ -77,6 +77,8 @@ def _fernet(text: str) -> bool:
 
 
 def _remote(text: str) -> bool:
+    if text == "local":
+        return True
     try:
         BackupStore(text)
         return True
@@ -99,6 +101,8 @@ def _backup_prerequisites(impact: str) -> list[Finding]:
     issues = []
     if encrypted and not shutil.which("age"):
         issues.append(Finding("age", "не установлен или отсутствует в PATH", impact))
+    if remote == "local":
+        return issues
     rclone = shutil.which("rclone")
     if not rclone:
         issues.append(Finding("rclone", "не установлен или отсутствует в PATH", impact))
@@ -282,7 +286,7 @@ def _inspect() -> tuple[Finding, ...]:
                 issues.append(Finding(floors_name, "нет совпадения с разрешенными способами оплаты", promo_impact))
 
     backup_impact = "Автоматические резервные копии не будут отправляться"
-    check("SONAR_BACKUP_REMOTE", "Нужен remote:path. " + backup_impact, _remote)
+    check("SONAR_BACKUP_REMOTE", "Нужен local или remote:path. " + backup_impact, _remote)
     mode = _value("SONAR_BACKUP_ENCRYPTION")
     if mode == "0":
         issues.append(Finding("SONAR_BACKUP_ENCRYPTION", "шифрование отключено",
@@ -291,7 +295,11 @@ def _inspect() -> tuple[Finding, ...]:
         check("SONAR_BACKUP_ENCRYPTION", "Допустимы 1 и 0; используется шифрование.",
               lambda text: text in ("0", "1"), required=False)
         check("SONAR_BACKUP_RECIPIENTS", "Нужен открытый ключ X25519 формата age1. " + backup_impact, _recipients)
-    check("SONAR_BACKUP_RCLONE_CONFIG", backup_impact, _file, required=False)
+    if _value("SONAR_BACKUP_REMOTE") == "local":
+        issues.append(Finding("SONAR_BACKUP_REMOTE", "локальные копии, без rclone",
+                              "Копии на диске сервера; скачивай их отдельно на случай потери сервера."))
+    else:
+        check("SONAR_BACKUP_RCLONE_CONFIG", backup_impact, _file, required=False)
     issues.extend(_backup_prerequisites(backup_impact))
 
     ci = "SONAR_UPDATE_CI_PUBLIC_KEYS"

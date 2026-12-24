@@ -69,6 +69,7 @@ def _backup_info(con, now):
     limit = backup_jobs.VERIFICATION_MAX_AGE_DAYS
     return {
         "state": BACKUP_STATES.get(state, "Нет данных"),
+        "local": kv_get(con, backup_jobs.STORAGE_MODE) == "local",
         "notice_pending": bool(kv_get(con, backup_jobs.PENDING_NOTICE)),
         "last": value(backup_jobs.LAST), "duration": value(backup_jobs.DURATION), "verified": verified,
         "verification_overdue": state != "unconfigured" and verified is not None and 0 < verified < now - limit * 86400,

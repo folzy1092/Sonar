@@ -63,6 +63,7 @@
 {% endif %}
 <div class="panel">
   <h2>Резервные копии</h2>
+  {% if monitor.backup.local %}<p>Локально на сервере. Скачивай копии отдельно, чтобы пережить потерю диска или сервера.</p>{% endif %}
   <p>{{ monitor.backup.state }} · последняя копия {% if monitor.backup.last %}{{ (monitor.backup.last * 1000) | dt }}{% else %}—{% endif %} · длительность {{ amount(monitor.backup.duration, 'с') }}</p>
   {% if monitor.backup.notice_pending %}<p>Telegram еще не подтвердил доставку сообщения об этом состоянии.</p>{% endif %}
   <p>Последняя проверенная копия {% if monitor.backup.verified %}{{ (monitor.backup.verified * 1000) | dt }}{% else %}—{% endif %}</p>

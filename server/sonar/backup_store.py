@@ -1,14 +1,18 @@
-"""Хранение зашифрованных копий вне сервера через rclone."""
+"""Локальное и внешнее хранение резервных копий."""
 
 from __future__ import annotations
 
 import hashlib
+import errno
+import os
+import shutil
+import stat
 import re
 import secrets
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, NamedTemporaryFile
 
 ARCHIVE_NAME = re.compile(r"sonar-backup-(\d{8}T\d{6}Z)-[0-9a-f]{12}\.zip(?:\.age)?")
 REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -35,6 +39,8 @@ _REASONS = {
     "not_visible": "Новая копия отсутствует в списке хранилища.",
     "invalid_listing": "Не удалось прочитать список файлов хранилища.",
     "unknown": "Точную причину rclone определить не удалось.",
+    "local_io": "Ошибка записи или чтения локального каталога копий.",
+    "local_private": "Каталог копий должен принадлежать процессу сервера, без ссылок и доступа других пользователей.",
 }
 
 
@@ -248,3 +254,115 @@ class BackupStore:
                 )
         except OSError:
             raise BackupStoreError("Не удалось создать отметку о проверке") from None
+
+
+class LocalBackupStore:
+    """Private persistent directory; no network, external binaries or shared files."""
+
+    def __init__(self, directory: Path):
+        self.directory = Path(directory)
+        self._uploaded: str | None = None
+        self.last_verified_at: float | None = None
+        try:
+            self.directory.mkdir(mode=0o700, exist_ok=True)
+            info = self.directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077):
+                raise BackupStoreError("Небезопасный локальный каталог копий",
+                                       reason="local_private", phase="config")
+        except OSError as exc:
+            raise self._error(exc, "config") from None
+
+    @staticmethod
+    def _error(exc: OSError, phase: str) -> BackupStoreError:
+        reason = ("quota" if exc.errno in (errno.ENOSPC, errno.EDQUOT)
+                  else "permission" if exc.errno in (errno.EACCES, errno.EPERM)
+                  else "local_io")
+        return BackupStoreError("Ошибка локального хранилища копий", reason=reason, phase=phase)
+
+    def _put(self, source: Path, name: str) -> None:
+        # Stage privately next to the destination. fsync then publish without
+        # overwriting an existing archive, even on a separate mounted volume.
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=self.directory, prefix=".partial-", delete=False) as target:
+                temporary = Path(target.name)
+                with source.open("rb") as stream:
+                    shutil.copyfileobj(stream, target)
+                target.flush()
+                os.fsync(target.fileno())
+            with source.open("rb") as stream, temporary.open("rb") as written:
+                if hashlib.file_digest(stream, "sha256").digest() != hashlib.file_digest(written, "sha256").digest():
+                    raise BackupStoreError("Локальная копия отличается от исходной", reason="local_io", phase="copyto")
+            os.link(temporary, self.directory / name, follow_symlinks=False)
+            fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise self._error(exc, "copyto") from None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def upload(self, archive: Path) -> None:
+        self._uploaded = None
+        archive = Path(archive)
+        if _archive_time(archive.name) is None or not archive.is_file():
+            raise BackupStoreError("Не найден файл резервной копии")
+        self._put(archive, archive.name)
+        self._uploaded = archive.name
+
+    def prune(self, *, uploaded_name: str) -> list[str]:
+        if self._uploaded != uploaded_name:
+            raise BackupStoreError("Чистка доступна только после успешной записи копии")
+        try:
+            names = {path.name for path in self.directory.iterdir()
+                     if stat.S_ISREG(path.lstat().st_mode)}
+        except OSError as exc:
+            error = self._error(exc, "lsf")
+            raise BackupNotVisible("Не удалось проверить наличие локальной копии",
+                                   reason=error.reason, phase="lsf") from None
+        archives = {name: date for name in names if name.endswith(".age") == uploaded_name.endswith(".age")
+                    and (date := _archive_time(name)) is not None}
+        verified = {name for name in archives if name + VERIFIED in names}
+        self.last_verified_at = max((archives[name].timestamp() for name in verified), default=None)
+        if uploaded_name not in archives:
+            raise BackupNotVisible("Локальная копия отсутствует", reason="not_visible", phase="lsf")
+        if not verified:
+            return []
+        deleted = []
+        for name in sorted(archives.keys() - _retained(archives, verified, uploaded_name)):
+            try:
+                (self.directory / name).unlink()
+                deleted.append(name)
+                if name in verified:
+                    (self.directory / (name + VERIFIED)).unlink()
+            except OSError as exc:
+                raise self._error(exc, "deletefile") from None
+        return deleted
+
+    def mark_verified(self, archive: Path, *, expected_sha256: str, duration_s: float | None = None) -> None:
+        if _archive_time(archive.name) is None:
+            raise BackupStoreError("Неверное имя проверенной копии")
+        saved = self.directory / archive.name
+        try:
+            for path in (archive, saved):
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise BackupStoreError("Неверный файл проверенной копии")
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256:
+                        raise BackupStoreError("Файл отличается от проверенной копии")
+            marker = saved.with_name(saved.name + VERIFIED)
+            if marker.exists():
+                if stat.S_ISREG(marker.lstat().st_mode) and marker.read_text("ascii").splitlines()[:1] == [expected_sha256]:
+                    return
+                raise BackupStoreError("Существующая отметка не соответствует копии")
+            with TemporaryDirectory(prefix="sonar-verified-") as directory:
+                note = Path(directory) / "verified"
+                duration = "" if duration_s is None else f"duration_s={duration_s:.2f}\n"
+                note.write_text(expected_sha256 + "\n" + duration, encoding="ascii")
+                self._put(note, marker.name)
+        except OSError as exc:
+            raise self._error(exc, "hashsum") from None

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .backup_archive import RUN_PREFIX, BackupError, BackupMetadata, create_archive, remove_stale_workdirs
-from .backup_store import BackupNotVisible, BackupStore, BackupStoreError, backup_name
+from .backup_store import BackupNotVisible, BackupStore, LocalBackupStore, BackupStoreError, backup_name
 from .config import Settings
 from .db import kv_get, kv_set, tx
 
@@ -20,6 +20,7 @@ log = logging.getLogger("sonar.backup")
 MSK = timezone(timedelta(hours=3))
 BACKUP_EVERY_S = 24 * 3600
 LAST = "backup:encrypted:last"
+STORAGE_MODE = "backup:storage_mode"
 DURATION = "backup:encrypted:duration"
 # Отдельно: фактический статус для панели и последний статус, обработанный уведомлением.
 CURRENT_STATE = "backup:encrypted:current_state"
@@ -68,7 +69,8 @@ class BackupResult:
 
 
 def run_backup(settings: Settings) -> BackupResult:
-    store = BackupStore(settings.backup_remote, config=settings.backup_rclone_config)
+    store = (LocalBackupStore(settings.backup_directory) if settings.backup_local
+             else BackupStore(settings.backup_remote, config=settings.backup_rclone_config))
     with tempfile.TemporaryDirectory(prefix=RUN_PREFIX, dir=settings.data_dir) as temporary:
         if settings.backup_encryption:
             output = Path(temporary) / backup_name()
@@ -164,6 +166,19 @@ async def backup_loop(
             if kv_get(con, PENDING_NOTICE):
                 await asyncio.sleep(max(0.05, _kv_number(con, NOTICE_RETRY_AT) - time.time()))
         return
+    mode = "local" if settings.backup_local else "remote"
+    previous_mode = kv_get(con, STORAGE_MODE) or "remote"
+    if previous_mode != mode:
+        # Do not present an old remote success as a new local copy or carry its retry delay.
+        with tx(con):
+            for key in (LAST, DURATION, VERIFIED, FAILURES, RETRY_AT, NOTICE_RETRY_AT):
+                kv_set(con, key, "0")
+            for key in (STATE, LEGACY_STATE, PENDING_NOTICE, DETAIL_NOTIFIED):
+                kv_set(con, key, "")
+            kv_set(con, CURRENT_STATE, "scheduled")
+            kv_set(con, STORAGE_MODE, mode)
+    elif not kv_get(con, STORAGE_MODE):
+        kv_set(con, STORAGE_MODE, mode)
     if kv_get(con, CURRENT_STATE) == "unconfigured":
         # Конфигурацию уже вернули: не отправляем прежнюю ошибку и не обещаем успех до загрузки.
         with tx(con):
@@ -184,6 +199,7 @@ async def backup_loop(
                 message = ("Хранилище не подтвердило наличие новой копии. Проверь доступ к списку файлов."
                            if isinstance(error, BackupNotVisible)
                            else "Резервная копия не создана: проверь настройки хранилища." if error.phase == "config"
+                           else "Не удалось сохранить локальную резервную копию." if settings.backup_local
                            else "Не удалось отправить резервную копию во внешнее хранилище.")
                 diagnostic = error.diagnostic
                 if diagnostic:
@@ -207,7 +223,10 @@ async def backup_loop(
                     kv_set(con, RETRY_AT, "0")
                     if result.retention_ok:
                         kv_set(con, VERIFIED, str(result.verified_at or 0))
-                        record("ok", "Резервное копирование восстановлено.")
+                        record("ok", "Локальная резервная копия сохранена. Скачай ее отдельно от сервера."
+                               if settings.backup_local else "Резервное копирование восстановлено.")
+                        if settings.backup_local:
+                            log.info("Локальная резервная копия сохранена; файл проверен по SHA-256.")
                     else:
                         record("retention_failed", "Копия сохранена. Не удалось завершить очистку старых копий.")
         await deliver()

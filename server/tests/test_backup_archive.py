@@ -418,3 +418,28 @@ def test_plain_job_to_offsite_to_operator_cli_restore(source, tmp_path, monkeypa
     assert backup_cli.main(["mark-verified", str(archive), "--remote", remote, "--rclone-config", str(config)]) == 0
     assert (destination / (archive.name + ".verified")).is_file()
     assert not list(root.glob(".sonar-backup-*"))
+
+
+def test_local_job_and_cli_restore_without_external_tools(source, tmp_path, monkeypatch):
+    from sonar import backup_cli, backup_jobs
+    from sonar.config import Settings
+
+    root, _, _ = source
+    monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no external command"))
+    settings = Settings(data_dir=root, backup_remote="local", backup_encryption=False)
+    assert settings.backup_missing == []
+    result = backup_jobs.run_backup(settings)
+    assert result.retention_ok
+    archive, = settings.backup_directory.glob("*.zip")
+    assert archive.stat().st_mode & 0o777 == 0o600
+    assert settings.backup_directory.stat().st_mode & 0o777 == 0o700
+    restored = tmp_path / "restored-local"
+    assert backup_cli.main(["verify", str(archive), "--output", str(restored)]) == 0
+    with sqlite3.connect(restored / "sonar.db") as con:
+        assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+    assert backup_cli.main(["mark-verified", str(archive), "--remote", "local",
+                            "--local-dir", str(settings.backup_directory)]) == 0
+    assert (settings.backup_directory / (archive.name + ".verified")).is_file()
+    assert not list(settings.backup_directory.glob(".partial-*"))
+    assert not list(root.glob(".sonar-backup-*"))

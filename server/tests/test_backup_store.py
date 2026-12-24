@@ -249,3 +249,36 @@ def test_invalid_config_has_pre_archive_phase():
     assert caught.value.reason == "invalid_config"
     assert caught.value.phase == "config"
     assert "secret" not in caught.value.diagnostic
+
+
+def test_local_store_refuses_symlink_and_public_directory(tmp_path):
+    from sonar.backup_store import LocalBackupStore
+    directory = tmp_path / "public"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    with pytest.raises(BackupStoreError, match="Небезопасный"):
+        LocalBackupStore(directory)
+    directory.chmod(0o700)
+    link = tmp_path / "link"
+    link.symlink_to(directory, target_is_directory=True)
+    with pytest.raises(BackupStoreError, match="Небезопасный"):
+        LocalBackupStore(link)
+
+
+def test_local_store_retains_verified_and_never_overwrites(tmp_path):
+    from sonar.backup_store import LocalBackupStore
+    store = LocalBackupStore(tmp_path / "private")
+    recent, old, verified = (_archive(tmp_path, n) for n in (0, 100, 107))
+    for file in (old, verified):
+        store.upload(file)
+    store.mark_verified(verified, expected_sha256=hashlib.sha256(verified.read_bytes()).hexdigest())
+    store.upload(recent)
+    assert store.prune(uploaded_name=recent.name) == []  # weekly slots have room
+    old_bytes = (store.directory / recent.name).read_bytes()
+    recent.write_bytes(b"unexpected replacement")
+    with pytest.raises(BackupStoreError):
+        store.upload(recent)
+    assert (store.directory / recent.name).read_bytes() == old_bytes
+    with pytest.raises(BackupStoreError):
+        store.prune(uploaded_name=recent.name)
+    assert not list(store.directory.glob(".partial-*"))
