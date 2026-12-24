@@ -26,6 +26,7 @@
   <div class="line">
     <input
       type="range"
+      aria-label={title}
       {min}
       {max}
       {step}

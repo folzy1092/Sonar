@@ -1,3 +1,4 @@
+import { surfaceMaterial, surfaceOpacity } from './player-material'
 // Тема под обложку (SPEC §4.4, `appearance.cover_theme`): цвет текущей обложки → акцент, фон и
 // текст на акценте. Обложка идёт через локальный `/cover` (CORS и кэш на диске), цвета меняются
 // плавно (CSS @property в tokens.css). Выключено — готовая тема (`appearance.preset`), обложка
@@ -225,6 +226,12 @@ class Theme {
         set('--display-weight', tune.weight ? String(tune.weight) : null)
         set('--display-tracking', tune.tracking)
       })
+      // Player chrome is scoped to its own surfaces, never toggles the native window's Mica.
+      $effect(() => {
+        const root = document.documentElement
+        root.dataset.playerMaterial = surfaceMaterial(settings.get('player.surface_material'))
+        root.style.setProperty('--player-surface-opacity', `${surfaceOpacity(settings.get('player.surface_opacity'))}%`)
+      })
       // прозрачность окна: системный эффект под окном (Mica / Blur, glass.rs)
       $effect(() => {
         const on = settings.get('appearance.glass')
@@ -405,6 +412,11 @@ class Theme {
     // подкраска: «Спокойно» / «Весь интерфейс» / «Два цвета» (фон — основной цвет обложки)
     const paint = { tint: TINTS.includes(tint) ? tint : 'full', tone: neutral ? null : (info?.base ?? null) }
     const t = themeFrom(c, surface in SURFACE_IDS ? surface : 'classic', light, shift, paint)
+    // Solid palette tones, never affected by the separate window-opacity setting.
+    // Full-screen text is white; keep its own dark tone even when the app is light.
+    const dark = light ? themeFrom(c, surface in SURFACE_IDS ? surface : 'classic', false, shift, paint) : t
+    st.setProperty('--player-matte-tone', t.vars['--surface-2'])
+    st.setProperty('--player-matte-dark', oklch({ ...dark.lch.s2, l: 0.32 }))
     // Размытый фон рисуется из самих пикселей; для нейтральной темы обесцвечиваем только этот слой.
     root.classList.toggle('neutral-cover', neutral)
     root.dataset.surface = surface

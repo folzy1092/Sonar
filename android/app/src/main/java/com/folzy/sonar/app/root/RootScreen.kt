@@ -110,6 +110,7 @@ import com.folzy.sonar.features.onboarding.OnboardingRefreshEffect
 import com.folzy.sonar.features.onboarding.OnboardingTips
 import com.folzy.sonar.features.onboarding.TipFrames
 import com.folzy.sonar.features.player.FullPlayerScreen
+import com.folzy.sonar.features.player.ProvidePlayerSurfaces
 import com.folzy.sonar.features.player.collectRemoteMiniState
 import com.folzy.sonar.features.player.remoteMiniToggle
 import com.folzy.sonar.features.player.LyricsPane
@@ -422,6 +423,7 @@ private fun RootContent(
     val currentRef = remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }
 
     // один хост меню трека на всё приложение: строки списков открывают его через `LocalTrackMenu`
+    ProvidePlayerSurfaces(mini?.coverUrl) {
     TrackMenuHost(
         player = player,
         library = SonarApp.library,
@@ -824,6 +826,7 @@ private fun RootContent(
 
             overlay(RootOverlay(chromeOffset, tipsBlocked))
         }
+    }
     }
 }
 

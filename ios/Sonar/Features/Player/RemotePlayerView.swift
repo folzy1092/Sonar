@@ -94,7 +94,7 @@ struct RemotePlayerView: View {
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 16)
             .frame(height: 40)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
             Spacer()
             deviceButton
         }
@@ -253,7 +253,7 @@ struct RemotePlayerView: View {
         .buttonStyle(PressableStyle(scale: 0.88))
         .padding(.horizontal, 22)
         .frame(height: 88)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
         .disabled(!remote.isConnected)
         .opacity(remote.isConnected ? 1 : 0.6)
         .animation(Motion.spring, value: playing)
@@ -301,7 +301,7 @@ struct RemotePlayerView: View {
         }
         .padding(.horizontal, 22)
         .frame(height: 56)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
         .disabled(!remote.isConnected)
         .animation(Motion.spring, value: liked)
     }
@@ -319,7 +319,7 @@ struct RemotePlayerView: View {
                     }
                     .foregroundStyle(Theme.text)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
                 }
                 .buttonStyle(PressableStyle())
                 .disabled(!remote.isConnected)

@@ -1,11 +1,5 @@
 import SwiftUI
 
-enum PlayerMatteFill {
-    static let context = Color(red: 0.29, green: 0.29, blue: 0.30).opacity(0.94)
-    static let controls = Color(red: 0.16, green: 0.17, blue: 0.17).opacity(0.96)
-    static let next = Color(red: 0.26, green: 0.26, blue: 0.27).opacity(0.94)
-}
-
 /// Оформление кнопки не зависит от текущей позиции плеера: меняется только
 /// отсчет, а не строка, которую двигает MarqueeText.
 struct PlayerNextFooter: View {
@@ -50,7 +44,7 @@ struct PlayerNextFooter: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .frame(minHeight: 32)
-            .background(PlayerMatteFill.next, in: Capsule())
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .next) }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

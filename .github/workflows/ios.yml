@@ -97,6 +97,7 @@ jobs:
           python3 scripts/test-pcm-flight.py
           python3 scripts/test_analyze_playback.py
           python3 scripts/test-track-haptics.py
+          python3 scripts/test-player-surfaces.py
           python3 scripts/test-output-rewrite-wiring.py
           swiftc -swift-version 6 Sonar/Playback/SingleOutputPairPlan.swift scripts/test-output-rewrite-plan.swift -o "$RUNNER_TEMP/sonar-output-plan"
           "$RUNNER_TEMP/sonar-output-plan"

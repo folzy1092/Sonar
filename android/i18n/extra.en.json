@@ -481,5 +481,11 @@
  "В ответ на проверку получены неожиданные данные. Доступность Sonar не подтверждена.": "The check received an unexpected response. Sonar availability could not be confirmed.",
  "Сеть изменилась во время проверки. Повтори проверку.": "The network changed during the check. Run it again.",
  "Соединение с Sonar работает. Повтори исходный запрос.": "Sonar is reachable. Retry the original request.",
- "Проверить подключение": "Check connection"
+ "Проверить подключение": "Check connection",
+ "Материал плеера": "Player material",
+ "Матовый": "Matte",
+ "Стекло": "Glass",
+ "Непрозрачность": "Opacity",
+ "На этой версии Android стекло остается прозрачным, без размытия обложки. Контраст защищен.": "On this Android version, glass stays transparent without blurring the artwork. Contrast is protected.",
+ "Стекло размывает фон обложки или пропускает настоящий фон с защитой контраста. Очередь остается матовой.": "Glass blurs the artwork background or shows the real background with contrast protection. The queue stays matte."
 }

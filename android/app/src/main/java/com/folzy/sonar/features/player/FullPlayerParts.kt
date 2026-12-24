@@ -56,7 +56,6 @@ private val ChipGap = 6.dp
 private val ChipIcon = 15.dp
 private val ChipChevron = 13.dp
 private const val CHIP_CHEVRON_ALPHA = 0.7f
-private const val PLATE_ALPHA = 0.1f
 private val TitleBlockMinHeight = 76.dp
 private val HeartSide = 40.dp
 private val HeartIcon = 22.dp
@@ -125,7 +124,7 @@ private fun ContextChip(label: String, icon: ContextIcon, onClick: () -> Unit) {
         Modifier
             .height(Ctl.s)
             .clip(shape)
-            .background(PlayerMatteContext, shape)
+            .playerSurface(PlayerSurfaceRole.Context, shape)
             .pressable(onClick = onClick)
             .padding(horizontal = ChipPadding),
         horizontalArrangement = Arrangement.spacedBy(ChipGap),
@@ -175,7 +174,7 @@ internal fun PlayerLyricsTopBar(
                 .weight(1f)
                 .height(LyricsBarHeight)
                 .clip(shape)
-                .background(Theme.text.copy(alpha = PLATE_ALPHA), shape)
+                .playerSurface(PlayerSurfaceRole.Context, shape)
                 .pressable(onClick = onBackToCover)
                 .semantics { contentDescription = back }
                 .padding(start = 6.dp, end = Sp.s3),
@@ -194,7 +193,7 @@ internal fun PlayerLyricsTopBar(
                 Text(
                     text = track?.artist.orEmpty(),
                     style = TypeScale.meta.style().copy(fontSize = 13.sp),
-                    color = Theme.textSecondary,
+                    color = PlayerMatteSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -237,7 +236,7 @@ internal fun PlayerTitleBlock(track: Track, liked: Boolean, onToggleLike: () -> 
             Modifier
                 .size(HeartSide)
                 .clip(CircleShape)
-                .background(PlayerMatteControls, CircleShape)
+                .playerSurface(PlayerSurfaceRole.Controls, CircleShape)
                 .pressable(scale = 0.88f, onClick = onToggleLike)
                 .semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
@@ -265,13 +264,13 @@ internal fun PlayerBottomRow(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier.fillMaxWidth().background(PlayerMatteControls, CircleShape).padding(horizontal = Sp.s2),
+        modifier.fillMaxWidth().playerSurface(PlayerSurfaceRole.Controls, CircleShape).padding(horizontal = Sp.s2),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlayerIconButton(
             R.drawable.ic_letter_t, t("Текст песни"), onLyrics, iconSide = 22.dp, active = lyricsOpen,
-            tint = PlayerMatteSecondary, activeFill = Color(0xFF515154), activeInk = PlayerMatteInk,
+            tint = PlayerMatteSecondary, activeFill = playerSurfaceTint(PlayerSurfaceRole.Context), activeInk = PlayerMatteInk,
         )
         Box {
             PlayerIconButton(

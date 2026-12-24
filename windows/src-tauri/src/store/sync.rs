@@ -38,6 +38,8 @@ const LOCAL_SETTINGS: &[&str] = &[
   "appearance.scale_window",
   "appearance.scale_fullscreen",
   "player.volume",
+  "player.surface_material",
+  "player.surface_opacity",
   "audio.eq",
   "player.speed_mode",
   "player.tempo",
@@ -959,6 +961,9 @@ mod unpushed_tests {
     s.set_setting("player.volume", &serde_json::json!(0.4)).unwrap();
     assert!(!setting_syncs("player.volume"), "громкость — локальная настройка");
     assert!(!setting_syncs("player.queue_extra"), "порядок очереди — локальный");
+    s.set_setting("player.surface_material", &json!("glass")).unwrap();
+    s.set_setting("player.surface_opacity", &json!(35)).unwrap();
+    assert!(!setting_syncs("player.surface_material") && !setting_syncs("player.surface_opacity"));
     assert!(!setting_syncs("audio.headphones") && !setting_syncs("audio.headphones_on"), "наушники у каждого устройства свои");
     assert!(!setting_syncs("onboarding.done") && !setting_syncs("onboarding.tips"), "первый запуск — у каждого устройства свой");
     assert!(!s.has_unpushed().unwrap(), "локальная настройка на сервер не уходит — слать нечего");

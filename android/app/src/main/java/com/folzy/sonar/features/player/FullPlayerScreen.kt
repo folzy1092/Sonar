@@ -144,6 +144,8 @@ private fun LocalFullPlayerScreen(
         },
     ) {
         if (!lyricsOpen) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+        // The text screen has a real theme gradient, not cover art. Draw translucent tint over that gradient.
+        ProvidePlayerBackdrop(if (lyricsOpen) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -240,6 +242,7 @@ private fun LocalFullPlayerScreen(
                 )
             }
             Spacer(Modifier.height(BottomGap))
+        }
         }
     }
 

@@ -46,6 +46,9 @@ import androidx.compose.ui.res.painterResource
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.features.player.PlayerSurfaceRole
+import com.folzy.sonar.features.player.PlayerMatteSecondary
+import com.folzy.sonar.features.player.playerSurface
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.SonarTheme
@@ -112,8 +115,6 @@ private val PadEndCompact = Sp.s1
 private val GapExpanded = 10.dp
 private val GapCompact = Sp.s2
 
-/** Подложка `raised` не прозрачнее 0.94 (MiniPlayerSurface.minAlpha); размытия под ней на Android нет — берём плотнее. */
-private const val SURFACE_ALPHA = 0.97f
 private const val BORDER_ALPHA = 0.08f
 private const val SHADOW_ALPHA = 0.3f
 private val ShadowElevation = 12.dp
@@ -141,7 +142,7 @@ fun MiniPlayer(
             Modifier
                 .fillMaxSize()
                 .shadow(ShadowElevation, shape, ambientColor = Color.Black.copy(SHADOW_ALPHA), spotColor = Color.Black.copy(SHADOW_ALPHA))
-                .background(Theme.raised.copy(alpha = SURFACE_ALPHA), shape)
+                .playerSurface(PlayerSurfaceRole.Mini, shape)
                 .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
                 .clip(shape)
                 .clickable(onClick = onOpen),
@@ -169,7 +170,7 @@ fun MiniPlayer(
                             )
                         }
                     } else {
-                        Text(state.artist, style = ArtistStyle, color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                        Text(state.artist, style = ArtistStyle, color = PlayerMatteSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     }
                 }
                 // зазор до кнопки едет вместе с ней: уезжающий лайк не оставляет пустого места

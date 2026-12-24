@@ -35,7 +35,7 @@
     {/if}
   </div>
 {:else if shown && next}
-  <div class="next" data-no-seek class:float class:below={side === 'below'} in:pop={{ y: rise, duration: 240 }} out:pop={{ y: rise, duration: 240 }}>
+  <div class="next player-material" data-no-seek class:float class:below={side === 'below'} in:pop={{ y: rise, duration: 240 }} out:pop={{ y: rise, duration: 240 }}>
     <Cover url={next.cover_url} size={32} radius="8px" />
     <span class="meta">
       <small>{t('Дальше')}</small>
@@ -72,7 +72,8 @@
     min-width: 0;
     padding: 8px 16px 8px 8px;
     border-radius: 14px;
-    background: var(--surface-2);
+    background: var(--material-bg);
+    backdrop-filter: var(--material-backdrop);
     border: 1px solid var(--card-line);
     box-shadow: var(--sheen);
   }

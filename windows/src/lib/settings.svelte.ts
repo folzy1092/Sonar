@@ -14,6 +14,7 @@ import type { AppIconId } from './app-icons'
 import type { AnimLike, AnimNav, AnimTrack, CustomStyle, IconStroke, LoadingLook, ProgressLook, TitleStyle } from '../theme/style'
 import type { ArtistPrefs } from './artist-prefs-core'
 import type { PinItem } from '../app/rail-pins'
+import { DEFAULT_SURFACE_OPACITY, type PlayerSurfaceMaterial } from '../theme/player-material'
 
 export type MiniStyle = 'off' | 'full' | 'rounded' | 'hybrid' | 'deck'
 
@@ -283,6 +284,8 @@ export const DEFAULTS = {
   'player.visualizer': 'bar' as 'off' | 'bar' | 'cover' | 'slider',
   /** Стиль страницы плеера: обычный / пластинка (винил крутится, игла) / большой (обложка на всю высоту). */
   'player.style': 'standard' as 'standard' | 'vinyl' | 'large',
+  'player.surface_material': 'matte' as PlayerSurfaceMaterial,
+  'player.surface_opacity': DEFAULT_SURFACE_OPACITY as number,
   /** Стиль визуализатора: волна или столбцы. */
   'player.visualizer_style': 'wave' as 'wave' | 'bars',
   /** Спектр звука на дне полноэкранного плеера (тихо, за текстом). */

@@ -35,6 +35,8 @@ extension SettingsDefaults {
             FallbackPlan.orderKey: .string(""),
             // Вид плеера
             "player.style": .string(PlayerStyle.fallback.rawValue),
+            PlayerSurfaceMaterial.key: .string(PlayerSurfaceMaterial.matte.rawValue),
+            PlayerSurfacePreferences.opacityKey: .int(PlayerSurfacePreferences.defaultOpacity),
             "player.background": .string(PlayerBackground.fallback.rawValue),
             "player.title_align": .string(TitleAlign.fallback.rawValue),
             "player.slider": .string(SliderStyle.fallback.rawValue),

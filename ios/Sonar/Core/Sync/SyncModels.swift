@@ -158,6 +158,8 @@ enum SyncPolicy {
         "player.pitch_linked",
         "player.pitch",
         "player.reverb",
+        "player.surface_material",
+        "player.surface_opacity",
         "audio.space",
         // наушники у телефона и ПК обычно разные — коррекция AutoEq своя (PACK_2 §2)
         "audio.headphones",

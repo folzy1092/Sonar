@@ -142,6 +142,8 @@ object SyncPolicy {
         "appearance.scale_window",
         "appearance.scale_fullscreen",
         "player.volume",
+        "player.surface_material",
+        "player.surface_opacity",
         "audio.eq",
         "player.speed_mode",
         "player.tempo",

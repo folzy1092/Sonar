@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,9 +71,9 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Theme.background,
+        containerColor = playerSurfaceTint(PlayerSurfaceRole.Queue),
     ) {
-        Column(Modifier.navigationBarsPadding()) {
+        Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).navigationBarsPadding()) {
             Text(
                 text = PlayerContext.label(state.contextLabel, t("Очередь")),
                 style = TypeScale.sub.style(),
@@ -152,7 +153,7 @@ private fun UpcomingRow(
             }
         },
     ) {
-        Box(Modifier.background(Theme.background)) {
+        Box(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape)) {
             CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
                 TrackRow(track, onClick = { player.jumpTo(QueueLogic.upcomingPos(pos, offset)) })
             }

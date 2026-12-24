@@ -298,7 +298,7 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .presentationDetents([.large])
-                .presentationBackground(.ultraThinMaterial)
+                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .theme) }
         }
         .sheet(isPresented: $showSpeed) {
             SpeedSheet()
@@ -348,6 +348,7 @@ struct FullPlayerView: View {
     private var secondaryColor: Color { onArt ? Color(PlayerMetrics.inactive) : Theme.textSecondary }
     /// Значки капсулы — светлые всегда: у капсулы своя тёмная заливка (PLAYER_D4 §2.1).
     private var capsuleIconColor: Color { Color(PlayerMetrics.inactive) }
+    private var capsuleAccent: Color { Color(PlayerSurfacePalette.artAccent(ThemeStore.shared.tokens)) }
 
     /// Поля названия, исполнителя и строки текста под ними (PLAYER_D4 §2.3): «Большой» — ровно 24; «Обычный» и «Пластинка» —
     /// по краю обложки (как раньше), но не меньше 24. Решение не из спеки: спека задаёт только вид «Большой».
@@ -770,12 +771,7 @@ struct FullPlayerView: View {
                 .padding(.trailing, m.trailing)
             }
             .frame(height: m.height)
-            .background {
-                // тёмное стекло: заливка поверх размытия, как у капсулы контекста на обложке
-                Capsule().fill(Color(m.fill))
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .environment(\.colorScheme, .dark)
-            }
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .lyrics) }
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(t("Вернуться к обложке"))
@@ -1004,7 +1000,7 @@ struct FullPlayerView: View {
             }
             .foregroundStyle(Color(m.foreground))
             .frame(height: m.contextHeight)
-            .background(PlayerMatteFill.context, in: Capsule())
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .context) }
         }
         .buttonStyle(PressableStyle())
         .animation(Motion.spring, value: engine.shuffle)
@@ -1220,7 +1216,7 @@ struct FullPlayerView: View {
         }
         .padding(.horizontal, c.innerPadding)
         .frame(height: PlayerMetrics.Bottom.capsuleHeight)
-        .background(PlayerMatteFill.controls, in: RoundedRectangle(cornerRadius: c.radius, style: .continuous))
+        .background { PlayerSurfaceFill(shape: RoundedRectangle(cornerRadius: c.radius, style: .continuous), role: .controls) }
     }
 
     /// Колонка капсулы: на всю свою долю ширины, высота кнопки, нажимается вся.
@@ -1239,7 +1235,7 @@ struct FullPlayerView: View {
             Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
                 capsuleCell {
                     SonarIcon(.heart, filled: liked, size: PlayerMetrics.Bottom.IconCapsule.heartIcon)
-                        .foregroundStyle(liked ? Theme.accent : capsuleIconColor)
+                        .foregroundStyle(liked ? capsuleAccent : capsuleIconColor)
                 }
             }
             .accessibilityLabel(t(liked ? "Убрать из Любимых" : "В Любимые"))
@@ -1276,7 +1272,7 @@ struct FullPlayerView: View {
                 }
                 SonarIcon(.letterT, size: showLyrics ? c.lyricsActiveIcon : c.lyricsIcon)
                     .foregroundStyle(showLyrics ? Color(c.lyricsActiveIconColor)
-                        : noLyrics ? Theme.textTertiary : capsuleIconColor)
+                        : noLyrics ? capsuleIconColor.opacity(0.5) : capsuleIconColor)
             }
         }
         .scaleEffect(lyricsPressed ? PlayerControlsLayout.pressedScale : 1)
@@ -1321,7 +1317,7 @@ struct FullPlayerView: View {
                     .font(.system(size: c.speedFont, weight: .semibold).monospacedDigit())
                     .kerning(c.speedTracking)
                     .frame(height: c.speedLine)
-                    .foregroundStyle(changed ? Theme.accent : capsuleIconColor)
+                    .foregroundStyle(changed ? capsuleAccent : capsuleIconColor)
             }
         }
         .accessibilityLabel(t("Скорость и тональность"))

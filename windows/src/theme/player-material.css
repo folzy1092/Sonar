@@ -1,0 +1,56 @@
+/* Only opted-in player chrome; independent of global window transparency and style. */
+@property --player-matte-tone { syntax: '<color>'; inherits: true; initial-value: #1a1a1e; }
+@property --player-matte-dark { syntax: '<color>'; inherits: true; initial-value: #25272c; }
+:root {
+  --player-surface-opacity: 35%;
+  --player-matte-tone: #1a1a1e;
+  --player-matte-dark: #25272c;
+}
+.player-material {
+  --material-tone: var(--player-matte-tone);
+  --material-bg: var(--material-tone);
+  --material-backdrop: none;
+}
+/* Full-screen artwork/video has white controls even when the regular theme is light. */
+.player-material-dark {
+  --material-tone: var(--player-matte-dark);
+}
+/* Controls with popover children: the blur lives on a separate background, never
+   creates a backdrop-containing block for the controls or clips their menus. */
+.player-material-layer {
+  position: relative;
+  isolation: isolate;
+}
+.player-material-layer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+  background: var(--material-bg);
+  backdrop-filter: var(--material-backdrop);
+}
+.player-material-layer:has([data-local-menu]) { z-index: 20; }
+@supports (backdrop-filter: blur(1px)) {
+  :root[data-player-material='glass'] .player-material {
+    /* Real glass. The setting is the tint opacity, not the opacity of the surface subtree.
+       Bound the backdrop luminance separately so a bright cover/window cannot wash out text at 5%.
+       Compress contrast before brightness: retain a visible dark floor instead of blackening
+       already-dark artwork; the per-channel ceilings remain approximately 14% / 28%. */
+    --material-bg: color-mix(in srgb, var(--material-tone) var(--player-surface-opacity), transparent);
+    --material-backdrop: blur(18px) saturate(1.35) contrast(.22) brightness(.23);
+  }
+  :root[data-player-material='glass'] .player-material-dark {
+    --material-backdrop: blur(18px) saturate(1.35) contrast(.48) brightness(.38);
+  }
+  :root.light[data-player-material='glass'] .player-material:not(.player-material-dark) {
+    --material-backdrop: blur(18px) saturate(.85) contrast(.08) brightness(2);
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    :root[data-player-material='glass'] .player-material {
+      --material-bg: var(--material-tone) !important;
+      --material-backdrop: none !important;
+    }
+  }
+}

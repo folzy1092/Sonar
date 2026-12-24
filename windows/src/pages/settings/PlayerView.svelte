@@ -4,6 +4,8 @@
   import Card from '../../components/settings/Card.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import Switch from '../../components/settings/Switch.svelte'
+  import Slider from '../../components/settings/Slider.svelte'
+  import { surfaceMaterial, surfaceOpacity } from '../../theme/player-material'
   import PlayerStyle from './PlayerStyle.svelte'
   import PlayerViz from './PlayerViz.svelte'
   import Queue from './Queue.svelte'
@@ -13,6 +15,25 @@
 
 <Card>
   <PlayerStyle />
+  <Choice
+    title={t('Материал плеера')}
+    hint={t('Фон панелей управления и очереди')}
+    value={surfaceMaterial(settings.get('player.surface_material'))}
+    options={[
+      { id: 'matte' as const, label: t('Матовый') },
+      { id: 'glass' as const, label: t('Стеклянный') },
+    ]}
+    onchange={(v) => settings.set('player.surface_material', v)}
+  />
+  {#if surfaceMaterial(settings.get('player.surface_material')) === 'glass'}
+    <Slider
+      title={t('Непрозрачность фона плеера')}
+      hint={t('Только цвет фона: текст и кнопки не меняются')}
+      value={surfaceOpacity(settings.get('player.surface_opacity'))}
+      min={5} max={100} step={5} unit="%"
+      onchange={(v) => settings.set('player.surface_opacity', surfaceOpacity(v))}
+    />
+  {/if}
   <Choice
     title={t('Выравнивание заголовка')}
     hint={t('Выберите выравнивание названия трека')}
