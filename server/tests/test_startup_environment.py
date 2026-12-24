@@ -106,6 +106,9 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"db:\n"))
     assert startup.inspect() == ()
     assert startup.configured_log_group() == -10012345
+    monkeypatch.delenv("SONAR_LOG_CHAT_ID")
+    assert startup.inspect() == ()
+    assert startup.configured_log_group() == config.LOG_CHAT_ID
     monkeypatch.setenv("PLATEGA_METHODS", "13")
     monkeypatch.setenv("SONAR_TEST_TOPUP_ENABLED", "1")
     assert set(findings()) == {"PLATEGA_METHODS"}
@@ -114,9 +117,14 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
     assert set(findings()) == {"PLATEGA_METHODS", "SONAR_UPDATE_DECISION_KEY_FILE"}
 
 
-def test_report_sends_once_to_explicit_group_and_never_renders_delivery_exception(monkeypatch, caplog):
+def test_report_respects_effective_group_and_never_renders_delivery_exception(monkeypatch, caplog):
     bot = SimpleNamespace(send_message=AsyncMock())
     problems = tuple(findings().values())
+    assert startup.configured_log_group() == config.LOG_CHAT_ID
+    assert asyncio.run(startup.group(bot, startup.configured_log_group(), problems))
+    assert bot.send_message.await_args.kwargs["chat_id"] == config.LOG_CHAT_ID
+    bot.send_message.reset_mock()
+    monkeypatch.setenv("SONAR_LOG_CHAT_ID", "invalid")
     assert not asyncio.run(startup.group(bot, startup.configured_log_group(), problems))
     bot.send_message.assert_not_called()
     monkeypatch.setenv("SONAR_LOG_CHAT_ID", "-10012345")
@@ -268,7 +276,7 @@ def test_slow_group_send_does_not_block_normal_backup_start(monkeypatch):
     asyncio.run(run())
 
 
-def test_no_explicit_group_never_uses_backup_fallback_for_missing_env(con, tmp_path, caplog):
+def test_invalid_group_never_uses_backup_fallback_for_missing_env(con, tmp_path, caplog):
     alert = AsyncMock()
     asyncio.run(backup_jobs.backup_loop(con, config.Settings(data_dir=tmp_path), alert,
                                        startup_missing_group_explicit=False))
@@ -401,3 +409,17 @@ def test_startup_promos_do_not_duplicate_environment_failures(con):
     opts = config.Settings(payments_enabled=True, promotions_enabled=True, promo_method_minimums={2:2})
     assert not startup.inspect_promo_payment_policy(con, opts, (
         startup.Finding("SONAR_PROMO_METHOD_MINIMUMS", "не задано", "недоступно"),))
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_backup_missing_alert_uses_effective_default_group(monkeypatch, con, tmp_path, delivered):
+    settings = config.Settings(data_dir=tmp_path, log_chat_id=config.LOG_CHAT_ID)
+    logs = SimpleNamespace(backup_notice=AsyncMock())
+    issues = startup.inspect()
+    async def entry():
+        async def report():
+            return delivered
+        await process._start_backups(con, settings, logs, issues, asyncio.create_task(report()))
+    asyncio.run(entry())
+    assert logs.backup_notice.await_count == (0 if delivered else 1)
+    assert kv_get(con, backup_jobs.STATE) == "unconfigured"

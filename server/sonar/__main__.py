@@ -255,7 +255,8 @@ async def _start_backups(con, settings, logs, issues, startup_notice: asyncio.Ta
     sent = await startup_notice if logged and startup_notice is not None else False
     await backup_jobs.backup_loop(con, settings, logs.backup_notice,
                                   startup_missing_logged=logged, startup_missing_sent=sent,
-                                  startup_missing_group_explicit=startup_environment.configured_log_group() is not None)
+                                  startup_missing_group_explicit=(startup_environment.configured_log_group() is not None
+                                                                  and settings.log_chat_id == startup_environment.configured_log_group()))
 
 
 async def main() -> Updater:
@@ -337,7 +338,7 @@ async def main() -> Updater:
     log.info("бот Sonar запущен, база подключена")
     web = asyncio.create_task(serve_web(con, settings, status, ctx))
     checks = asyncio.create_task(status.loop())
-    startup_notice = startup_environment.schedule_group(bot, issues)
+    startup_notice = startup_environment.schedule_group(bot, issues, logs=logs)
     backups = asyncio.create_task(_start_backups(con, settings, logs, issues, startup_notice))
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))

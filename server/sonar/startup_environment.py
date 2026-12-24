@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from aiogram.utils.token import TokenValidationError, validate_token
 from cryptography.fernet import Fernet
 
-from . import config, env_sort
+from . import ci_token, config, env_sort
 from .admin.access import normalize_team
 from .backup_archive import RECIPIENT
 from .backup_store import BackupStore, BackupStoreError
@@ -208,14 +208,17 @@ def _inspect() -> tuple[Finding, ...]:
     check("SONAR_PUBLIC_URL", "Внешние ссылки бота и проверка публичного адреса могут не работать", _https, required=hosted)
     check("SONAR_FERNET_KEY", "Используется ключ в каталоге данных или недоступна расшифровка токенов сервисов",
           _fernet, required=hosted)
-    check("SONAR_LOG_CHAT_ID", "Нельзя доставить отчет запуска в явную группу оператора",
-          lambda value: _integer(value, lo=-(2**63), hi=-1), required=hosted)
+    check("SONAR_LOG_CHAT_ID", "Неверно задано переопределение лог-группы оператора",
+          lambda value: _integer(value, lo=-(2**63), hi=-1), required=False)
     check("SUPPORT_GROUP_ID", "Обращения пользователей и журнал оплат могут быть недоступны",
           lambda value: _integer(value, lo=-(2**63), hi=-1), required=False)
     check("SONAR_DEEP_CHAT_ID", "Бот не сможет управлять группой подписчиков",
           lambda value: _integer(value, lo=-(2**63), hi=-1), required=False)
-    check("SONAR_CI_TOKEN", "Сервер может отклонять запросы CI о готовых сборках",
-          lambda value: len(value) >= 32 and not any(ch.isspace() for ch in value), required=hosted)
+    ci_raw = os.environ.get("SONAR_CI_TOKEN", "")
+    if hosted or ci_raw.strip():
+        if reason := ci_token.issue(ci_raw):
+            issues.append(Finding("SONAR_CI_TOKEN", reason,
+                                  "Сервер не примет объявления сборок. Проверь эффективную переменную хостинга и секрет GitHub"))
 
     admin_names = ("SONAR_ADMIN_HOST", "SONAR_ADMIN_PATH", "SONAR_ADMIN_ACCESS_TEAM", "SONAR_ADMIN_ACCESS_AUD")
     if hosted or any(_value(name) for name in admin_names):
@@ -317,8 +320,10 @@ def inspect_promo_payment_policy(con, settings, existing: tuple[Finding, ...]) -
 
 
 def configured_log_group() -> int | None:
-    """Never use a fallback group or DM for configuration diagnostics."""
+    """Reuse the operational log group if no override is set; never fall back on an invalid override."""
     raw = _value("SONAR_LOG_CHAT_ID")
+    if not raw:
+        return config.LOG_CHAT_ID
     return int(raw) if _integer(raw, lo=-(2**63), hi=-1) else None
 
 
@@ -333,7 +338,7 @@ def console(issues: tuple[Finding, ...]) -> None:
         log.warning("Проверка настроек запуска Sonar:\n%s", "\n".join(f"• {item.line()}" for item in issues))
 
 
-def schedule_group(bot, issues: tuple[Finding, ...]) -> asyncio.Task[bool]:
+def schedule_group(bot, issues: tuple[Finding, ...], *, logs=None) -> asyncio.Task[bool]:
     """Hosted ordering and report run in the background; do not delay HTTP startup."""
     chat_id = configured_log_group()
 
@@ -345,13 +350,13 @@ def schedule_group(bot, issues: tuple[Finding, ...]) -> asyncio.Task[bool]:
         log.info("Настройки запуска Sonar: %s", layout.message())
         if not chat_id:
             return False
-        return await group(bot, chat_id, issues, layout=layout)
+        return await group(bot, chat_id, issues, layout=layout, logs=logs)
 
     return asyncio.create_task(report(), name="startup-environment-report")
 
 
 async def group(bot, chat_id: int | None, issues: tuple[Finding, ...],
-                *, layout: env_sort.Result | None = None) -> bool:
+                *, layout: env_sort.Result | None = None, logs=None) -> bool:
     if not chat_id or (not issues and layout is None):
         return False
     sections = {}
@@ -367,7 +372,13 @@ async def group(bot, chat_id: int | None, issues: tuple[Finding, ...],
         for title, lines in sections.items():
             text += "\n\n" + title + "\n" + "\n".join(f"• {line}" for line in lines)
     try:
-        await asyncio.wait_for(bot.send_message(chat_id=chat_id, text=text), SEND_TIMEOUT_S)
+        if logs is not None:
+            if logs.chat_id != chat_id:
+                return False
+            await asyncio.wait_for(logs.startup_notice(text), SEND_TIMEOUT_S)
+        else:
+            # Fatal startup before the DB/topic registry exists: same chat, no thread.
+            await asyncio.wait_for(bot.send_message(chat_id=chat_id, text=text), SEND_TIMEOUT_S)
         return True
     except Exception:  # noqa: BLE001 — Telegram errors may contain routing or request information
         log.warning("Проверка настроек запуска Sonar: не удалось доставить отчет в группу оператора")

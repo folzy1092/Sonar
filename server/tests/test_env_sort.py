@@ -127,7 +127,7 @@ def test_startup_sorts_and_sends_even_when_no_configuration_findings(monkeypatch
     assert env_sort.sort_file(path).status == "sorted"
 
 
-def test_sort_and_console_without_explicit_group(monkeypatch, tmp_path, caplog):
+def test_sort_and_report_without_explicit_group(monkeypatch, tmp_path, caplog):
     monkeypatch.setenv("SONAR_HOME", str(tmp_path))
     monkeypatch.delenv("SONAR_LOG_CHAT_ID", raising=False)
     bot = SimpleNamespace(send_message=AsyncMock())
@@ -136,9 +136,9 @@ def test_sort_and_console_without_explicit_group(monkeypatch, tmp_path, caplog):
         return await startup_environment.schedule_group(bot, ())
 
     with caplog.at_level(logging.INFO):
-        assert asyncio.run(run()) is False
+        assert asyncio.run(run()) is True
     assert ".env отсутствует" in caplog.text
-    bot.send_message.assert_not_called()
+    assert bot.send_message.await_args.kwargs["chat_id"] == startup_environment.config.LOG_CHAT_ID
 
 
 def test_actual_deploy_loader_keeps_panel_precedence_and_duplicates(monkeypatch, tmp_path):

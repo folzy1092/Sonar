@@ -143,6 +143,12 @@ class LogGroup:
         except Exception as e:  # noqa: BLE001
             log.warning("лог не отправлен: %s", e)
 
+    async def startup_notice(self, text: str) -> None:
+        """Sanitized startup report, same event topic as the normal startup message."""
+        if not self.chat_id:
+            raise RuntimeError("Не задана лог-группа")
+        await self._send(TOPIC, self.bot.send_message, text=text)
+
     async def backup_notice(self, state: str, message: str) -> None:
         """Только статус, в существующие темы. Планировщик должен узнать об отказе Telegram."""
         if not self.chat_id:

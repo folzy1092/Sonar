@@ -137,9 +137,8 @@ async def backup_loop(
         missing = [name for name, value in (("SONAR_BACKUP_REMOTE", settings.backup_remote),
                                            ("SONAR_BACKUP_RECIPIENTS", settings.backup_recipients)) if not value]
         if startup_missing_sent or not startup_missing_group_explicit:
-            # Either the consolidated report already arrived, or no explicit
-            # operator group was set. Do not send this configuration warning
-            # via the scheduler's default group; runtime backup alerts are unchanged.
+            # Either the consolidated report already arrived, or the effective
+            # operator group is unavailable/invalid. Runtime alerts are unchanged.
             if not startup_missing_sent and not startup_missing_logged:
                 log.warning("Для резервных копий не заданы: %s.", ", ".join(missing))
             with tx(con):

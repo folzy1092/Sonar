@@ -106,3 +106,54 @@ def test_backup_notice_no_chat_does_not_ack_or_fall_back_to_owner(con):
     with pytest.raises(RuntimeError):
         run(LogGroup(bot, con, None, owner_id=7).backup_notice("archive_failed", "сбой"))
     assert not bot.sent and not bot.docs and not bot.topics
+
+
+@pytest.mark.parametrize("override", [None, "-10012345"])
+def test_startup_environment_uses_same_topic_as_launch(con, monkeypatch, override):
+    from sonar import config, startup_environment as startup, env_sort
+    if override is None:
+        monkeypatch.delenv("SONAR_LOG_CHAT_ID", raising=False)
+    else:
+        monkeypatch.setenv("SONAR_LOG_CHAT_ID", override)
+    monkeypatch.setattr(env_sort, "sort_host_file", lambda: env_sort.Result("missing"))
+    calls = []
+    class TrackingBot(FakeBot):
+        async def send_message(self, chat_id, message_thread_id, text, **kw):
+            calls.append((chat_id, message_thread_id, text))
+            await super().send_message(chat_id, message_thread_id, text, **kw)
+    bot = TrackingBot()
+    expected = int(override) if override else config.LOG_CHAT_ID
+    lg = LogGroup(bot, con, expected)
+    async def trial():
+        await lg.event("▶️", "Бот запущен")
+        assert await startup.schedule_group(bot, (), logs=lg)
+    run(trial())
+    assert len(calls) == 2 and calls[0][:2] == calls[1][:2]
+    assert calls[1][0] == expected and bot.topics[calls[1][1]] == TOPIC
+    assert "Настройки запуска Sonar" in calls[1][2]
+
+
+def test_startup_environment_no_wrong_destination(con, monkeypatch):
+    from sonar import startup_environment as startup
+    monkeypatch.setenv("SONAR_LOG_CHAT_ID", "-10012345")
+    bot = FakeBot()
+    lg = LogGroup(bot, con, -10099999)
+    issues = (startup.Finding("SONAR_BACKUP_REMOTE", "не задано", "нет бэкапа"),)
+    assert not run(startup.group(bot, startup.configured_log_group(), issues, logs=lg))
+    assert not bot.sent
+
+
+def test_startup_environment_topic_fallback_is_same_chat(con, monkeypatch):
+    from sonar import startup_environment as startup
+    monkeypatch.delenv("SONAR_LOG_CHAT_ID", raising=False)
+    calls = []
+    class NoTopics(FakeBot):
+        async def create_forum_topic(self, chat_id, name):
+            raise RuntimeError("no permission")
+        async def send_message(self, chat_id, message_thread_id, text, **kw):
+            calls.append((chat_id, message_thread_id))
+    bot = NoTopics()
+    lg = LogGroup(bot, con, startup.configured_log_group())
+    issues = (startup.Finding("SONAR_BACKUP_REMOTE", "не задано", "нет бэкапа"),)
+    assert run(startup.group(bot, startup.configured_log_group(), issues, logs=lg))
+    assert calls == [(lg.chat_id, None)]
