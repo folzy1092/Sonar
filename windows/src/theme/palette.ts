@@ -148,6 +148,8 @@ function coverage(px: Uint8ClampedArray | number[]) {
   let count = 0
   let colored = 0
   let aboveMedianCutoff = 0
+  let mutedLightField = 0
+  let strongDarkField = 0
   const hueBins = new Array<number>(HUE_BINS).fill(0)
   const vividBins = new Array<number>(HUE_BINS).fill(0)
   for (let i = 0; i + 3 < px.length; i += 4) {
@@ -157,6 +159,8 @@ function coverage(px: Uint8ClampedArray | number[]) {
     count++
     if (l >= 0.15 && c >= 0.025) colored++ // не усиливаем шум в тенях
     if (l >= 0.15 && c > medianChromaCutoff(l)) aboveMedianCutoff++
+    if (l >= 0.45 && c >= 0.025 && c < DISTINCT_CHROMA) mutedLightField++
+    if (l >= 0.15 && l < 0.45 && c >= DISTINCT_CHROMA) strongDarkField++
     if (l >= 0.15 && c >= DISTINCT_CHROMA) {
       const bin = Math.floor(h / 30) % HUE_BINS
       hueBins[bin]++
@@ -170,7 +174,12 @@ function coverage(px: Uint8ClampedArray | number[]) {
   const smallSwatch = !colorMajority && colored <= count * MAX_LOGO_SHARE
   // Одно цветное лицо, надпись или небольшие пёстрые детали не перекрашивают окно.
   const fields = !colorMajority && aboveMedianCutoff * 3 > count && hasSubstantialFields(hueBins, vividBins, count)
-  return { lightness: sum / count, smallSwatch, automaticNeutral: !(colorMajority || fields) }
+  // Черная рамка и пастельные цветные стены могут увести медиану C ниже порога,
+  // даже когда на большей части обложки есть настоящий цвет. Разрешаем только сочетание
+  // крупного приглушенного светлого поля и отдельного насыщенного темного поля;
+  // одной кожи/пастели, шума в черном или логотипа <=8% по-прежнему недостаточно.
+  const tonalFields = colored * 2 > count && mutedLightField * 4 > count && strongDarkField > count * MAX_LOGO_SHARE
+  return { lightness: sum / count, smallSwatch, automaticNeutral: !(colorMajority || fields || tonalFields) }
 }
 
 /** null — нет видимых пикселей. Для серого изображения сохраняем сдвиг светлоты во всех режимах. */

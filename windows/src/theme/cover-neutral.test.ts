@@ -30,6 +30,12 @@ const mixedCover = [
   ...pixels([133, 60, 45], 96), ...pixels([66, 122, 158], 100),
 ]
 
+const mutedFrameCover = [
+  ...pixels([2, 1, 2], 387), ...pixels([203, 184, 167], 219),
+  ...pixels([174, 151, 132], 174), ...pixels([72, 20, 23], 120),
+  ...pixels([133, 113, 98], 100),
+]
+
 describe('площадь цвета на обложке', () => {
   it('не выбирает надпись или логотип на сером фоне, даже с шумом в тенях', () => {
     const gradient = Array.from({ length: 256 }, (_, v) => [v, v, v, 255]).flat()
@@ -94,6 +100,32 @@ describe('площадь цвета на обложке', () => {
       [...pixels(gray, 820), ...pixels([65, 122, 158], 90), ...pixels(yellow, 90)],
       [...pixels(pale, 600), ...pixels(skin, 400), ...pixels([66, 122, 158], 300, 0)],
     ]) expect(coverPalette(px)?.automaticNeutral).toBe(true)
+  })
+
+  it('не обесцвечивает приглушенные светлые стены и темный насыщенный пол при черной рамке', () => {
+    // Синтетическая пятицветная проба: доли кластеров округлены из реального отчета.
+    // Не храним оригинальную обложку в репозитории и не привязываемся к геометрии.
+    const px = mutedFrameCover
+    for (const sample of [px, Array.from({ length: px.length / 4 }, (_, n) =>
+      px.slice(px.length - 4 * (n + 1), px.length - 4 * n)).flat()]) {
+      const info = coverPalette(sample)!
+      expect(info.automaticNeutral).toBe(false)
+      expect(info.accent).toEqual([72, 20, 23])
+      expect(info.base).not.toBeNull()
+      const theme = themeFrom(info.accent, 'classic', false, {
+        strength: 'medium', lightness: info.lightness, confirmedColor: true,
+      }, { tint: 'duo', tone: info.base })
+      expect(theme.mono).toBe(false)
+      expect(theme.lch.bg.c).toBeGreaterThan(0)
+      expect(keepsContrast(theme, themeFrom(null, 'classic', false))).toBe(true)
+    }
+    // Одно пастельное поле, монохромная рамка или маленький яркий логотип — не исключение.
+    for (const sample of [
+      [...pixels([2, 1, 2], 387), ...pixels([203, 184, 167], 613)],
+      [...pixels(pale, 530), ...pixels(ink, 170), ...pixels(skin, 300)],
+      [...pixels(gray, 387), ...pixels([203, 184, 167], 563), ...pixels([72, 20, 23], 50)],
+      [...pixels(ink, 387), ...pixels([174, 174, 174], 493), ...pixels([72, 20, 23], 120)],
+    ]) expect(coverPalette(sample)?.automaticNeutral).toBe(true)
   })
 
   it('одно яркое поле цвета на трети обложки отличается от кожи и маленького логотипа', () => {
@@ -248,6 +280,13 @@ it('после таймаута старый цвет не возвращает�
     expect(theme.accent).not.toBeNull()
     await load('mixed-art', false)
     expect(vars.get('--accent')).toBe(themeFrom([62, 207, 142], 'classic').vars['--accent'])
+    const framed = load('muted-frame')
+    data = mutedFrameCover
+    requests[9].onload!(new Event('load'))
+    await framed
+    expect(classes.has('neutral-cover')).toBe(false)
+    expect(theme.accent).toEqual([72, 20, 23])
+    expect(vars.get('--player-matte-dark')).not.toMatch(/0\.000 0/)
     await load(null)
     expect(classes.has('neutral-cover')).toBe(false)
   } finally {
