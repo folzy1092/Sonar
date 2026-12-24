@@ -33,6 +33,19 @@ class ProductIcons(unittest.TestCase):
         self.assertIn("GapDots(progress:", view)
         self.assertIn("Text(line.text)", view)
 
+    def test_instrumental_translation_not_shadowed_by_lyric_time(self):
+        view = source("Features/Player/LyricsView.swift")
+        line_view = view.split("private func lineView(", 1)[1].split("private func karaoke(", 1)[0]
+        # The external t: label stays unchanged; the local name must not hide
+        # the global translation function t(...) inside the SwiftUI builder.
+        self.assertIn("current: Int?, t time: Double)", line_view)
+        self.assertNotRegex(line_view, r"\b(?:let|var)\s+t\s*[=:]")
+        self.assertIn("LyricsClock.gapProgress(lyrics.lines, at: time)", line_view)
+        self.assertIn("time: isCurrent ? time : 0", line_view)
+        self.assertIn("karaoke(line, t: time)", line_view)
+        self.assertIn('accessibilityLabel(t("Проигрыш"))', line_view)
+        self.assertIn("lineView(line, index: index, current: current, t: t)", view)
+
     def test_space_title_vector_marker_and_existing_toggle(self):
         view = source("Features/Player/FullPlayerView.swift")
         self.assertIn('toggleRow(t("Пространство"),', view)
