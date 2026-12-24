@@ -1338,7 +1338,7 @@ mod tests {
     let json = serde_json::to_value(&list).unwrap();
     let keys = [
       "id", "key", "name", "color", "icon", "icon_mono", "prefixes", "caps", "implemented", "connected", "account_name",
-      "avatar_url", "premium",
+      "avatar_url", "premium", "reauth_required",
     ];
     for entry in json.as_array().unwrap() {
       let obj = entry.as_object().unwrap();
@@ -1347,6 +1347,7 @@ mod tests {
       got.sort_unstable();
       want.sort_unstable();
       assert_eq!(got, want);
+      assert_eq!(obj.get("reauth_required"), Some(&Value::Bool(false)));
     }
     assert_eq!(json[0]["id"], "sc");
     assert_eq!(json[0]["key"], "soundcloud");
