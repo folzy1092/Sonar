@@ -65,8 +65,18 @@ enum AudioTap {
                 // Output parameters are undefined on source failure; never read them there.
                 let timing = BlendPCMFlightTiming(entered: entered, sourceReady: sourceReady, requested: Int(frames),
                                                   flags: status == noErr ? flagsOut.pointee : 0)
-                guard status == noErr else { context.sourceFailed(timing, status: status); return }
-                context.process(buffers, frames: Int(framesOut.pointee), range: range, timing: timing)
+                guard status == noErr else {
+                    // GetSourceAudio's out parameters need not be set on error. The process
+                    // callback still owes AVFoundation a defined count and flags on return.
+                    framesOut.pointee = 0
+                    flagsOut.pointee = 0
+                    context.sourceFailed(timing, status: status)
+                    return
+                }
+                if !context.process(buffers, frames: Int(framesOut.pointee), range: range, timing: timing) {
+                    framesOut.pointee = 0
+                    // Keep the successful source read's start/end flags, including on an empty final buffer.
+                }
             }
         )
         var unmanaged: Unmanaged<MTAudioProcessingTap>?
@@ -153,6 +163,7 @@ final class TapContext: @unchecked Sendable {
     private var sampleRate: Double = 44100
     private var ready = false
     private var channels = 0
+    private var channelsPerBuffer = 0
     private var eqOn = false
     private var normalize = false
     private var leveler = Leveler.State()
@@ -202,7 +213,13 @@ final class TapContext: @unchecked Sendable {
             && format.mBitsPerChannel == 32
         sampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44100
         channels = Int(format.mChannelsPerFrame)
-        ready = isFloat && channels > 0 && channels <= Self.maxChannels
+        // Strides below index native Float samples; padded and big-endian LPCM need
+        // a converter. Pass such formats through unchanged, never mutate padding as audio.
+        let planar = format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsNonInterleaved) != 0
+        let isNative = format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsBigEndian) == 0 // iOS is little-endian
+        channelsPerBuffer = planar ? 1 : channels
+        ready = isFloat && isNative && channels > 0 && channels <= Self.maxChannels
+            && Int(format.mBytesPerFrame) == MemoryLayout<Float>.stride * channelsPerBuffer
         version = -1
         states.update(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
         hpStates.update(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels)
@@ -262,14 +279,16 @@ final class TapContext: @unchecked Sendable {
         blend?.recordFlight(timing, ended: timing.sourceReady, frames: 0, rate: sampleRate, mask: 1, error: status)
     }
 
+    /// False only when the decoded count cannot safely be returned to the sink.
+    @discardableResult
     func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange,
-                 timing: BlendPCMFlightTiming? = nil) {
+                 timing: BlendPCMFlightTiming? = nil) -> Bool {
         guard ready, frames > 0 else {
             noteInvalidBlock()
             if let timing {
                 blend?.recordFlight(timing, ended: mach_absolute_time(), frames: frames, rate: sampleRate, mask: !ready ? 2 : 4)
             }
-            return
+            return frames >= 0 // zero frames or an unsupported, untouched format
         }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
         // framesOut alone is not evidence that the callback delivered readable PCM for this deck.
@@ -277,7 +296,8 @@ final class TapContext: @unchecked Sendable {
         var layout = BlendPCMLayout(frames: frames, channels: channels)
         var valid = true
         for b in buffers {
-            if !layout.add(channels: Int(b.mNumberChannels), bytes: Int(b.mDataByteSize), hasData: b.mData != nil) {
+            if Int(b.mNumberChannels) != channelsPerBuffer ||
+                !layout.add(channels: Int(b.mNumberChannels), bytes: Int(b.mDataByteSize), hasData: b.mData != nil) {
                 valid = false
                 break
             }
@@ -297,6 +317,9 @@ final class TapContext: @unchecked Sendable {
                                     input: inputPeak, output: outputPeak)
             }
         }
+        // A short plane cannot back framesOut frames. Reject the entire block before
+        // changing channel samples, filter histories, blend timeline or the leveler.
+        guard valid && layout.complete else { return false }
         refresh()
         let blending = blend?.begin(startMs: sourceStart, durationMs: Self.ms(range.duration) ?? 0,
                                     frames: frames) == true
@@ -305,7 +328,7 @@ final class TapContext: @unchecked Sendable {
         let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn
         effectsMask = (eqOn ? 1 : 0) | (pitchOn ? 2 : 0) | (reverbOn ? 4 : 0) | (blending ? 8 : 0)
         effectsMask |= (space != nil ? 16 : 0) | (hpOn ? 32 : 0) | (levelerBusy ? 64 : 0)
-        guard eqOn || effectsOn || levelerBusy else { return }
+        guard eqOn || effectsOn || levelerBusy else { return true }
         // Peak only, within the two already-existing passes. No new scan, logarithms, heap use or locks per sample.
         var inMax: Float = 0, outMax: Float = 0
         var inFinite = true, outFinite = true
@@ -367,7 +390,7 @@ final class TapContext: @unchecked Sendable {
                                        dt: Double(frames) / sampleRate, enabled: normalize,
                                        held: blending))
         let boosting = eqOn || effectsOn || after > 1 || before > 1
-        guard levelerBusy || boosting else { return }
+        guard levelerBusy || boosting else { return true }
         for buffer in buffers {
             guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let stride = max(1, Int(buffer.mNumberChannels))
@@ -388,6 +411,7 @@ final class TapContext: @unchecked Sendable {
         }
         outputPeak = outFinite ? outMax : nil
         outputSignal = outputPeak.map(BlendPCMObservation.signal)
+        return true
     }
 
     private static func spatialize(_ space: Spatializer, _ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {

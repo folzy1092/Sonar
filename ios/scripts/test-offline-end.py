@@ -27,7 +27,7 @@ methods.append('func emitFailure(_ item: Item) { guard currentItem === item else
 # Run the queued AV time-control observer with controlled delivered vs live statuses.
 sink=s.split('timeControls.append(deck.publisher(', 1)[1].split('.sink { [weak self] status in', 1)[1].split('                })', 1)[0]
 methods.append('func emitControl(_ status: Control, slot index:Int=0) { let handler = { [weak self] in\n'+sink+'\n}; handler() }')
-for fn in ['    private func finishOfflineStop()', '    private func parkLateNaturalEnd()', '    private func resumeParkedNaturalEnd()']:
+for fn in ['    private func rememberPrimaryAtHandoff()', '    private func newLoadIntent(', '    private func finishOfflineStop()', '    private func parkLateNaturalEnd()', '    private func resumeParkedNaturalEnd()']:
     if fn in s:
        start=s.index(fn); end=s.index('\n    }',start)+6; methods.append(s[start:end])
 for name in ['    @ObservationIgnored private var offlineStop:', '    private var holdsOfflineStop:']:
@@ -35,6 +35,11 @@ for name in ['    @ObservationIgnored private var offlineStop:', '    private va
        start=s.index(name)
        end=s.index('\n',start) if 'Ignored' in name else s.index('\n    }',start)+6
        methods.append(s[start:end].replace('@ObservationIgnored ',''))
+# Exercise the exact ownership sampling point from the non-restarting promotion's advance(to:).
+advance=s[s.index('    private func advance(to next:'):].split('\n    }',1)[0]
+handoff='rememberPrimaryAtHandoff()' if 'rememberPrimaryAtHandoff()' in advance else '()'
+load=s[s.index('    private func load(autoplay:'):].split('\n    }',1)[0]
+beginLoad=load.split('let token = loadToken',1)[1].split('if !fresh',1)[0].strip()
 swift=r'''
 import Foundation
 @MainActor enum OfflineFlag {static var isOn=true}
@@ -60,7 +65,7 @@ struct Track {let ref:String;var durationMs=1000}
 enum Phase {case idle,prerolling}
 enum Status {case readyToPlay, failed}
 @MainActor final class Item {var status=Status.readyToPlay;var error:Error?}
-@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 @MainActor final class Blend {
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
@@ -73,7 +78,7 @@ enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false}
 struct Lease {var isActive=false}
 struct RateReturn {func settle(){};func cancel(){}}
 enum AVAudioSession {enum InterruptionType {case began,ended}}
-enum InterruptionMode {case pause,duck,none;static func current(_ settings:SettingsStore)->Self{.none}}
+@MainActor enum InterruptionMode {case pause,duck,none;static var selected=Self.none;static func current(_ settings:SettingsStore)->Self{selected}}
 struct SettingsStore {static let shared=Self()}
 struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {counter=0}}
 @MainActor final class Engine {
@@ -89,13 +94,15 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var playbackBlocked=false,pausedOutsideRoom=false,blendHold=false,playingBeforeInterruption=false,rampStart:Date?,rateReturn=RateReturn()
  var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
  let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
+ var lastPlayingGeneration:Int?, interruptionOwner:Int?
  var naturalEndGate=PlaybackNaturalEndGate(), currentTrace:Trace?, outputTask:Int?, snapshotCount=0
  func stopOutgoing() {outgoing=nil}
  func armOutputWatch(){};func stopOutputWatch(){};func logMarkedAction(_ action:StaticString){}
  static func traceItem(_ item:Item?) -> [Tag] {[]}
  func touch(){}
  func failed(_ t:Track,_ e:Error){loaded.append("fallback")}
- func callEndedInterruption(){interrupted(.began,resume:false);interrupted(.ended,resume:true)}
+ func beginInterruption(){interrupted(.began,resume:false)};func endInterruption(allow:Bool){interrupted(.ended,resume:allow)}
+ func callEndedInterruption(){beginInterruption();endInterruption(allow:true)}
  var loaded:[String]=[], paused:[String]=[],preloads=0,considers=0,seeks=0
  init(){currentItem=player.currentItem}
  static func isLocal(_ ref:String)->Bool {ref != "A"}
@@ -104,7 +111,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func dropPreload(){preloaded=nil}
  func pause(){paused.append(current!.ref);loadIntent = .paused;isPlaying=false}
  func finishPlay(skipped:Bool){}
- func load(autoplay:Bool,fresh:Bool=false){loadToken+=1;loaded.append(current!.ref);isPlaying=autoplay;loadIntent=PlaybackLoadIntent(autoplay:autoplay);player.currentItem=Item();currentItem=player.currentItem}
+ func load(autoplay:Bool,fresh:Bool=false,userSelection:Bool=false){loadToken+=1;loaded.append(current!.ref);BEGIN_LOAD;isPlaying=false;player.currentItem=Item();currentItem=player.currentItem}
+ func handoffToRollingB(){loadToken+=1;player.currentItem=Item();currentItem=player.currentItem;player.timeControlStatus = .playing;HANDOFF_SAMPLE;isPlaying=true}
  func seek(to:Double){seeks+=1}
  func needsSingleDeckFallback(to:String)->Bool{false}
  func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
@@ -160,10 +168,75 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("an inactive slot cannot publish state", e.isPlaying && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused)
      test("live pause still records the user state", !e.isPlaying && e.snapshotCount==1 && e.nowPlaying.calls==1) }
+   do { let e=Engine(),a=e.currentItem!
+     e.beginInterruption();e.endInterruption(allow:false);e.emitEnded(a)
+     test("denied resumption parks a delayed end instead of starting B", !e.loadIntent.autoplay && e.loaded.isEmpty && e.pos==0)
+     e.resume()
+     test("explicit Play after denied resumption consumes the end exactly once", e.loaded==["B"] && e.pos==1) }
+   do { let e=Engine(),a=e.currentItem!;InterruptionMode.selected = .pause
+     e.beginInterruption();e.endInterruption(allow:true);e.emitEnded(a)
+     test("remain-paused preference survives a delayed natural end", e.loaded.isEmpty && !e.loadIntent.autoplay)
+     InterruptionMode.selected = .none }
+   do { let e=Engine();e.emitControl(.playing);e.player.timeControlStatus = .paused;e.emitControl(.paused)
+     e.callEndedInterruption()
+     test("system KVO pause ahead of began does not lose authorized resumption", e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine();e.emitControl(.playing);e.pause();e.player.timeControlStatus = .paused;e.emitControl(.paused)
+     e.callEndedInterruption()
+     test("explicit pause prior to interruption overrides observed playing", e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.emitControl(.playing);e.beginInterruption();e.pause();e.endInterruption(allow:true)
+     test("pause during interruption prevents automatic resume", e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.emitControl(.playing);e.beginInterruption();e.resume();let starts=e.player.starts
+     e.endInterruption(allow:true)
+     test("late ended after explicit Play does not reissue play", starts==1 && e.player.starts==starts && e.loadIntent.autoplay) }
+   do { let e=Engine();e.emitControl(.playing);e.beginInterruption();e.resume();e.endInterruption(allow:false)
+     test("late denied ended after explicit Play cannot disarm the new session", e.loadIntent.autoplay) }
+   do { let e=Engine();e.emitControl(.playing);e.loadToken += 1;e.isPlaying=false;e.isLoading=true
+     e.callEndedInterruption()
+     test("observed playback of an earlier generation does not authorize loading replacement", e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.beginInterruption();e.load(autoplay:true);e.endInterruption(allow:true)
+     test("replacement from automatic fallback cannot inherit A's resume grant", e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.beginInterruption();e.load(autoplay:true);let pauses=e.player.pauses;e.endInterruption(allow:false)
+     test("old ended denial does not call pause on unrelated replacement", e.player.pauses==pauses && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.beginInterruption();e.next();e.endInterruption(allow:true)
+     test("manual Next during call waits then starts the selected B", e.loaded==["B"] && e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine();e.beginInterruption();e.next();e.endInterruption(allow:false)
+     test("manual Next selection still deferred if system refuses resumption", e.loaded==["B"] && e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.beginInterruption();e.next();e.resume();let pauses=e.player.pauses;e.endInterruption(allow:false)
+     test("explicit Play of B before old ended cannot pause B", e.player.pauses==pauses && e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine();e.beginInterruption();e.load(autoplay:true,fresh:true);e.endInterruption(allow:true)
+     test("fresh retry of same interrupted track keeps resume permission", e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine();e.handoffToRollingB();e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
+     test("rolling standby promoted without a second playing KVO retains resume permission", e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine();e.emitControl(.playing);e.queueEnded=true;e.isPlaying=false;e.callEndedInterruption()
+     test("terminal queue cannot inherit earlier playing signal", e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine();e.player.timeControlStatus = .waiting;e.emitControl(.waiting);e.callEndedInterruption()
+     test("buffering with an explicit play intent can continue when permitted", e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine(),a=e.currentItem!;e.beginInterruption();e.player.currentItem=Item();e.endInterruption(allow:true)
+     test("unknown native occupant is not started by A resumption", e.player.starts==0 && e.currentItem===a) }
+   do { let e=Engine();e.player.timeControlStatus = .waiting;e.emitControl(.waiting)
+     e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
+     test("a buffering current item keeps its request when system pause KVO arrives first", e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine(),b=Item();e.beginInterruption();e.preloaded=Pre(item:b);e.player.currentItem=b;e.endInterruption(allow:true)
+     test("owned gapless successor already advanced by AVQueuePlayer may resume", e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine(),b=Item();e.emitControl(.playing);e.preloaded=Pre(item:b);e.player.currentItem=b
+     e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
+     test("native owned B and paused KVO before began preserve the old generation resume request",e.player.starts==1 && e.loadIntent.autoplay) }
+   do { let e=Engine(),a=e.currentItem!,b=Item();e.emitControl(.playing);e.preloaded=Pre(item:b);e.player.currentItem=b
+     e.player.timeControlStatus = .paused;e.emitControl(.paused);e.beginInterruption();e.emitEnded(a);e.endInterruption(allow:true)
+     test("owned native B and end A during interruption consume deferred end once",e.loaded==["B"] && e.pos==1 && e.loadIntent.autoplay) }
+   do { let e=Engine(),b=Item();e.emitControl(.playing);e.preloaded=Pre(item:b);e.player.currentItem=b
+     e.pause();e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
+     test("explicit pause cannot inherit resume grant from native successor",e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine(),b=Item();e.emitControl(.playing);e.preloaded=Pre(onStandby:true,item:b);e.player.currentItem=b
+     e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
+     test("standby B is not an owned native successor",e.player.starts==0 && !e.loadIntent.autoplay) }
+   do { let e=Engine(),b=Item();e.preloaded=Pre(item:b);e.player.currentItem=b;e.emitControl(.playing)
+     e.player.timeControlStatus = .paused;e.emitControl(.paused);e.callEndedInterruption()
+     test("native B playing KVO also records the existing generation",e.player.starts==1 && e.loadIntent.autoplay) }
    exit(failures > 0 ? 1:0)
  }
 }
 '''
-(o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods))+'\n'+q)
+(o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),'-o',str(o/'sim')],check=True)
 sys.exit(subprocess.run([str(o/'sim')]).returncode)

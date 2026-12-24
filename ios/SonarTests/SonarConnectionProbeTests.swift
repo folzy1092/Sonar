@@ -84,8 +84,9 @@ final class SonarConnectionProbeTests: XCTestCase {
             if !health { try? await Task.sleep(nanoseconds: 20_000_000) }
             return health ? Self.ok : Self.control
         }, offline: { false }, clock: { state.now })
-        async let first = probe.run(base: ru)
-        async let second = probe.run(base: ru)
+        let base = ru
+        async let first = probe.run(base: base)
+        async let second = probe.run(base: base)
         let (a,b) = await (first,second)
         let cached = await probe.run(base: ru)
         XCTAssertEqual(a, .sonarOK); XCTAssertEqual(b, a); XCTAssertEqual(cached, a)

@@ -978,8 +978,7 @@ final class BlendController {
         // страховка: дек, которого отпустили посреди перемотки, колбэк мог не позвать
         if l.seeking && host.now() - l.lastSeekAt > 3 { l.seeking = false }
         if l.seeking {
-            // перемотка идёт: время B стоит, фазу не меряем и скорость не трогаем
-            setRate(deck, base * (1 - l.corr))
+            // The seek is in flight: no new rate or phase commands against the decoder.
             return
         }
         let wantMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: bar)
@@ -1005,10 +1004,13 @@ final class BlendController {
                     guard self.live === l, let pair = self.pair else { return }
                     self.noteSeek(pair, l, what: "перемотка B", latency: latency)
                 }
-                setRate(deck, base * (1 - l.corr))
                 return
             }
         }
+        // A gross phase offset is only correctable by a safe seek, not by the 2% fine regulator.
+        // In the seek cooldown/after its limit, don't chase hundreds of milliseconds with live rate writes.
+        // Keep the last planned speed; small quiet drift may still be corrected below.
+        if abs(errMs) > Self.phaseSeekMs { return }
         // Слышимого B скоростью не подстраиваем: каждая ступенька — дыра. Лучше чуть не в бит, чем провал звука.
         guard gainB(pair, bar: bar) < Self.audibleGain else {
             setRate(deck, base * (1 - l.corr))

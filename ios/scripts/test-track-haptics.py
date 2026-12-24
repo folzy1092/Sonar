@@ -52,7 +52,7 @@ class Blend { var isActive = false; func finishNow() -> Bool { false } }
 @MainActor class Engine {
     var pos = 0, order = [0,1,1], position = 0.0, queueEnded = false, loopMode = RepeatMode.off
     let blend = Blend()
-    func finishPlay(skipped: Bool) {};func load(autoplay: Bool) {};func resume() {};func seek(to: Double) { position = to }
+    func finishPlay(skipped: Bool) {};func load(autoplay: Bool, userSelection: Bool = false) {};func resume() {};func seek(to: Double) { position = to }
 """ + "\n".join(method(engine, name) for name in ("next()", "previous()", "swipe(to")) + "\n}\n" + haptics
 swift += """
 @main struct Test {

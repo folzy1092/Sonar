@@ -10,10 +10,9 @@ import Foundation
 // без настроек — 1×. Коэффициент сведения живёт здесь (`temporary`) только от передачи дека до возврата и никуда не
 // пишется (ни в `rate` плеера, ни в звук трека, ни в синк, ни в `rateA` следующего плана).
 //
-// Для большого возврата у стабильно рендерящегося файла — не более двух ступеней: середина по отношению
-// темпов, затем текущая цель. Без искусственной тишины; между записями ждем новый PCM и интервал стабилизации.
-// Для HLS, нестабильного вывода и остальных изменений сохраняется один защищенный шаг. Частых записей rate
-// нет: на некоторых устройствах каждая перестраивает рендер. Ни таймлайн, ни PCM не измеряют звук в динамике.
+// Один возврат к цели спустя delaySec: устойчивый файл без искусственного приглушения, HLS и нестабильный
+// транспорт — с прежней защитой. Две записи 1.083→1.041→1.000 означали две перестройки на живом деке.
+// Однократный шаг может быть слышен при большой разнице темпа, но не повторяется. PCM не измеряет звук в динамике.
 // Менять в обоих местах (контракт «временный коэффициент не пишется в настройки, возврат к цели»): зеркала —
 // windows/src/player/blend-rate-return.test.ts (ПК), android/app/src/main/java/com/folzy/sonar/playback/BlendRateReturn.kt
 // (Android), docs/BLEND.md §6.3.
@@ -50,10 +49,6 @@ final class BlendRateReturn {
     /// Через сколько секунд после конца перехода (`hold(false)`) идёт шаг к цели: A уже затих и отпущен
     /// (`BlendController.aRestSec`), момент передачи дека не трогаем.
     static let delaySec = 2.0
-    // Large DJ offsets only; manual speed changes and fixed-tempo are not targets for interpolation.
-    private static let splitRange: ClosedRange<Float> = 0.06 ... 0.12
-    private static let splitLead = 0.45
-    private static let splitInterval = 0.45
     private static let healthyPCMAge = 0.15
     /// Сколько ждать после начала провала до записи скорости: провал (10 мс) должен успеть дойти до выхода.
     static let duckLeadSec = 0.06
@@ -109,11 +104,9 @@ final class BlendRateReturn {
     private var writeCompletedAt = 0.0
     private var from: Float = 1
     private var requested: Float = 1
-    private var measurementStep = 1
     private var returnStartedAt = 0.0
-    private var needsFinalWrite = false
-    // Avoid adding an extra rate write on hardware that rebuilt slowly this session.
-    private var splitWasSlow = false
+    // A previous slow rebuild indicates that the healthy-file fast path is not reliable this session.
+    private var directWasSlow = false
 
     /// `target` — цель на момент записи (скорость трека / сессии, «В темпе трека», комната): берётся заново на каждом шаге.
     init(now: @escaping @MainActor () -> Double,
@@ -180,18 +173,15 @@ final class BlendRateReturn {
         guard phase == .held else { return }
         phase = .waiting
         returnStartedAt = now()
-        let split = deck.map(canSplit) ?? false
-        schedule(split ? Self.splitLead : Self.delaySec) { [weak self] in self?.step(allowSplit: split) }
+        schedule(Self.delaySec) { [weak self] in self?.step() }
     }
 
     /// Начинается следующий переход (`hold(true)`): прошлый возврат не ждёт — шаг сейчас, пока B ещё тихо грузится.
     /// План уже посчитан от цели (`rateA`), A должен идти на ней.
     func transitionStarting() {
-        guard phase == .held || phase == .waiting || needsFinalWrite else { return }
+        guard phase == .held || phase == .waiting else { return }
         generation += 1
         cancelTimer()
-        // A new plan owns subsequent writes. Do not start a delayed second stage inside it.
-        if needsFinalWrite { settle(); return }
         if phase == .held { returnStartedAt = now() }
         step()
     }
@@ -199,7 +189,10 @@ final class BlendRateReturn {
     /// Пауза или перемотка: сразу к цели одной записью — на паузе она тихая (только скорость «по умолчанию», плеер не
     /// запускается), при перемотке тонет в её же перестройке. Без провала громкости.
     func settle() {
-        if let deck, temporary != nil, deck.isCurrent { deck.setRate(target()) }
+        if let deck, temporary != nil, deck.isCurrent {
+            let goal = target()
+            if goal.isFinite, goal > 0, !Self.same(deck.playingRate, goal) { deck.setRate(goal) }
+        }
         finish()
     }
 
@@ -216,32 +209,20 @@ final class BlendRateReturn {
             pcm > 0 && (0 ... Self.healthyPCMAge).contains(now() - pcm)
     }
 
-    private func canSplit(_ deck: any RateReturnDeck) -> Bool {
-        let goal = target()
-        guard !splitWasSlow, freshFile(deck), goal.isFinite, goal > 0 else { return false }
-        return Self.splitRange.contains(abs(deck.playingRate / goal - 1))
-    }
-
-    private func step(allowSplit: Bool = false) {
+    private func step() {
         guard let deck, deck.isCurrent else { return finish() }
         let goal = target()
-        if Self.same(deck.playingRate, goal) || !deck.isPlaying {
+        guard goal.isFinite, goal > 0 else { return finish() }
+        if Self.same(deck.playingRate, goal) { return finish() }
+        if !deck.isPlaying {
             write(goal)
             return finish()
         }
-        if allowSplit {
-            if canSplit(deck) {
-                needsFinalWrite = true
-                beginMeasuredWrite(sqrt(deck.playingRate * goal), intermediate: true)
-                return
-            }
-            // Conditions may change between the end of the overlap and the first write.
-            // If not ready anymore, don't move the protected step closer to the handoff.
-            let remaining = Self.delaySec - (now() - returnStartedAt)
-            if remaining > 0 {
-                schedule(remaining) { [weak self] in self?.step() }
-                return
-            }
+        // Evaluate freshness at the write, never during the preceding handoff. A healthy local
+        // file gets one target write; do not intentionally mute a valid output or split it into steps.
+        if !directWasSlow, freshFile(deck) {
+            beginMeasuredWrite(goal)
+            return
         }
         deck.duck(true)
         ducked = true
@@ -249,21 +230,23 @@ final class BlendRateReturn {
         schedule(Self.duckLeadSec) { [weak self] in
             guard let self else { return }
             guard self.deck?.isCurrent == true else { return self.finish() }
-            self.beginMeasuredWrite(self.target(), intermediate: false)
+            let goal = self.target()
+            guard goal.isFinite, goal > 0, let deck = self.deck, !Self.same(deck.playingRate, goal) else { return self.finish() }
+            self.beginMeasuredWrite(goal)
         }
     }
 
-    private func beginMeasuredWrite(_ value: Float, intermediate: Bool) {
+    private func beginMeasuredWrite(_ value: Float) {
         guard let deck, deck.isCurrent else { return finish() }
         from = deck.playingRate
         let owner = generation
-        write(value, intermediate: intermediate)
+        write(value)
         guard generation == owner else { return }
         phase = .writing
         schedule(Self.pollSec) { [weak self] in self?.poll() }
     }
 
-    private func write(_ value: Float, intermediate: Bool = false) {
+    private func write(_ value: Float) {
         guard let deck, deck.isCurrent else { return }
         gate.reset()
         if deck.hasTap { _ = gate.accept(block: Self.ticks(deck.lastPCMAt), age: 0) }
@@ -271,9 +254,8 @@ final class BlendRateReturn {
         wroteAt = now()
         deck.setRate(value)
         writeCompletedAt = now()
-        let next: Float? = intermediate ? value : nil
-        if temporary != next {
-            temporary = next
+        if temporary != nil {
+            temporary = nil
             onChange?()
         }
     }
@@ -288,31 +270,20 @@ final class BlendRateReturn {
             return
         }
         let slow = !fresh || waited > Self.healthyPCMAge
-        if deck.hasTap, deck.isPlaying, slow { splitWasSlow = true }
+        if deck.hasTap, deck.isPlaying, slow { directWasSlow = true }
         let currentGeneration = generation
         let ms = Int((waited * 1000).rounded())
         let source = !deck.isPlaying ? "stopped" : fresh ? (deck.hasTap ? "pcm_fresh" : "hls_transport") : "timeout"
         let measured = Measurement(phase: source, waitedMs: ms, from: from, requested: requested,
-                                   actual: deck.playingRate, step: measurementStep, protectedMute: ducked,
+                                   actual: deck.playingRate, step: 1, protectedMute: ducked,
                                    writeMs: Int((max(0, wroteAt - returnStartedAt) * 1000).rounded()))
         onMeasurement?(measured)
         let line = String(format: "%.3f→%.3f", Double(from), Double(requested))
         let missing = !fresh ? (deck.hasTap ? " (PCM не дождались)" : " (подтверждения не дождались)") : ""
         let window = deck.hasTap ? deck.rateCallbackNote ?? "tapSpanMs=unknown" : "tap=absent"
-        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=\(measurementStep) mute=\(ducked ? 1 : 0)\(missing) · \(window)")
+        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=1 mute=\(ducked ? 1 : 0)\(missing) · \(window)")
         guard generation == currentGeneration else { return }
-        guard needsFinalWrite else { return finish() }
-        measurementStep = 2
-        phase = .waiting
-        schedule(max(0, Self.splitInterval - waited)) { [weak self] in
-            guard let self, let deck = self.deck, deck.isCurrent else { self?.finish(); return }
-            self.needsFinalWrite = false
-            if !slow, self.freshFile(deck) {
-                self.beginMeasuredWrite(self.target(), intermediate: false)
-            } else {
-                self.step() // finish once with the conservative policy, never a third step
-            }
-        }
+        finish()
     }
 
     /// Звук пошёл на новой скорости: у файла — блок PCM новее базы записи и не старше 0,25 с (`BlendRenderGate`),
@@ -336,8 +307,6 @@ final class BlendRateReturn {
     private func finish() {
         generation += 1
         cancelTimer()
-        needsFinalWrite = false
-        measurementStep = 1
         if ducked {
             deck?.duck(false)
             ducked = false

@@ -722,6 +722,24 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertLessThanOrEqual(b.seeks - start, BlendController.maxSeeks)
     }
 
+    func testLargePhaseErrorAfterSeekDoesNotChaseRendererSpeed() throws {
+        let s = Rig(.init(type: .smooth, seekLatencySec: 0.05))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        try s.untilRolling(b)
+        b.nudge(0.5)
+        s.advance(0.15)
+        XCTAssertEqual(b.seekTargets.count, 1)
+        let writes = b.rateWrites
+        // The seek is in cooldown. Keep a large phase error, not a series of futile 0.5% rate increments.
+        for _ in 0..<18 {
+            b.nudge(-0.15)
+            s.advance(step)
+        }
+        XCTAssertEqual(b.rateWrites, writes)
+    }
+
     func testPauseStopsBAndResumePlaysB() throws {
         let s = Rig()
         try s.toPreroll()

@@ -706,6 +706,10 @@ final class PlaybackEngine {
     /// Возвращение после звонка: с какого момента нарастает громкость.
     @ObservationIgnored private var rampStart: Date?
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
+    /// KVO can deliver the system pause before the interruption notification. Remember a real
+    /// playing/waiting observation for this load only; it never overrides an explicit pause or an ended queue.
+    @ObservationIgnored private var lastPlayingGeneration: Int?
+    @ObservationIgnored private var interruptionOwner: Int?
     /// До звонка играло — после звонка можно вернуть.
     @ObservationIgnored private var playingBeforeInterruption = false
     /// Восстановленный трек (ref) начнётся с этой секунды; другой трек — с начала.
@@ -825,6 +829,11 @@ final class PlaybackEngine {
                             if status == .playing && self.outputTask == nil { self.armOutputWatch() }
                             Journal.shared.trace(trace, "player.control", [.init("state", status.rawValue),
                                 .init("waiting", fixed: waiting)] + Self.traceItem(self.player.currentItem))
+                        }
+                        if status != .paused, self.loadIntent.autoplay, !self.sessionActivation.interrupted,
+                           let item = self.currentItem, let native = self.player.currentItem,
+                           native === item || (self.preloaded?.onStandby == false && self.preloaded?.item === native) {
+                            self.lastPlayingGeneration = self.loadToken
                         }
                         self.isPlaying = status != .paused
                         if status != .paused { self.queueEnded = false }
@@ -1013,7 +1022,7 @@ final class PlaybackEngine {
         deadQueue = ""
         order = QueueMath.makeOrder(length: list.count, current: index, shuffle: shuffle)
         pos = shuffle ? 0 : index
-        load(autoplay: true, prepared: prepared)
+        load(autoplay: true, prepared: prepared, userSelection: !recap && !RoomContext.isRoom(context))
     }
 
     func tempoSeedRate(_ ref: String) -> Double {
@@ -1203,6 +1212,7 @@ final class PlaybackEngine {
         stopOutputWatch()
         Journal.shared.action(.pause)
         loadIntent = .paused
+        lastPlayingGeneration = nil
         pausedOutsideRoom = true
         stopOutgoing()
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
@@ -1228,7 +1238,7 @@ final class PlaybackEngine {
         guard let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: true) else { return }
         finishPlay(skipped: true)
         pos = target
-        load(autoplay: true)
+        load(autoplay: true, userSelection: true)
     }
 
     /// Назад: после 3 секунд или на первой позиции — в начало трека, иначе — предыдущий.
@@ -1246,7 +1256,7 @@ final class PlaybackEngine {
         }
         finishPlay(skipped: true)
         pos = QueueMath.prevPos(pos, length: order.count, repeat: loopMode)
-        load(autoplay: true)
+        load(autoplay: true, userSelection: true)
     }
 
     /// Соседний трек для карусели обложки (COMMUNITY Э9): куда уйдёт свайп с этим действием; nil — соседа нет.
@@ -1266,7 +1276,7 @@ final class PlaybackEngine {
             guard pos > 0 else { return previous() }
             finishPlay(skipped: true)
             pos = QueueMath.prevPos(pos, length: order.count, repeat: loopMode)
-            load(autoplay: true)
+            load(autoplay: true, userSelection: true)
         default:
             return
         }
@@ -1278,7 +1288,7 @@ final class PlaybackEngine {
         tapFeedback()
         finishPlay(skipped: true)
         pos = target
-        load(autoplay: true)
+        load(autoplay: true, userSelection: true)
     }
 
     func seek(to seconds: Double) {
@@ -1574,7 +1584,7 @@ final class PlaybackEngine {
         if settings.double("audio.space") != Double(space) { settings.set("audio.space", .double(Double(space))) }
     }
 
-    /// Тон и реверб — в обработку звука; связанный тон — алгоритм AVPlayer у всех элементов обеих дек.
+    /// Тон и реверб — в обработку звука; связанный тон — у текущей очереди и подготовленного следующего.
     private func applyTempo() {
         if space > 0 { spaceLast = space }
         // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
@@ -1586,10 +1596,11 @@ final class PlaybackEngine {
                                       reverb: SpaceParams.reverb(SonarDeep.gatedReverb(reverb, sub), space: heard), space: heard)
         guard !blendHold else { return }
         let algorithm = pitchAlgorithm
-        for deck in decks {
-            for item in deck.items() where item.audioTimePitchAlgorithm != algorithm {
-                item.audioTimePitchAlgorithm = algorithm
-            }
+        // A retired item can still render its final buffers, especially an echo tail. Its pitch
+        // belongs to A. Apply B's settings only to the active queue and the explicitly owned preload,
+        // never to whatever still occupies the other physical slot, even on a later settings update.
+        for item in player.items() where item.audioTimePitchAlgorithm != algorithm {
+            item.audioTimePitchAlgorithm = algorithm
         }
         if let item = preloaded?.item, item.audioTimePitchAlgorithm != algorithm { item.audioTimePitchAlgorithm = algorithm }
     }
@@ -1796,8 +1807,20 @@ final class PlaybackEngine {
         }
     }
 
+    /// During an interruption a replacement is not automatically entitled to the old track's resume.
+    /// A user-selected entry or a fresh URL for the same interrupted load can await the system decision.
+    private func newLoadIntent(autoplay: Bool, fresh: Bool, userSelection: Bool) -> PlaybackLoadIntent {
+        guard sessionActivation.interrupted else { return PlaybackLoadIntent(autoplay: autoplay) }
+        guard autoplay, userSelection || (fresh && playingBeforeInterruption && interruptionOwner == loadToken - 1) else {
+            return .paused
+        }
+        playingBeforeInterruption = true
+        interruptionOwner = loadToken
+        return .play
+    }
+
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
-    private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil) {
+    private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil, userSelection: Bool = false) {
         naturalEndGate.clear()
         if autoplay { restoredUntouched = false }
         queueEnded = false
@@ -1810,7 +1833,7 @@ final class PlaybackEngine {
         guard let track = current else { return }
         loadToken += 1
         let token = loadToken
-        loadIntent = PlaybackLoadIntent(autoplay: autoplay)
+        loadIntent = newLoadIntent(autoplay: autoplay, fresh: fresh, userSelection: userSelection)
         if !fresh {
             retried = false
             safeRetried = false
@@ -2261,6 +2284,13 @@ final class PlaybackEngine {
         updateFades()
     }
 
+    /// An already-rolling standby becomes primary without a second timeControlStatus notification.
+    private func rememberPrimaryAtHandoff() {
+        guard loadIntent.autoplay, !sessionActivation.interrupted, let item = currentItem,
+              player.currentItem === item, player.timeControlStatus != .paused else { return }
+        lastPlayingGeneration = loadToken
+    }
+
     /// Текущий трек сменился сам на подгруженный: позиция, история, подписи. Сам звук уже идёт (AVQueuePlayer
     /// перешёл или вторая дека включилась).
     private func advance(to next: Preloaded) {
@@ -2278,7 +2308,10 @@ final class PlaybackEngine {
         safeRetried = false
         brokenTried = false
         resetListening()
-        position = 0
+        // The DJ incoming item is already rolling, sometimes tens of seconds in. Publish
+        // its own clock to Now Playing and sync on the first frame; never seek the item.
+        let incomingTime = next.forBlend ? next.item.currentTime().seconds : 0
+        position = incomingTime.isFinite ? max(0, incomingTime) : 0
         quality = next.quality
         if let ref = current?.ref { announce(next.via, ref: ref) }
         isHLS = next.hls
@@ -2290,6 +2323,7 @@ final class PlaybackEngine {
             nowPlaying.update(artworkFor: track)
         }
         attach(next.item)
+        rememberPrimaryAtHandoff()
         armOutputWatch()
         flightStarted = (trace.id, BlendClock.now(), 0)
         currentFlight(.attached)
@@ -2802,25 +2836,41 @@ final class PlaybackEngine {
             if let trace = currentTrace, trace.generation == loadToken {
                 Journal.shared.trace(trace, "session.interruption.began", [.init("reason", reason ?? -1)])
             }
+            if !sessionActivation.interrupted {
+                interruptionOwner = loadToken
+                // A native gapless handoff can advance to the known successor before the
+                // delayed end of A and system pause notification reach the main actor.
+                let ownsNative = currentItem != nil && player.currentItem.map { native in
+                    native === currentItem || (preloaded?.onStandby == false && preloaded?.item === native)
+                } == true
+                playingBeforeInterruption = loadIntent.autoplay && !queueEnded && (isPlaying ||
+                    (ownsNative && lastPlayingGeneration == loadToken))
+            }
             sessionActivation.beganInterruption()
             stopOutputWatch()
             blend.invalidateHandoff("прерывание_аудио")
-            playingBeforeInterruption = isPlaying || playingBeforeInterruption
-            if isPlaying { pausedOutsideRoom = true }
+            if playingBeforeInterruption { pausedOutsideRoom = true }
             isPlaying = false
         case .ended?:
             if let trace = currentTrace, trace.generation == loadToken {
                 Journal.shared.trace(trace, "session.interruption.ended", [.init("shouldResume", resume ? 1 : 0)])
             }
+            // Explicit Play or a media reset can already have superseded this interruption.
+            guard sessionActivation.interrupted else { return }
             sessionActivation.endedInterruption()
-            defer { playingBeforeInterruption = false }
+            defer { playingBeforeInterruption = false; interruptionOwner = nil }
+            guard interruptionOwner == loadToken else { return }
             guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop else {
-                if isLoading { loadIntent = .paused } // a late resolver must honor the same decision
+                // Both an async resolver and the end notification of an already attached item
+                // consult this intent. Neither is permission to play the successor after a call.
+                loadIntent = .paused
+                player.pause()
                 return
             }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
-                if isLoading { loadIntent = .paused }
+                loadIntent = .paused
+                player.pause()
                 return
             case .duck:
                 rampStart = Date()
@@ -2828,8 +2878,11 @@ final class PlaybackEngine {
                 rampStart = nil
             }
             if resumeParkedNaturalEnd() { return }
-            // трек сменили во время звонка и он ещё грузится — в деке прежний элемент; запустит сама загрузка
-            guard currentItem != nil, activateSession(), loadIntent.autoplay else { return }
+            // The queue can natively advance before didPlayToEnd is delivered. Only our owned item
+            // or its known queued successor is entitled to this resume, never an unrelated occupant.
+            guard let item = currentItem, let native = player.currentItem,
+                  item === native || (preloaded?.onStandby == false && preloaded?.item === native),
+                  activateSession(), loadIntent.autoplay else { return }
             pausedOutsideRoom = false
             // звонок остановил дек посреди возврата после сведения: поедет на цели — возврат закрыть тихо, пока стоит
             if player.rate == 0 { rateReturn.settle() } else { rateReturn.cancel() }
@@ -2942,7 +2995,10 @@ final class PlaybackEngine {
         deck?.baseGain = volume
         // HLS: провал возврата скорости держит громкость в нуле (`PlayerRateDeck.duck`) — не перебивать его
         if !(rateReturn.isDucked && deck?.hls == true) {
-            player.volume = Float(volume * (deck?.hlsGain ?? 1))
+            // A DJ handoff alone must not issue a volume command to the playing output.
+            // Compare the actual player (not a cache), so real fade/sleep/gain changes still apply.
+            let target = Float(volume * (deck?.hlsGain ?? 1))
+            if player.volume != target { player.volume = target }
         }
         if let outgoing {
             let t = outgoing.span > 0 ? now.timeIntervalSince(outgoing.start) / outgoing.span : 1
