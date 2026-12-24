@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-ARCHIVE_NAME = re.compile(r"sonar-backup-(\d{8}T\d{6}Z)-[0-9a-f]{12}\.zip\.age")
+ARCHIVE_NAME = re.compile(r"sonar-backup-(\d{8}T\d{6}Z)-[0-9a-f]{12}\.zip(?:\.age)?")
 REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 VERIFIED = ".verified"
 DAILY = 7
@@ -26,11 +26,11 @@ class BackupNotVisible(BackupStoreError):
     """Отправка не подтверждена: хранилище не перечислило только что записанный объект."""
 
 
-def backup_name(instant: datetime | None = None) -> str:
+def backup_name(instant: datetime | None = None, *, encrypted: bool = True) -> str:
     if instant is not None and instant.tzinfo is None:
         raise ValueError("Для даты копии нужен часовой пояс")
     now = datetime.now(UTC) if instant is None else instant.astimezone(UTC)
-    return f"sonar-backup-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.zip.age"
+    return f"sonar-backup-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.zip" + (".age" if encrypted else "")
 
 
 def _archive_time(name: str) -> datetime | None:
@@ -100,10 +100,10 @@ class BackupStore:
         self._uploaded = None
         encrypted = Path(encrypted)
         if _archive_time(encrypted.name) is None or not encrypted.is_file():
-            raise BackupStoreError("Не найден файл зашифрованной копии")
+            raise BackupStoreError("Не найден файл резервной копии")
         self._run(
             "copyto", "--immutable", str(encrypted.resolve()), self._object(encrypted.name),
-            error="Не удалось отправить зашифрованную копию",
+            error="Не удалось отправить резервную копию",
         )
         self._uploaded = encrypted.name
 
@@ -116,7 +116,10 @@ class BackupStore:
             names = set(raw.decode("utf-8").splitlines())
         except (BackupStoreError, UnicodeDecodeError):
             raise BackupNotVisible("Не удалось проверить наличие новой копии в хранилище") from None
-        archives = {name: date for name in names if (date := _archive_time(name)) is not None}
+        # Never let a verified plain ZIP authorize deletion of old encrypted backups (or vice versa).
+        encrypted_mode = uploaded_name.endswith(".age")
+        archives = {name: date for name in names if name.endswith(".age") == encrypted_mode
+                    and (date := _archive_time(name)) is not None}
         verified = {name for name in archives if name + VERIFIED in names}
         self.last_verified_at = max((archives[name].timestamp() for name in verified), default=None)
         if uploaded_name not in archives:

@@ -68,8 +68,12 @@ class BackupResult:
 def run_backup(settings: Settings) -> BackupResult:
     store = BackupStore(settings.backup_remote, config=settings.backup_rclone_config)
     with tempfile.TemporaryDirectory(prefix=RUN_PREFIX, dir=settings.data_dir) as temporary:
-        output = Path(temporary) / backup_name()
-        metadata = create_archive(settings.db_path, settings.data_dir, output, settings.backup_recipients)
+        if settings.backup_encryption:
+            output = Path(temporary) / backup_name()
+            metadata = create_archive(settings.db_path, settings.data_dir, output, settings.backup_recipients)
+        else:
+            output = Path(temporary) / backup_name(encrypted=False)
+            metadata = create_archive(settings.db_path, settings.data_dir, output, (), encrypted=False)
         store.upload(output)
         try:
             store.prune(uploaded_name=output.name)
@@ -133,9 +137,7 @@ async def backup_loop(
             record(state, message)
 
     await asyncio.to_thread(remove_stale_workdirs, settings.data_dir)
-    if not settings.backup_remote or not settings.backup_recipients:
-        missing = [name for name, value in (("SONAR_BACKUP_REMOTE", settings.backup_remote),
-                                           ("SONAR_BACKUP_RECIPIENTS", settings.backup_recipients)) if not value]
+    if missing := settings.backup_missing:
         if startup_missing_sent or not startup_missing_group_explicit:
             # Either the consolidated report already arrived, or the effective
             # operator group is unavailable/invalid. Runtime alerts are unchanged.
@@ -170,18 +172,18 @@ async def backup_loop(
             try:
                 result = await asyncio.to_thread(run_backup, settings)
             except BackupError as error:
-                failed("archive_failed", f"Не удалось создать зашифрованную копию ({error.code}).", last)
+                failed("archive_failed", f"Не удалось создать резервную копию ({error.code}).", last)
             except BackupNotVisible:
                 failed("upload_failed", "Хранилище не подтвердило наличие новой копии. Проверь доступ к списку файлов.", last)
             except BackupStoreError:
-                failed("upload_failed", "Внешнее хранилище не приняло зашифрованную копию.", last)
+                failed("upload_failed", "Внешнее хранилище не приняло резервную копию.", last)
             except OSError:
                 failed("disk_failed", "Не удалось записать временные файлы резервной копии.", last)
             except Exception as error:
                 # Текст исключения может содержать данные из базы: в журнал только тип.
                 log.error("Резервная копия: неожиданная ошибка %s", type(error).__name__)
                 failed(
-                    "archive_failed", f"Не удалось создать зашифрованную копию (unexpected_{type(error).__name__}).", last
+                    "archive_failed", f"Не удалось создать резервную копию (unexpected_{type(error).__name__}).", last
                 )
             else:
                 with tx(con):

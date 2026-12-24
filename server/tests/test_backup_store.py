@@ -173,3 +173,20 @@ def test_cli_mark_verified_passes_restore_duration(tmp_path, monkeypatch, capsys
     assert backup_cli.main(["mark-verified", str(encrypted), "--identity", str(tmp_path / "id"),
                             "--remote", "backup:sonar"]) == 0
     assert saved == {"expected_sha256": "1" * 64, "duration_s": 3.456}
+
+
+def test_plain_and_encrypted_retention_are_independent(tmp_path):
+    store = FixtureStore()
+    old_encrypted = _archive(tmp_path, 120).name
+    old_plain = backup_name(START - timedelta(days=120), encrypted=False)
+    verified_plain = backup_name(START - timedelta(days=100), encrypted=False)
+    daily_names = [backup_name(START - timedelta(days=n), encrypted=False) for n in range(1, 7)]
+    weekly_names = [backup_name(START - timedelta(days=n), encrypted=False) for n in (10, 17, 24, 31)]
+    new = tmp_path / backup_name(START, encrypted=False)
+    new.write_bytes(b"fixture zip")
+    store.files.update({old_encrypted, old_encrypted + ".verified", old_plain,
+                        *daily_names, *weekly_names, verified_plain, verified_plain + ".verified"})
+    store.upload(new)
+    assert store.prune(uploaded_name=new.name) == [old_plain]
+    assert old_encrypted in store.files and old_encrypted + ".verified" in store.files
+    assert verified_plain in store.files

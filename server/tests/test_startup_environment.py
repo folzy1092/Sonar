@@ -423,3 +423,23 @@ def test_backup_missing_alert_uses_effective_default_group(monkeypatch, con, tmp
     asyncio.run(entry())
     assert logs.backup_notice.await_count == (0 if delivered else 1)
     assert kv_get(con, backup_jobs.STATE) == "unconfigured"
+
+
+@pytest.mark.parametrize("mode,encrypted", [("0", False), ("1", True), ("typo", True), ("", True)])
+def test_backup_encryption_explicit_opt_out(monkeypatch, tmp_path, mode, encrypted):
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", mode)
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "fixture:backups")
+    monkeypatch.setenv("SONAR_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SONAR_FERNET_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    settings = config.load(tmp_path / "does-not-exist.env")
+    assert settings.backup_encryption is encrypted
+    issues = findings()
+    assert ("SONAR_BACKUP_RECIPIENTS" in issues) is encrypted
+    assert settings.backup_missing == (["SONAR_BACKUP_RECIPIENTS"] if encrypted else [])
+    if not encrypted:
+        assert "age" not in issues
+        assert "rclone" in issues
+        assert "отключено" in issues["SONAR_BACKUP_ENCRYPTION"].state
+    if mode == "typo":
+        assert "SONAR_BACKUP_ENCRYPTION" in issues

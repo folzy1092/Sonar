@@ -93,10 +93,11 @@ def _backup_prerequisites(impact: str) -> list[Finding]:
     """Local only: check installed programs and remote registration, never access backup storage."""
     remote = _value("SONAR_BACKUP_REMOTE")
     recipients = _value("SONAR_BACKUP_RECIPIENTS")
-    if not remote or not recipients or not _remote(remote) or not _recipients(recipients):
+    encrypted = _value("SONAR_BACKUP_ENCRYPTION") != "0"
+    if not remote or not _remote(remote) or (encrypted and not _recipients(recipients)):
         return []  # the environment checks explain the primary configuration errors
     issues = []
-    if not shutil.which("age"):
+    if encrypted and not shutil.which("age"):
         issues.append(Finding("age", "не установлен или отсутствует в PATH", impact))
     rclone = shutil.which("rclone")
     if not rclone:
@@ -282,7 +283,14 @@ def _inspect() -> tuple[Finding, ...]:
 
     backup_impact = "Автоматические резервные копии не будут отправляться"
     check("SONAR_BACKUP_REMOTE", "Нужен remote:path. " + backup_impact, _remote)
-    check("SONAR_BACKUP_RECIPIENTS", "Нужен открытый ключ X25519 формата age1. " + backup_impact, _recipients)
+    mode = _value("SONAR_BACKUP_ENCRYPTION")
+    if mode == "0":
+        issues.append(Finding("SONAR_BACKUP_ENCRYPTION", "шифрование отключено",
+                              "ZIP содержит личные данные; хранилище должно быть закрытым."))
+    else:
+        check("SONAR_BACKUP_ENCRYPTION", "Допустимы 1 и 0; используется шифрование.",
+              lambda text: text in ("0", "1"), required=False)
+        check("SONAR_BACKUP_RECIPIENTS", "Нужен открытый ключ X25519 формата age1. " + backup_impact, _recipients)
     check("SONAR_BACKUP_RCLONE_CONFIG", backup_impact, _file, required=False)
     issues.extend(_backup_prerequisites(backup_impact))
 

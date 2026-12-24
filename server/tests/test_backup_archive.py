@@ -368,3 +368,53 @@ def test_job_to_offsite_to_operator_cli_restore(source, tmp_path, age_keys, caps
     assert (destination / (archive.name + ".verified")).is_file()
     assert not list(root.glob(".sonar-backup-*"))
     assert str(identities[0]) not in capsys.readouterr().out
+
+
+def test_plain_backup_round_trip_without_age(source, tmp_path, monkeypatch):
+    root, database, _ = source
+    attachment = _add_attachment(source)
+    (root / ".env").write_text("outside-backup")
+    (root / "fernet.key").write_text("outside-backup")
+    monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
+    archive = tmp_path / "backup.zip"
+    meta = create_archive(database, root, archive, (), encrypted=False)
+    assert archive.stat().st_mode & 0o777 == 0o600
+    assert meta.archive_sha256 == hashlib.sha256(archive.read_bytes()).hexdigest()
+    with zipfile.ZipFile(archive) as zipped:
+        assert set(zipped.namelist()) == {"sonar.db", "manifest.json", "support_files/" + attachment.name}
+    restored = tmp_path / "restored-plain"
+    checked = verify_restore(archive, output=restored)
+    assert checked.archive_sha256 == meta.archive_sha256
+    assert checked.counts == meta.counts
+    assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
+    with sqlite3.connect(restored / "sonar.db") as con:
+        assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+    assert not list(root.glob(".backup-*"))
+    with pytest.raises(BackupError, match="invalid_recipients"):
+        create_archive(database, root, tmp_path / "default.zip.age", ())
+    with pytest.raises(BackupError, match="identity_required"):
+        verify_restore(tmp_path / "default.zip.age")
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="rclone required for local storage smoke")
+def test_plain_job_to_offsite_to_operator_cli_restore(source, tmp_path, monkeypatch):
+    from sonar import backup_cli, backup_jobs
+    from sonar.config import Settings
+
+    root, _, _ = source
+    monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
+    destination = tmp_path / "fake-offsite"
+    config = tmp_path / "fixture-rclone"
+    config.write_text("[fixture]\ntype = local\n")
+    remote = f"fixture:{destination}"
+    settings = Settings(data_dir=root, backup_remote=remote,
+                        backup_rclone_config=config, backup_encryption=False)
+    assert settings.backup_missing == []
+    job = backup_jobs.run_backup(settings)
+    assert job.retention_ok
+    archive, = destination.glob("*.zip")
+    assert not list(destination.glob("*.age"))
+    assert backup_cli.main(["verify", str(archive)]) == 0
+    assert backup_cli.main(["mark-verified", str(archive), "--remote", remote, "--rclone-config", str(config)]) == 0
+    assert (destination / (archive.name + ".verified")).is_file()
+    assert not list(root.glob(".sonar-backup-*"))

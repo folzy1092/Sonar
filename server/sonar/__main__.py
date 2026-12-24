@@ -249,8 +249,8 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
 async def _start_backups(con, settings, logs, issues, startup_notice: asyncio.Task[bool] | None) -> None:
     # A configured scheduler starts immediately. Only the duplicate missing-env
     # alert waits for the bounded report; HTTP and the bot never wait for it.
-    missing = not settings.backup_remote or not settings.backup_recipients
-    logged = missing and any(item.name in ("SONAR_BACKUP_REMOTE", "SONAR_BACKUP_RECIPIENTS")
+    missing = settings.backup_missing
+    logged = bool(missing) and any(item.name in missing
                              and item.state == "не задано" for item in issues)
     sent = await startup_notice if logged and startup_notice is not None else False
     await backup_jobs.backup_loop(con, settings, logs.backup_notice,

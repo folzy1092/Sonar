@@ -14,16 +14,16 @@ from .backup_store import BackupStore, BackupStoreError
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Проверка зашифрованных копий Sonar")
+    parser = argparse.ArgumentParser(description="Проверка резервных копий Sonar")
     commands = parser.add_subparsers(dest="command", required=True)
-    verify = commands.add_parser("verify", help="Расшифровать и проверить копию локально")
+    verify = commands.add_parser("verify", help="Проверить копию локально (с расшифровкой age при необходимости)")
     verify.add_argument("--output", type=Path, help="Сохранить проверенное восстановление в новый каталог")
     mark = commands.add_parser("mark-verified", help="Проверить локально, сверить копию rclone и поставить отметку")
     mark.add_argument("--remote", default=os.environ.get("SONAR_BACKUP_REMOTE"))
     mark.add_argument("--rclone-config", type=Path, default=os.environ.get("SONAR_BACKUP_RCLONE_CONFIG") or None)
     for command in (verify, mark):
         command.add_argument("archive", type=Path)
-        command.add_argument("--identity", type=Path, required=True, help="Файл закрытых ключей age для восстановления")
+        command.add_argument("--identity", type=Path, help="Файл закрытых ключей age (обязателен для .age)")
     args = parser.parse_args(argv)
 
     try:

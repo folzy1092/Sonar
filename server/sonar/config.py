@@ -46,6 +46,7 @@ class Settings:
     log_chat_id: int | None = None
     backup_remote: str = ""
     backup_recipients: tuple[str, ...] = ()
+    backup_encryption: bool = True
     backup_rclone_config: Path | None = None
     monitor_enabled: bool = True
     launch_telemetry_enabled: bool = False
@@ -82,6 +83,15 @@ class Settings:
     deep_chat_id: int | None = None
 
     @property
+    def backup_missing(self) -> list[str]:
+        missing = []
+        if not self.backup_remote:
+            missing.append("SONAR_BACKUP_REMOTE")
+        if self.backup_encryption and not self.backup_recipients:
+            missing.append("SONAR_BACKUP_RECIPIENTS")
+        return missing
+
+    @property
     def db_path(self) -> Path:
         return self.data_dir / "sonar.db"
 
@@ -110,6 +120,7 @@ def load(env_file: Path | None = None, *, startup_report: bool = False) -> Setti
         support_group_id=_int("SUPPORT_GROUP_ID") or SUPPORT_GROUP_ID,
         log_chat_id=_int("SONAR_LOG_CHAT_ID") or LOG_CHAT_ID,
         backup_remote=os.getenv("SONAR_BACKUP_REMOTE", "").strip(),
+        backup_encryption=os.getenv("SONAR_BACKUP_ENCRYPTION", "1").strip() != "0",
         backup_recipients=tuple(value.strip() for value in os.getenv("SONAR_BACKUP_RECIPIENTS", "").split(",") if value.strip()),
         monitor_enabled=os.getenv("SONAR_MONITOR_ENABLED", "1").strip() != "0",
         launch_telemetry_enabled=os.getenv("SONAR_LAUNCH_TELEMETRY_ENABLED", "").strip() == "1",
