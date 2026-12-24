@@ -169,7 +169,7 @@ struct SingleOutputPairTestView: View {
             } catch {
                 guard ticket == current, !Task.isCancelled else { return }
                 resetPair()
-                error = true
+                self.error = true
             }
             if ticket == current { preparing = false; prepareTask = nil }
         }
@@ -190,7 +190,7 @@ struct SingleOutputPairTestView: View {
             let ports = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             CrashLog.note("OUTPUT_LAB pair=\(pair) trial=\(trial) start route=\(ports) channels=\(session.outputNumberOfChannels) volume=\(Int(session.outputVolume * 100))")
             refresh()
-        } catch { refresh(); resetPair(); error = true }
+        } catch { refresh(); resetPair(); self.error = true }
     }
 
     private func mark(_ heard: Bool) {
