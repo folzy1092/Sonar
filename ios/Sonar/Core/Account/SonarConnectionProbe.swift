@@ -93,13 +93,13 @@ private final class ProbeHTTP: NSObject, URLSessionDataDelegate, @unchecked Send
         guard !OfflineFlag.isOn, !Task.isCancelled else { return .cancelled }
         return await withCheckedContinuation { done in
             let delegate = ProbeHTTP(url: url, health: health, done: done)
+            var request = URLRequest(url: url)
+            request.httpShouldHandleCookies = false
             let config = Net.configuration(.ephemeral)
             config.httpCookieStorage = nil; config.httpShouldSetCookies = false
             config.urlCredentialStorage = nil; config.urlCache = nil
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
             config.timeoutIntervalForRequest = 7; config.timeoutIntervalForResource = 8
-            var request = URLRequest(url: url)
-            request.httpShouldHandleCookies = false
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
             let id = UUID()
             let task = session.dataTask(with: request)
