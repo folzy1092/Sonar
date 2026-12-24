@@ -78,7 +78,9 @@ class SettingsProfileTest {
         val raw = SettingsFileV2.encode(data)
         assertTrue(raw.contains("Бас"))
         assertNull(SettingsFileV2.decode(raw.replace("Бас", "file:///name")))
-        val file = requireNotNull(SettingsProfile.readFile(raw.byteInputStream()))
+        val bytes = SettingsFileV2.fileBytes(raw)
+        assertEquals(raw, bytes.decodeToString())
+        val file = requireNotNull(SettingsProfile.readFile(bytes.inputStream()))
         val layer = open().apply { select("first") }
         fun preview(): SettingsProfileInbox.Preview {
             assertTrue(SettingsProfileInbox.offer(SettingsProfileInbox.begin(), file))

@@ -113,7 +113,7 @@ internal fun SettingsProfileSection() {
         if (uri != null && raw != null && SettingsProfileInbox.current(ticket)) scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 try { SettingsProfileInbox.current(ticket) && uri.scheme == "content" && context.contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write((raw + "\n").toByteArray(Charsets.US_ASCII)); true
+                    it.write(SettingsFileV2.fileBytes(raw)); true
                 } == true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
             }
             if (!ok && SettingsProfileInbox.current(ticket)) context.notice(SAVE_ERROR)

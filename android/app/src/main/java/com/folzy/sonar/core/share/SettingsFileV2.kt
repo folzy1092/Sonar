@@ -94,6 +94,8 @@ internal object SettingsFileV2 {
             .toString().also { require(it.toByteArray().size <= LIMIT) }
     }
 
+    fun fileBytes(raw: String): ByteArray = raw.encodeToByteArray().also { require(it.size <= LIMIT) }
+
     fun decode(raw: String): Map<String, Any>? = runCatching {
         require(raw.length <= LIMIT && raw.toByteArray().size <= LIMIT)
         // Каталог не содержит строк со скобками. Ограничиваем вложенность до разбора.
