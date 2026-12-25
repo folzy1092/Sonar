@@ -7,6 +7,14 @@ const deps = vi.hoisted(() => ({
   account: { user: null as null | { id: string; subscription: import('./subscription').ServerSubscription | null } },
   api: {
     createPlaylist: vi.fn(async (name: string) => ({ id: 'new', name })),
+    importLink: vi.fn(async () => {
+      const tracks = Array.from({ length: 2500 }, (_, i) => ({ ref: `sc:${i}` }))
+      return {
+        head: { service: 'ym', source: 'ympl:1', title: 'X', total: tracks.length, owner: '', album: false, cover_url: null },
+        tracks,
+        steps: tracks.map((track, index) => ({ index, status: 'found', track })),
+      }
+    }),
     importCreate: vi.fn(async (name: string, _source: string, _tracks: unknown[]) => ({ id: 'imp', name })),
     playlists: vi.fn(async () => [] as unknown[]),
   },
@@ -19,7 +27,11 @@ vi.mock('./subscription-signature', () => ({
 }))
 vi.mock('./settings.svelte', () => ({ settings: { get: () => 'ru', set: vi.fn() } }))
 vi.mock('./account.svelte', () => ({ account: deps.account }))
-vi.mock('./api', () => ({ api: deps.api, errorText: (e: unknown) => String(e) }))
+vi.mock('./api', () => ({
+  api: deps.api,
+  errorText: (e: unknown) => String(e),
+  onImportProgress: () => ({ ready: Promise.resolve(), off: () => {} }),
+}))
 vi.mock('./toast.svelte', () => ({ toast: deps.toast }))
 vi.mock('./downloads.svelte', () => ({ downloads: {} }))
 vi.mock('../app/router.svelte', () => ({ router: { go: vi.fn() } }))
@@ -41,6 +53,8 @@ function login(id: string, subscription: ServerSubscription | null) {
 
 beforeEach(() => {
   freeTest.disable()
+  importJob.reset()
+  deps.api.importLink.mockClear()
   deps.account.user = null
   library.playlists = []
   deps.toast.show.mockClear()
@@ -151,8 +165,7 @@ describe('действия реально закрыты, данные целы'
     login('free', srv({ limits: true }))
     library.playlists = lists(7)
     expect(await library.createPlaylist('восьмой')).toMatchObject({ name: 'восьмой' })
-    const tracks = Array.from({ length: 2500 }, (_, i) => ({ ref: `sc:${i}` }))
-    importJob.state = { head: { source: 'yandex:pl', title: 'X', total: 2500 }, tracks, steps: tracks.map((t) => ({ status: 'found', track: t })) } as never
+    await importJob.start('ympl:1')
     await importJob.create('X')
     expect(deps.api.importCreate.mock.calls[0][2]).toHaveLength(2500)
     expect(importJob.capped).toBeNull()
@@ -167,14 +180,20 @@ describe('действия реально закрыты, данные целы'
 
   it('перенос в тесте режется до 2000 треков с объяснением, вне теста — целиком', async () => {
     login('dev', DEV_NO_PAY)
-    const tracks = Array.from({ length: 2500 }, (_, i) => ({ ref: `sc:${i}` }))
-    importJob.state = { head: { source: 'yandex:pl', title: 'X', total: 2500 }, tracks, steps: tracks.map((t) => ({ status: 'found', track: t })) } as never
+    await importJob.start('ympl:1')
     my.setTestFree(true)
     await importJob.create('X')
     expect(deps.api.importCreate.mock.calls[0][2]).toHaveLength(FREE_LIMITS.import_tracks)
     expect(importJob.capped).toContain('2000')
     my.setTestFree(false)
+    // Смена режима не даёт сохранить один черновик второй раз. Новый импорт снова читает источник.
+    await expect(importJob.create('X')).resolves.toBeNull()
+    expect(deps.api.importCreate).toHaveBeenCalledTimes(1)
+    expect(importJob.capped).toContain('2000')
+    await importJob.start('ympl:1', true)
+    expect(deps.api.importLink).toHaveBeenCalledTimes(2)
     await importJob.create('X')
+    expect(deps.api.importCreate).toHaveBeenCalledTimes(2)
     expect(deps.api.importCreate.mock.calls[1][2]).toHaveLength(2500)
     expect(importJob.capped).toBeNull()
   })
