@@ -28,6 +28,7 @@ fn load_overrides(conn: &Connection, scope: &str) -> rusqlite::Result<Pairs> {
     let (key,raw)=row?;
     if let Ok(value)=serde_json::from_str::<Value>(&raw)
       && codec::valid_wire(&key,&value) && !codec::fixed_preference(&key) {
+      let value=codec::canonical_wire(&key,value);
       values.insert(key,value);
     }
   }
@@ -144,6 +145,15 @@ mod tests {
     let values=Pairs::from([("appearance.app_icon".into(),json!("black")),("appearance.font_weight".into(),json!("400"))]);
     assert!(apply(&mut db,"guest","local",None,&values).unwrap().is_empty());
     assert_eq!(snapshot(&db,"guest","local",None).unwrap(),snap);
+  }
+
+  #[test]
+  fn old_overlay_and_export_match_the_actual_window_buttons() {
+    let db=setup();
+    db.execute("INSERT INTO settings_profile_overrides VALUES('guest','appearance.window_buttons',?1)",[json!("auto").to_string()]).unwrap();
+    assert_eq!(read(&db,"guest").unwrap()["appearance.window_buttons"],"windows");
+    let exported=encode(&snapshot(&db,"guest","local",None).unwrap()).unwrap();
+    assert_eq!(parse(&exported).unwrap()["appearance.window_buttons"],"windows");
   }
 
   #[test]

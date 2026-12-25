@@ -45,6 +45,10 @@ struct Scope {
   notify: Option<Arc<dyn Fn()+Send+Sync>>,
 }
 
+impl Scope {
+  fn stamp(&self) -> String { format!("v2-{:016x}",self.generation) }
+}
+
 pub(crate) struct Reviews(Mutex<Scope>);
 
 impl Default for Reviews {
@@ -121,14 +125,14 @@ impl Reviews {
 
   pub(crate) fn with_runtime_owner<T>(&self, read:impl FnOnce(Option<&str>,&str)->Result<T,ProfileError>)->Result<T,ProfileError> {
     let guard=self.lock()?;
-    let token=format!("v2-{:016x}",guard.generation);
+    let token=guard.stamp();
     let known=guard.owner.store_key().ok();
     read(known.as_deref(),&token)
   }
 
   pub(crate) fn with_scoped_owner<T>(&self, read: impl FnOnce(&str,&str)->Result<T,ProfileError>) -> Result<T,ProfileError> {
     let guard=self.lock()?;
-    let token=format!("v2-{:016x}",guard.generation);
+    let token=guard.stamp();
     read(&guard.owner.store_key()?,&token)
   }
 
@@ -138,20 +142,31 @@ impl Reviews {
   }
 
   pub(crate) fn prepare<T>(
-    &self, token: String, language: Option<String>, view: impl FnOnce(&str)->Result<(Action,T),ProfileError>,
+    &self, expected: &str, token: String, language: Option<String>, view: impl FnOnce(&str)->Result<(Action,T),ProfileError>,
   ) -> Result<T,ProfileError> {
     let mut guard=self.lock()?;
+    // Выбор файла мог начаться в другой сессии даже при том же id аккаунта.
+    let owner=guard.owner.store_key()?;
+    if guard.stamp()!=expected { return Err(ProfileError::Stale) }
     guard.pending=None;
-    let (action,shown)=view(&guard.owner.store_key()?)?;
+    let (action,shown)=view(&owner)?;
     guard.pending=Some(Pending { token,action,generation:guard.generation,when:Instant::now(),language });
     Ok(shown)
+  }
+
+  /// Поздняя отмена от закрытого диалога не должна погасить более новое подтверждение.
+  pub(crate) fn cancel(&self, token:&str) -> Result<(),ProfileError> {
+    let mut guard=self.lock()?;
+    if guard.pending.as_ref().is_some_and(|p| p.token==token) { guard.pending=None }
+    Ok(())
   }
 
   #[cfg(test)]
   fn preview<T>(
     &self, token: String, action: Action, language: Option<String>, view: impl FnOnce(&str,&Action)->Result<T,ProfileError>,
   ) -> Result<T,ProfileError> {
-    self.prepare(token,language,|scope| {
+    let stamp=self.lock()?.stamp();
+    self.prepare(&stamp,token,language,|scope| {
       let shown=view(scope,&action)?;
       Ok((action,shown))
     })
@@ -172,7 +187,7 @@ impl Reviews {
       return Err(ProfileError::Stale)
     }
     let pending=guard.pending.take().ok_or(ProfileError::Stale)?;
-    let token=format!("v2-{:016x}",guard.generation);
+    let token=guard.stamp();
     run(&guard.owner.store_key()?,&token,pending.action,pending.language.as_deref())
   }
 }
@@ -232,6 +247,24 @@ mod tests {
     reviews.change(owner("B")).unwrap();
     reviews.change(owner("A")).unwrap();
     assert_eq!(reviews.with_expected_owner(&original,|_|panic!("stale write")), Err::<(),_>(ProfileError::Stale));
+  }
+
+  #[test]
+  fn stale_file_chooser_cannot_review_a_new_session_or_revoke_its_dialog() {
+    let reviews=Reviews::default();
+    reviews.change(owner("A")).unwrap();
+    let stamp=reviews.lock().unwrap().stamp();
+    reviews.change(owner("B")).unwrap();
+    reviews.change(owner("A")).unwrap();
+    let reset=||Action::Clear { before:Pairs::new(),base:Pairs::new() };
+    reviews.preview("fresh".into(),reset(),None,|_,_|Ok(())).unwrap();
+    assert_eq!(reviews.prepare(&stamp,"late".into(),None,|_|panic!("stale read")),Err::<(),_>(ProfileError::Stale));
+    reviews.cancel("late").unwrap();
+    assert!(reviews.confirm("fresh",|_,_,_|Ok(())).is_ok());
+    reviews.preview("cancel".into(),reset(),None,|_,_|Ok(())).unwrap();
+    reviews.cancel("cancel").unwrap();
+    reviews.cancel("cancel").unwrap();
+    assert_eq!(reviews.confirm("cancel",|_,_,_|panic!("cancelled commit")),Err::<(),_>(ProfileError::Stale));
   }
 
   #[test]

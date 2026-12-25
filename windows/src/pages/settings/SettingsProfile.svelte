@@ -10,11 +10,11 @@
     profileImportGate, profileMayApply, publishProfileV2Overlay, readProfileFile,
     type ProfileIntent, type ProfileV2Overlay, type ProfileV2Preview,
   } from '../../lib/settings-profile-v2-live'
-  import { DEFAULTS } from '../../lib/settings.svelte'
+  import { DEFAULTS, settings } from '../../lib/settings.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { toast } from '../../lib/toast.svelte'
 
-  const gate = profileImportGate(importScopeEpoch)
+  const gate = profileImportGate(importScopeEpoch, () => settings.verifiedProfileStamp())
   const languageDefault = DEFAULTS['general.language']
   const staleMessage = 'Аккаунт изменился. Открой файл настроек снова.'
   const invalidMessage = 'Файл настроек повреждён или не поддерживается.'
@@ -55,19 +55,28 @@
 
   async function saveFull() {
     if (saving || applying) return
+    const scopeToken = review ? review.intent.scopeToken : settings.verifiedProfileStamp()
+    if (!scopeToken) return readError('profile_unavailable')
     saving = true
     const epoch = importScopeEpoch()
     try {
-      const saved = await invoke<string | null>('save_settings_profile_v2', { title: t('Сохранить профиль в файл'), languageDefault })
+      const saved = await invoke<string | null>('save_settings_profile_v2', { title: t('Сохранить профиль в файл'), languageDefault, scopeToken })
       if (saved && epoch === importScopeEpoch()) toast.show(t('Сохранено: {file}', { file: saved }))
-    } catch {
-      if (epoch === importScopeEpoch()) toast.show(t('Не удалось сохранить настройки'))
+    } catch (error) {
+      if (epoch !== importScopeEpoch()) return
+      if (error === 'profile_stale' || error === 'profile_unavailable' || error === 'profile_too_large') readError(error)
+      else toast.show(t('Не удалось сохранить настройки'))
     } finally { saving = false }
   }
 
-  function clearReview(restoreFocus: boolean) {
+  function revoke(token: string) {
+    void invoke('cancel_settings_profile_v2', { token }).catch(() => {})
+  }
+
+  function clearReview(restoreFocus: boolean, committed = false) {
     const previous = review
     gate.cancel()
+    if (previous && !applying && !committed) revoke(previous.preview.token)
     review = null
     if (restoreFocus && previous) void tick().then(() => {
       if (document.activeElement === document.body || reviewHost?.contains(document.activeElement)) {
@@ -80,19 +89,22 @@
       if (review || selection || loading) toast.show(t(staleMessage))
       clearReview(false)
     })
-    return () => { unsubscribe(); gate.cancel() }
+    return () => { unsubscribe(); clearReview(false) }
   })
 
   async function showPreview(intent: ProfileIntent, request: Promise<ProfileV2Preview>, resetting: boolean) {
     try {
       const preview = await request
       if (gate.current(intent)) review = { intent, preview, resetting }
+      else revoke(preview.token)
     } catch (error) { if (gate.current(intent)) readError(error) }
   }
 
   function chooseFile() {
     if (selection || loading || applying) return
-    selection = { intent: gate.begin(), legacy: beginProfile() }
+    const intent = gate.begin()
+    if (!intent.scopeToken) return readError('profile_unavailable')
+    selection = { intent, legacy: beginProfile() }
     input.click()
   }
 
@@ -107,7 +119,7 @@
       if (!gate.current(started.intent)) return
       if (result.kind === 'preset') await reviewProfile(result.raw, started.legacy)
       else if (result.kind === 'full') {
-        await showPreview(started.intent, invoke<ProfileV2Preview>('preview_settings_profile_v2', { bytes: Array.from(result.bytes), languageDefault }), false)
+        await showPreview(started.intent, invoke<ProfileV2Preview>('preview_settings_profile_v2', { bytes: Array.from(result.bytes), languageDefault, scopeToken: started.intent.scopeToken }), false)
       } else if (result.kind === 'too-large') readError('profile_too_large')
       else readError('profile_invalid')
     } finally { loading = false }
@@ -116,10 +128,11 @@
   async function previewReset() {
     if (selection || loading || applying) return
     const intent = gate.begin()
+    if (!intent.scopeToken) return readError('profile_unavailable')
     beginProfile() // A newer manual intent supersedes the older V1 preview.
     loading = true
     try {
-      await showPreview(intent, invoke<ProfileV2Preview>('preview_reset_settings_profile_v2', { languageDefault }), true)
+      await showPreview(intent, invoke<ProfileV2Preview>('preview_reset_settings_profile_v2', { languageDefault, scopeToken: intent.scopeToken }), true)
     } finally { loading = false }
   }
 
@@ -140,7 +153,7 @@
       }
     } finally {
       applying = false
-      if (review?.intent === current.intent) clearReview(true)
+      if (review?.intent === current.intent) clearReview(true, true)
     }
   }
 </script>

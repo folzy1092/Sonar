@@ -35,6 +35,25 @@ with sync_playwright() as pw:
         else: dialog.get_by_role('button',name='Отмена',exact=True).click()
         expect(dialog).to_have_count(0)
         assert page.evaluate('fixture.calls.filter(c=>c==="apply").length')==0
+        assert page.evaluate('fixture.pending') == 0
+    assert page.evaluate('fixture.calls.filter(c=>c==="cancel").length')==2
+    reset_button=page.get_by_role('button',name='Использовать настройки аккаунта',exact=True)
+    reset_button.click()
+    empty=page.get_by_role('dialog',name='Использовать настройки аккаунта')
+    expect(empty.get_by_role('button',name='Применить настройки',exact=True)).to_be_disabled()
+    empty.get_by_role('button',name='Отмена').click()
+    # The chooser was opened before a native A/B/A transition. Its notification is queued.
+    with page.expect_file_chooser() as stale_v2: picker.click()
+    page.evaluate('fixture.switchNativeOnly("B");fixture.switchNativeOnly("A")')
+    stale_v2.value.set_files({'name':'test.sonarprefs','mimeType':'application/octet-stream','buffer':raw})
+    page.wait_for_function('fixture.calls.includes("stale-preview_settings_profile_v2")')
+    expect(dialog).to_have_count(0)
+    reset_button.click()
+    page.wait_for_function('fixture.calls.includes("stale-preview_reset_settings_profile_v2")')
+    page.get_by_role('button',name='Сохранить профиль в файл',exact=True).click()
+    page.wait_for_function('fixture.calls.includes("stale-save_settings_profile_v2")')
+    assert page.evaluate('!fixture.pending && !fixture.calls.includes("save")')
+    page.evaluate('fixture.notifyRenderer()')
     upload(raw); expect(dialog).to_be_visible()
     dialog.get_by_role('button',name='Сохранить текущие настройки').click()
     expect(dialog).to_be_visible(); verify_look(False)

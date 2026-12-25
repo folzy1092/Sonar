@@ -164,9 +164,10 @@ fn prepare_apply(conn:&rusqlite::Connection, scope:&str, language:Option<&str>, 
   let quick="hotkeys.quick";
   let blocked_quick=if let Some(v)=plan.allowed.get(quick) && before.get(quick)!=Some(v)
      && overlay::quick_conflict(conn,LOCAL_USER,v)? { plan.allowed.remove(quick) }else{None};
+  // Не создавать скрытых переопределений для значений, которых нет в списке изменений.
+  plan.allowed.retain(|key,value|before.get(key)!=Some(value));
   let mut rows:Vec<_>=plan.allowed.iter().filter_map(|(key,after)| {
-    let old=before.get(key)?;
-    (old!=after).then(||row(key,old.clone(),after.clone(),None)).flatten()
+    row(key,before.get(key)?.clone(),after.clone(),None)
   }).collect();
   let allow_partial=!rows.is_empty() && (!plan.blocked.is_empty() || blocked_quick.is_some());
   for (key,after) in plan.blocked {
@@ -204,12 +205,12 @@ fn confirm_apply(conn:&mut rusqlite::Connection, scope:&str, language:Option<&st
 
 #[tauri::command]
 pub fn preview_settings_profile_v2(
-  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,bytes:Vec<u8>,language_default:Option<String>,
+  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,bytes:Vec<u8>,scope_token:String,language_default:Option<String>,
 ) -> Result<ProfileV2Preview,String> {
   in_main(&window)?;
   let requested=v2::parse(&bytes).map_err(ipc_error)?;
   let token=ticket().map_err(ipc_error)?;
-  PROFILE_REVIEWS.prepare(token.clone(),language_default.clone(),|scope|{
+  PROFILE_REVIEWS.prepare(&scope_token,token.clone(),language_default.clone(),|scope|{
     let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
     prepare_apply(store.settings_profile_database()?,scope,language_default.as_deref(),&requested,token)
   }).map_err(ipc_error)
@@ -217,11 +218,11 @@ pub fn preview_settings_profile_v2(
 
 #[tauri::command]
 pub fn preview_reset_settings_profile_v2(
-  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,language_default:Option<String>,
+  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,scope_token:String,language_default:Option<String>,
 ) -> Result<ProfileV2Preview,String> {
   in_main(&window)?;
   let token=ticket().map_err(ipc_error)?;
-  PROFILE_REVIEWS.prepare(token.clone(),language_default.clone(),|scope|{
+  PROFILE_REVIEWS.prepare(&scope_token,token.clone(),language_default.clone(),|scope|{
     let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
     let conn=store.settings_profile_database()?;
     let before=overlay::read(conn,scope)?;
@@ -230,6 +231,12 @@ pub fn preview_reset_settings_profile_v2(
     let rows=before.iter().filter_map(|(key,old)|row(key,old.clone(),base.get(key)?.clone(),None)).collect();
     Ok((Action::Clear { before,base },ProfileV2Preview { token,rows,allow_partial:false }))
   }).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn cancel_settings_profile_v2(window:tauri::WebviewWindow,token:String)->Result<(),String> {
+  in_main(&window)?;
+  PROFILE_REVIEWS.cancel(&token).map_err(ipc_error)
 }
 
 #[tauri::command]
@@ -315,10 +322,10 @@ pub fn set_profile_v2_preference(
 
 #[tauri::command]
 pub async fn save_settings_profile_v2(
-  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,title:String,language_default:Option<String>,
+  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,title:String,scope_token:String,language_default:Option<String>,
 ) -> Result<Option<String>,String> {
   in_main(&window)?;
-  let raw=PROFILE_REVIEWS.with_owner(|scope|{
+  let raw=PROFILE_REVIEWS.with_expected_owner(&scope_token,|scope|{
     let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
     let current=overlay::snapshot(store.settings_profile_database()?,scope,LOCAL_USER,language_default.as_deref())?;
     v2::encode(&current)
@@ -350,6 +357,22 @@ mod tests_v2 {
     assert!(!snapshot.contains_key("obs.token"));
     assert_eq!(asked.len(),7);
     assert!(asked.iter().all(|key|key.starts_with("wave.") || key.starts_with("lyrics.") || key=="appearance.animations"));
+  }
+
+  #[test]
+  fn only_reviewed_changes_can_create_local_overrides() {
+    let mut conn=preview_db();
+    let request=Pairs::from([("appearance.mode".into(),json!("light")),("lyrics.size".into(),json!("L")),
+      ("appearance.app_icon".into(),json!("black"))]);
+    let (action,preview)=prepare_apply(&conn,"guest",None,&request,"one".into()).unwrap();
+    assert_eq!(preview.rows.len(),1);
+    assert_eq!(preview.rows[0].key,"appearance.mode");
+    let values=confirm_apply(&mut conn,"guest",None,action).unwrap();
+    assert_eq!(values,Pairs::from([("appearance.mode".into(),json!("light"))]));
+    let (unchanged,preview)=prepare_apply(&conn,"guest",None,&request,"two".into()).unwrap();
+    assert!(preview.rows.is_empty());
+    assert_eq!(confirm_apply(&mut conn,"guest",None,unchanged),Err(ProfileError::Invalid));
+    assert_eq!(overlay::read(&conn,"guest").unwrap(),values);
   }
 
   #[test]

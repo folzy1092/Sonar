@@ -25,7 +25,7 @@ describe('Windows profile V2: separate from old links', () => {
 
   it('never applies after dismissal, stale chooser, or same-account relogin', async () => {
     let epoch = 5
-    const gate = profileImportGate(() => epoch)
+    const gate = profileImportGate(() => epoch, () => 'scope-A')
     const apply = vi.fn(async () => null)
     const cancelled = gate.begin(); gate.cancel()
     expect(await gate.confirm(cancelled, apply)).toEqual({ applied: false })
@@ -36,9 +36,31 @@ describe('Windows profile V2: separate from old links', () => {
     expect(apply).not.toHaveBeenCalled()
   })
 
+  it('до уведомления A → B → A старая сессия не открывает превью и не даёт применить файл', async () => {
+    let stamp: string | undefined = 'scope-A-1'
+    const gate = profileImportGate(() => 1, () => stamp)
+    const selection = gate.begin()
+    stamp = 'scope-A-3'
+    const apply = vi.fn(async () => null)
+    expect(gate.current(selection)).toBe(false)
+    expect(await gate.confirm(selection, apply)).toEqual({ applied: false })
+    stamp = undefined
+    const unknown = gate.begin()
+    expect(await gate.confirm(unknown, apply)).toEqual({ applied: false })
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('пропускает ровно 65 536 байт, чтение ограничено при неверном размере', async () => {
+    const full = new Blob([new Uint8Array(MAX_PROFILE_V2_BYTES)])
+    expect((await readProfileFile(full)).kind).toBe('full')
+    const slice = vi.fn(() => new Blob([new Uint8Array(MAX_PROFILE_V2_BYTES + 1)]))
+    expect(await readProfileFile({ size: 1, slice })).toEqual({ kind: 'too-large' })
+    expect(slice).toHaveBeenCalledWith(0, MAX_PROFILE_V2_BYTES + 1)
+  })
+
   it('only invokes Apply once and ignores an old completion after the session changes', async () => {
     let epoch = 1
-    const gate = profileImportGate(() => epoch)
+    const gate = profileImportGate(() => epoch, () => 'scope-A')
     const ticket = gate.begin()
     let completed!: (value: string) => void
     const apply = vi.fn(() => new Promise<string>(resolve => { completed = resolve }))
@@ -86,6 +108,7 @@ describe('live overlay follows only a verified native scope', () => {
   it('only enables a partial apply when native approved the specific nonblocked plan', () => {
     const safe = { key: 'appearance.mode', group: 'appearance', before: 'dark', after: 'light' }
     const blocked = { key: 'player.tempo.reverb', group: 'audio', before: false, after: true, blocked: 'Sonar Deep' }
+    expect(profileMayApply({ token: '1', rows: [] })).toBe(false)
     expect(profileMayApply({ token: '1', rows: [safe] })).toBe(true)
     expect(profileMayApply({ token: '1', rows: [safe, blocked] })).toBe(false)
     expect(profileMayApply({ token: '1', rows: [blocked], allowPartial: true })).toBe(false)

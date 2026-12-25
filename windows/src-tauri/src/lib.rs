@@ -285,6 +285,7 @@ pub fn run() {
       settings_profile::settings_profile_v1_snapshot,
       settings_profile::preview_settings_profile_v2,
       settings_profile::preview_reset_settings_profile_v2,
+      settings_profile::cancel_settings_profile_v2,
       settings_profile::apply_settings_profile_v2,
       settings_profile::settings_profile_v2_effective,
       settings_profile::set_profile_v2_preference,

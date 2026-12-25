@@ -313,6 +313,16 @@ pub(crate) fn valid_wire(key: &str, value: &Value) -> bool {
   field(key).is_some_and(|f| valid(f.rule,value))
 }
 
+/// Старый выбор должен совпадать и в превью, и при чтении уже применённого файла.
+/// Зеркало settings-migrate.ts для значений, допустимых в V2.
+pub(crate) fn canonical_wire(key:&str, value:Value)->Value {
+  match (key,value.as_str()) {
+    ("tabs.style",Some("full" | "round")) => json!("default"),
+    ("appearance.window_buttons",Some("auto")) => json!("windows"),
+    _ => value,
+  }
+}
+
 pub(crate) fn parse(raw: &[u8]) -> Result<Pairs, ProfileError> {
   if raw.len() > MAX_BYTES { return Err(ProfileError::TooLarge) }
   if raw.starts_with(b"\xef\xbb\xbf") || std::str::from_utf8(raw).is_err() { return Err(ProfileError::Invalid) }
@@ -330,7 +340,7 @@ pub(crate) fn parse(raw: &[u8]) -> Result<Pairs, ProfileError> {
   for row in rows {
     let Some([key,value]) = row.as_array().map(Vec::as_slice) else { return Err(ProfileError::Invalid) };
     let Some(key) = key.as_str() else { return Err(ProfileError::Invalid) };
-    if !valid_wire(key,value) || pairs.insert(key.to_owned(),value.clone()).is_some() { return Err(ProfileError::Invalid) }
+    if !valid_wire(key,value) || pairs.insert(key.to_owned(),canonical_wire(key,value.clone())).is_some() { return Err(ProfileError::Invalid) }
   }
   Ok(pairs)
 }
@@ -366,8 +376,7 @@ pub(crate) fn wire_from_base(key: &str, base: &Value) -> Option<Value> {
   let f=field(key)?;
   if fixed_preference(key) { return default_wire(key,None) }
   match (key,base.as_str()) {
-    ("tabs.style",Some("full" | "round")) => return Some(json!("default")),
-    ("appearance.window_buttons",Some("auto")) => return Some(json!("windows")),
+    ("tabs.style" | "appearance.window_buttons",Some(_)) => return valid(f.rule,base).then(||canonical_wire(key,base.clone())),
     ("mini.position",Some("bottom_inset")) => return Some(json!("floating")),
     ("mini.progress",Some(v @ ("line"|"background"|"cover"))) => return Some(json!([v])),
     _ => {},
@@ -504,6 +513,16 @@ mod tests {
   }
 
   #[test]
+  fn imported_legacy_aliases_match_the_visible_windows_preferences() {
+    for (key,old,new) in [("appearance.window_buttons","auto","windows"),("tabs.style","full","default"),
+      ("tabs.style","round","default")] {
+      let parsed=parse(&one(key,json!(old))).unwrap();
+      assert_eq!(parsed[key],json!(new));
+      assert_eq!(wire_from_base(key,&json!(old)),Some(parsed[key].clone()));
+    }
+  }
+
+  #[test]
   fn rejects_bom_foreign_versions_bad_sizes_and_duplicates() {
     let valid=one("appearance.mode",json!("light"));
     let mut bom=b"\xef\xbb\xbf".to_vec();
@@ -518,6 +537,9 @@ mod tests {
     assert_eq!(parse(br#"["sonarprefs",2,"android",[["appearance.mode","light"]]]"#),Err(ProfileError::WrongPlatform("android")));
     for bad in [br#"["sonarprefs",1,"windows",[]]"#.as_slice(),
       br#"["sonarprefs",2,"windows",[["appearance.mode","light"],["appearance.mode","light"]]]"#,
+      br#"["sonarprefs",2,"windows",[["appearance.mode","light"],["appearance.\u006dode","dark"]]]"#,
+      br#"["sonarprefs",2,"windows",[["appearance.mode","light"],["unknown.key",false]]]"#,
+      br#"["sonarprefs",2,"windows",[["player.tempo",[["rate",1],["pitch",0],["linked",true],["keep",true],["reverb",0.35],["\u0072everb",0.4]]]]]"#,
       br#"["sonarprefs",2,"windows",{"appearance.mode":"dark"}]"#,
       br#"["sonarprefs",2,"windows",[]]"#] {
       assert_eq!(parse(bad),Err(ProfileError::Invalid));

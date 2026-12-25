@@ -27,6 +27,7 @@ const row = ([key, after]) => ({key, group:key.startsWith('appearance.') ? 'appe
 function prepare(values,reset=false) {
   const token=String(++seq)
   const rows=(reset?effective().values.map(([key])=>[key,base[key]??null]):values).map(row).filter(({before,after})=>before!==after)
+  pending.clear()
   pending.set(token,{values,owner,epoch})
   return {token,rows}
 }
@@ -41,6 +42,12 @@ mockIPC((cmd,args) => {
   }
   if (cmd==='get_setting') return base[args.key] ?? null
   if (cmd==='settings_profile_v2_effective') return effective()
+  if (['preview_settings_profile_v2','preview_reset_settings_profile_v2','save_settings_profile_v2'].includes(cmd)
+      && args?.scopeToken!==effective().scopeToken) {
+    calls.push('stale-'+cmd)
+    throw 'profile_stale'
+  }
+  if (cmd==='cancel_settings_profile_v2') { pending.delete(args.token); calls.push('cancel'); return null }
   if (cmd==='save_settings_profile_v2') { calls.push('save'); return 'fixture.sonarprefs' }
   if (cmd==='preview_settings_profile_v2') {
     calls.push('preview')
@@ -81,7 +88,7 @@ mockIPC((cmd,args) => {
   return null
 }, {shouldMockEvents:true})
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{clipboard=text}}})
-window.fixture = {calls, delay:false, delayCopy:false, get canReleaseCopy(){return !!releaseCopy}, releaseCopy:()=>releaseCopy?.(), get clipboard(){return clipboard}, get canRelease(){return !!release}, release:()=>release?.(),
+window.fixture = {calls, get pending(){return pending.size}, delay:false, delayCopy:false, get canReleaseCopy(){return !!releaseCopy}, releaseCopy:()=>releaseCopy?.(), get clipboard(){return clipboard}, get canRelease(){return !!release}, release:()=>release?.(),
   switchNativeOnly(next){owner=next; epoch++}, notifyRenderer(){invalidateImportScope()},
   switchOwner(next){owner=next; epoch++; invalidateImportScope()}, playing:()=>player.playing, style:()=>theme.activeStyle,
   async localCollections(){
