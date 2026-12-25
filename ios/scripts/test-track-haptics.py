@@ -66,7 +66,14 @@ class Journal {
     var promote: (() -> Void)?
     func finishNow() -> Bool { guard let promote else { return false }; promote(); return true }
 }
+@MainActor final class RoomProbe {
+    enum Intent { case next, previous }
+    var commands: [Intent] = []
+    func transport(_ intent: Intent) { commands.append(intent) }
+}
 @MainActor class Engine {
+    var inRoom = false
+    var currentRoom: RoomProbe?
     func closeStagedRetire() {} // fixture has no retired deck
     var pos = 0, order = [0,1,1], position = 0.0, queueEnded = false, loopMode = RepeatMode.off
     let blend = Blend()
@@ -131,6 +138,14 @@ swift += """
         check(2,0) { fullSwipe(.next) }
         engine.pos = 0
         check(1,0) { engine.next() }
+        let room = RoomProbe()
+        engine.inRoom = true
+        engine.currentRoom = room
+        engine.position = 5
+        check(1,0,next); check(1,0,previous)
+        check(1,0) { fullSwipe(.next) }; check(1,0) { miniSwipe(.previous) }
+        precondition(room.commands == [.next, .previous, .next, .previous])
+        precondition(engine.position == 5)
         print("Manual-step position/pulse, active blend, prepared actuator, accepted mini open, disabled/no-op and automatic checks passed")
     }
 }

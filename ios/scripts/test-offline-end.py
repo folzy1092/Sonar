@@ -85,7 +85,13 @@ enum AVAudioSession {enum InterruptionType {case began,ended}}
 @MainActor enum InterruptionMode {case pause,duck,none;static var selected=Self.none;static func current(_ settings:SettingsStore)->Self{selected}}
 struct SettingsStore {static let shared=Self()}
 struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {counter=0}}
+@MainActor final class RoomProbe {
+ enum Intent { case next }
+ var commands: [Intent] = []
+ func transport(_ intent:Intent) { commands.append(intent) }
+}
 @MainActor final class Engine {
+ var currentRoom: RoomProbe?
  var rendered:Int?
  func resumeRender(){};func pauseRender(){};func checkRenderInventory(){}
  func revokeRenderAccess(){pause();rendered=nil}
@@ -156,6 +162,13 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    do {let e=stream(),a=e.currentItem!;e.blend.isActive=true;e.emitEnded(a);test("late blend cannot finishNow",e.blend.finishes==0 && !e.isPlaying && e.pos==0)}
    do {let e=stream(),a=e.currentItem!;e.loopMode = .one;e.emitEnded(a);test("repeat-one does not replay A",e.player.starts==0 && !e.isPlaying)}
    do {let e=stream(),a=e.currentItem!;await waitForFade(e);e.emitEnded(a);test("ended delivered after final fade cannot advance", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
+   do {
+     let e=Engine(),room=RoomProbe()
+     e.inRoom=true;e.currentRoom=room;e.next()
+     test("room Next sends exactly one command without advancing the local queue", room.commands == [.next] && e.pos==0 && e.loaded.isEmpty)
+     e.currentRoom=nil;e.next()
+     test("room Next without a current room controller never falls through to local playback", room.commands == [.next] && e.pos==0 && e.loaded.isEmpty)
+   }
    do {let e=stream(),a=e.currentItem!;e.next();e.emitEnded(a);let b=e.currentItem!;e.emitEnded(b);test("manual Next wins; B naturally advances to C",e.loaded==["B","C"])}
    do {let e=stream(),a=e.currentItem!;OfflineFlag.isOn=false;e.offlineChanged();e.emitEnded(a);test("mode off releases A for natural B",e.loaded==["B"])}
    do {let e=stream(),a=e.currentItem!;OfflineFlag.isOn=false;e.offlineChanged();OfflineFlag.isOn=true;e.offlineChanged();e.emitEnded(a);test("off then on rearms A",e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
