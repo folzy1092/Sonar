@@ -16,6 +16,14 @@ struct SingleOutputQueueTimeline: Sendable {
         let frames: Int64
         let sampleRate: Double
         let channels: Int
+        /// Every admitted decoder open has its own identity, even with repeated refs/generations.
+        let identity: UUID
+
+        init(ref: String, generation: UInt64, frames: Int64, sampleRate: Double, channels: Int, identity: UUID = UUID()) {
+            self.ref = ref; self.generation = generation; self.frames = frames
+            self.sampleRate = sampleRate; self.channels = channels; self.identity = identity
+        }
+
         var valid: Bool {
             !ref.isEmpty && frames > 0 && frames <= Int64(UInt32.max)
                 && (8_000...96_000).contains(sampleRate) && (1...2).contains(channels)

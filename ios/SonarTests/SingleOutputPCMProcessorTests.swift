@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import XCTest
 @testable import Sonar
 
@@ -126,15 +127,55 @@ final class SingleOutputPCMProcessorTests: XCTestCase {
         XCTAssertTrue(channels[1][4].isNaN)
         channels[1][4] = try XCTUnwrap(original.floatChannelData)[1][4]
         try equal(a, original)
-        let list = UnsafeMutableAudioBufferListPointer(a.mutableAudioBufferList)
-        let full = list[1].mDataByteSize
-        list[1].mDataByteSize = full / 2
-        XCTAssertThrowsError(try p.process(a, startingFrame: 100)) { XCTAssertEqual($0 as? SingleOutputPCMProcessor.Failure, .invalidBuffer) }
-        list[1].mDataByteSize = full
+        // AVAudioBuffer.mutableAudioBufferList describes capacity, not valid length, and
+        // re-reading it can replace the mutated metadata. Construct an independent two-plane
+        // list referencing the *same* owned samples, with a truly truncated right plane.
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { list.unsafeMutablePointer.deallocate() }
+        list.unsafeMutablePointer.pointee.mNumberBuffers = 2
+        let count = a.frameLength
+        let bytes = UInt32(Int(count) * MemoryLayout<Float>.stride)
+        list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: bytes,
+                              mData: UnsafeMutableRawPointer(channels[0]))
+        list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: bytes / 2,
+                              mData: UnsafeMutableRawPointer(channels[1]))
+        XCTAssertEqual(list[1].mDataByteSize, bytes / 2)
+        XCTAssertThrowsError(try p.processOwnedList(list.unsafeMutablePointer, frameCount: count, startingFrame: 100)) {
+            XCTAssertEqual($0 as? SingleOutputPCMProcessor.Failure, .invalidBuffer)
+        }
         try equal(a, original); XCTAssertEqual(p.nextFrame, 100)
         let reference = try SingleOutputPCMProcessor(format: f, startFrame: 100, parameters: s, leveler: false)
         try p.process(a, startingFrame: 100); try reference.process(original, startingFrame: 100)
         try equal(a, original); XCTAssertEqual(p.nextFrame, 612)
+    }
+
+    func testCapacityIsNotValidSampleLength() throws {
+        let f = try format()
+        var settings = AudioTapParams.Values(); settings.gains[2] = 5
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 1024))
+        pcm.frameLength = 512
+        let channels = try XCTUnwrap(pcm.floatChannelData)
+        let referencePCM = try buffer(f)
+        let referenceChannels = try XCTUnwrap(referencePCM.floatChannelData)
+        for c in 0..<2 {
+            for i in 0..<512 { channels[c][i] = referenceChannels[c][i] }
+            // Valid storage but not part of this block. A capacity-sized render would
+            // process these values or reject the NaN, neither is allowed.
+            for i in 512..<1024 { channels[c][i] = .nan }
+        }
+        let validView = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: pcm.audioBufferList))
+        XCTAssertEqual(validView[0].mDataByteSize, 512 * 4)
+        XCTAssertEqual(validView[1].mDataByteSize, 512 * 4)
+        let p = try SingleOutputPCMProcessor(format: f, startFrame: 0, parameters: settings, leveler: false)
+        let reference = try SingleOutputPCMProcessor(format: f, startFrame: 0, parameters: settings, leveler: false)
+        try p.process(pcm, startingFrame: 0)
+        try reference.process(referencePCM, startingFrame: 0)
+        try equal(pcm, referencePCM)
+        XCTAssertEqual(p.nextFrame, 512)
+        XCTAssertEqual(pcm.frameLength, 512)
+        for c in 0..<2 {
+            for i in 512..<1024 { XCTAssertTrue(channels[c][i].isNaN) }
+        }
     }
 
     func testRejectsUnsupportedSetupAndChecksPositionOverflow() throws {

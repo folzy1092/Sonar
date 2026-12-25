@@ -69,9 +69,26 @@ final class SingleOutputPCMProcessor {
               Self.validFormat(buffer.format), buffer.format.sampleRate == Double(sampleRate) else {
             throw Failure.invalidBuffer
         }
+        // AVAudioBuffer exposes two views: audioBufferList describes valid frameLength,
+        // mutableAudioBufferList describes frameCapacity (and may refresh its metadata
+        // on access). TapContext mutates only the PCM storage addressed by mData, never
+        // the list structure. Use the valid-length view, not capacity as evidence.
+        try processOwnedList(UnsafeMutablePointer(mutating: buffer.audioBufferList),
+                             frameCount: count, startingFrame: startingFrame)
+    }
+
+    /// The common processing boundary for already-qualified planar Float32 storage.
+    /// Callers must retain actual backing memory throughout the synchronous call;
+    /// list metadata is read-only, sample contents are mutable. A malformed-list
+    /// regression supplies independent metadata here rather than modifying AVAudioBuffer's
+    /// self-managed capacity view. The production wrapper uses this exact same path.
+    func processOwnedList(_ list: UnsafeMutablePointer<AudioBufferList>, frameCount count: AVAudioFrameCount,
+                          startingFrame: AVAudioFramePosition) throws {
+        guard !poisoned else { throw Failure.unusable }
+        guard startingFrame == nextFrame else { throw Failure.invalidPosition }
+        guard count > 0, count <= Self.maxChunkFrames else { throw Failure.invalidBuffer }
         let (end, overflow) = startingFrame.addingReportingOverflow(Int64(count))
         guard !overflow else { throw Failure.invalidPosition }
-        let list = buffer.mutableAudioBufferList
         let planes = UnsafeMutableAudioBufferListPointer(list)
         let bytes = Int(count) * MemoryLayout<Float>.stride
         guard planes.count == 2, planes[0].mNumberChannels == 1, planes[1].mNumberChannels == 1,

@@ -229,6 +229,15 @@ final class SingleOutputPersistentGraph {
     }
     var isRunning: Bool { started && !terminal && engine.isRunning }
     var nodesPlaying: [Bool] { nodes.map(\.isPlaying) }
+    /// Real native observations, independent of logical started/terminal flags. The terminal graph
+    /// rejects every future schedule; a pristine empty graph also has no pending native schedules.
+    var nativeOutputActive: Bool { engine.isRunning || nodes.contains(where: { $0.isPlaying }) }
+    var stopObservation: SingleOutputOwnership.GraphStop {
+        .init(engineStopped: !engine.isRunning, firstNodeStopped: !nodes[0].isPlaying,
+              secondNodeStopped: !nodes[1].isPlaying,
+              pendingSchedulesFenced: terminal ? slots.allSatisfy { $0 == nil }
+                  : !started && slots.allSatisfy { $0.map { $0.start == $0.end } ?? true })
+    }
 
     /// Lower bound derived from the native sample clock, not a wall clock or tap PCM.
     /// If either clock is unavailable during live rendering, do not claim new progress.
@@ -323,6 +332,13 @@ final class SingleOutputPersistentGraph {
     func retire(_ lease: Lease) throws {
         let slot = try matchingSlot(lease)
         guard started, slot.sealed, (try renderedFrames()) >= slot.end else { throw GraphError.invalidState }
+        slots[lease.slot] = nil
+    }
+
+    /// Revoke a reservation only if nothing was ever scheduled on it. No native node operation.
+    func cancelEmpty(_ lease: Lease) throws {
+        let slot = try matchingSlot(lease)
+        guard slot.end == slot.start, !slot.sealed else { throw GraphError.invalidState }
         slots[lease.slot] = nil
     }
 

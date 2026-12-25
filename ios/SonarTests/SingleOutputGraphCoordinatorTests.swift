@@ -7,40 +7,67 @@ import XCTest
 final class SingleOutputGraphCoordinatorTests: XCTestCase {
     private typealias Coordinator = SingleOutputGraphCoordinator
     private typealias Source = SingleOutputQueueTimeline.Source
-    private typealias Chunk = SingleOutputLocalDecoder.Chunk
+    private typealias Lease = SingleOutputQueueTimeline.Lease
+    private typealias Chunk = SingleOutputPCMChunk
+    private let requirements = SingleOutputSourceFeed.Requirements(rate: 1, liveBeatSync: false, liveRateOrPitchAutomation: false)
 
-    private func source(_ generation: UInt64) -> Source {
-        .init(ref: "synthetic-\(generation)", generation: generation,
-              frames: 6_000, sampleRate: 48_000, channels: 2)
-    }
-
-    private func chunks(_ format: AVAudioFormat, index: Int, fadeIn: Bool, fadeOut: Bool) throws -> [Chunk] {
-        let parameters = try XCTUnwrap(AudioTapParams().values(newerThan: -1))
-        let processor = try SingleOutputPCMProcessor(format: format, startFrame: 0, parameters: parameters, leveler: false)
-        return try stride(from: 0, to: 6_000, by: 1_200).map { offset in
-            let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1_200))
-            b.frameLength = 1_200
-            let c = try XCTUnwrap(b.floatChannelData)
-            for i in 0..<1_200 {
-                let frame = offset + i
-                let attack = fadeIn ? min(1.0, Double(frame) / 1199) : 1
-                let release = fadeOut ? min(1.0, Double(5999 - frame) / 1199) : 1
+    private func testStore(_ dir: URL) throws -> DownloadStore {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        var entries: [DownloadStore.Entry] = []
+        for index in 0..<4 {
+            let track = makeTrack("sc:\(index + 1)", "synthetic", durationMs: 125)
+            let name = DownloadStore.fileName(ref: track.ref, ext: "wav")
+            let url = dir.appendingPathComponent(name)
+            let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 6_000))
+            b.frameLength = 6_000
+            let planes = try XCTUnwrap(b.floatChannelData)
+            for i in 0..<6_000 {
+                let attack = index > 0 ? min(1.0, Double(i) / 1199) : 1
+                let release = index < 3 ? min(1.0, Double(5999 - i) / 1199) : 1
                 let gain = 0.18 * min(attack, release)
-                c[0][i] = Float(gain * sin(2 * .pi * Double(400 + index * 400) * Double(frame) / 48_000))
-                c[1][i] = Float(gain * sin(2 * .pi * Double(800 + index * 400) * Double(frame) / 48_000))
+                planes[0][i] = Float(gain * sin(2 * .pi * Double(400 + index * 400) * Double(i) / 48_000))
+                planes[1][i] = Float(gain * sin(2 * .pi * Double(800 + index * 400) * Double(i) / 48_000))
             }
-            try processor.process(b, startingFrame: Int64(offset))
-            return .init(startFrame: Int64(offset), buffer: b)
+            // File closed before indexing, no network fetch. All source samples are synthesized above.
+            do { let f = try AVAudioFile(forWriting: url, settings: format.settings); try f.write(from: b) }
+            let bytes = try XCTUnwrap((FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value)
+            entries.append(.init(track: track, file: name, quality: "synthetic", bytes: bytes, cover: nil))
         }
+        try JSONEncoder().encode(entries).write(to: dir.appendingPathComponent("downloads.json"))
+        return DownloadStore(fetcher: FakeFetcher(body: Data()), directory: dir)
     }
 
-    func testFourSourcesPromoteWithOneNativeIdentityAndNoQuietMixedWindows() throws {
+    private func open(_ store: DownloadStore, index: Int, generation: UInt64? = nil,
+                      startFrame: Int64 = 0) async throws -> SingleOutputSourceFeed {
+        try await SingleOutputSourceFeed.open(store: store, ref: "sc:\(index + 1)",
+            generation: generation ?? UInt64(index + 1), startFrame: startFrame, requirements: requirements,
+            parameters: AudioTapParams.Values(), leveler: false)
+    }
+
+    private func chunks(_ feed: SingleOutputSourceFeed, lease: Lease) async throws -> [Chunk] {
+        try await feed.bind(to: lease)
+        var result: [Chunk] = []
+        while let block = try await feed.read(expected: lease, maxFrames: 1200) { result.append(block) }
+        return result
+    }
+
+    private func temp() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testFourSourcesPromoteWithOneNativeIdentityAndNoQuietMixedWindows() async throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try testStore(dir)
         let c = try Coordinator()
         defer { c.stop() }
         try c.enableOfflineRendering()
         let identity = c.identity
-        var active = try c.prepareFirst(source(1))
-        for b in try chunks(c.format, index: 0, fadeIn: false, fadeOut: true) {
+        let first = try await open(store, index: 0)
+        var active = try c.prepareFirst(first.source)
+        let original = try await chunks(first, lease: active)
+        for b in original {
             try c.append(b, to: active)
         }
         try c.seal(active)
@@ -48,8 +75,10 @@ final class SingleOutputGraphCoordinatorTests: XCTestCase {
         for index in 1...3 {
             let nextStart = Int64(index * 4800)
             let outgoingEnd = nextStart + 1200
-            let incoming = try c.reserveNext(source(UInt64(index + 1)), expectedActive: active, at: nextStart)
-            let prepared = try chunks(c.format, index: index, fadeIn: true, fadeOut: index < 3)
+            let feed = try await open(store, index: index)
+            let incoming = try c.reserveNext(feed.source, expectedActive: active, at: nextStart)
+            let prepared = try await chunks(feed, lease: incoming)
+            XCTAssertThrowsError(try c.admit(outgoing: active, incoming: incoming, end: outgoingEnd, prepared: original))
             XCTAssertThrowsError(try c.append(prepared[0], to: incoming)) // no audible B before admission
             XCTAssertThrowsError(try c.admit(outgoing: active, incoming: incoming, end: outgoingEnd,
                                              prepared: [prepared[0]])) // overlap only, no post-overlap coverage
@@ -88,7 +117,69 @@ final class SingleOutputGraphCoordinatorTests: XCTestCase {
             XCTAssertEqual(event.naturalEnd, rendered == 20_400 ? active : nil)
         }
         XCTAssertNil(try c.poll().naturalEnd)
-        XCTAssertThrowsError(try c.reserveNext(source(5), expectedActive: active, at: 20_400))
+        XCTAssertThrowsError(try c.reserveNext(first.source, expectedActive: active, at: 20_400))
     }
+
+    func testFeedCannotRelabelDuplicateSourceOrReuseCancelledLease() async throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try testStore(dir)
+        let first = try await open(store, index: 0, generation: 1)
+        let duplicate = try await open(store, index: 0, generation: 1)
+        XCTAssertNotEqual(first.source, duplicate.source)
+        let c = try Coordinator(); defer { c.stop() }
+        let active = try c.prepareFirst(first.source)
+        do { try await duplicate.bind(to: active); XCTFail("Duplicate ref relabeled as another file-open") }
+        catch SingleOutputSourceFeed.Failure.staleLease { }
+        try await first.bind(to: active)
+        let block = try await first.read(expected: active, maxFrames: 1200)
+        let actual = try XCTUnwrap(block)
+        XCTAssertEqual(actual.lease, active)
+        XCTAssertEqual(actual.startFrame, 0)
+        XCTAssertEqual(actual.frameCount, 1200)
+        XCTAssertTrue(actual.left.allSatisfy(\.isFinite))
+        XCTAssertNotEqual(actual.left, actual.right)
+        let position = try await first.decodedPosition(expected: active)
+        XCTAssertEqual(position, 1200)
+        try c.append(actual, to: active)
+        XCTAssertThrowsError(try c.append(actual, to: active)) // replay has wrong media cursor
+        await first.cancel()
+        do { _ = try await first.read(expected: active); XCTFail("Cancelled feed continued") }
+        catch SingleOutputSourceFeed.Failure.invalidated { }
+    }
+
+    func testFeedRejectsMissingTruncatedWrongModeAndRemovedDownloads() async throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try testStore(dir)
+        do { _ = try await open(store, index: 4); XCTFail("Unknown ref admitted") }
+        catch SingleOutputSourceFeed.Failure.ineligibleSource { }
+        do {
+            _ = try await SingleOutputSourceFeed.open(store: store, ref: "sc:1", generation: 1,
+                requirements: .init(rate: 1.01, liveBeatSync: false, liveRateOrPitchAutomation: false),
+                parameters: AudioTapParams.Values(), leveler: false)
+            XCTFail("Unsupported playback speed admitted")
+        } catch SingleOutputSourceFeed.Failure.unsupportedPlayback { }
+        let url = try XCTUnwrap(store.localURL("sc:2"))
+        try Data([0, 1, 2, 3]).write(to: url)
+        do { _ = try await open(store, index: 1); XCTFail("Mismatched indexed byte length admitted") }
+        catch SingleOutputSourceFeed.Failure.ineligibleSource { }
+        let indexed = try XCTUnwrap(store.localURL("sc:3"))
+        let replaced = try await open(store, index: 2)
+        let replacementData = try Data(contentsOf: indexed)
+        // Atomic replacement retains byte count but changes file identity.
+        try replacementData.write(to: indexed, options: .atomic)
+        let replacementCoordinator = try Coordinator(); defer { replacementCoordinator.stop() }
+        let oldLease = try replacementCoordinator.prepareFirst(replaced.source)
+        try await replaced.bind(to: oldLease)
+        do { _ = try await replaced.read(expected: oldLease); XCTFail("Replaced file was treated as the original source") }
+        catch SingleOutputSourceFeed.Failure.ineligibleSource { }
+        let feed = try await open(store, index: 0)
+        let c = try Coordinator(); defer { c.stop() }
+        let lease = try c.prepareFirst(feed.source)
+        try await feed.bind(to: lease)
+        store.remove("sc:1")
+        do { _ = try await feed.read(expected: lease); XCTFail("Removed download continued decoding") }
+        catch SingleOutputSourceFeed.Failure.ineligibleSource { }
+    }
+
 }
 #endif
