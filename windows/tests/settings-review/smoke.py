@@ -48,7 +48,7 @@ with sync_playwright() as pw:
      if title in ('Вид','Стиль','Сервисы','Статистика','Плеер','Сообщество'): shot(p,context,f'settings-{i}')
      if title=='Sonar Deep': log({'event':'deep-icon','state':context,'ok':p.locator('.panel.open nav.side button.item.on svg.i-deep').count()==1})
      if title=='Оверлей':
-      dots=p.locator('.panel.open .scheme .dot')
+      dots=p.locator('.panel.open .scheme .dots > button.dot')
       if dots.count():
        boxes=dots.evaluate_all('es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.width,r.height]})')
        log({'event':'monitor-targets','state':context,'boxes':boxes,'ok':len(boxes)==9 and all(w>=23.9 and h>=23.9 for w,h in boxes)})
