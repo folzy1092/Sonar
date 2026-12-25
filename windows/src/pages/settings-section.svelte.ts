@@ -52,7 +52,10 @@ export const SUBS: Record<SettingsTab, SettingsSub[]> = {
   ],
   services: [{ id: 'services', title: 'Сервисы', icon: 'key' }],
   integrations: [{ id: 'apps', title: 'Приложения', icon: 'stack' }],
-  community: [{ id: 'community-eq', title: 'Сообщество', icon: 'world' }],
+  community: [
+    { id: 'community-home', title: 'Сообщество', icon: 'world' },
+    { id: 'community-eq', title: 'Эквалайзер', icon: 'equalizer' },
+  ],
   system: [
     { id: 'general', title: 'Общее', icon: 'adjustments' },
     { id: 'hotkeys', title: 'Клавиши', icon: 'keyboard' },
@@ -93,7 +96,7 @@ export const NAV: NavGroup[] = [
       { tab: 'integrations', sub: 'apps' },
       { tab: 'system', sub: 'hotkeys' },
       { tab: 'system', sub: 'remote' },
-      { tab: 'community', sub: 'community-eq' },
+      { tab: 'community', sub: 'community-home' },
     ],
   },
   {
@@ -147,13 +150,14 @@ class SettingsPanel {
     }
     // «Вкладки» влились в «Вид», «Очередь» — в «Плеер» (2026-11-18): старые ссылки ведут туда
     if (sub) this.sub = MERGED_SUBS[sub] ?? sub
+    this.returnToEq = false
     this.open = true
   }
 
   showCommunityEq() {
+    this.show('community', 'community-eq')
     this.returnToEq = true
     this.eqJump++
-    this.show('community', 'community-eq')
   }
 
   close() {

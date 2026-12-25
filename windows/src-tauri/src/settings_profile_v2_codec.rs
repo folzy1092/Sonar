@@ -115,15 +115,15 @@ catalog!(
   ("notify.releases","general","Новинки исполнителей",Bool,"true"),
   ("appearance.mode","appearance","Тема",Enum("dark|light|system"),r#""dark""#),
   ("appearance.cover_theme","appearance","Под трек",Bool,"true"),
-  ("appearance.cover_strength","appearance","Сила цвета обложки",Enum("weak|medium|strong"),r#""medium""#),
-  ("appearance.tint","appearance","Подкраска интерфейса",Enum("calm|full|duo"),r#""duo""#),
+  ("appearance.cover_strength","appearance","Сила цвета обложки",Enum("weak|medium|strong"),r#""strong""#),
+  ("appearance.tint","appearance","Подкраска интерфейса",Enum("calm|full|duo"),r#""full""#),
   ("appearance.glass","appearance","Прозрачность окна",Bool,"false"),
   ("appearance.opacity","appearance","Непрозрачность",Int(15,100),"80"),
   ("appearance.preset","appearance","Цветовая тема",Enum("neutral|amoled|crimson|nord|sky|mint|violet|blossom|sakura|terminal|aqua|sunset|slate"),r#""neutral""#),
   ("appearance.animations","appearance","Анимации",Bool,"true"),
   ("appearance.scale_window","appearance","Масштаб в окне",IntSet(&[75,90,100,110,125]),"100"),
-  ("appearance.scale_fullscreen","appearance","Масштаб на весь экран",IntSet(&[0,75,90,100,110,125]),"100"),
-  ("appearance.window_buttons","appearance","Кнопки окна",Enum("auto|windows|macos"),r#""auto""#),
+  ("appearance.scale_fullscreen","appearance","Масштаб на весь экран",IntSet(&[0,75,90,100,110,125]),"0"),
+  ("appearance.window_buttons","appearance","Кнопки окна",Enum("auto|windows|macos"),r#""windows""#),
   ("appearance.show_sources","appearance","Показывать площадки",Bool,"false"),
   ("appearance.font","appearance","Шрифт",Font,r#""Manrope Variable""#),
   ("appearance.font_size","appearance","Размер шрифта",IntSet(&[12,14,16,18,20]),"16"),
@@ -140,13 +140,13 @@ catalog!(
   ("appearance.progress_look","appearance","Вид прогресса",Enum("line|wave|groove"),r#""line""#),
   ("appearance.loading","appearance","Загрузка трека",Enum("color|ring"),r#""color""#),
   ("appearance.custom_styles","appearance","Свои стили",CustomStyles,"[]"),
-  ("appearance.app_icon","appearance","Значок приложения",Enum("glass|flat|bevel|puff|block|echo|well|chrome|carved|light|black|white"),r#""glass""#),
+  ("appearance.app_icon","appearance","Значок приложения",Enum("glass|flat|bevel|puff|block|echo|well|chrome|carved|light|black|white"),r#""puff""#),
   ("tabs.position","layout","Положение вкладок",Enum("left|top|bottom|right"),r#""left""#),
   ("tabs.style","layout","Вид вкладок",Enum("notch|titlebar|sonar|default|compact|full|round|floating"),r#""titlebar""#),
   ("tabs.expanded","layout","Раскрытая панель вкладок",Bool,"false"),
   ("tabs.float_x","layout","Положение вкладок по горизонтали",Number(0.,1.),"0.045"),
   ("tabs.float_y","layout","Положение вкладок по вертикали",Number(0.,1.),"0.5"),
-  ("tabs.adapt","layout","Подстраивать вкладки",Bool,"false"),
+  ("tabs.adapt","layout","Подстраивать вкладки",Bool,"true"),
   ("tabs.autohide","layout","Скрытие элементов",Bool,"false"),
   ("mini.style","layout","Стиль мини-плеера",Enum("off|full|rounded|hybrid|deck"),r#""hybrid""#),
   ("mini.position","layout","Положение мини-плеера",Enum("top|bottom|bottom_full|floating"),r#""bottom""#),
@@ -303,6 +303,12 @@ fn valid(rule: Rule, v: &Value) -> bool {
   }
 }
 
+/// Retired Windows-only preferences are still recognized on the wire, so old files
+/// remain readable. They have no configurable runtime representation now.
+pub(crate) fn fixed_preference(key: &str) -> bool {
+  matches!(key, "appearance.app_icon" | "appearance.font_weight")
+}
+
 pub(crate) fn valid_wire(key: &str, value: &Value) -> bool {
   field(key).is_some_and(|f| valid(f.rule,value))
 }
@@ -358,8 +364,10 @@ fn pairs_from_object(obj: &Value, rules: &[(&str, Rule)], defaults: Option<&Valu
 /// произвольных полей из старого объекта. Имя локального файла шрифта не попадает в профиль.
 pub(crate) fn wire_from_base(key: &str, base: &Value) -> Option<Value> {
   let f=field(key)?;
+  if fixed_preference(key) { return default_wire(key,None) }
   match (key,base.as_str()) {
-    ("tabs.style",Some("full")) => return Some(json!("default")),
+    ("tabs.style",Some("full" | "round")) => return Some(json!("default")),
+    ("appearance.window_buttons",Some("auto")) => return Some(json!("windows")),
     ("mini.position",Some("bottom_inset")) => return Some(json!("floating")),
     ("mini.progress",Some(v @ ("line"|"background"|"cover"))) => return Some(json!([v])),
     _ => {},
@@ -419,6 +427,7 @@ pub(crate) fn plan_import(before: &Pairs, requested: &Pairs) -> Result<ImportPla
   let mut blocked=Pairs::new();
   for (key,value) in requested {
     if !valid_wire(key,value) { return Err(ProfileError::Invalid) }
+    if fixed_preference(key) { continue }
     let old=before.get(key).ok_or(ProfileError::Invalid)?;
     let dj=key=="audio.blend" || key.starts_with("audio.blend_");
     if dj || (key=="audio.space" && value.as_i64().is_some_and(|v|v>2)) {
@@ -461,6 +470,27 @@ mod tests {
 
   fn one(k: &str, v: Value) -> Vec<u8> {
     serde_json::to_vec(&json!(["sonarprefs",2,"windows",[[k,v]]])).unwrap()
+  }
+
+  #[test]
+  fn old_fixed_windows_fields_decode_but_do_not_create_import_preview_rows() {
+    let old: Pairs = Pairs::from([
+      ("appearance.app_icon".into(),json!("echo")),
+      ("appearance.font_weight".into(),json!("700")),
+      ("appearance.mode".into(),json!("light"))
+    ]);
+    let bytes=encode(&old).unwrap();
+    assert_eq!(parse(&bytes).unwrap(),old);
+    let before=Pairs::from([
+      ("appearance.app_icon".into(),json!("puff")),
+      ("appearance.font_weight".into(),json!("auto")),
+      ("appearance.mode".into(),json!("dark"))
+    ]);
+    let plan=plan_import(&before,&old).unwrap();
+    assert_eq!(plan.allowed,Pairs::from([("appearance.mode".into(),json!("light"))]));
+    assert!(plan.blocked.is_empty()); // not a Deep restriction
+    assert_eq!(wire_from_base("appearance.app_icon",&json!("echo")),Some(json!("puff")));
+    assert_eq!(wire_from_base("appearance.font_weight",&json!("700")),Some(json!("auto")));
   }
 
   #[test]

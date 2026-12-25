@@ -112,12 +112,6 @@
       <!-- при наведении — две стрелки (как у обложки в нижнем плеере): откроется полноэкранный плеер -->
       <span class="expand" aria-hidden="true"><Icon name="expand" size={30} /></span>
     </button>
-    {#if settings.get('player.pip_cover') && track?.cover_url}
-      <!-- «обложка в обложке»: маленькая чёткая копия в углу поверх большой -->
-      {#key track.cover_url}
-        <img class="pip" src={offline.src(track.cover_url)} alt="" draggable="false" />
-      {/key}
-    {/if}
     {#if track}
       <button
         class="on-cover left"
@@ -217,7 +211,7 @@
     </div>
 
     <div class="row">
-      <div class="panel volume player-material player-material-layer" onwheel={(e) => player.setVolume(player.volume + (e.deltaY < 0 ? 0.05 : -0.05))}>
+      <div class="panel volume player-material player-material-layer">
         <Icon name={player.volume === 0 ? 'volumeOff' : 'volume'} size={17} />
         <input
           type="range"
@@ -420,26 +414,6 @@
   }
   .open-full:hover:not(:disabled) .expand :global(svg) {
     transform: none;
-  }
-  .pip {
-    position: absolute;
-    top: 14px;
-    right: 14px;
-    width: 30%;
-    aspect-ratio: 1;
-    border-radius: 10px;
-    object-fit: cover;
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.18),
-      0 10px 26px rgba(0, 0, 0, 0.55);
-    pointer-events: none;
-    animation: pip-in 0.45s var(--ease);
-  }
-  @keyframes pip-in {
-    from {
-      opacity: 0;
-      transform: translate(8px, -8px) scale(0.85);
-    }
   }
   .open-full:disabled {
     cursor: default;

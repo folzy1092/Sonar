@@ -1,4 +1,6 @@
 export default {
+  "Настройки и пресеты от других слушателей Sonar": "Ustawienia i presety od innych słuchaczy Sonar",
+  "Назад к сообществу": "Wróć do społeczności",
   "Пресеты эквалайзера от слушателей Sonar": "Presety korektora od słuchaczy Sonar",
   "Из сообщества": "Od społeczności",
   "Открыть пресеты сообщества": "Otwórz presety społeczności",

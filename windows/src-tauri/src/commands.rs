@@ -636,7 +636,17 @@ pub fn set_setting(
     core.yt_high.store(crate::services::yt_high(value.as_str()), Ordering::Relaxed);
     core.forget_streams();
   }
-  db.0.lock().unwrap().set_setting(&key, &value).map_err(err)?;
+  {
+    let store = db.0.lock().unwrap();
+    store.set_setting(&key, &value).map_err(err)?;
+    // Keep write and native effect ordered, including rapid Ctrl +/- keystrokes.
+    // Profile edits have their own scoped transaction and apply_profile_runtime.
+    if key == "appearance.scale_window" {
+      if let (Some(percent),Some(window)) = (value.as_f64(), app.get_webview_window("main")) {
+        crate::zoom::set(&window, "window", percent);
+      }
+    }
+  }
   // офлайн-режим — после записи: флаг и база не расходятся, если запись упала
   if key == crate::offline::KEY {
     crate::offline::switch(&app, crate::offline::from_setting::<String>(Ok(Some(value))));

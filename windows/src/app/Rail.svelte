@@ -682,14 +682,14 @@
     position: fixed;
     z-index: 25;
     justify-content: center;
-    gap: 22px;
+    gap: 12px;
     height: auto;
     margin: 0;
-    padding: 12px 0;
+    padding: 8px 0;
     cursor: grab;
     touch-action: none;
     box-shadow:
-      0 18px 40px oklch(0 0 0 / 0.35),
+      0 9px 24px oklch(0 0 0 / 0.30),
       var(--sheen);
   }
   .rail.float:global(.dragging) {

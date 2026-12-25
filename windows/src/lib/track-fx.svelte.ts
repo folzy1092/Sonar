@@ -11,6 +11,7 @@
 //   fade     — только обычный кроссфейд.
 // Перезапуск — снятием и постановкой класса `fx-run` (см. fx-layer.ts `restart`). «Меньше движения» —
 // только прозрачность: обложка проявляется, колец и дуги нет.
+import type { AnimTrack } from '../theme/style'
 import { player } from '../player/player.svelte'
 import { settings } from './settings.svelte'
 import { reducedMotion } from './motion'
@@ -22,18 +23,27 @@ export const fx = $state({ barsStartedAt: 0 })
 /** Длительность анимации смены трека по стилю (для снятия класса). */
 const DURATION: Record<string, number> = { classic: 450, echo: 620, signal: 520, edge: 640, tactile: 520, monolith: 600, fade: 0 }
 
-export function trackChange(root: ParentNode = document) {
-  const kind = settings.get('appearance.anim_track')
-  document.documentElement.dataset.fxTrack = kind
-  if (kind === 'fade') return
+export function trackChange(root: ParentNode = document, previewKind?: AnimTrack) {
+  const preview = previewKind !== undefined
+  const kind = previewKind ?? settings.get('appearance.anim_track')
+  if (preview && root instanceof HTMLElement) root.dataset.fxTrack = kind
+  else if (!preview) document.documentElement.dataset.fxTrack = kind
+  // Background transport changes never replay the private settings sample.
+  const nodes = (selector: string) => [...root.querySelectorAll(selector)].filter(el => preview || !el.closest('[data-fx-preview]'))
+  if (kind === 'fade') {
+    if (preview) for (const el of nodes('[data-fx-cover], [data-fx-title]')) {
+      el.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: reducedMotion() ? 120 : 320 })
+    }
+    return
+  }
   const ms = DURATION[kind] ?? 600
   const calm = reducedMotion()
-  for (const el of root.querySelectorAll('[data-fx-cover], [data-fx-title], [data-fx-leds]')) restart(el, 'fx-run', ms)
+  for (const el of nodes('[data-fx-cover], [data-fx-title], [data-fx-leds]')) restart(el, 'fx-run', ms)
   if (calm) return
-  if (kind === 'signal') fx.barsStartedAt = performance.now()
+  if (kind === 'signal' && !preview) fx.barsStartedAt = performance.now()
   if (kind === 'echo') {
     // три контурных кольца нового акцента от каждой видимой обложки
-    for (const el of root.querySelectorAll('[data-fx-cover]')) {
+    for (const el of nodes('[data-fx-cover]')) {
       const r = visible(el, { steady: true })
       if (!r) continue
       const radius = getComputedStyle(el).borderRadius
@@ -42,7 +52,7 @@ export function trackChange(root: ParentNode = document) {
   }
   if (kind === 'edge') {
     // световая дуга по рамке мини-плеера и обложки на странице плеера
-    for (const el of root.querySelectorAll('[data-fx-frame]')) {
+    for (const el of nodes('[data-fx-frame]')) {
       const r = visible(el, { steady: true })
       if (!r) continue
       spawn(r, '', 'fx-arc', 640, 0, { borderRadius: getComputedStyle(el).borderRadius })

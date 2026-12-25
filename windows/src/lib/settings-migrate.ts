@@ -7,7 +7,8 @@ const LEGACY: Record<string, Record<string, unknown>> = {
   // «Незнакомое» убрано из Sonar Mix (решение владельца 2026-11-18) — сохранённое читается как «Обычное»
   'wave.mode': { new: 'own' },
   // стиль вкладок «Полный» от «По умолчанию» не отличался и убран из «Вида» (2026-11-18)
-  'tabs.style': { full: 'default' },
+  'tabs.style': { full: 'default', round: 'default' },
+  'appearance.window_buttons': { auto: 'windows' },
   // «Снизу внутри» убрано из позиций мини-плеера (2026-11-18): ближе всего к нему — плавающий над низом
   'mini.position': { bottom_inset: 'floating' },
   // прогресс мини-плеера стал списком — можно несколько сразу (2026-11-18)

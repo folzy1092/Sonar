@@ -12,7 +12,7 @@ with sync_playwright() as pw:
     eq = page.get_by_role('button', name='Эквалайзер', exact=True)
     plus = page.get_by_role('button', name='Открыть пресеты сообщества')
     settings = page.get_by_role('complementary', name='Настройки', exact=True)
-    heading = settings.get_by_role('heading', name='Сообщество', exact=True)
+    heading = settings.get_by_role('heading', name='Эквалайзер', exact=True)
     first = settings.locator('[data-preset-id=first]')
     next_row = settings.locator('[data-preset-id=next]')
     own = settings.locator('[data-preset-id=mine]')
@@ -119,7 +119,7 @@ with sync_playwright() as pw:
     assert gain() == 0
     assert page.evaluate('!fixture.settingWrites.length')
 
-    # Retry keeps the route, and the settings sidebar opens the same catalog without involving chat.
+    # Retry keeps the route, and the settings sidebar opens the landing, not its remote catalog.
     page.evaluate('fixture.fail()')
     plus.click()
     expect(settings.get_by_text('Не получилось загрузить пресеты', exact=True)).to_be_visible()
@@ -130,7 +130,22 @@ with sync_playwright() as pw:
     expect(eq).to_be_focused()
     page.evaluate('fixture.settingsPanel.show()')
     settings.get_by_role('button', name='Сообщество', exact=True).click()
+    landing = settings.get_by_role('heading', name='Сообщество', exact=True)
+    expect(landing).to_be_focused()
+    entry = settings.get_by_role('button', name='Эквалайзер Пресеты эквалайзера от слушателей Sonar')
+    expect(entry).to_be_visible()
+    expect(first).to_have_count(0)
+    count = page.evaluate('fixture.requests.length')
+    entry.focus()
+    page.wait_for_timeout(200)
+    assert page.evaluate('fixture.requests.length') == count
+    page.keyboard.press('Enter')
+    expect(heading).to_be_focused()
     expect(first).to_be_visible()
     expect(settings.get_by_role('button', name='Назад к эквалайзеру')).to_have_count(0)
+    settings.get_by_role('button', name='Назад к сообществу').click()
+    expect(landing).to_be_focused()
+    expect(entry).to_be_visible()
+    expect(first).to_have_count(0)
     assert not errors, errors
     browser.close()

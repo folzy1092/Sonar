@@ -98,12 +98,7 @@
     ]}
     onchange={(v) => settings.set('player.cover_position', v)}
   />
-  <Switch
-    title={t('Обложка в обложке')}
-    hint={t('Маленькая чёткая обложка внутри большой размытой')}
-    on={settings.get('player.pip_cover')}
-    onchange={(v) => settings.set('player.pip_cover', v)}
-  />
+
 </Card>
 
 <Card title={t('Очередь')}>

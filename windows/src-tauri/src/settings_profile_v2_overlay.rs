@@ -27,7 +27,7 @@ fn load_overrides(conn: &Connection, scope: &str) -> rusqlite::Result<Pairs> {
   for row in rows {
     let (key,raw)=row?;
     if let Ok(value)=serde_json::from_str::<Value>(&raw)
-      && codec::valid_wire(&key,&value) {
+      && codec::valid_wire(&key,&value) && !codec::fixed_preference(&key) {
       values.insert(key,value);
     }
   }
@@ -86,7 +86,7 @@ pub(crate) fn apply(conn: &mut Connection, scope: &str, local_user: &str, langua
   if values.is_empty() || values.iter().any(|(k,v)| !codec::valid_wire(k,v)) { return Err(ProfileError::Invalid) }
   let tx=storage(conn.transaction())?;
   let mut overrides=storage(load_overrides(&tx,scope))?;
-  overrides.extend(values.clone());
+  overrides.extend(values.iter().filter(|(key,_)|!codec::fixed_preference(key)).map(|(key,value)|(key.clone(),value.clone())));
   let mut effective=load_base(&tx,local_user,language)?;
   effective.extend(overrides.clone());
   codec::validate_effective(&effective)?;
@@ -96,6 +96,7 @@ pub(crate) fn apply(conn: &mut Connection, scope: &str, local_user: &str, langua
         ON CONFLICT(scope,key) DO UPDATE SET wire_json=excluded.wire_json"
     ))?;
     for (key,value) in values {
+      if codec::fixed_preference(key) { continue }
       storage(write.execute(params![scope,key,value.to_string()]))?;
     }
   }
@@ -129,6 +130,20 @@ mod tests {
        INSERT INTO settings(user_id,key,value_json,rev) VALUES('local','overlay.monitor','\"unique-local-monitor\"',16)") .unwrap();
     init(&db).unwrap();
     db
+  }
+
+  #[test]
+  fn legacy_fixed_pref_records_are_read_as_fixed_and_never_advertised_on_reset() {
+    let mut db=setup();
+    db.execute("INSERT INTO settings(user_id,key,value_json,rev) VALUES('local','appearance.app_icon','\"echo\"',17)",[]).unwrap();
+    db.execute("INSERT INTO settings_profile_overrides(scope,key,wire_json) VALUES('guest','appearance.font_weight','\"700\"')",[]).unwrap();
+    assert!(read(&db,"guest").unwrap().is_empty());
+    let snap=snapshot(&db,"guest","local",None).unwrap();
+    assert_eq!(snap["appearance.app_icon"],"puff");
+    assert_eq!(snap["appearance.font_weight"],"auto");
+    let values=Pairs::from([("appearance.app_icon".into(),json!("black")),("appearance.font_weight".into(),json!("400"))]);
+    assert!(apply(&mut db,"guest","local",None,&values).unwrap().is_empty());
+    assert_eq!(snapshot(&db,"guest","local",None).unwrap(),snap);
   }
 
   #[test]

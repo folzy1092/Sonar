@@ -7,9 +7,9 @@ describe('windowButtonsLook', () => {
     expect(windowButtonsLook('windows', 'MacIntel')).toBe('windows')
   })
 
-  it('follows the platform on auto', () => {
+  it('maps legacy auto to Windows', () => {
     expect(windowButtonsLook('auto', 'Win32')).toBe('windows')
-    expect(windowButtonsLook('auto', 'MacIntel')).toBe('macos')
+    expect(windowButtonsLook('auto', 'MacIntel')).toBe('windows')
     expect(windowButtonsLook('auto', '')).toBe('windows')
   })
 })

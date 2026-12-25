@@ -107,9 +107,9 @@ export const DEFAULTS = {
   'system.reliability_queue': '' as string,
   'appearance.cover_theme': true,
   /** Насколько тема идёт за обложкой: поверхности темнее / светлее (palette.ts COVER_STRENGTH). */
-  'appearance.cover_strength': 'medium' as CoverStrength,
+  'appearance.cover_strength': 'strong' as CoverStrength,
   /** Подкраска интерфейса цветом темы: как раньше / весь интерфейс / два цвета обложки (palette.ts Tint). */
-  'appearance.tint': 'duo' as Tint,
+  'appearance.tint': 'full' as Tint,
   /** Прозрачность окна (Mica / Acrylic под окном, glass.rs). */
   'appearance.glass': false,
   /** Непрозрачность фона окна и карточек при прозрачности, % (100 — как без неё). */
@@ -120,9 +120,9 @@ export const DEFAULTS = {
   'appearance.animations': true,
   'appearance.scale_window': 100,
   /** Масштаб, когда окно развёрнуто; `0` — «Авто», как в окне. */
-  'appearance.scale_fullscreen': 100 as number,
+  'appearance.scale_fullscreen': 0 as number,
   /** Кнопки окна: `auto` — как в системе (на Windows — Windows), `windows` — значки, `macos` — три кружка. */
-  'appearance.window_buttons': 'auto' as 'auto' | 'windows' | 'macos',
+  'appearance.window_buttons': 'windows' as 'auto' | 'windows' | 'macos',
   /** Значок сервиса рядом с длительностью трека в списках («Показывать площадки»). */
   'appearance.show_sources': false,
   /** Шрифт интерфейса; по умолчанию — как в стиле Sonar (theme/style.ts). */
@@ -153,7 +153,7 @@ export const DEFAULTS = {
   /** «Классика» стала основным видом (2026-11-22): один раз переключаем на неё и тех, у кого был прежний стиль. */
   'appearance.classic_switched': false as boolean,
   /** Значок приложения: окно, панель задач и трей (Rust `app_icon.rs`); список — `lib/app-icons.ts`. */
-  'appearance.app_icon': 'glass' as AppIconId,
+  'appearance.app_icon': 'puff' as AppIconId,
   /** Панель вкладок (Интерфейс → Вкладки): где она, какая, подстраивается ли под страницу. */
   'tabs.position': 'left' as 'left' | 'top' | 'bottom' | 'right',
   /** `titlebar` — «Вкладки в заголовке» (основной с 2026-12-11: чёлка перекрывала левое меню): полоса над карточкой с
@@ -174,7 +174,7 @@ export const DEFAULTS = {
   'tabs.float_x': 0.045 as number,
   'tabs.float_y': 0.5 as number,
   /** Подстраивать вкладки: цвет панели — от страницы (подкраска обложки). */
-  'tabs.adapt': false,
+  'tabs.adapt': true,
   /** Скрытие элементов: мышь не двигается 3 с — панель вкладок и мини-плеер гаснут. */
   'tabs.autohide': false,
   /** Кеширование треков: прослушанное складывается на диск и играет оттуда (track_cache.rs). */
@@ -482,16 +482,24 @@ class Settings {
 
   /** Includes fields owned by specialized player stores, not just entries in DEFAULTS. */
   effectiveValue(key: string): unknown {
+    if (key === 'appearance.app_icon' || key === 'appearance.font_weight') return this.normalValue(key)
     return this.hasProfileOverride(key) ? this.profileListDrafts[key] ?? this.profileOverrides[key] : this.normalValue(key)
   }
 
   normalValue(key: string): unknown {
+    // Removed choices must not remain hidden, unchangeable customizations on Windows.
+    // Keep storage/wire compatibility with legacy profiles, but the effective value is fixed.
+    if (key === 'appearance.app_icon') return 'puff'
+    if (key === 'appearance.font_weight') return 'auto'
     const value = this.values[key]
     return value == null && Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key as SettingKey] : value
   }
 
   get<K extends SettingKey>(key: K): Value<K> {
-    return this.effectiveValue(key) as Value<K>
+    const value = this.effectiveValue(key)
+    if (key === 'tabs.style' && (value === 'round' || value === 'full')) return 'default' as Value<K>
+    if (key === 'appearance.window_buttons' && value === 'auto') return 'windows' as Value<K>
+    return value as Value<K>
   }
 
   async saveReviewedAccount(id: string) {

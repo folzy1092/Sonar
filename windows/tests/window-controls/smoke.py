@@ -52,11 +52,14 @@ with sync_playwright() as pw:
         expect(slider).to_have_value("1")
         slider.hover()
         p.mouse.wheel(0, 100)
-        expect(slider).to_have_value("0.95")
+        expect(slider).to_have_value("1")
         p.evaluate("fixture.full()")
         full = p.locator("footer")
         full_slider = full.get_by_role("slider", name="Громкость")
-        expect(full_slider).to_have_value("0.95")
+        expect(full_slider).to_have_value("1")
+        full_slider.hover()
+        p.mouse.wheel(0, -100)
+        expect(full_slider).to_have_value("1")
         assert full_slider.bounding_box()["height"] >= 24
         full_slider.focus()
         full_slider.press("Home")
@@ -65,7 +68,15 @@ with sync_playwright() as pw:
         expect(slider).to_have_value("0")
         p.evaluate("fixture.setMac()")
         expect(titlebar.locator(".lights .light")).to_have_count(3)
+        p.evaluate("fixture.queue()")
+        queue = p.locator("#queue-demo").get_by_role("radiogroup", name="Положение очереди")
+        q = [queue.get_by_role("radio", name=label).locator(".queue") for label in ("Снизу", "Слева", "Справа")]
+        bounds = [x.evaluate("(el) => ({x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight})") for x in q]
+        assert bounds[0]["w"] > bounds[0]["h"], bounds
+        assert bounds[1]["x"] < bounds[2]["x"], bounds
+        for x in q:
+            expect(x.locator("svg")).to_be_visible()
         assert not errors, errors
-        print(f"{width}px: controls, restore label, bell, drag region and keyboard/wheel volume OK")
+        print(f"{width}px: controls, restore label, bell, drag region and keyboard volume and scroll isolation OK")
         p.close()
     browser.close()

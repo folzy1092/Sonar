@@ -26,6 +26,7 @@
   import { ICONS } from '../../lib/service-icons'
   import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
+  import { confirm } from '../../lib/confirm.svelte'
   import { LOGIN_NOTES, siteLoginWipeFailed, statusOf, type ServiceInfo } from '../../lib/services'
 
   let {
@@ -53,6 +54,7 @@
   const isConnected = $derived(!!current?.connected)
   const accountName = $derived(current ? ('account_name' in current ? current.account_name : current.name) : null)
   const premium = $derived(current?.premium === true)
+  const needsLogin = $derived(info.id === 'sc' && current?.reauth_required === true)
   const statusText = $derived(
     isConnected ? (accountName ? t(info.status.connectedAs, { name: accountName }) : t(info.status.connected)) : t(info.status.disconnected),
   )
@@ -154,7 +156,9 @@
   }
 
   async function disconnect() {
-    if (busy) return
+    if (busy || lock.waiting !== null || lock.busy !== null) return
+    if (!await confirm.ask({ title: `${t('Отключить')}: ${t(info.name)}?`, yes: t('Отключить'), no: t('Отмена'), danger: true })) return
+    if (busy || lock.waiting !== null || lock.busy !== null) return
     busy = true
     try {
       await wipe()
@@ -165,7 +169,9 @@
 
   /** Другой аккаунт: отключить, стереть вход на сайте и сразу открыть окно входа на чистой странице. */
   async function otherAccount() {
-    if (busy) return
+    if (busy || lock.waiting !== null || lock.busy !== null) return
+    if (!await confirm.ask({ title: `${t('Другой аккаунт')}: ${t(info.name)}?`, yes: t('Другой аккаунт'), no: t('Отмена') })) return
+    if (busy || lock.waiting !== null || lock.busy !== null) return
     busy = true
     let cleared = false
     try {
@@ -181,28 +187,28 @@
   <header>
     <span class="logo {info.id}"><SourceIcon service={info.id} size={iconSize} plain /></span>
     <div>
-      <h2>
-        {t(info.name)}
+      <div class="identity">
+        <h2>{t(info.name)}</h2>
         {#if premium}<span class="pill" transition:pop>{t('Премиум')}</span>{/if}
-      </h2>
+      </div>
       <p>{statusText}</p>
-      {#if info.id === "sc" && current?.reauth_required}<p role="status">{t("Войди в SoundCloud заново")}</p>{/if}
+      {#if needsLogin}<p role="status">{t("Войди в SoundCloud заново")}</p>{/if}
     </div>
-    {#if isConnected}
-      {#if canLogin}
-        <button class="ghost" disabled={busy || lock.waiting !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
-      {/if}
-      <button class="ghost" disabled={busy} onclick={disconnect}>{t('Отключить')}</button>
-    {/if}
   </header>
 
-  {#if canLogin || canKey}
+  {#if canLogin || canKey || isConnected}
     <div class="one">
       {#if canLogin}
-        <button class="primary big" disabled={lock.waiting !== null} onclick={login}>{loginText}</button>
+        <button class:primary={!isConnected || !relogin || needsLogin} class:ghost={isConnected && relogin && !needsLogin} disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={login}>{loginText}</button>
       {/if}
       {#if canKey}
-        <button class="toggle" class:on={manual} onclick={() => (manual = !manual)}>{t('Вручную')}</button>
+        <button class="ghost" class:on={manual} aria-expanded={manual} disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={() => (manual = !manual)}>{t('Вручную')}</button>
+      {/if}
+      {#if isConnected}
+        {#if canLogin}
+          <button class="ghost" disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
+        {/if}
+        <button class="ghost" disabled={busy || lock.waiting !== null || lock.busy !== null} onclick={disconnect}>{t('Отключить')}</button>
       {/if}
     </div>
   {/if}
@@ -247,33 +253,33 @@
 
 <style>
   .one {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
     gap: 8px;
     margin-top: 16px;
   }
-  .primary.big {
-    height: 40px;
-    padding: 0 20px;
-  }
-  .toggle {
-    height: 40px;
-    padding: 0 14px;
-    border-radius: 12px;
+  .one > button {
+    min-height: 36px;
+    height: auto;
+    padding: 7px 10px;
+    text-align: center;
     font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
-    color: var(--text-3);
-    transition:
-      color var(--fast) var(--ease),
-      background var(--fast) var(--ease);
+    overflow-wrap: anywhere;
   }
-  .toggle:hover,
-  .toggle.on {
+  .ghost.on {
     color: var(--text);
     background: var(--hover);
   }
+  .ghost:disabled {
+    opacity: .5;
+    cursor: default;
+  }
   /* ширину задаёт сетка карточек в Services.svelte (1–2 колонки по ширине панели) */
   .svc {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     padding: 18px 20px 20px;
     border-radius: var(--radius-l);
@@ -294,13 +300,20 @@
     flex: 1;
     min-width: 0;
   }
+  .identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
   h2 {
+    overflow-wrap: anywhere;
     font-size: calc(17px * var(--fs, 1));
     font-weight: 700;
   }
   .pill {
     display: inline-block;
-    margin-left: 8px;
+    white-space: nowrap;
     padding: 2px 8px;
     border-radius: 999px;
     background: var(--surface-3);
@@ -313,10 +326,12 @@
     margin: 2px 0 0;
     font-size: calc(13px * var(--fs, 1));
     color: var(--text-3);
+    overflow-wrap: anywhere;
   }
   .logo {
     display: grid;
     place-items: center;
+    flex: none;
     width: 40px;
     height: 40px;
     border-radius: var(--radius-m);
@@ -402,7 +417,7 @@
     border: 1px solid var(--border-strong);
     color: var(--text-2);
   }
-  .ghost:hover {
+  .ghost:hover:not(:disabled) {
     color: var(--text);
     background: var(--hover);
   }

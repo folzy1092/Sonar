@@ -9,21 +9,21 @@ describe('как открываются настройки', () => {
     expect(isShutter('bottom')).toBe(true)
   })
 
-  it('вкладки сбоку — прежний выезд с 3D-наклоном', () => {
-    expect(openMode('left', 'default')).toBe('left')
-    expect(openMode('right', 'round')).toBe('right')
+  it('вкладки сбоку — шторка сверху', () => {
+    expect(openMode('left', 'default')).toBe('top')
+    expect(openMode('right', 'round')).toBe('top')
     expect(isShutter('left')).toBe(false)
     expect(isShutter('right')).toBe(false)
   })
 
-  it('плавающая панель живёт как левая', () => {
-    expect(openMode('top', 'floating')).toBe('left')
-    expect(openMode('right', 'floating')).toBe('left')
+  it('плавающая панель сохраняет положение, настройки сверху', () => {
+    expect(openMode('top', 'floating')).toBe('top')
+    expect(openMode('right', 'floating')).toBe('top')
   })
 
   it('«Чёлка» — как левая (боковой панели нет), «Вкладки в заголовке» — шторка сверху; позиция им не указ', () => {
-    expect(openMode('right', 'notch')).toBe('left')
-    expect(openMode('bottom', 'notch')).toBe('left')
+    expect(openMode('right', 'notch')).toBe('top')
+    expect(openMode('bottom', 'notch')).toBe('top')
     expect(openMode('left', 'titlebar')).toBe('top')
     expect(placeTabs('bottom', 'titlebar')).toBe('top')
   })

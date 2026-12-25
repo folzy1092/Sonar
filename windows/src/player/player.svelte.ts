@@ -430,10 +430,13 @@ class Player {
         this.blend.abort()
       }
     })
-    addEventListener('timeupdate', () => this.onTime())
-    // до метаданных currentTime = 0 ничего не значит (смена src) — держим позицию из place()
+    // The logical queue entry changes before the reused native element is mounted to its new source.
+    // An event from A must not latch A's position into B's monotonic clock, even for equal refs.
+    // HLS may already be attached while currentTime is still 0 before metadata; preserve place().
+    const ownsTimeline = () => this.speedDeck === a && a.readyState !== HTMLMediaElement.HAVE_NOTHING
+    addEventListener('timeupdate', () => { if (ownsTimeline()) this.onTime() })
     const tick = (fn: () => void) => () => {
-      if (a.readyState === HTMLMediaElement.HAVE_NOTHING) return
+      if (!ownsTimeline()) return
       fn()
       this.syncFrames()
     }
@@ -1213,7 +1216,12 @@ class Player {
     hls?.on(Hls.Events.FRAG_LOADED, () => token === this.loadToken && this.loadProgress !== null && this.stage(0.9))
     this.hls = hls
     this.applySpeed()
-    if (a === this.audio) this.rateSource = { el: a, ref }
+    if (a === this.audio) {
+      this.rateSource = { el: a, ref }
+      // A new source owns the timeline now. Invalidate the previous source's monotonic floor;
+      // keep the current intent (including an explicit seek during loading).
+      this.place(intent.startMs)
+    }
     this.listenedMs = 0
     this.startedAt = Date.now()
     this.lastTick = 0

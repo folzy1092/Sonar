@@ -142,7 +142,7 @@
   .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
-    align-items: start;
+    align-items: stretch;
     gap: 12px;
     margin-bottom: 14px;
     transition: opacity 0.2s ease;

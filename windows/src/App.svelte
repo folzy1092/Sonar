@@ -16,6 +16,8 @@
   import Library from './pages/Library.svelte'
   import Search from './pages/Search.svelte'
   import Player from './pages/Player.svelte'
+  import { scaleShortcut } from './lib/window-scale'
+  import { setWindowScale } from './lib/window-scale.svelte'
   import SettingsPanel from './pages/SettingsPanel.svelte'
   import { settingsPanel } from './pages/settings-section.svelte'
   import PlaylistPage from './pages/PlaylistPage.svelte'
@@ -366,6 +368,12 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    const scale = hotkeys.suspended ? undefined : scaleShortcut(e, settings.get('appearance.scale_window'))
+    if (scale !== undefined) {
+      e.preventDefault()
+      setWindowScale(scale)
+      return
+    }
     if (e.key === 'Escape' && settingsPanel.open && !lyrics.fullscreen) return settingsPanel.close()
     // сочетания из Приложение → Клавиши внутри окна (по всей системе их ставит Rust)
     hotkeys.handleKey(e)
@@ -386,7 +394,7 @@
 <SettingsPanel />
 
 <div class="stage">
-<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={away} style:--island-w={islandW ? `${islandW}px` : null}>
+<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={settingsPanel.open} style:--island-w={islandW ? `${islandW}px` : null}>
   {#if tabsAt === 'top' && !floatTabs && !titleTabs}
     <!-- островок вкладок сверху узкий — окно таскается и за пустое место вокруг него -->
     <div class="top-drag" data-tauri-drag-region></div>

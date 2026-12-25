@@ -435,7 +435,7 @@ impl Store {
         "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''))
          ON CONFLICT(ref) DO UPDATE SET title = COALESCE(NULLIF(?2, ''), title), artist = COALESCE(NULLIF(?3, ''), artist),
-           artists_json = CASE WHEN ?3 <> '' THEN ?4 ELSE artists_json END, album_json = ?5,
+           artists_json = CASE WHEN ?3 = '' OR (?4 = '[]' AND ?3 = artist) THEN artists_json ELSE ?4 END, album_json = ?5,
            duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
            cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = ?8, fetched_at = ?9,
            tags = COALESCE(NULLIF(?10, ''), tags)",
@@ -1041,6 +1041,21 @@ mod tests {
       plays: None,
       tags: None,
     }
+  }
+
+  #[test]
+  fn sparse_track_sync_keeps_existing_artist_credits_only_for_same_name() {
+    let mut store = Store::memory().unwrap();
+    let mut original = track("sc:1");
+    original.artists[0].avatar_url = Some("verified-avatar".into());
+    store.upsert_tracks(&[original.clone()]).unwrap();
+    let mut sparse = original.clone();
+    sparse.artists.clear();
+    store.upsert_tracks(&[sparse.clone()]).unwrap();
+    assert_eq!(store.tracks(&["sc:1".into()]).unwrap()[0].artists, original.artists);
+    sparse.artist = "other".into();
+    store.upsert_tracks(&[sparse]).unwrap();
+    assert!(store.tracks(&["sc:1".into()]).unwrap()[0].artists.is_empty());
   }
 
   #[test]

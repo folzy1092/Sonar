@@ -9,7 +9,7 @@
   import LookText from './LookText.svelte'
   import LookShape from './LookShape.svelte'
   import TabsView from './TabsView.svelte'
-  import AppIconPicker from './AppIconPicker.svelte'
+  import Icon from '../../components/Icon.svelte'
   import { rise } from '../../lib/motion'
   import { settings } from '../../lib/settings.svelte'
   import { PRESETS, theme } from '../../theme/theme.svelte'
@@ -18,6 +18,21 @@
 
   const cover = $derived(settings.get('appearance.cover_theme'))
   const preset = $derived(settings.get('appearance.preset'))
+  let advanced = $state(false)
+  function pickCover() {
+    if (!cover) {
+      settings.set('appearance.cover_strength', 'strong')
+      settings.set('appearance.tint', 'full')
+      theme.setEnabled(true)
+      advanced = false
+    }
+  }
+  function pickPreset(id: string) {
+    if (cover || preset !== id) {
+      theme.setPreset(id)
+      advanced = false
+    }
+  }
 
   /** Образец темы: два кружка — фон и акцент. */
   function swatch(c: RGB | null, black = false): [string, string] {
@@ -43,10 +58,20 @@
 </script>
 
 {#snippet tile(title: string, colors: [string, string], on: boolean, pick: () => void)}
-  <button class="theme" class:on onclick={pick}>
-    <span class="dots"><i style:background={colors[0]}></i><i style:background={colors[1]}></i></span>
-    <span>{title}</span>
-  </button>
+  <div class="theme-wrap">
+    <button class="theme" class:on aria-pressed={on} onclick={pick} oncontextmenu={(event) => {
+      event.preventDefault()
+      if (on) advanced = !advanced
+    }}>
+      <span class="dots"><i style:background={colors[0]}></i><i style:background={colors[1]}></i></span>
+      <span>{title}</span>
+    </button>
+    {#if on}
+      <button class="theme-more" aria-label={t('Настроить выбранную тему')} aria-expanded={advanced} aria-controls="theme-advanced" onclick={() => (advanced = !advanced)}>
+        <Icon name="dots" size={16} />
+      </button>
+    {/if}
+  </div>
 {/snippet}
 
 <Card>
@@ -64,13 +89,14 @@
   />
   <p class="caption">{t('Цвет')}</p>
   <div class="themes">
-    {@render tile(t('Под трек'), swatch(theme.accent ?? [196, 164, 132]), cover, () => theme.setEnabled(true))}
+    {@render tile(t('Под трек'), swatch(theme.accent ?? [196, 164, 132]), cover, pickCover)}
     {#each PRESETS as p (p.id)}
-      {@render tile(p.title, swatch(p.accent, p.black), !cover && preset === p.id, () => theme.setPreset(p.id))}
+      {@render tile(p.title, swatch(p.accent, p.black), !cover && preset === p.id, () => pickPreset(p.id))}
     {/each}
   </div>
-  {#if cover}
-    <div transition:rise={{ y: 6 }}>
+  {#if advanced}
+    <div id="theme-advanced" transition:rise={{ y: 6 }}>
+      {#if cover}
       <Choice
         title={t('Сила темы под обложку')}
         hint={t('Насколько фон и карточки темнеют под тёмную обложку и светлеют под светлую')}
@@ -80,8 +106,7 @@
         options={strengths}
         onchange={(v) => settings.set('appearance.cover_strength', v)}
       />
-    </div>
-  {/if}
+      {/if}
   <Choice
     title={t('Подкраска')}
     hint={t(TINT_HINTS[tint])}
@@ -91,12 +116,14 @@
     options={tints}
     onchange={(v) => settings.set('appearance.tint', v)}
   />
+    </div>
+  {/if}
 </Card>
 
 <Card title={t('Прозрачность')}>
   <Switch
     title={t('Прозрачность')}
-    hint={t('Системное стекло под окном (Windows 11: Mica, Windows 10: Blur)')}
+    hint={t('Системное стекло под окном')}
     on={settings.get('appearance.glass')}
     onchange={(v) => settings.set('appearance.glass', v)}
   />
@@ -115,12 +142,9 @@
   {/if}
 </Card>
 
-<Card title={t('Текст')}><LookText /></Card>
 <Card title={t('Форма')}><LookShape /></Card>
 <Card title={t('Вкладки')}><TabsView /></Card>
-<Card title={t('Значок приложения')} hint={t('Меняет значок окна, панели задач и трея. Ярлыки и закреплённая кнопка на панели задач остаются прежними: их значок берёт Windows из самого exe')}>
-  <AppIconPicker />
-</Card>
+<Card title={t('Текст')}><LookText /></Card>
 
 <style>
   .caption {
@@ -136,7 +160,16 @@
     gap: 8px;
     padding-bottom: 12px;
   }
+  .theme-wrap { position: relative; min-width: 0; }
+  .theme-more {
+    position: absolute; top: 3px; right: 3px;
+    width: 30px; height: 30px; display: grid; place-items: center;
+    border-radius: var(--radius-m); color: var(--text-2);
+  }
+  .theme-more:hover { color: var(--text); background: var(--hover); }
   .theme {
+    width: 100%; height: 100%;
+
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -153,9 +186,6 @@
   }
   .theme:hover {
     background: var(--hover);
-  }
-  .theme:active {
-    transform: scale(0.95);
   }
   .theme.on {
     background: var(--surface-3);

@@ -5,7 +5,6 @@
   import Choice from '../../components/settings/Choice.svelte'
   import Switch from '../../components/settings/Switch.svelte'
   import { settings } from '../../lib/settings.svelte'
-  import { api } from '../../lib/api'
   import { RADII } from '../../theme/look'
   import { windowButtonsLook } from '../../lib/window-buttons'
   import { t } from '../../lib/i18n.svelte'
@@ -13,14 +12,8 @@
   const radius = $derived(RADII[settings.get('appearance.corner_radius')] ?? RADII.rounded)
   const mac = $derived(windowButtonsLook(settings.get('appearance.window_buttons'), navigator.platform) === 'macos')
 
-  const PERCENTS = [75, 90, 100, 110, 125]
-  const scales = PERCENTS.map((n) => ({ id: n, label: `${n}%` }))
-  const fullScales = $derived([{ id: 0, label: t('Авто') }, ...scales])
-
-  function setScale(key: 'appearance.scale_window' | 'appearance.scale_fullscreen', v: number) {
-    settings.set(key, v)
-    void api.setZoom(key === 'appearance.scale_window' ? 'window' : 'fullscreen', v).catch(() => {})
-  }
+  import { SCALE_STEPS, setWindowScale } from '../../lib/window-scale.svelte'
+  const scales = SCALE_STEPS.map((n) => ({ id: n, label: `${n}%` }))
 </script>
 
 <Choice
@@ -70,9 +63,8 @@
   hint={t('Свернуть, развернуть и закрыть: в духе Windows или macOS')}
   wide
   fill
-  value={settings.get('appearance.window_buttons')}
+  value={mac ? 'macos' : 'windows'}
   options={[
-    { id: 'auto' as const, label: t('Авто') },
     { id: 'windows' as const, label: 'Windows' },
     { id: 'macos' as const, label: 'macOS' },
   ]}
@@ -99,16 +91,7 @@
   {/snippet}
 </Choice>
 
-<Choice title={t('Масштаб в окне')} hint={t('Размер интерфейса в обычном окне')} wide fill value={settings.get('appearance.scale_window')} options={scales} onchange={(v) => setScale('appearance.scale_window', v)} />
-<Choice
-  title={t('Масштаб на весь экран')}
-  hint={t('Когда окно развёрнуто; «Авто»: как в окне')}
-  wide
-  fill
-  value={settings.get('appearance.scale_fullscreen')}
-  options={fullScales}
-  onchange={(v) => setScale('appearance.scale_fullscreen', v)}
-/>
+<Choice title={t('Масштаб')} hint={t('Ctrl + / Ctrl − / Ctrl 0')} wide fill value={settings.get('appearance.scale_window')} options={scales} onchange={setWindowScale} />
 
 <Switch
   title={t('Анимации')}

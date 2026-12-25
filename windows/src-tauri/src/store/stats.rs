@@ -322,7 +322,18 @@ impl Store {
   pub(super) fn artist_face(&self, name: &str) -> Result<(Option<String>, Option<String>)> {
     let mut st = self.db.prepare("SELECT DISTINCT artists_json FROM tracks WHERE artist = ?1 COLLATE NOCASE AND artists_json IS NOT NULL")?;
     let rows = st.query_map([name], |r| r.get::<_, String>(0))?;
-    Ok(exact_artist_face(name, rows.flatten().filter_map(|json| serde_json::from_str::<Vec<ArtistRef>>(&json).ok()).flatten()))
+    let (reference, mut avatar) = exact_artist_face(name, rows.flatten().filter_map(|json| serde_json::from_str::<Vec<ArtistRef>>(&json).ok()).flatten());
+    // An opened artist page supplies a richer cached card than some providers' track credits
+    // (YouTube/Spotify omit the artist photo). Never resolve a name to an arbitrary catalog row.
+    if avatar.is_none() {
+      if let Some(ref_) = &reference {
+        let catalog = self.saved_artist(ref_)?;
+        if let Some(card) = catalog.filter(|card| &card.ref_ == ref_) {
+          avatar = exact_artist_face(name, [ArtistRef { ref_: card.ref_, name: card.name, avatar_url: card.avatar_url }]).1;
+        }
+      }
+    }
+    Ok((reference, avatar))
   }
 }
 
@@ -402,6 +413,10 @@ mod tests {
       ).unwrap();
     };
     insert("sc:1", "Artist", &[credit("sca:99", "Uploader", Some("other")), credit("sca:42", "ARTIST", None)]);
+    store.put_catalog("sca:42", "artist", &serde_json::json!({"ref":"sca:42", "name":"Artist", "avatar_url":"catalog-avatar"})).unwrap();
+    assert_eq!(store.artist_face("Artist").unwrap(), (Some("sca:42".into()), Some("catalog-avatar".into())));
+    store.put_catalog("sca:42", "artist", &serde_json::json!({"ref":"sca:42", "name":"Different artist", "avatar_url":"wrong-avatar"})).unwrap();
+    assert_eq!(store.artist_face("Artist").unwrap(), (Some("sca:42".into()), None));
     insert("sc:2", "artist", &[credit("sca:42", "Artist", Some("artist-avatar"))]);
     assert_eq!(store.artist_face("Artist").unwrap(), (Some("sca:42".into()), Some("artist-avatar".into())));
     insert("sc:3", "Artist", &[credit("sca:55", "Artist", Some("namesake-avatar"))]);

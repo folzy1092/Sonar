@@ -51,7 +51,7 @@
         title={maximized ? t('Восстановить') : t('Развернуть')}
         onclick={toggleMaximizeWindow}
       >
-        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 8V4h4M8 4v4H4" /></svg>
+        <svg viewBox="0 0 12 12" aria-hidden="true">{#if maximized}<path d="M3 3h4v4ZM9 9H5V5Z" />{:else}<path d="M3 7V3h4ZM9 5v4H5Z" />{/if}</svg>
       </button>
     </div>
   {:else}
@@ -98,54 +98,48 @@
   .ctl.close:hover {
     color: var(--danger);
   }
-  /* macOS: три серых кружка 12 px; цвет и знак проступают только у кнопки под курсором (решение владельца 2026-11-28) */
+  /* Colored traffic lights; hover/focus reveals the glyphs as a group. */
   .lights {
     display: flex;
-    gap: 8px;
-    padding: 0 8px 0 6px;
+    gap: 2px;
+    padding: 0 6px;
   }
   .light {
     display: grid;
     place-items: center;
+    position: relative;
+    width: 23px;
+    height: 32px;
+    border-radius: 999px;
+  }
+  .light::before {
+    content: '';
+    position: absolute;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
     width: 12px;
     height: 12px;
+    border: 1px solid oklch(0 0 0 / 0.13);
     border-radius: 50%;
-    background: color-mix(in srgb, var(--text) 22%, transparent);
-    transition:
-      transform var(--fast) var(--ease),
-      filter var(--fast) var(--ease),
-      background-color var(--fast) var(--ease);
+    background: var(--light-color);
   }
-  .light.close:hover,
-  .light.close:focus-visible {
-    background: #ff5f57;
-  }
-  .light.min:hover,
-  .light.min:focus-visible {
-    background: #febc2e;
-  }
-  .light.max:hover,
-  .light.max:focus-visible {
-    background: #28c840;
-  }
-  .light:active {
-    transform: scale(0.88);
-    filter: brightness(0.85);
-  }
+  .light.close { --light-color: #ff5f57; }
+  .light.min { --light-color: #febc2e; }
+  .light.max { --light-color: #28c840; }
+  .light:active::before { filter: brightness(0.82); }
   .light svg {
-    width: 8px;
-    height: 8px;
+    position: relative;
+    width: 10px;
+    height: 10px;
     fill: none;
-    stroke: rgba(0, 0, 0, 0.55);
+    stroke: oklch(0 0 0 / 0.72);
     stroke-width: 1.4;
     stroke-linecap: round;
     opacity: 0;
     transition: opacity var(--fast) var(--ease);
   }
-  .light:hover svg,
-  .light:focus-visible svg {
-    opacity: 1;
-  }
+  .lights:hover svg,
+  .lights:focus-within svg { opacity: 1; }
   .ctl:disabled {
     opacity: 0.3;
     cursor: default;

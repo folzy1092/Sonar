@@ -148,6 +148,7 @@ export default {
   'Нет': 'Keine',
   'Маленькое': 'Klein',
   'Большое': 'Groß',
+  'Ctrl + / Ctrl − / Ctrl 0': 'Ctrl + / Ctrl − / Ctrl 0',
   'Масштаб в окне': 'Skalierung im Fenster',
   'Размер интерфейса в обычном окне': 'Größe der Oberfläche im normalen Fenster',
   'Масштаб на весь экран': 'Skalierung im Vollbild',

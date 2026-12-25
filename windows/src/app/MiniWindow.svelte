@@ -32,6 +32,7 @@
   const fit = $derived(kind === 'mini')
   const zoom = $derived(fit ? miniScale(winW, winH) : shown.scale / 100)
   const tall = $derived(fit && miniTall(winH, zoom))
+  const overlayTall = $derived(kind === 'overlay' && winH / zoom >= 43)
 
   const cmd = (c: MiniCmd) => void emit('mini:cmd', c)
 
@@ -130,6 +131,7 @@
   <div
     class="mini"
     class:island
+    class:overlay={kind === 'overlay'}
     class:square={shown.shape === 'square'}
     class:fit
     class:tall
@@ -138,11 +140,11 @@
     style:zoom
     data-tauri-drag-region
   >
-    {@render art(island ? 26 : fit ? null : 44)}
+    {@render art(fit ? null : Math.max(20, Math.min(island ? 32 : 46, winH / zoom - 12)))}
     <div class="meta" data-tauri-drag-region>
       {#key s.title}
-        <b data-tauri-drag-region>{s.title ?? t('Ничего не играет')}</b>
-        {#if !island}<small data-tauri-drag-region>{s.artist ?? 'Sonar'}</small>{/if}
+        <b data-tauri-drag-region title={s.title ?? undefined}>{s.title ?? t('Ничего не играет')}</b>
+        {#if !island || overlayTall}<small title={s.artist ?? undefined} data-tauri-drag-region>{s.artist ?? 'Sonar'}</small>{/if}
       {/key}
     </div>
     {@render controls(false, !island)}
@@ -213,8 +215,8 @@
   }
   /* Остров — капсула: обложка-кружок, название и две кнопки */
   .mini.island {
-    gap: 8px;
-    padding: 0 6px 0 5px;
+    gap: 7px;
+    padding: 0 8px 0 6px;
     border-radius: 999px;
     background: color-mix(in srgb, #000 calc(var(--a, 94) * 1%), transparent);
     color: #fff;
@@ -229,13 +231,23 @@
   .mini.island .art {
     border-radius: 50%;
   }
+  .mini.overlay {
+    gap: 8px;
+    padding: 0 8px;
+    /* The window overlays other apps by design; keep text readable through the selected opacity. */
+    background: color-mix(in srgb, var(--surface-1) calc(var(--a, 94) * 1%), transparent);
+  }
+  .mini.overlay.island {
+    background: color-mix(in srgb, #000 calc(var(--a, 94) * 1%), transparent);
+    gap: 6px;
+  }
   .mini.island .meta b {
     font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
   }
   .mini.island .play {
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
   }
   .art {
     flex: none;
@@ -331,14 +343,34 @@
     opacity: 0;
     transition: opacity var(--fast) var(--ease);
   }
-  .mini:hover .x {
+  .mini:hover .x,
+  .mini:focus-within .x {
     opacity: 1;
   }
-  .mini.island .x {
-    top: 50%;
-    right: auto;
-    left: 2px;
-    translate: 0 -50%;
+  .mini.overlay .x {
+    position: static;
+    flex: none;
+    width: 20px;
+    height: 24px;
+    border-radius: 6px;
+    background: transparent;
+    translate: none;
+    opacity: .65;
+  }
+  .mini.overlay .x:hover,
+  .mini.overlay .x:focus-visible {
+    opacity: 1;
+    color: var(--text);
+  }
+  .mini.overlay .ctl {
+    flex: none;
+    gap: 0;
+  }
+  .mini.overlay .ic {
+    width: 26px;
+  }
+  .mini.overlay.island .meta small {
+    font-size: calc(10px * var(--fs, 1));
   }
   /* Полноэкранный: затемнение на весь экран и большая карточка по центру */
   .full {

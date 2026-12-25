@@ -17,7 +17,8 @@
 }
 
 /* ---- смена трека: обложки и заголовки ---- */
-:root[data-fx-track='echo'] [data-fx-cover].fx-run {
+:root[data-fx-track='echo'] [data-fx-cover].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='echo'] [data-fx-cover].fx-run {
   animation: fx-cover-echo 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-cover-echo {
@@ -26,7 +27,8 @@
   }
 }
 /* «дыхание» заголовка по оси ширины — только у шрифтов заголовков с осью wdth */
-:root[data-fx-track='echo'].display-wdth [data-fx-title].fx-run {
+:root[data-fx-track='echo'].display-wdth [data-fx-title].fx-run:not([data-fx-preview] *),
+:root.display-wdth [data-fx-preview][data-fx-track='echo'] [data-fx-title].fx-run {
   animation: fx-breathe 0.56s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-breathe {
@@ -34,8 +36,10 @@
     font-stretch: 112%;
   }
 }
-:root[data-fx-track='signal'] [data-fx-cover].fx-run,
-:root[data-fx-track='signal'] [data-fx-title].fx-run {
+:root[data-fx-track='signal'] [data-fx-cover].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='signal'] [data-fx-cover].fx-run ,
+:root[data-fx-track='signal'] [data-fx-title].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='signal'] [data-fx-title].fx-run {
   animation: fx-signal-in 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-signal-in {
@@ -44,7 +48,8 @@
     scale: 0.96;
   }
 }
-:root[data-fx-track='edge'] [data-fx-cover].fx-run {
+:root[data-fx-track='edge'] [data-fx-cover].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='edge'] [data-fx-cover].fx-run {
   animation: fx-reveal 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-reveal {
@@ -52,7 +57,8 @@
     opacity: 0.2;
   }
 }
-:root[data-fx-track='tactile'] [data-fx-cover].fx-run {
+:root[data-fx-track='tactile'] [data-fx-cover].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='tactile'] [data-fx-cover].fx-run {
   animation: fx-slot 0.46s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-slot {
@@ -62,7 +68,8 @@
   }
 }
 /* «Классика»: обложка мягко проявляется из .96, заголовок поднимается на 6 px */
-:root[data-fx-track='classic'] [data-fx-cover].fx-run {
+:root[data-fx-track='classic'] [data-fx-cover].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='classic'] [data-fx-cover].fx-run {
   animation: fx-settle 0.45s cubic-bezier(0.16, 1, 0.3, 1);
 }
 @keyframes fx-settle {
@@ -71,7 +78,8 @@
     opacity: 0.5;
   }
 }
-:root[data-fx-track='classic'] [data-fx-title].fx-run {
+:root[data-fx-track='classic'] [data-fx-title].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='classic'] [data-fx-title].fx-run {
   animation: fx-rise6 0.32s cubic-bezier(0.16, 1, 0.3, 1);
 }
 @keyframes fx-rise6 {
@@ -81,7 +89,8 @@
   }
 }
 /* «Монолит»: свечение за обложкой разливается и оседает */
-:root[data-fx-track='monolith'] [data-fx-cover].fx-run {
+:root[data-fx-track='monolith'] [data-fx-cover].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='monolith'] [data-fx-cover].fx-run {
   animation: fx-pour 0.56s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-pour {
@@ -95,7 +104,8 @@
     box-shadow: var(--mono-glow, 0 0 28px transparent);
   }
 }
-:root[data-fx-track='monolith'] [data-fx-title].fx-run {
+:root[data-fx-track='monolith'] [data-fx-title].fx-run:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='monolith'] [data-fx-title].fx-run {
   animation: fx-rise8 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes fx-rise8 {
@@ -169,7 +179,8 @@
   gap: 3px;
   align-items: center;
 }
-:root[data-fx-track='tactile'] .mini-leds {
+:root[data-fx-track='tactile'] .mini-leds:not([data-fx-preview] *),
+[data-fx-preview][data-fx-track='tactile'] .mini-leds {
   display: flex;
 }
 .mini-leds i {

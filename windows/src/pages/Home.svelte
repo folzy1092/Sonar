@@ -336,7 +336,7 @@
     padding: 0 22px 0 18px;
     border-radius: 999px;
     background: var(--text);
-    color: var(--surface-0);
+    color: var(--on-text); /* solid ink, independent of window transparency */
     font-weight: 700;
     transition:
       transform var(--fast) var(--ease),

@@ -15,6 +15,7 @@ export function indicator(node: HTMLElement, opts: Opts) {
   node.prepend(ind)
   let first = true
   let raf = 0
+  let animateSelection = false
 
   function place() {
     const on = node.querySelector<HTMLElement>(':scope > .on')
@@ -22,7 +23,9 @@ export function indicator(node: HTMLElement, opts: Opts) {
       ind.style.opacity = '0'
       return
     }
-    if (first) ind.style.transition = 'none'
+    const snap = first || !animateSelection
+    animateSelection = false
+    if (snap) ind.style.transition = 'none'
     ind.style.opacity = '1'
     ind.style.width = `${on.offsetWidth}px`
     ind.style.transform = `translateX(${on.offsetLeft}px)`
@@ -30,7 +33,7 @@ export function indicator(node: HTMLElement, opts: Opts) {
       ind.style.top = `${on.offsetTop}px`
       ind.style.height = `${on.offsetHeight}px`
     }
-    if (first) {
+    if (snap) {
       void ind.offsetWidth
       ind.style.transition = ''
       first = false
@@ -57,6 +60,7 @@ export function indicator(node: HTMLElement, opts: Opts) {
 
   return {
     update(o: Opts) {
+      animateSelection = !Object.is(o.key, opts.key)
       opts = o
       schedule()
     },
