@@ -5,6 +5,7 @@ import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.Lang
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.core.model.string
 import java.io.File
 import java.io.IOException
@@ -82,6 +83,10 @@ class RoomLiveTest {
         val tracks = mutableMapOf<String, Track>()
         var created: Room? = null
         var createDelayMs = 0L
+        val attempts = mutableListOf<RoomSeed>()
+        var failAfterPart = false
+        var onPart: () -> Unit = {}
+        var onFinish: () -> Unit = {}
         val follower = Follower()
         val live = RoomLive(this, scope, follower)
 
@@ -107,6 +112,18 @@ class RoomLiveTest {
         override suspend fun create(invite: List<String>): Room {
             delay(createDelayMs)
             return created ?: throw ApiError(409, "already_open", "")
+        }
+
+        override suspend fun createFromQueue(seed: RoomSeed, current: () -> Boolean): Room? {
+            attempts += seed
+            return seed.send(current, part = { part ->
+                onPart()
+                if (failAfterPart) throw IOException("offline")
+                part
+            }, finish = {
+                onFinish()
+                create(seed.invite)
+            })
         }
 
         override suspend fun invite(room: String, username: String) = true
@@ -578,6 +595,49 @@ class RoomLiveTest {
         assertEquals("r1", rig.live.room.value?.id)
         assertEquals(listOf("room.join"), rig.sentTypes)
         assertFalse(rig.live.busy.value)
+    }
+
+    @Test
+    fun retryReusesRequestAndAnchorAndOpensTheRoomOnlyAfterConfirmation() = runTest {
+        val rig = Rig(backgroundScope)
+        val tracks = List(255) { makeTrack("sc:1", "track") }
+        val player = PlaybackState(current = tracks[36], queue = tracks, pos = 36)
+        val origin = RoomSeedOrigin.of(1, RoomGeneration(0, 0), player)
+        val preview = RoomSeedPreview(origin, player)
+        rig.created = room(queue = tracks.map { it.ref }).copy(pos = 36, anchor = RoomAnchor(0, 31_000))
+        var parts = 0
+        rig.onPart = { rig.failAfterPart = ++parts == 2 }
+        assertFalse(rig.live.createFromQueue(preview.prepare(RoomSeedChoice.All, 31_000, true)) { origin })
+        assertNull(rig.live.room.value)
+        assertTrue(rig.follower.followed.isEmpty())
+        assertTrue(rig.live.createFromQueue(preview.prepare(RoomSeedChoice.All, 44_000, true)) { origin })
+        assertEquals(5, parts)
+        assertEquals(rig.attempts.first().requestId, rig.attempts.last().requestId)
+        assertEquals(31_000L, rig.attempts.last().positionMs)
+        assertEquals(36, rig.follower.followed.single().pos)
+    }
+
+    @Test
+    fun oldAccountOrNewOccurrenceOfSameTrackCannotTakeOverPlayback() = runTest {
+        val tracks = List(255) { makeTrack("sc:1", "track") }
+        val player = PlaybackState(current = tracks[36], queue = tracks, pos = 36)
+        val original = RoomSeedOrigin.of(1, RoomGeneration(0, 0), player)
+        val preview = RoomSeedPreview(original, player)
+        for (changed in listOf(original.copy(owner = 3), original.copy(pos = 37), original.copy(timeline = 2))) {
+            for (atFinish in listOf(false, true)) {
+                val rig = Rig(backgroundScope)
+                rig.created = room()
+                var origin = original
+                var parts = 0
+                rig.onPart = { parts++; if (!atFinish) origin = changed }
+                rig.onFinish = { origin = changed }
+                assertFalse(rig.live.createFromQueue(preview.prepare(RoomSeedChoice.All, 31_000, true)) { origin })
+                assertEquals(if (atFinish) 3 else 1, parts)
+                assertNull(rig.live.room.value)
+                assertTrue(rig.follower.followed.isEmpty())
+                assertFalse(rig.live.busy.value)
+            }
+        }
     }
 
     @Test

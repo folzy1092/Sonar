@@ -63,6 +63,8 @@ interface RoomLiveDeps {
 
     suspend fun create(invite: List<String>): Room
 
+    suspend fun createFromQueue(seed: RoomSeed, current: () -> Boolean): Room?
+
     /** (комната, ник) → позвали (`true`) или он уже в комнате. */
     suspend fun invite(room: String, username: String): Boolean
 
@@ -119,6 +121,7 @@ class RoomLive(
 
     private var roomId: String? = null
     private var confirmed: Room? = null
+    private var retrySeed: RoomSeed? = null
 
     /** Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`). */
     private var pending: List<RoomOp> = emptyList()
@@ -154,6 +157,7 @@ class RoomLive(
     private fun resetIfOtherAccount() {
         if (owner == me) return
         owner = me
+        retrySeed = null
         clear()
         leaving = null
         _invites.value = emptyList()
@@ -404,7 +408,7 @@ class RoomLive(
         if (leavingId != null && mine.rooms.none { it.id == leavingId }) leaving = null
         val open = mine.rooms.firstOrNull { !it.closed && it.id != leaving }
         val id = roomId
-        if (id == null && _room.value == null && open != null) {
+        if (id == null && _room.value == null && open != null && !_busy.value) {
             openRoom(open)
         } else if (id != null) {
             // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
@@ -424,6 +428,7 @@ class RoomLive(
 
     /** Принять комнату с сервера как свою и подписаться на неё по сокету. */
     private fun openRoom(room: Room) {
+        retrySeed = null
         clear()
         roomId = room.id
         confirmed = room
@@ -442,6 +447,32 @@ class RoomLive(
             throw cancel
         } catch (error: Exception) {
             say(failText(error))
+            return false
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    /** При обрыве повторяем и части, и финал с тем же ключом и якорем. В плеер попадает только ответ на финал. */
+    suspend fun createFromQueue(proposed: RoomSeed, origin: () -> RoomSeedOrigin): Boolean {
+        if (!usable || _busy.value || roomId != null || _room.value?.closed == false) return false
+        resetIfOtherAccount()
+        val host = me
+        fun current() = usable && host == me && roomId == null && proposed.origin == origin()
+        if (!current()) return false
+        val seed = retrySeed?.takeIf { it.sameSelection(proposed) } ?: proposed
+        retrySeed = seed
+        _busy.value = true
+        try {
+            val room = deps.createFromQueue(seed, ::current) ?: return false
+            currentCoroutineContext().ensureActive()
+            if (!current() || room.host != host) return false
+            openRoom(room)
+            return true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (current()) say(failText(error))
             return false
         } finally {
             _busy.value = false

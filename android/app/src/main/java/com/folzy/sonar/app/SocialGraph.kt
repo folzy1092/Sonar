@@ -132,6 +132,7 @@ class SocialGraph(
     private val roomDeps: RoomLiveDepsLive by lazy {
         RoomLiveDepsLive(
             api = api,
+            sessionToken = sessionToken,
             dm = { dm },
             scope = mainScope,
             username = username,

@@ -7,6 +7,7 @@ import com.folzy.sonar.core.dm.DMLive
 import com.folzy.sonar.core.dm.LiveSocket
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
@@ -55,6 +56,8 @@ class RoomLiveDepsLiveTest {
                 return when (request.url.encodedPath) {
                     "/api/rooms" -> if (request.method == "GET") ok(LIST) else MockResponse.Builder().code(201).body(ROOM).build()
                     "/api/config" -> ok("""{"room_limit":{"free":3,"deep":6}}""")
+                    "/api/rooms/queue/part" -> ok("""{"part":0,"total":1}""")
+                    "/api/rooms/queue/create" -> MockResponse.Builder().code(201).body(ROOM).build()
                     "/api/rooms/r_1/invite" -> ok("""{"sent":true}""")
                     else -> MockResponse.Builder().code(404).body("{}").build()
                 }
@@ -82,6 +85,7 @@ class RoomLiveDepsLiveTest {
             scope = scope,
             username = { "me" },
             hasSession = { session },
+            sessionToken = { if (session) "tok" else null },
             knownTracks = { known },
             serviceTracks = services,
             offline = { offline },
@@ -212,6 +216,19 @@ class RoomLiveDepsLiveTest {
             requests.toList(),
         )
         assertEquals(listOf("", "", """{"invite":["ann"]}""", """{"username":"ann"}"""), bodies.toList())
+    }
+
+    @Test
+    fun seedUsesSessionBoundQueueEndpointsWithoutLegacyFallback() = runTest {
+        val track = track("sc:1")
+        val player = PlaybackState(current = track, queue = listOf(track))
+        val preview = RoomSeedPreview(RoomSeedOrigin.of(1, RoomGeneration(0, 0), player), player)
+        val seed = preview.prepare(RoomSeedChoice.All, 31_000, true, listOf("ann"))
+        val d = deps()
+        assertEquals("r_1", d.createFromQueue(seed) { true }?.id)
+        assertEquals(listOf("POST /api/rooms/queue/part", "POST /api/rooms/queue/create"), requests.toList())
+        assertEquals(obj(bodies.first())["request_id"], obj(bodies.last())["request_id"])
+        assertEquals("31000", obj(bodies.last())["position_ms"].toString())
     }
 
     @Test

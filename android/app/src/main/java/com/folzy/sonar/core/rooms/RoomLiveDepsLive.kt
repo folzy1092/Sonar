@@ -131,6 +131,7 @@ class RoomLiveDepsLive(
     private val serviceTracks: suspend (List<String>) -> Map<String, Track>,
     private val offline: () -> Boolean = { OfflineFlag.isOn },
     private val now: () -> Long = System::currentTimeMillis,
+    private val sessionToken: () -> String? = { null },
 ) : RoomLiveDeps {
     private val toastId = AtomicLong()
     private val toastFlow = MutableStateFlow<RoomToast?>(null)
@@ -164,6 +165,16 @@ class RoomLiveDepsLive(
 
     override suspend fun create(invite: List<String>): Room =
         client().send("POST", "rooms", Room.serializer(), body = RoomRest.createBody(invite))
+
+    override suspend fun createFromQueue(seed: RoomSeed, current: () -> Boolean): Room? {
+        val api = client()
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return seed.send(
+            current = current,
+            part = { api.sendForSession("POST", "rooms/queue/part", JsonObject.serializer(), session, body = it) },
+            finish = { api.sendForSession("POST", "rooms/queue/create", Room.serializer(), session, body = it) },
+        )
+    }
 
     override suspend fun invite(room: String, username: String): Boolean {
         val path = RoomRest.invitePath(room)
