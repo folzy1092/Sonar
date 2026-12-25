@@ -5,7 +5,7 @@
 
 ## 0. Как работать
 
-`CLAUDE.md` → этот файл → навыки: `frontend-ui-engineering`, `antislop` + `antislop-ui`, `unslop`, `spacing`,
+`AGENTS.md` → этот файл → навыки: `frontend-ui-engineering`, `antislop` + `antislop-ui`, `unslop`, `spacing`,
 `typography`, `colour-palette`, `motion`, перед сдачей — `ux-audit`. Проверка: `npm run check && npm test`,
 `cargo test`, живой запуск — «Собрать и запустить.bat» в `CARGO_TARGET_DIR=src-tauri/target-check`, запущенный
 у владельца Sonar не закрывать.

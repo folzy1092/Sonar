@@ -16,7 +16,7 @@
 
 ## 0. Как работать
 
-Прочитай `CLAUDE.md`, этот файл, `docs/TASTE_ROOMS_PROMPT.md` §1 (как устроены уровни сейчас). Навыки:
+Прочитай `AGENTS.md`, этот файл, `docs/TASTE_ROOMS_PROMPT.md` §1 (как устроены уровни сейчас). Навыки:
 `spec-driven-development`, `test-driven-development`, `frontend-ui-engineering`, `antislop-ui`, `empty-states`,
 `ux-audit`. Логику — чистыми функциями с тестами (vitest / `cargo test` / XCTest), **правила менять во всех местах**
 (ПК TS, ПК Rust `wave.rs`, iPhone `ArtistPrefs.swift`). Строки — через `t()` на пять языков.

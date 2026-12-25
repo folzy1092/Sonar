@@ -379,5 +379,5 @@ SoundCloud, ответ 0,9 с. Причина по коду ПК: `services/fall
 
 ## Приёмка
 
-Каждый этап: проверки из CLAUDE.md «Перед коммитом» зелёные, `sonar-reviewer` без Must fix, отметка в `docs/ROADMAP.md`,
+Каждый этап: проверки из AGENTS.md «Перед коммитом» зелёные, `sonar-reviewer` без Must fix, отметка в `docs/ROADMAP.md`,
 короткая запись в `docs/HANDOFF.md` (что проверено только CI, что сделать владельцу: `/update`, сборки).
