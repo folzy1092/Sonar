@@ -1,0 +1,36 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Вход по коду</title><div id="fixture"></div>
+<script type="module">
+import { mount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { emit } from '@tauri-apps/api/event'
+import '/src/app.css'
+const calls = []
+const state = {connected:false, name:null, avatar_url:null}
+let cancel
+mockIPC((cmd,args) => {
+  if (cmd === 'services_status') return {soundcloud:state, yandex:state, youtube:state, spotify:state}
+  if (cmd === 'login_service') {
+    void emit('login:code', {service:args.service, code:'ABC-123', url:'https://fixture.invalid/device'})
+    return new Promise((resolve) => { cancel = () => resolve(state) })
+  }
+  if (cmd === 'open_url') {
+    calls.push(cmd)
+    throw new Error('fixture')
+  }
+  if (cmd === 'cancel_login') {
+    calls.push(cmd)
+    cancel()
+  }
+  return null
+}, {shouldMockEvents:true})
+// Сначала устанавливается обработчик IPC. Признак среды Tauri читается при импорте.
+const { offline } = await import('/src/lib/offline.svelte.ts')
+const { settings } = await import('/src/lib/settings.svelte.ts')
+const { default: Services } = await import('/src/pages/settings/Services.svelte')
+const { default: Toast } = await import('/src/app/Toast.svelte')
+settings.set('general.language', 'ru')
+window.fixture = { calls, offline: (on) => { offline.on = on } }
+const target = document.querySelector('#fixture')
+mount(Services, {target})
+mount(Toast, {target})
+</script></html>

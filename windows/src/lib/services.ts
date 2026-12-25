@@ -94,7 +94,7 @@ export const SERVICES: readonly ServiceInfo[] = Object.freeze([
     status: {
       connectedAs: 'Подключён как {name}',
       connected: 'Подключён (без входа — только открытые треки)',
-      disconnected: 'Без входа: поиск и открытые треки работают сами',
+      disconnected: 'Без входа можно искать музыку',
     },
     loginLabel: 'Войти через SoundCloud',
     loginBusyLabel: 'Войди в открывшемся окне…',
@@ -164,7 +164,7 @@ export const SERVICES: readonly ServiceInfo[] = Object.freeze([
     status: {
       connectedAs: 'Подключён как {name}',
       connected: 'Подключён',
-      disconnected: 'Без входа: поиск и треки работают сами',
+      disconnected: 'Без входа можно искать музыку',
     },
     loginLabel: 'Войти через YouTube Music',
     loginBusyLabel: 'Войди в открывшемся окне…',

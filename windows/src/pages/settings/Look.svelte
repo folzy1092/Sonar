@@ -21,8 +21,8 @@
   let advanced = $state(false)
   function pickCover() {
     if (!cover) {
-      settings.set('appearance.cover_strength', 'strong')
-      settings.set('appearance.tint', 'full')
+      // Для первого включения strong/full уже заданы в DEFAULTS.
+      // Смена темы не сбрасывает выбранные вручную или импортированные параметры.
       theme.setEnabled(true)
       advanced = false
     }

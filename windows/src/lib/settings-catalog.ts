@@ -158,7 +158,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     ['Высота', undefined, 'overlay.height', 'оверлей размер'],
     ['Показать сейчас', 'Открыть или закрыть оверлей, не сворачивая Sonar', undefined, 'оверлей открыть горячая клавиша'],
   ]),
-  ...rows('services', 'services', [['Сервисы', 'SoundCloud и Яндекс: вход и ключи', undefined, 'soundcloud яндекс токен вход аккаунт']]),
+  ...rows('services', 'services', [['Сервисы', 'Вход в музыкальные сервисы и проверка доступа', undefined, 'soundcloud яндекс spotify youtube music токен вход аккаунт']]),
   ...rows('integrations', 'apps', [
     ['Активность в Discord', 'Показывать в профиле, что ты слушаешь', 'integrations.discord.enabled', 'discord rpc статус'],
     ['Формат статуса', 'Что видно в заголовке «Слушает …»', 'integrations.discord.status_format', 'discord'],
@@ -237,7 +237,7 @@ export const SUB_LEADS: Readonly<Record<string, string>> = {
   view: 'Страница плеера: стиль, визуализатор, ползунок, обложка и очередь',
   mini: 'Плеер внизу окна: вид, место и форма',
   overlay: 'Плашка с треком поверх игр и других программ',
-  services: 'Подключи SoundCloud и Яндекс — отсюда берётся музыка',
+  services: 'Вход в музыкальные сервисы и проверка доступа',
   apps: 'Discord и OBS: где ещё видно, что ты слушаешь',
   general: 'Язык, источник Sonar Mix и что делает Sonar при запуске',
   hotkeys: 'Сочетания для плеера, навигации и окон — в Sonar или по всей системе',

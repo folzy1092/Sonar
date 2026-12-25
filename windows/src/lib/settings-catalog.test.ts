@@ -44,6 +44,10 @@ describe('поиск по настройкам', () => {
     expect(searchSettings('   ', same)).toEqual([])
   })
 
+  it.each(['soundcloud', 'яндекс', 'spotify', 'youtube music'])('находит подключение %s', (query) => {
+    expect(searchSettings(query, same).some(hit => hit.entry.sub === 'services')).toBe(true)
+  })
+
   it('находит по названию и ставит совпадение с начала выше', () => {
     const hits = searchSettings('кроссфейд', same)
     expect(hits[0].entry.key).toBe('audio.crossfade')
