@@ -1257,7 +1257,36 @@ final class PlaybackEngine {
         }
     }
 
+    /// Команда от человека адресована очереди, открытой в этом плеере.
+    /// Фоновая комната не должна перехватывать пульт личной очереди.
+    private var currentRoom: RoomLive? {
+        guard inRoom else { return nil }
+        let live = RoomLive.shared
+        guard let room = live.room, contextTitle == RoomContext.of(room.id), !room.closed else { return nil }
+        return live
+    }
+
+    /// Значок кнопки отражает намерение, пока дек готовится. Измерение звука по-прежнему использует isPlaying.
+    var transportPlaying: Bool { inRoom ? currentRoom?.effectivePlaying == true : isPlaying }
+    var roomStartBlocked: Bool { isLoading || sessionActivation.interrupted }
+
+    func userPause() {
+        if inRoom { currentRoom?.transport(.pause) } else { pause() }
+    }
+
+    func userResume() {
+        if inRoom { currentRoom?.transport(.play) } else { resume() }
+    }
+
+    func userSeek(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        if inRoom {
+            currentRoom?.transport(.seek(Int((min(86_400, max(0, seconds)) * 1000).rounded())))
+        } else { seek(to: seconds) }
+    }
+
     func toggle() {
+        if inRoom { currentRoom?.transport(.toggle); return }
         isPlaying ? pause() : resume()
     }
 
@@ -1343,6 +1372,7 @@ final class PlaybackEngine {
     func next() {
         closeStagedRetire()
         guard InstalledBuildAccess.shared.permitsUse else { return }
+        if inRoom { currentRoom?.transport(.next); return }
         Journal.shared.action(.next)
         // идёт сведение — «Следующий» сразу переводит на B
         if blend.isActive && blend.finishNow() { return }
@@ -1356,6 +1386,7 @@ final class PlaybackEngine {
     func previous() {
         closeStagedRetire()
         guard InstalledBuildAccess.shared.permitsUse else { return }
+        if inRoom { currentRoom?.transport(.previous); return }
         if position > 3 {
             seek(to: 0)
             return
@@ -1385,7 +1416,7 @@ final class PlaybackEngine {
         case .next:
             next()
         case .previous:
-            guard pos > 0 else { return previous() }
+            guard !inRoom, pos > 0 else { return previous() }
             finishPlay(skipped: true)
             pos = QueueMath.prevPos(pos, length: order.count, repeat: loopMode)
             load(autoplay: true, userSelection: true)
@@ -1512,7 +1543,7 @@ final class PlaybackEngine {
     /// В комнате скорость всегда комнатная (`roomRate`): своя не действует и в звук трека не пишется.
     func setRate(_ value: Float) {
         guard !inRoom else {
-            applyRate(RoomRules.rate(own: value, inRoom: true, roomRate: roomRate))
+            currentRoom?.transport(.speed((Double(value) * 100).rounded() / 100))
             return
         }
         applyRate(value)
@@ -1576,7 +1607,8 @@ final class PlaybackEngine {
 
     /// `user: false` — скорость ставит сам плеер при смене трека (`applyTrackSound`), а не человек.
     private func applyRate(_ value: Float, user: Bool = true) {
-        rate = (min(2, max(0.5, value)) * 100).rounded() / 100
+        let bounded = min(2, max(0.5, value))
+        rate = inRoom ? bounded : (bounded * 100).rounded() / 100
         // скоростью дек сейчас правит сведение — вернётся в `hold(false)`
         guard !blendHold else {
             // выбор человека во время перехода применим при `hold(false)`; скорость нового трека — нет (дек идёт на темпе сведения)
@@ -1597,7 +1629,8 @@ final class PlaybackEngine {
         // монитор рендера ждёт блоки тапа реже на замедленном деке
         currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }?.dsp.setSpeed(Double(heard))
         // элемента нет (идёт загрузка, а прежний ещё лежит в деке до ссылки) — rate запустил бы старый трек
-        if isPlaying, currentItem != nil, abs(player.rate - heard) > 1e-5 { player.rate = heard }
+        if isPlaying, currentItem != nil, !inRoom || (loadIntent.autoplay && !sessionActivation.interrupted),
+           abs(player.rate - heard) > 1e-5 { player.rate = heard }
         nowPlaying.update()
     }
 
@@ -1607,10 +1640,10 @@ final class PlaybackEngine {
     var semitones: Double { pitchLinked ? TrackSound.linkedSemitones(Double(rate)) : pitch }
 
     /// Кнопка плеера отражает дек и активный фиксированный темп, а не отложенное редактирование скорости.
-    var displayRate: Float { Self.displayRate(heardRate) }
+    var displayRate: Float { inRoom ? Float(currentRoom?.room?.sharedSpeed ?? 1) : Self.displayRate(heardRate) }
 
     /// Барабан и пресеты редактируют пользовательскую настройку, а не временный темп сведения.
-    var editableRate: Float { Self.displayRate(rate) }
+    var editableRate: Float { inRoom ? displayRate : Self.displayRate(rate) }
 
     var displaySemitones: Double {
         if inRoom { return 0 }
@@ -3051,7 +3084,7 @@ final class PlaybackEngine {
     /// следующий. Повторно — вернуть.
     func dislike(_ track: Track) {
         LibraryStore.shared.toggleDislike(track)
-        guard LibraryStore.shared.isDisliked(track.ref), current?.ref == track.ref else { return }
+        guard !inRoom, LibraryStore.shared.isDisliked(track.ref), current?.ref == track.ref else { return }
         next()
     }
 
@@ -3083,7 +3116,7 @@ final class PlaybackEngine {
             saveSnapshot(force: true)
             if isWave { topUpWave() }
         }
-        if let current, hit(current) { self.next() }
+        if !inRoom, let current, hit(current) { self.next() }
     }
 
     /// Звонок, Siri, будильник: система уже поставила паузу. После — по `audio.on_interruption`: вернуть
@@ -4220,12 +4253,12 @@ final class NowPlaying {
         commands.playCommand.addTarget { [weak engine] _ in
             MainActor.assumeIsolated {
                 if engine?.playbackBlocked == true { return .commandFailed }
-                engine?.resume()
+                engine?.userResume()
                 return .success
             }
         }
         commands.pauseCommand.addTarget { [weak engine] _ in
-            MainActor.assumeIsolated { engine?.pause() }
+            MainActor.assumeIsolated { engine?.userPause() }
             return .success
         }
         commands.togglePlayPauseCommand.addTarget { [weak engine] _ in
@@ -4243,7 +4276,7 @@ final class NowPlaying {
         commands.changePlaybackPositionCommand.addTarget { [weak engine] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let time = event.positionTime
-            MainActor.assumeIsolated { engine?.seek(to: time) }
+            MainActor.assumeIsolated { engine?.userSeek(to: time) }
             return .success
         }
         // Звезда «Нравится» в карточке экрана блокировки и «Пункта управления» (IOS_COMPACT Э2): слева, ⏮ ⏭ и AirPlay

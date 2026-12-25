@@ -530,8 +530,8 @@ struct PlaylistScreen: View {
     private var listenButton: some View {
         ListenCapsuleButton(playing: listen.showsPause, minWidth: ListenCapsuleMetrics.minimumWidth) {
             switch listen {
-            case .pause: engine.pause()
-            case .resume: engine.resume()
+            case .pause: engine.userPause()
+            case .resume: engine.userResume()
             case .start: play(shuffle: false)
             }
         }

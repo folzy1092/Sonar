@@ -193,7 +193,7 @@ private struct MiniReadout {
             && engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds ? Self.nextInQueue(engine)?.title : nil
         sound = engine.ownSoundParts
         loading = engine.isLoading
-        playing = engine.isPlaying
+        playing = engine.transportPlaying
     }
 
     /// Очередь может содержать тысячи песен. Для подписи нужен только один индекс, не массив upNext.
@@ -262,14 +262,14 @@ private struct MiniTrackCard: View {
             Button {
                 engine.toggle()
             } label: {
-                SonarIcon((captured?.playing ?? engine.isPlaying) ? .pause : .play, filled: true, size: 22)
+                SonarIcon((captured?.playing ?? engine.transportPlaying) ? .pause : .play, filled: true, size: 22)
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.82))
-            .accessibilityLabel(engine.isPlaying ? t("Пауза") : t("Играть"))
+            .accessibilityLabel(engine.transportPlaying ? t("Пауза") : t("Играть"))
         }
         .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
         .padding(.trailing, compact ? Sp.s1 : 6)

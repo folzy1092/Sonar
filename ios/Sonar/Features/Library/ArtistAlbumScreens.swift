@@ -59,8 +59,8 @@ struct PageHeader: View {
             HStack(spacing: Sp.s3) {
                 ListenCapsuleButton(playing: listen.showsPause, height: Ctl.l) {
                     switch listen {
-                    case .pause: engine.pause()
-                    case .resume: engine.resume()
+                    case .pause: engine.userPause()
+                    case .resume: engine.userResume()
                     case .start:
                         guard !tracks.isEmpty else { return }
                         if engine.shuffle { engine.toggleShuffle() }
