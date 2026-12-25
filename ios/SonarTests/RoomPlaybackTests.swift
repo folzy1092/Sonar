@@ -250,6 +250,38 @@ final class RoomPlaybackTests: XCTestCase {
         playback.stop()
     }
 
+    func testClearingQueuePausesEvenDuringOpeningAndAcceptsNewEntry() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player)
+        defer { playback.stop() }
+        player.opening = true
+        playback.follow(room(queue: [], playing: false, rev: 2))
+        XCTAssertEqual(player.state?.playing, false)
+        XCTAssertFalse(player.calls.contains("end"))
+        player.opening = false
+        playback.follow(room(queue: ["sc:3"], rev: 3))
+        await playback.run()
+        XCTAssertEqual(player.state?.ref, "sc:3")
+        XCTAssertEqual(player.state?.playing, true)
+    }
+
+    func testClearingQueueDuringResolutionDiscardsLateTrack() async {
+        let player = FakePlayer()
+        let cleared = room(queue: [], playing: false, rev: 2)
+        weak var follower: RoomPlayback?
+        let playback = RoomPlayback(player: player, resolve: { _ in
+            follower?.follow(cleared)
+            return makeTrack("sc:1", "A")
+        }, serverNow: { 1000 })
+        follower = playback
+        defer { playback.stop() }
+        playback.follow(room())
+        await playback.run()
+        XCTAssertTrue(player.calls.contains("release"))
+        XCTAssertFalse(player.calls.contains("open:sc:1"))
+        XCTAssertFalse(player.calls.contains("resume"))
+    }
+
     func testStopsAtTrackEnd() async {
         let player = FakePlayer()
         player.state = RoomLocal(ref: "sc:1", positionMs: 3000, durationMs: 3000, playing: true)

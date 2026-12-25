@@ -20,10 +20,12 @@ struct RoomMember: Codable, Hashable, Sendable {
 struct RoomItem: Codable, Hashable, Sendable {
     var ref: String
     var addedBy: String
+    var entryID: String?
 
     enum CodingKeys: String, CodingKey {
         case ref
         case addedBy = "added_by"
+        case entryID = "entry_id"
     }
 }
 
@@ -82,6 +84,7 @@ enum RoomOp: Equatable, Sendable {
     case prev
     case jump(index: Int)
     case queueAdd(ref: String)
+    case queueClear
     case queueRemove(index: Int)
     case queueMove(from: Int, to: Int)
     case leaderSet(username: String)
@@ -101,6 +104,7 @@ enum RoomOp: Equatable, Sendable {
         case .prev: "prev"
         case .jump: "jump"
         case .queueAdd: "queue.add"
+        case .queueClear: "queue.clear"
         case .queueRemove: "queue.remove"
         case .queueMove: "queue.move"
         case .leaderSet: "leader.set"
@@ -132,6 +136,7 @@ enum RoomCore {
     /// Участников бесплатно и с Sonar Deep у хоста (решение владельца 2026-11-25; потом — `GET /config`).
     static let maxMembers = 4
     static let maxMembersDeep = 8
+    static let maxQueue = 1000
 
     /// Предел комнаты решает подписка хоста.
     static func limit(hostHasDeep: Bool) -> Int { hostHasDeep ? maxMembersDeep : maxMembers }
@@ -171,7 +176,7 @@ enum RoomCore {
         case .play, .pause, .seek, .next, .prev, .jump: return canControl(room, username)
         case .queueAdd, .queueRemove, .queueMove: return canEditQueue(room, username)
         case .leaderSet, .djSet: return canManageRoles(room, username)
-        case .close: return room.host == username
+        case .close, .queueClear: return room.host == username
         }
     }
 
@@ -234,7 +239,15 @@ enum RoomCore {
             guard room.queue.indices.contains(index) else { return .failure(.badIndex) }
             return done(room, startTrack(index))
         case let .queueAdd(ref):
-            return done(room) { $0.queue.append(RoomItem(ref: ref, addedBy: by)) }
+            guard room.queue.count < maxQueue else { return .failure(.full) }
+            return done(room) { $0.queue.append(RoomItem(ref: ref, addedBy: by, entryID: "r\(room.rev + 1)")) }
+        case .queueClear:
+            guard !room.queue.isEmpty || room.playing else { return .failure(.noop) }
+            return done(room) { r in
+                r.queue.removeAll()
+                r.pos = 0
+                at(0, playing: false)(&r)
+            }
         case let .queueRemove(index):
             guard room.queue.indices.contains(index), index != room.pos else { return .failure(.badIndex) }
             return done(room) { r in
@@ -316,7 +329,8 @@ enum RoomCore {
     /// Новая комната хоста: он же лидер; открывается на паузе.
     static func newRoom(id: String, host: RoomMember, queue: [String], serverNow: Int) -> Room {
         Room(id: id, host: host.username, leader: host.username, djs: [], members: [host],
-             queue: queue.map { RoomItem(ref: $0, addedBy: host.username) }, pos: 0, playing: false,
+             queue: queue.enumerated().map { RoomItem(ref: $1, addedBy: host.username, entryID: "q\($0)") },
+             pos: 0, playing: false,
              anchor: RoomAnchor(serverTs: serverNow, position: 0), rev: 1, closed: false)
     }
 }

@@ -169,6 +169,18 @@ final class RoomPlayback {
             stop()
             return
         }
+        if room.queue.isEmpty {
+            // Даже незавершённое открытие должно потерять право на автозапуск.
+            // Сама комната остаётся открытой, личный плеер не трогаем.
+            clearStart()
+            ticker?.cancel()
+            ticker = nil
+            forceSeek = false
+            missing = nil
+            stalled = nil
+            if player.local(inRoom: room.id) != nil { player.pauseForRoom() }
+            return
+        }
         if ticker == nil {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
@@ -273,7 +285,9 @@ final class RoomPlayback {
             return
         }
         let track = await resolve(ref)
-        if self.room?.id != room.id { return } // пока искали, комната сменилась
+        // Во время поиска могли очистить очередь и вновь добавить тот же ref.
+        guard let current = self.room, current.id == room.id, current.rev == room.rev,
+              RoomPlan.currentRef(current) == ref else { return }
         guard let track else {
             missing = ref
             forceSeek = false

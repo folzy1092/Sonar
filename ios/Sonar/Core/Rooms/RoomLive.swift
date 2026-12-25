@@ -83,7 +83,7 @@ enum RoomWire {
         case let .djSet(username, on):
             out["username"] = username
             out["on"] = on
-        case .join, .leave, .next, .prev, .close: break
+        case .join, .leave, .next, .prev, .queueClear, .close: break
         }
         return out
     }
