@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS playlist_collab (
 ) WITHOUT ROWID;
 -- комнаты совместного прослушивания (rooms.py, docs/ROOMS.md): состояние и очередь; закрытые чистятся через 7 дней
 CREATE TABLE IF NOT EXISTS rooms (
+  speed_hundredths INTEGER NOT NULL DEFAULT 100,
   id            TEXT PRIMARY KEY,
   host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   leader_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -863,6 +864,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.
 COLUMNS = [
+    ("rooms", "speed_hundredths", "INTEGER NOT NULL DEFAULT 100"),
     ("room_queue", "entry_id", "TEXT"),
     ("payment_sbp_quotes", "quoted_merchant_id", "TEXT"),
     ("onboarding_artists", "generations_json", "TEXT NOT NULL DEFAULT '{}'"),
