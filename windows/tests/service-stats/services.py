@@ -26,6 +26,24 @@ with sync_playwright() as pw:
         page.locator('.check .run').click()
         if delay: page.wait_for_function('fixture.ready()')
 
+    page.goto(base.replace('fixture.html','login-code.html'))
+    button(ym,'Войти через Яндекс').click()
+    expect(ym.locator('.code')).to_have_text('ABC-123')
+    reopen = button(ym,'Открыть страницу снова')
+    cancel = button(ym,'Отмена')
+    # Клик до обновления DOM тоже не должен уйти в open_url.
+    reopen.evaluate('el=>{fixture.offline(true);el.click()}')
+    expect(reopen).to_be_disabled(timeout=1000)
+    expect(cancel).to_be_enabled()
+    assert page.evaluate('fixture.calls') == []
+    page.evaluate('fixture.offline(false)')
+    reopen.press('Enter')
+    expect(page.locator('.toast')).to_have_text('Не получилось открыть ссылку')
+    page.evaluate('fixture.offline(true)')
+    cancel.press('Enter')
+    expect(ym.locator('.device')).to_have_count(0)
+    assert page.evaluate('fixture.calls') == ['open_url','cancel_login']
+    assert not errors, errors
     visit('loading')
     expect(ym).to_contain_text('Загрузка…')
     assert ym.locator('button:enabled').count() == 0

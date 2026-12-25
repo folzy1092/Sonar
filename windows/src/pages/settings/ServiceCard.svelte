@@ -102,6 +102,16 @@
     }
   }
 
+  async function reopenLogin() {
+    const loginCode = code
+    if (!loginCode || offline.on) return
+    try {
+      await api.openUrl(loginCode.url)
+    } catch {
+      if (code === loginCode) toast.show(offline.on ? t('Недоступно в офлайне') : t('Не получилось открыть ссылку'))
+    }
+  }
+
   function cancelLogin() {
     void api.cancelLogin().catch(() => {})
   }
@@ -276,7 +286,7 @@
       <p>{t('В браузере открылась страница Яндекса. Войди и введи код:')}</p>
       <button class="code" title={t('Скопировать код')} onclick={copyCode}>{code.code}</button>
       <div class="device-actions">
-        <button class="ghost" onclick={() => code && api.openUrl(code.url)}>{t('Открыть страницу снова')}</button>
+        <button class="ghost" disabled={offline.on} onclick={reopenLogin}>{t('Открыть страницу снова')}</button>
         <button class="ghost" onclick={cancelLogin}>{t('Отмена')}</button>
       </div>
     </div>
