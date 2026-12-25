@@ -21,6 +21,7 @@ class ImportJob {
   /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
   capped = $state<string | null>(null)
   private draftEpoch = 0
+  private savingEpoch: number | null = null
   get revision() { return this.draftEpoch }
   private dispatched = false
   private job: string | null = null
@@ -61,7 +62,6 @@ class ImportJob {
   reset() {
     this.draftEpoch++
     this.stop()
-    this.job = null
     this.link = null
     this.state = EMPTY_IMPORT
     this.error = null
@@ -80,16 +80,20 @@ class ImportJob {
   async create(name: string): Promise<Playlist | null> {
     const head = this.state.head
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
-    if (!library.roomForPlaylist()) return null
+    // Страница могла открыться заново, пока прежний экземпляр сохраняет тот же черновик.
+    if (this.saved || this.savingEpoch === this.draftEpoch || !library.roomForPlaylist()) return null
     const all = importTracks(this.state)
     const cap = importCap(all.length, mySubscription(), myQuotasOn())
     const epoch = this.draftEpoch
     let p: Playlist
+    this.savingEpoch = epoch
     try {
       p = await api.importCreate(name, head.source, all.slice(0, cap))
     } catch (e) {
       if (epoch !== this.draftEpoch) return null
       throw e
+    } finally {
+      if (this.savingEpoch === epoch) this.savingEpoch = null
     }
     if (epoch !== this.draftEpoch) return null
     this.capped = cap < all.length ? cappedText(cap, all.length) : null
@@ -98,6 +102,8 @@ class ImportJob {
   }
 
   private finish() {
+    // После отмены уже отправленные шаги и итог команды могут прийти позднее.
+    this.job = null
     this.dispatched = false
     this.running = false
     this.off?.()
