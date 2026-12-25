@@ -129,3 +129,25 @@ def test_banned_api_key_rejected(client, con, token):
 def test_bad_content_length(client, token):
     r = client.post("/api/plays/import", headers={"Authorization": f"Bearer {token}", "Content-Length": "abc"}, content=b"")
     assert r.status_code in (400, 422)
+
+
+def test_import_stops_at_session_change_and_resumes_without_duplicates(client, con, token, monkeypatch):
+    from sonar import sessions
+
+    uid = sessions.by_token(con, token).user_id
+    save = P.import_batch
+    replacement = []
+
+    def save_then_relogin(*args):
+        save(*args)
+        if not replacement:
+            replacement.append(sessions.create(con, uid, sessions.DeviceInfo.parse(PC)))
+
+    monkeypatch.setattr(P, "BATCH", 1)
+    monkeypatch.setattr(P, "import_batch", save_then_relogin)
+    payload = jl(rec(0), rec(1))
+    assert post(client, token, payload).status_code == 401
+    assert con.execute("SELECT count(*) FROM plays").fetchone()[0] == 1
+    resumed = post(client, replacement[0], payload)
+    assert resumed.status_code == 200 and resumed.json()["added"] == 1
+    assert con.execute("SELECT count(*) FROM plays").fetchone()[0] == 2

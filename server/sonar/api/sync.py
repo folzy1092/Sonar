@@ -1,14 +1,15 @@
 """Синк, прослушивания и состояние плеера (API.md §5, §6). Логика — `sonar/sync.py`."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, Request, Response
 
-import asyncio
-
 from .. import player_order, plays_import, sessions, sync
+from ..db import tx
 from ..sessions import Session
 from .auth import body as small_body
 from .deps import bearer, session
@@ -34,6 +35,17 @@ async def body(request: Request) -> dict:
     if not isinstance(data, dict):
         raise ApiError(400, "bad_json", "Тело — JSON-объект")
     return data
+
+
+@contextmanager
+def _session_write(request: Request, expected: Session):
+    """Сессию могли заменить, пока читали тело. Перепроверяем в транзакции записи."""
+    con = request.app.state.con
+    with tx(con):
+        token = bearer(request)
+        if not token or sessions.app_session(con, token) != expected:
+            raise ApiError(401, "unauthorized", "Сессия завершена")
+        yield con
 
 
 def _bad(err: sync.SyncError) -> ApiError:
@@ -90,8 +102,8 @@ async def push(request: Request, s: Session = Depends(session)):
         raise _bad(err) from None
     liked: list = []
     # «Отправить на сервер» целиком, нажатое человеком, — единственный путь обойти защиту от массового удаления лайков
-    rev, applied = sync.push(request.app.state.con, s.user_id, ops, liked,
-                             allow_mass_delete=data.get("allow_mass_delete") is True)
+    with _session_write(request, s) as con:
+        rev, applied = sync.push(con, s.user_id, ops, liked, allow_mass_delete=data.get("allow_mass_delete") is True)
     for card in liked:
         request.app.state.webhooks.emit(s.user_id, "track.liked", card)
     return {"rev": rev, "applied": applied}
@@ -114,13 +126,16 @@ async def replace(request: Request, s: Session = Depends(session)):
         ops = sync.parse_ops(await body(request))
     except sync.SyncError as err:
         raise _bad(err) from None
-    return {"rev": sync.replace(request.app.state.con, s.user_id, ops)}
+    with _session_write(request, s) as con:
+        return {"rev": sync.replace(con, s.user_id, ops)}
 
 
 @router.post("/plays")
 async def plays(request: Request, s: Session = Depends(session)):
     try:
-        n = sync.add_plays(request.app.state.con, s.user_id, (await body(request)).get("plays"))
+        data = await body(request)
+        with _session_write(request, s) as con:
+            n = sync.add_plays(con, s.user_id, data.get("plays"))
     except sync.SyncError as err:
         raise _bad(err) from None
     return {"accepted": n}
@@ -161,6 +176,13 @@ async def import_plays(request: Request):
     _importing.add(user_id)
     con = request.app.state.con
     res = plays_import.Result()
+
+    def save_batch(lines: list[str]) -> None:
+        with tx(con):
+            if _import_user(request) != user_id:
+                raise ApiError(401, "unauthorized", "Сессия завершена")
+            plays_import.import_batch(con, user_id, lines, idx, res)
+
     try:
         idx = plays_import.build_index(con, user_id)
         size, tail, lines, skipping = 0, b"", [], False
@@ -182,12 +204,12 @@ async def import_plays(request: Request):
                 tail, skipping = b"", True
             lines += [p.decode("utf-8", "replace") for p in parts]
             if len(lines) >= plays_import.BATCH:
-                plays_import.import_batch(con, user_id, lines, idx, res)
+                save_batch(lines)
                 lines = []
                 await asyncio.sleep(0)
         if tail:
             lines.append(tail.decode("utf-8", "replace"))
-        plays_import.import_batch(con, user_id, lines, idx, res)
+        save_batch(lines)
     finally:
         _importing.discard(user_id)
     return res.json()
@@ -254,8 +276,9 @@ async def put_ordered_state(request: Request, s: Session = Depends(session)):
 
 async def _apply_player_state(request: Request, s: Session, ordering: tuple[Session, int, int] | None) -> Response:
     try:
-        started = sync.put_player_state(request.app.state.con, s.user_id, s.device_id, await small_body(request),
-                                        ordering=ordering)
+        data = await small_body(request)
+        with _session_write(request, s) as con:
+            started = sync.put_player_state(con, s.user_id, s.device_id, data, ordering=ordering)
     except sync.SyncError as err:
         raise _bad(err) from None
     except player_order.StreamConflict:
