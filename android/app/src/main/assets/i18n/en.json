@@ -813,6 +813,7 @@
  "Если у исполнителя, на которого ты подписан или чьи треки лайкаешь, вышел трек, сингл или альбом, покажем при запуске и раз в 3 часа": "If an artist you follow or whose tracks you like releases a track, single or album, we show it on launch and every 3 hours",
  "Если это ошибка — напиши в @SonarMusicApp.": "If this is a mistake, message @SonarMusicApp.",
  "Есть аннотация Genius": "Has a Genius annotation",
+ "Есть незавершённые передачи. Попробуй через 15 минут.": "Some transfers are unfinished. Try again in 15 minutes.",
  "Есть скачки: {n} {word}": "Rough spots: {n} {word}",
  "Ещё": "More",
  "Ещё {n} шрифт|Ещё {n} шрифта|Ещё {n} шрифтов": "{n} more font|{n} more fonts",
