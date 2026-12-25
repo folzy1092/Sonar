@@ -6,6 +6,7 @@ import {
   anchorBox,
   anchorCenters,
   anchorDots,
+  anchorTargets,
   dropTarget,
   fitScheme,
   hzLabel,
@@ -144,6 +145,36 @@ describe('схема мониторов: клетки', () => {
     expect(d.mc).toEqual({ x: 50, y: 25 })
     expect(d.br).toEqual({ x: 90, y: 40 })
   })
+
+  it('оставляет визуальные точки и увеличивает обычный target до 24px', () => {
+    const work = { x: 10, y: 20, w: 420, h: 220 }
+    const dots = anchorDots(work, 10)
+    const targets = anchorTargets(work, 10)
+    for (const [a, target] of Object.entries(targets)) {
+      expect(target.w).toBe(24)
+      expect(target.h).toBe(24)
+      expect(target.dot).toEqual(dots[a as keyof typeof dots])
+    }
+  })
+
+  it.each([{ w: 420, h: 220 }, { w: 45, h: 30 }, { w: 16, h: 8 }])(
+    'hit targets never spill or overlap adjacent cells: %j', ({ w, h }) => {
+      const work = { x: 30, y: 40, w, h }
+      const targets = Object.values(anchorTargets(work, 10))
+      expect(targets).toHaveLength(9)
+      for (const [i, a] of targets.entries()) {
+        expect(a.w).toBeGreaterThan(0)
+        expect(a.h).toBeGreaterThan(0)
+        expect(a.x).toBeGreaterThanOrEqual(work.x)
+        expect(a.y).toBeGreaterThanOrEqual(work.y)
+        expect(a.x + a.w).toBeLessThanOrEqual(work.x + w)
+        expect(a.y + a.h).toBeLessThanOrEqual(work.y + h)
+        for (const b of targets.slice(i + 1)) {
+          expect(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y).toBe(true)
+        }
+      }
+    },
+  )
 
   it('стрелки двигают клетку, у края стоят', () => {
     expect(stepAnchor('tl', 1, 0)).toBe('tc')

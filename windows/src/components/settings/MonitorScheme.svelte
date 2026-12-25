@@ -9,7 +9,7 @@
   import {
     SCHEME_MAX,
     anchorBox,
-    anchorDots,
+    anchorTargets,
     dropTarget,
     fitScheme,
     hzLabel,
@@ -187,7 +187,7 @@
     {:else if dotsTile && box}
       {#key dotsTile.m.id}
         <span class="dots">
-          {#each Object.entries(anchorDots(dotsTile.work, DOT_INSET)) as [a, p], i (a)}
+          {#each Object.entries(anchorTargets(dotsTile.work, DOT_INSET)) as [a, p], i (a)}
             {@const cell = a as OverlayAnchor}
             <button
               class="dot"
@@ -195,9 +195,13 @@
               class:here={!drag && dotsTile === selected && cell === anchor}
               style:left="{p.x}px"
               style:top="{p.y}px"
+              style:width="{p.w}px"
+              style:height="{p.h}px"
+              style:--dot-x="{p.dot.x - p.x}px"
+              style:--dot-y="{p.dot.y - p.y}px"
               aria-label={cellName(cell)}
               onclick={() => onplace(dotsTile.m, cell)}
-              in:pop={{ duration: 220, y: 0, scale: 0.4, delay: i * 18 }}
+              in:pop={{ duration: 220, y: 0, scale: 1, delay: i * 18 }}
             ></button>
           {/each}
         </span>
@@ -357,28 +361,39 @@
   }
   .dot {
     position: absolute;
+    padding: 0;
+    border-radius: 6px;
+    background: transparent;
+    pointer-events: auto;
+  }
+  .dot::before {
+    content: '';
+    position: absolute;
+    left: var(--dot-x);
+    top: var(--dot-y);
+    translate: -50% -50%;
     width: 9px;
     height: 9px;
-    margin: -4.5px 0 0 -4.5px;
-    padding: 0;
+    max-width: 100%;
+    max-height: 100%;
     border-radius: 50%;
     background: var(--text-3);
     opacity: 0.5;
-    pointer-events: auto;
+    pointer-events: none;
     transition:
       opacity 0.2s var(--ease),
       scale 0.25s var(--ease),
       background 0.2s var(--ease);
   }
-  .dot:hover,
-  .dot:focus-visible {
+  .dot:hover::before,
+  .dot:focus-visible::before {
     opacity: 1;
     scale: 1.45;
   }
-  .dot.here {
+  .dot.here:not(:focus-visible)::before {
     opacity: 0;
   }
-  .dot.snap {
+  .dot.snap::before {
     opacity: 1;
     scale: 1.6;
     background: var(--accent);
@@ -437,7 +452,7 @@
     .scheme,
     .tile,
     .work,
-    .dot,
+    .dot::before,
     .plaque,
     .plaque.dragging,
     .full {

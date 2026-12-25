@@ -163,6 +163,29 @@ export function anchorDots(work: Rect, inset: number): Record<OverlayAnchor, Poi
   return Object.fromEntries(entries) as Record<OverlayAnchor, Point>
 }
 
+/**
+ * Pointer targets for the nine visual dots. Keep each hit area within its monitor work area and
+ * its midpoint-bounded cell; tiny monitor previews remain individually keyboard reachable.
+ */
+export function anchorTargets(work: Rect, inset: number, targetSize = 24): Record<OverlayAnchor, Rect & { dot: Point }> {
+  const axis = (start: number, span: number) => {
+    const safeInset = Math.min(Math.max(0, inset), span / 4)
+    const points = [start + safeInset, start + span / 2, start + span - safeInset]
+    const edges = [start, (points[0] + points[1]) / 2, (points[1] + points[2]) / 2, start + span]
+    return points.map((dot, i) => {
+      const size = Math.min(targetSize, edges[i + 1] - edges[i])
+      const offset = Math.max(edges[i], Math.min(dot - size / 2, edges[i + 1] - size))
+      return { dot, offset, size }
+    })
+  }
+  const xs = axis(work.x, work.w)
+  const ys = axis(work.y, work.h)
+  return Object.fromEntries(OVERLAY_ANCHORS.map((a, i) => {
+    const x = xs[i % 3], y = ys[Math.floor(i / 3)]
+    return [a, { x: x.offset, y: y.offset, w: x.size, h: y.size, dot: { x: x.dot, y: y.dot } }]
+  })) as Record<OverlayAnchor, Rect & { dot: Point }>
+}
+
 const distToRect = (p: Point, r: Rect) => Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.w), Math.max(r.y - p.y, 0, p.y - r.y - r.h))
 
 /** Монитор под точкой схемы, а если она между ними — ближайший. */

@@ -38,7 +38,7 @@ export const SUBS: Record<SettingsTab, SettingsSub[]> = {
     { id: 'notifications', title: 'Уведомления', icon: 'bell' },
     { id: 'stats', title: 'Статистика', icon: 'bars' },
   ],
-  subscription: [{ id: 'plans', title: 'Sonar Deep', icon: 'waveform' }],
+  subscription: [{ id: 'plans', title: 'Sonar Deep', icon: 'deep' }],
   interface: [
     { id: 'style', title: 'Стиль', icon: 'layout' },
     { id: 'look', title: 'Вид', icon: 'palette' },

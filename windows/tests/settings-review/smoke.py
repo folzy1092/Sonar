@@ -18,7 +18,7 @@ shots=os.environ.get("SONAR_SHOTS")
 if shots: Path(shots).mkdir(parents=True,exist_ok=True)
 def log(obj):
  print(json.dumps(obj,ensure_ascii=False),flush=True)
- if obj.get("event")=="failure" or obj.get("passAA") is False or obj.get("active") is False or obj.get("closed") is False or obj.get("pageErrors"): failures.append(obj)
+ if obj.get("event")=="failure" or obj.get("passAA") is False or (obj.get('event')=='navigate' and obj.get('active') is False) or (obj.get('event')=='context-click' and obj.get('active') is True) or obj.get('ok') is False or obj.get("closed") is False or obj.get("pageErrors"): failures.append(obj)
 def shot(page,context,label):
  if shots: page.screenshot(path=str(Path(shots)/("-".join(map(str,context))+"-"+label+".png")))
 def diag(p,where,context):
@@ -26,8 +26,8 @@ def diag(p,where,context):
  if roots.count(): log({'event':'geometry','where':where,'state':context,**roots.first.evaluate(GEOMETRY)})
 with sync_playwright() as pw:
  def launch(): return pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'),args=['--no-sandbox','--disable-gpu','--disable-webgl','--disable-dev-shm-usage','--single-process','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'])
- for w,h in WIDTHS[:int(os.environ.get('SONAR_WIDTH_COUNT','4'))]:
-  for state in STATES[:int(os.environ.get('SONAR_STATE_COUNT','4'))]:
+ for w,h in WIDTHS[int(os.environ.get('SONAR_WIDTH_START','0')):int(os.environ.get('SONAR_WIDTH_COUNT','4'))]:
+  for state in STATES[int(os.environ.get('SONAR_STATE_START','0')):int(os.environ.get('SONAR_STATE_COUNT','4'))]:
    context=[w,h,*state]; errors=[];blocked=[]; p=None; browser=None
    try:
     browser=launch();p=browser.new_page(viewport={'width':w,'height':h}, locale='ru-RU', reduced_motion='reduce')
@@ -46,6 +46,12 @@ with sync_playwright() as pw:
      n=nav.nth(i); n.scroll_into_view_if_needed(); n.click(timeout=5000);p.wait_for_timeout(150)
      active=n.evaluate('e=>e.classList.contains("on")');log({'event':'navigate','state':context,'title':title,'active':active});diag(p,'settings:'+title,context)
      if title in ('Вид','Стиль','Сервисы','Статистика','Плеер','Сообщество'): shot(p,context,f'settings-{i}')
+     if title=='Sonar Deep': log({'event':'deep-icon','state':context,'ok':p.locator('.panel.open nav.side button.item.on svg.i-deep').count()==1})
+     if title=='Оверлей':
+      dots=p.locator('.panel.open .scheme .dot')
+      if dots.count():
+       boxes=dots.evaluate_all('es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.width,r.height]})')
+       log({'event':'monitor-targets','state':context,'boxes':boxes,'ok':len(boxes)==9 and all(w>=23.9 and h>=23.9 for w,h in boxes)})
     # Actual keyboard navigation and a benign settings control: no account / destructive buttons.
     look=p.locator('.panel.open nav.side button.item').filter(has_text='Вид').first
     if look.count() and look.is_visible():
@@ -57,10 +63,21 @@ with sync_playwright() as pw:
     p.keyboard.press('Escape');log({'event':'escape','state':context,'closed':p.locator('.panel.open').count()==0})
     if p.locator('.shell .titlebar').count():
      gear.click(timeout=5000);p.locator('.panel.open').wait_for(timeout=5000);rect=p.locator('.shell .titlebar').bounding_box();p.mouse.click(rect['x']+rect['width']/2,rect['y']+rect['height']/2);p.wait_for_timeout(100);log({'event':'header-close','state':context,'closed':p.locator('.panel.open').count()==0})
+    # The browser fixture checks the preference intent, not WebView2 native zoom.
+    p.evaluate("audit.settings.set('appearance.scale_window',100)")
+    p.keyboard.press('Control+='); after_plus=p.evaluate("audit.settings.get('appearance.scale_window')")
+    p.keyboard.press('Control+-'); after_minus=p.evaluate("audit.settings.get('appearance.scale_window')")
+    p.keyboard.press('Control+0'); after_reset=p.evaluate("audit.settings.get('appearance.scale_window')")
+    log({'event':'scale-shortcuts','state':context,'ok':[after_plus,after_minus,after_reset]==[110,100,100]})
     # visible top navigation, semantic tabs and main player route. Only navigational actions, never actual account operations.
     for n in p.locator('.shell nav.tabs button.tab,.shell nav.rail button.item:not(.gear)').all():
      if n.is_visible():
       title=n.get_attribute('title') or n.get_attribute('aria-label') or n.inner_text();n.click(timeout=5000);p.wait_for_timeout(150);log({'event':'tab','state':context,'title':title});diag(p,'tab:'+title,context)
+      if title=='Медиатека':
+       buttons=p.locator('button.more[title],button.more[aria-label]').filter(visible=True)
+       if buttons.count():
+        sizes=buttons.evaluate_all('es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.width,r.height]})')
+        log({'event':'library-targets','state':context,'sizes':sizes,'ok':all(w>=24 and h>=24 for w,h in sizes)})
     log({'event':'end','state':context,'pageErrors':errors,'localFailures':blocked[:10]})
    except Exception as e:log({'event':'failure','state':context,'error':str(e)[:800],'pageErrors':errors[:10]})
    finally:

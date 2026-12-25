@@ -694,6 +694,11 @@
   }
   .more {
     display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 6px;
     color: var(--text-3);
   }
   .views {
@@ -726,7 +731,8 @@
   .views button:active {
     transform: scale(0.95);
   }
-  .more:hover {
+  .more:hover,
+  .more:focus-visible {
     color: var(--text);
   }
   .row {
