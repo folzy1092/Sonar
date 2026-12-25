@@ -308,18 +308,22 @@ def test_checkout_response_at_reservation_expiry_keeps_reference_but_not_link(fx
     assert not subs.effective(con, "u_boris")
 
 
-@pytest.mark.parametrize("bad", [None, "CARD", 11])
-def test_discounted_order_only_consumes_reservation_with_verified_method(fx, con, bad):
-    _, bank, _, app = fx
+@pytest.mark.parametrize("method,bad", [
+    (2, None), (2, "CARD"), (2, 11), (13, "unknown"), (13, "ERIP"), (13, "CRYPTO"),
+])
+def test_discounted_order_only_consumes_reservation_with_verified_method(fx, con, method, bad):
+    _, bank, fields, app = fx
+    fields["method"] = method
+    app.state.settings.promo_method_minimums[method] = 50
     oid = start(fx)
     receipt = bank.states["tx-1"]
     receipt.update(status="CONFIRMED", paymentMethod=bad)
-    assert notify(fx, fields={"paymentMethod": 2}, authenticated=True).status_code == 503
-    asyncio.run(pay.check_order(app.state, payments.get(con, oid)))
+    assert notify(fx, fields={"paymentMethod": method}, authenticated=True).status_code == 503
+    assert asyncio.run(pay.check_order(app.state, payments.get(con, oid))) == "method_unverified"
     assert payments.get(con, oid).status == "pending"
     assert promotions.reservation(con, oid)["state"] == "reserved"
     assert not subs.effective(con, "u_boris") and payments.balance(con, "u_anna") == 0
-    receipt["paymentMethod"] = "SBPQR"
+    receipt["paymentMethod"] = "SBPQR" if method == 2 else method
     assert notify(fx).status_code == 200
     assert payments.get(con, oid).status == "paid"
     assert promotions.reservation(con, oid)["state"] == "used"

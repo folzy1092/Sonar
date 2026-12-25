@@ -354,8 +354,13 @@ def test_callback_for_old_order_credits_with_switch_off(pay, con):
     oid = order(pay.api).json()["order_id"]
     save_prefs(pay.owner, con, payments_on="0")
     assert order(pay.api).status_code == 503
-    pay.platega.states["tx-1"]["status"] = "CONFIRMED"
+    receipt = pay.platega.states["tx-1"]
+    receipt.update(status="CONFIRMED", paymentMethod=11)
     hook = {"id": "tx-1", "status": "CONFIRMED", "amount": 765, "currency": "RUB", "payload": oid}
+    assert pay.api.post("/api/pay/platega/callback", json=hook).status_code == 503
+    assert payments.get(con, oid).status == "pending"
+    assert not con.execute("SELECT 1 FROM subscriptions WHERE user_id = 'u_bob'").fetchone()
+    receipt["paymentMethod"] = "SBPQR"
     assert pay.api.post("/api/pay/platega/callback", json=hook).json() == {"ok": True}
     assert payments.get(con, oid).status == "paid"
     assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id = 'u_bob'").fetchone()[0] == 1

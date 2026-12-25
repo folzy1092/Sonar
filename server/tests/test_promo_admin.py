@@ -267,16 +267,21 @@ def test_verified_link_owner_route_with_fake_bank(owner, con):
     owner.app.state.platega = bank
     payload = {"confirm": "1", "reason": "check receipt against order", "provider_id": reference}
     endpoint = path + f"/review/{selector}/link"
-    bank.reply = {"id": reference, "payload": other, "status": "PENDING", "paymentDetails": {"amount": 135, "currency": "RUB"}}
+    bank.reply = {"id": reference, "payload": other, "status": "PENDING", "paymentMethod": "SBPQR",
+                  "paymentDetails": {"amount": 135, "currency": "RUB"}}
     assert submit(owner, endpoint, payload).headers["location"].endswith("m=promo_link_noop")
     bank.reply = {**bank.reply, "payload": oid, "paymentDetails": {"amount": 134, "currency": "RUB"}}
     assert submit(owner, endpoint, payload).headers["location"].endswith("m=promo_link_noop")
     assert con.execute("SELECT provider_id FROM payments WHERE id=?", (oid,)).fetchone()[0] is None
-    bank.reply = {**bank.reply, "paymentDetails": {"amount": 135, "currency": "RUB"}}
+    bank.reply = {**bank.reply, "paymentMethod": 11, "paymentDetails": {"amount": 135, "currency": "RUB"}}
+    assert submit(owner, endpoint, payload).headers["location"].endswith("m=promo_link_noop")
+    assert con.execute("SELECT provider_id,status FROM payments WHERE id=?", (oid,)).fetchone()[:] == (None, "created")
+    assert promotions.reservation(con, oid)["state"] == "reserved"
+    bank.reply["paymentMethod"] = "SBPQR"
     assert submit(owner, endpoint, payload).headers["location"].endswith("m=promo_link_pending")
     assert con.execute("SELECT provider_id,status FROM payments WHERE id=?", (oid,)).fetchone()[:] == (reference, "pending")
     assert con.execute("SELECT provider_id FROM payments WHERE id=?", (other,)).fetchone()[0] is None
     assert submit(owner, endpoint, payload).status_code == 400
-    assert bank.calls == [reference] * 3
+    assert bank.calls == [reference] * 4
     assert not con.execute("SELECT 1 FROM subscriptions").fetchone()
     assert not con.execute("SELECT 1 FROM balance_ledger").fetchone()

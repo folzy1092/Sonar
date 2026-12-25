@@ -261,7 +261,7 @@ async def check_order(st, order: payments.Order) -> str:
     status = str(tx.get("status", ""))
     if order.plan == payments.TEST_TOPUP_PLAN:
         pay_notify.receipt_logged(order, "get", ReceiptFields.from_data(tx, "get"))
-        status = _topup_status(status, tx)
+        status = _topup_status(order, status, tx)
         if status == "UNVERIFIED_METHOD":
             await pay_notify.payment_event(st, order, "poll", "method_unverified", data=tx)
             return "method_unverified"
@@ -380,11 +380,12 @@ def _order_identity(order: payments.Order, tx: dict) -> bool:
     return bool(order.provider_id and tx.get("id") == order.provider_id and tx.get("payload") == order.id)
 
 
-def _topup_status(status: str, tx: dict) -> str:
+def _topup_status(order: payments.Order, status: str, tx: dict) -> str:
     # Не принять исходный CONFIRMED за новые деньги, если GET уже видит возврат.
     if status.upper() == "CONFIRMED" and str(tx.get("refundStatus", "")).lower() == "succeeded":
         return "PARTIALLY_REFUNDED"
-    if status.upper() == "CONFIRMED" and tx.get("paymentMethod") not in ("SBPQR", 2):
+    if (status.upper() == "CONFIRMED" and
+            (order.method != payments.TEST_TOPUP_METHOD or not payments.receipt_method_matches(order, tx))):
         return "UNVERIFIED_METHOD"   # не брать метод из callback: дождаться полного ответа GET
     return status
 
@@ -517,7 +518,7 @@ async def _platega_callback(request: Request):
         return {"ok": True}
     details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
     if test_topup:
-        status = _topup_status(status, tx)
+        status = _topup_status(order, status, tx)
         if status == "UNVERIFIED_METHOD":
             await pay_notify.payment_event(st, order, "callback", "method_unverified", data=tx)
             raise ApiError(503, "provider_unavailable", "Способ оплаты пока не подтвержден кассой")

@@ -346,3 +346,53 @@ def test_late_paid_subscription_requires_order_method_from_get(app, client, con,
     assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "noop"
     assert payments.get(con, oid).status == "paid"
     assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id=?", (uid,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("bad", ["unknown", "ERIP", "CRYPTO"])
+def test_pending_order_requires_explicit_method_code(app, client, con, bad):
+    from test_payments import HOOK as auth
+
+    uid = add_user(con, "bob")
+    oid = order(client, plan="ping", period="1m", method=11).json()["order_id"]
+    receipt = app.state.platega.states["tx-1"]
+    receipt.update(status="CONFIRMED", paymentMethod=bad)
+    body = {"id": "tx-1", "payload": oid, "status": "CONFIRMED", "paymentMethod": 11}
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "method_unverified"
+    assert client.post(HOOK, headers=auth, json=body).status_code == 503
+    assert payments.get(con, oid).status == "pending" and subs.effective(con, uid) is None
+    receipt["paymentMethod"] = 11
+    assert client.post(HOOK, headers=auth, json=body).status_code == 200
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "noop"
+    assert payments.get(con, oid).status == "paid"
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id=?", (uid,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("nominal", [10, 37])
+def test_topup_get_fractional_method_code_is_retryable(app, client, con, monkeypatch, nominal):
+    from sonar.platega import _STATUS_JSON
+    from test_payments import HOOK as auth
+
+    uid, headers = setup(app, con, monkeypatch, quoted=nominal)
+    app.state.settings.platega_sbp_buyer_fee_percent = "0"
+    assert client.post(PATH, headers=headers, json={"amount": nominal}).status_code == 200
+    oid = app.state.platega.created[0]["order_id"]
+    receipt = app.state.platega.states["tx-1"]
+    receipt.update(_STATUS_JSON('{"status":"CONFIRMED","paymentMethod":2.0}'))
+    body = {"id": "tx-1", "payload": oid, "status": "CONFIRMED", "paymentMethod": 2}
+    assert client.post(HOOK, headers=auth, json=body).status_code == 503
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "method_unverified"
+    assert payments.get(con, oid).status == "pending" and payments.balance(con, uid) == 0
+    receipt["paymentMethod"] = 2
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "paid"
+    assert client.post(HOOK, headers=auth, json=body).status_code == 200
+    assert payments.balance(con, uid) == nominal
+
+
+@pytest.mark.parametrize("method", sorted(payments.METHODS))
+def test_documented_method_codes_are_integers(con, method):
+    uid = add_user(con, "bob")
+    created = payments.create(con, uid, "ping", "1m", method, (method,))
+    assert payments.receipt_method_matches(created, {"paymentMethod": method})
+    assert payments.receipt_method_matches(created, {"paymentMethod": "SBPQR"}) == (method == 2)
+    for bad in (str(method), Decimal(f"{method}.0"), True, None, "unknown"):
+        assert not payments.receipt_method_matches(created, {"paymentMethod": bad})

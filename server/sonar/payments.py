@@ -246,17 +246,13 @@ def exact_amount(amount, currency, expected_minor: int) -> bool:
 
 def receipt_method_matches(order, receipt):
     """Сверяем способ из ответа кассы с заказом. Поля уведомления для сверки не нужны."""
-    if not isinstance(receipt, dict) or order.method not in METHODS:
+    if not isinstance(receipt, dict) or type(order.method) is not int or order.method not in METHODS:
         return False
     actual = receipt.get("paymentMethod")
-    if type(actual) is int:
-        return actual == order.method
-    if order.method == TEST_TOPUP_METHOD:
-        return actual == "SBPQR"
-    # Для других способов касса не документирует строковые названия. Не принимаем явное
-    # противоречие с СБП или неясный способ для повторного открытия отменённого заказа.
-    return (order.status != "canceled" and isinstance(actual, str) and bool(actual.strip())
-            and actual.strip().upper() != "SBPQR" and not actual.strip().isdigit())
+    # В GET дробное число 2.0 разбирается как Decimal и сравнивается равным 2.
+    # Для строк документировано только соответствие SBPQR способу 2.
+    return ((type(actual) is int and actual == order.method)
+            or (order.method == TEST_TOPUP_METHOD and actual == "SBPQR"))
 
 
 def sbp_receipt(order, receipt, provider_id):
