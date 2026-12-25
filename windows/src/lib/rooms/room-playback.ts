@@ -36,8 +36,8 @@ export const currentRef = (room: Pick<Room, 'queue' | 'pos' | 'closed'>): string
  * «Синхронизировать» видна слушателю: он в комнате, пульт не у него (у ведущего якорь — он сам) и в комнате есть что играть.
  * Менять в обоих местах: android `RoomsLogic.canResync`.
  */
-export const canResync = (room: Room, me: string): boolean =>
-  room.members.some((m) => m.username === me) && !canControl(room, me) && currentRef(room) !== null
+export const canResync = (room: Room, me: string, detached = false): boolean =>
+  room.members.some((m) => m.username === me) && (detached || !canControl(room, me)) && currentRef(room) !== null
 
 /**
  * @param force «Синхронизировать»: слушатель просит встать на якорь прямо сейчас — даже если расхождение мелкое (тогда

@@ -1,63 +1,94 @@
-// Плеер под комнату: каждые `TICK_MS` и на каждое новое состояние сверяем плеер с якорем и делаем то, что скажет
-// `planPlayback` (загрузить трек, включить / поставить на паузу, перемотать, подстроить скорость). Звук, эквалайзер и
-// эффекты у каждого свои; скорость в комнате — 1× (или ±3 % на подстройку). Правила — `room-playback.ts`, `room-sync.ts`.
-// Менять в обоих местах: android core/rooms/RoomPlayback.kt, ios Core/Rooms/RoomPlayback.swift.
+// Сверка плеера с якорем комнаты. Смена вхождения отзывает старую загрузку сразу, без ожидания сети.
+// Менять вместе с android core/rooms/RoomPlayback.kt и ios Core/Rooms/RoomPlayback.swift.
 import { player } from '../../player/player.svelte'
+import { account } from '../account.svelte'
 import type { Track } from '../api'
-import type { Room } from './room-core'
-import { planPlayback } from './room-playback'
+import { anchorPosition, type Room } from './room-core'
+import { currentRef, planPlayback } from './room-playback'
 import { roomContext, isRoomContext } from './room-context'
 
 export const TICK_MS = 1000
 
 export interface PlaybackDeps {
-  /** Карточка трека по ref (кэш, потом сервис); нет — null, трек у нас пропускается. */
   resolve: (ref: string) => Promise<Track | null>
-  /** Часы сервера сейчас. */
   serverNow: () => number
+}
+
+function entry(room: Room): string | null {
+  const item = room.queue[room.pos]
+  return item ? (item.entry_id ?? String(room.pos)) + ':' + item.ref : null
 }
 
 export class RoomPlayback {
   private room: Room | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private startTimer: ReturnType<typeof setTimeout> | null = null
-  private busy = false
+  private generation = 0
+  private running: number | null = null
   private again = false
-  /** «Синхронизировать» нажата: ближайший шаг перематывает на якорь, даже если расхождение мелкое. */
   private forceSeek = false
-  /** Ref, который не удалось найти: не долбим сервис каждую секунду, пока трек в комнате не сменится. */
-  private missing: string | null = null
+  private missing = false
+  private session = 0
+  private intent = 0
+  private claimed = false
 
   constructor(private deps: PlaybackDeps) {}
 
-  /** Следовать за комнатой; новый снимок — сразу сверка. */
   follow(room: Room) {
-    this.room = room
+    if (this.room && room.id !== this.room.id) this.stop()
     if (room.closed) return this.stop()
+    if (!this.room) {
+      this.session = account.sessionGeneration
+      this.intent = player.recommendationIntentGeneration
+      this.claimed = player.context === roomContext(room.id)
+    }
+    if (this.session !== account.sessionGeneration) return
+    const changed = this.room && entry(this.room) !== entry(room)
+    this.room = room
+    if (changed) {
+      this.generation++
+      this.missing = this.forceSeek = false
+      this.clearStart()
+    }
+    if (!this.owns(this.generation)) return
+    if (player.context === roomContext(room.id)) {
+      if (changed || (!currentRef(room) && player.current)) player.resetRoom(roomContext(room.id), false)
+      else if (!room.playing) player.pause()
+    }
     this.timer ??= setInterval(() => void this.run(), TICK_MS)
     void this.run()
   }
 
-  /** Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»). */
   resyncNow() {
-    if (!this.room) return
+    if (!this.room || this.session !== account.sessionGeneration) return
+    if (!this.owns(this.generation)) {
+      this.generation++
+      this.intent = player.recommendationIntentGeneration
+      this.claimed = player.context === roomContext(this.room.id)
+    }
+    if (this.missing && player.context === roomContext(this.room.id)) player.resetRoom(player.context, false)
+    this.missing = false
     this.forceSeek = true
     void this.run()
   }
 
-  /** Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату. */
   stop() {
+    const context = this.room ? roomContext(this.room.id) : player.context
+    this.generation++
     this.room = null
-    this.forceSeek = false
+    this.missing = this.forceSeek = this.claimed = this.again = false
     if (this.timer) clearInterval(this.timer)
     this.timer = null
     this.clearStart()
-    player.setRoomRate(null) // скорость и тон — снова из меню скорости
-    if (isRoomContext(player.context)) {
-      player.pause()
-      player.context = null // это уже не «комната»: автоплей, повтор и волна работают как обычно
-      player.contextTitle = null
+    if (context && isRoomContext(context) && player.context === context) {
+      player.setRoomRate(null)
+      player.resetRoom(context, true)
     }
+  }
+
+  private owns(generation: number) {
+    return !!this.room && generation === this.generation && this.session === account.sessionGeneration &&
+      (this.claimed ? player.context === roomContext(this.room.id) : this.intent === player.recommendationIntentGeneration)
   }
 
   private clearStart() {
@@ -66,63 +97,65 @@ export class RoomPlayback {
   }
 
   private async run() {
-    if (this.busy) {
+    const generation = this.generation
+    if (!this.owns(generation)) return
+    if (this.running === generation) {
       this.again = true
       return
     }
-    this.busy = true
+    this.running = generation
     try {
       do {
         this.again = false
-        await this.step()
-      } while (this.again)
+        await this.step(generation)
+      } while (this.owns(generation) && this.again)
     } finally {
-      this.busy = false
+      if (this.running === generation) this.running = null
     }
   }
 
-  private async step() {
+  private async step(generation: number) {
     const room = this.room
     if (!room) return
-    const inRoom = player.context === roomContext(room.id)
+    const context = roomContext(room.id)
+    const inRoom = player.context === context
     const local = { ref: inRoom ? (player.current?.ref ?? null) : null, positionMs: player.positionMs, durationMs: player.durationMs, playing: player.playing }
     const plan = planPlayback(room, local, this.deps.serverNow(), this.forceSeek)
-    // флаг гасим, когда шаг дошёл до плеера: пока трек грузится (план просит `load`), просьба ждёт
     if (!plan.load) this.forceSeek = false
-    // нечего грузить, а в плеере не комната (комната пустая, лидер ждёт): чужую музыку не трогаем
     if (!plan.load && !inRoom) return
     if (plan.load) {
-      // трека не достать (не нашли / плеер не взял) — просьба «Синхронизировать» уходит вместе с ним, а не ждёт до следующего трека
-      if (plan.load === this.missing) {
+      if (this.missing) {
         this.forceSeek = false
         return
       }
-      const track = await this.deps.resolve(plan.load)
-      if (this.room !== room) return // пока искали, комната сменилась
-      if (!track) {
-        this.missing = plan.load
+      const track = await this.deps.resolve(plan.load).catch(() => null)
+      if (!this.owns(generation) || !this.room) return
+      if (!track || track.ref !== plan.load) {
+        this.missing = true
         this.forceSeek = false
         return
       }
-      this.missing = null
-      await player.playList([track], 0, roomContext(room.id))
-      // плеер мог не взять трек (файл пропал, офлайн) — тогда не крутимся по кругу
-      if (player.current?.ref === plan.load) this.again = true // трек загрузился — теперь подгоняем позицию
+      // За время поиска сервер мог прислать другой якорь того же вхождения.
+      const loading = player.playList([track], 0, context, null, anchorPosition(this.room, this.deps.serverNow()))
+      this.claimed = player.context === context
+      await loading
+      if (!this.owns(generation)) return
+      if (player.context === context && player.current?.ref === plan.load && !player.error) this.again = true
       else {
-        this.missing = plan.load
+        this.missing = true
         this.forceSeek = false
       }
       return
     }
     this.clearStart()
     player.setRoomRate(plan.rate)
-    if (plan.seekMs !== null) player.seek(plan.seekMs)
+    if (plan.seekMs !== null) player.seek(plan.seekMs, false)
     if (plan.startInMs !== null) {
       player.pause()
-      this.startTimer = setTimeout(() => void this.run(), plan.startInMs)
+      this.startTimer = setTimeout(() => { if (this.owns(generation)) void this.run() }, plan.startInMs)
       return
     }
-    if (plan.play && !player.playing) await player.play()
+    if (plan.play && !player.playing && !this.missing) await player.play(false)
     else if (!plan.play && player.playing) player.pause()
   }
 }

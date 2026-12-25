@@ -584,9 +584,24 @@ class Player {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const { tracks, index } = playableQueue(all, start, offline.allows)
     if (!tracks.length) return
-    if (prepared) this.restoredUntouched = false
-    else this.touch()
-    this.finishPlay()
+    const inRoom = isRoomContext(context)
+    if (inRoom) {
+      // Снимаем очередь только после успешного поиска, до первого изменения дек.
+      if (!isRoomContext(this.context)) {
+        this.saveState()
+        const snap = this.snapshotQueue()
+        this.beforeRoom = snap && snap.context !== RECAP_CONTEXT ? {
+          snap, session: account.sessionGeneration, shuffle: this.shuffle, repeat: this.repeat, fixed: this.fixedTempo,
+        } : null
+      }
+      this.finishPlay()
+      this.resetQueueAudio()
+    } else {
+      this.beforeRoom = null
+      if (prepared) this.restoredUntouched = false
+      else this.touch()
+      this.finishPlay()
+    }
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
     if (this.fixedTempo?.scope !== context) this.fixedTempo = null
@@ -596,7 +611,35 @@ class Player {
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
-    await this.load(true, startMs, false, 0, prepared)
+    // Даже на мгновение не запускаем общую паузу или ещё не наступивший якорь.
+    await this.load(!inRoom, startMs, false, 0, prepared)
+  }
+
+  private beforeRoom: {
+    snap: QueueSnapshot
+    session: number
+    shuffle: boolean
+    repeat: Repeat
+    fixed: { scope: string; target: FixedTempoTarget } | null
+  } | null = null
+
+  /** Отзываем и текущую загрузку, и подготовленную деку. Пустая комната сохраняет право на возврат. */
+  resetRoom(context: string, leave: boolean) {
+    if (!isRoomContext(context) || this.context !== context) return
+    this.pause()
+    this.finishPlay()
+    this.resetQueueAudio()
+    if (!leave) {
+      this.context = context
+      return
+    }
+    const personal = this.beforeRoom
+    this.beforeRoom = null
+    if (!personal || personal.session !== account.sessionGeneration) return
+    this.shuffle = personal.shuffle
+    this.repeat = personal.repeat
+    this.fixedTempo = personal.fixed
+    void this.restoreQueue(personal.snap, false)
   }
 
   private provisionalRef: string | null = null
@@ -1620,7 +1663,7 @@ class Player {
 
   private saveState() {
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
-    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return
+    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
     if (this.restoredUntouched) return // восстановленное состояние на сервер не шлём, пока пользователь ничего не сделал
     // длительность плеера — для «сейчас играет», если в кэше трека 0
@@ -1696,8 +1739,14 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
-    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
+    if (isRoomContext(this.context)) {
+      // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.
+      const saved = this.beforeRoom
+      if (!saved || saved.session !== account.sessionGeneration) return null
+      return buildSnapshot({ ...saved.snap, account: acc, seq, savedAt: Date.now(), shuffle: saved.shuffle, repeat: saved.repeat })
+    }
+    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
     return buildSnapshot({
       account: acc,
       seq,
@@ -1773,6 +1822,7 @@ class Player {
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
     this.snapAccount = next
+    this.beforeRoom = null
     this.resetQueueAudio()
     void this.resumeWriter(next)
   }
