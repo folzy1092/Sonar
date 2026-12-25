@@ -323,7 +323,7 @@ object RoomCore {
                 if (!room.isMember(op.username)) fail(RoomError.NoUser)
                 else if (room.leader == op.username) fail(RoomError.Noop)
                 // новый лидер подхватывает с той же точки — у слушателей ничего не дёргается
-                else done(room) { it.copy(leader = op.username, anchor = RoomAnchor(serverNow, now)) }
+                else done(room) { it.copy(leader = op.username, anchor = leaderAnchor(room, serverNow)) }
             }
             is RoomOp.DjSet -> {
                 if (!room.isMember(op.username)) fail(RoomError.NoUser)
@@ -337,8 +337,12 @@ object RoomCore {
         }
     }
 
+    private fun leaderAnchor(room: Room, serverNow: Long) = RoomAnchor(
+        if (room.playing) maxOf(serverNow, room.anchor.serverTs) else serverNow,
+        anchorPosition(room, serverNow),
+    )
+
     private fun leave(room: Room, by: String, serverNow: Long): RoomResult {
-        val now = anchorPosition(room, serverNow)
         return done(room) { r ->
             val rest = r.copy(members = r.members.filter { it.username != by })
             when {
@@ -348,7 +352,7 @@ object RoomCore {
                 room.leader == by -> rest.copy(
                     djs = rest.djs.filter { it != by },
                     leader = room.host,
-                    anchor = RoomAnchor(serverNow, now),
+                    anchor = leaderAnchor(room, serverNow),
                 )
                 else -> rest.copy(djs = rest.djs.filter { it != by })
             }

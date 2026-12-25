@@ -51,6 +51,11 @@ class RoomLiveTest {
         val followed = mutableListOf<Room>()
         var stops = 0
         var resyncs = 0
+        var pauses = 0
+
+        override fun pauseLocally() {
+            pauses++
+        }
 
         override fun follow(room: Room) {
             followed += room
@@ -998,6 +1003,115 @@ class RoomLiveTest {
         assertEquals("""{"room":"r1","type":"room.leave"}""", RoomWire.leave("r1"))
         assertEquals("""{"ref":"sc:1","room":"r1","type":"room.suggest"}""", RoomWire.suggest("r1", "sc:1"))
         assertEquals("""{"t0":1000,"type":"ping"}""", RoomWire.ping(1000))
+    }
+
+    @Test
+    fun hostPauseFromEachControlIsIdempotentAndWaitsForAnActualReply() = runTest {
+        for (source in RoomControl.entries) {
+            val initial = room(leader = "guest", members = listOf("guest"), playing = true)
+            val rig = joined(initial)
+            val live = rig.live
+            repeat(2) { live.transport("r1", RoomCommand.SetPlaying(false), source) }
+            settle()
+            assertEquals(listOf("pause"), rig.sentOps)
+            assertEquals(false, live.localPaused.value)
+            assertEquals(false, rig.follower.followed.last().playing)
+            rig.localNow += 30_000L
+            rig.fire(RoomLive.PREDICT_TTL_MS)
+            live.receive(state(initial))
+            live.receive(state(initial.copy(rev = 2, pos = 1)))
+            assertEquals(false, live.room.value?.playing)
+            live.receive(state(initial.copy(rev = 3, pos = 1, playing = false)))
+            assertFalse(live.awaitingConfirmation.value)
+            live.transport("r1", RoomCommand.Toggle, source)
+            settle()
+            assertEquals(listOf("pause", "play"), rig.sentOps)
+            assertEquals(CommandResult.Waiting, live.lastCommand?.result)
+            assertEquals(source, live.lastCommand?.source)
+            live.receive(state(initial.copy(rev = 4, pos = 1)))
+            assertEquals(CommandResult.Confirmed, live.lastCommand?.result)
+        }
+    }
+
+    @Test
+    fun rejectedPauseReturnsToConfirmedStateAndReportsTheReason() = runTest {
+        val rig = joined(room(playing = true))
+        rig.live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"stale"}""")
+        assertEquals(true, rig.live.room.value?.playing)
+        assertEquals(CommandResult.Rejected, rig.live.lastCommand?.result)
+        assertEquals(RoomLive.roomErrorText("stale"), rig.said.last())
+    }
+
+    @Test
+    fun localPauseSurvivesRoleChangesTracksReconnectAndHostPlayUntilExplicitReturn() = runTest {
+        for (source in RoomControl.entries) {
+            val initial = room("other", members = listOf("host"), queue = listOf("a", "b", "c"), playing = true)
+            val rig = joined(initial)
+            val live = rig.live
+            live.transport("r1", RoomCommand.Toggle, source)
+            live.transport("r1", RoomCommand.SetPlaying(false), RoomControl.MediaSession)
+            assertTrue(live.localPaused.value)
+            assertEquals(1, rig.follower.pauses)
+            live.receive(state(initial.copy(pos = 1, rev = 2)))
+            val asDj = initial.copy(pos = 2, rev = 3, djs = listOf("host"))
+            live.receive(state(asDj))
+            live.receive(state(asDj.copy(rev = 4, playing = false)))
+            rig.rooms = listOf(asDj.copy(rev = 5, playing = true, leader = "host"))
+            live.onConnected()
+            settle()
+            assertTrue(live.localPaused.value)
+            assertEquals(0, rig.follower.resyncs)
+            live.receive(state(asDj.copy(rev = 6, playing = false)))
+            live.transport("r1", RoomCommand.Toggle, source)
+            assertEquals(1, rig.follower.resyncs)
+            assertFalse(live.localPaused.value)
+            assertEquals(false, live.room.value?.playing)
+            live.transport("r1", RoomCommand.SetPlaying(false), source)
+            assertTrue(live.localPaused.value)
+            val previous = live.session
+            live.leave()
+            assertFalse(live.localPaused.value)
+            live.receive(state(asDj.copy(members = emptyList(), rev = 7)))
+            live.load()
+            live.transport("r1", RoomCommand.Toggle, source, previous)
+            settle()
+            assertFalse(live.localPaused.value)
+            assertEquals(emptyList(), rig.sentOps)
+        }
+    }
+
+    @Test
+    fun leaderOnLocalPauseStillAdvancesTheSharedQueue() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 10_000)
+        rig.rooms = listOf(room("other", leader = "host", members = listOf("host"), playing = true))
+        rig.live.load()
+        settle()
+        rig.live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        rig.fire(10_000L)
+        settle()
+        assertEquals(listOf("next"), rig.sentOps)
+        assertTrue(rig.live.localPaused.value)
+    }
+
+    @Test
+    fun oldSpeedGestureCannotOutliveRevisionRoleOrAccount() = runTest {
+        val initial = room("other", members = listOf("host")).copy(djs = listOf("host"))
+        val rig = joined(initial)
+        val live = rig.live
+        val session = live.session
+        live.onState(initial.copy(rev = 2))
+        live.changeSpeed("r1", session, 1, 1.25)
+        live.onState(initial.copy(rev = 3, djs = emptyList()))
+        live.changeSpeed("r1", session, 3, 1.25)
+        live.onState(initial.copy(rev = 4))
+        rig.generation++
+        live.changeSpeed("r1", session, 4, 1.25)
+        live.transport("r1", RoomCommand.Toggle, RoomControl.Widget)
+        settle()
+        assertFalse(live.localPaused.value)
+        assertEquals(emptyList(), rig.sentOps)
     }
 
     @Test

@@ -37,6 +37,8 @@ import kotlinx.coroutines.launch
 
 /** Куда играет комната: плеер, который подстраивается под якорь (`RoomPlayback`). */
 interface RoomFollower {
+    fun pauseLocally() {}
+
     fun follow(room: Room)
 
     fun stop()
@@ -95,6 +97,11 @@ class RoomLive(
 ) {
     /** Что показываем: снимок сервера или наше предсказание поверх него. */
     val room: StateFlow<Room?> get() = _room.asStateFlow()
+    private val _localPaused = MutableStateFlow(false)
+    val localPaused = _localPaused.asStateFlow()
+    val session: Long get() = roomGeneration
+    var lastCommand: RoomCommandTrace? = null
+        private set
     val invites: StateFlow<List<RoomInvite>> get() = _invites.asStateFlow()
     val suggestions: StateFlow<List<RoomSuggestion>> get() = _suggestions.asStateFlow()
     val limit: StateFlow<RoomLimit> get() = _limit.asStateFlow()
@@ -200,6 +207,8 @@ class RoomLive(
 
     /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
     private fun clear() {
+        _localPaused.value = false
+        lastCommand = null
         joiningInvite = null
         roomId = null
         confirmed = null
@@ -330,7 +339,15 @@ class RoomLive(
         // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
         val taken = if (base == null) 0 else maxOf(0, snapshot.rev - base.rev)
         confirmed = snapshot
+        // Чужая операция тоже поднимает rev. Пока не пришли пауза или отказ, она не разрешает включить звук.
+        val pause = pending.lastOrNull { it is RoomOp.Pause || it is RoomOp.Play } as? RoomOp.Pause
         pending = pending.drop(taken)
+        if (snapshot.playing && !snapshot.closed && pause != null && pause !in pending) {
+            pending = listOf(pause) + pending
+        }
+        lastCommand?.takeIf { it.result == CommandResult.Waiting && snapshot.rev > it.rev }?.let {
+            if (pending.isEmpty()) lastCommand = it.copy(result = CommandResult.Confirmed)
+        }
         if (pending.isEmpty()) cancelRollback()
         adopt(predicted(snapshot))
     }
@@ -354,6 +371,8 @@ class RoomLive(
         val refs = room.queue.map { it.ref }
         scope.launch { fillTracks(refs) }
         if (room.closed) {
+            _localPaused.value = false
+            lastCommand = null
             roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
             pending = emptyList()
             cancelAdvance()
@@ -372,6 +391,7 @@ class RoomLive(
             return
         }
         if (errorRoom != roomId) return
+        recordRejection()
         say(roomErrorText(code))
         cancelRollback()
         cancelJoinTimer()
@@ -625,8 +645,64 @@ class RoomLive(
 
     /** «Синхронизировать» у слушателя: плеер встаёт на якорь комнаты сразу (`RoomPlayback.resyncNow`). */
     fun resyncNow() {
-        if (_room.value == null) return
+        if (_room.value?.closed != false || !usable || owner != account()) return
+        _localPaused.value = false
         follower?.resyncNow()
+    }
+
+    /** Команды со всех пультов. Отложенное нажатие из старого посещения комнаты не действует. */
+    fun transport(id: String, command: RoomCommand, source: RoomControl, expectedSession: Long = session) {
+        val cur = _room.value ?: return
+        if (expectedSession != session || roomId != id || cur.id != id || cur.closed ||
+            !usable || owner != account() || !cur.isMember(me)
+        ) return
+        val result = when (command) {
+            RoomCommand.Toggle -> setPlaying(cur, if (me == cur.host) !cur.playing else _localPaused.value)
+            is RoomCommand.SetPlaying -> setPlaying(cur, command.playing)
+            RoomCommand.Next -> sendControl(RoomOp.Next)
+            RoomCommand.Previous -> sendControl(RoomOp.Prev)
+            is RoomCommand.Seek -> sendControl(RoomOp.Seek(command.positionMs))
+        }
+        lastCommand = RoomCommandTrace(
+            source, command, RoomCore.mainRole(cur, me), cur.rev, cur.playing, _localPaused.value, result,
+        )
+    }
+
+    private fun setPlaying(cur: Room, play: Boolean): CommandResult {
+        if (me == cur.host) {
+            if (play != cur.playing) {
+                return sendControl(if (play) RoomOp.Play() else RoomOp.Pause(RoomCore.anchorPosition(cur, now())))
+            }
+        } else if (!play && !_localPaused.value) {
+            _localPaused.value = true
+            follower?.pauseLocally()
+            return CommandResult.LocalPause
+        }
+        // Возврат при остановленном хосте только снимает личную паузу. Звук ждёт следующего общего play.
+        if (play && (_localPaused.value || cur.playing)) {
+            resyncNow()
+            return CommandResult.Resync
+        }
+        return CommandResult.Unchanged
+    }
+
+    private fun sendControl(operation: RoomOp): CommandResult {
+        val before = pending.size
+        op(operation)
+        return if (pending.size > before) CommandResult.Waiting else CommandResult.Rejected
+    }
+
+    private fun recordRejection() {
+        lastCommand?.takeIf { it.result == CommandResult.Waiting }?.let {
+            lastCommand = it.copy(result = CommandResult.Rejected)
+        }
+    }
+
+    fun changeSpeed(id: String, expectedSession: Long, rev: Int, speed: Double) {
+        val cur = _room.value ?: return
+        if (session == expectedSession && roomId == id && rev == cur.rev && RoomCore.canChangeSpeed(cur, me)) {
+            op(RoomOp.SpeedSet(speed))
+        }
     }
 
     /** Выйти из комнаты (хост — закрывает её: так решает сервер). */
@@ -702,9 +778,15 @@ class RoomLive(
                 follower?.follow(next)
                 scheduleAdvance()
                 cancelRollback()
-                cancelRollbackTimer = deps.after(PREDICT_TTL_MS) { revert() }
                 val message = RoomWire.opMessage(id, operation, clientRev)
                 val source = visit()
+                // Медленный ответ на pause не является командой play. Откатить можно при явном отказе.
+                if (pending.lastOrNull { it is RoomOp.Pause || it is RoomOp.Play } !is RoomOp.Pause) {
+                    val prediction = next.rev
+                    cancelRollbackTimer = deps.after(PREDICT_TTL_MS) {
+                        if (current(source) && _room.value?.rev == prediction && pending.isNotEmpty()) revert()
+                    }
+                }
                 scope.launch {
                     if (!current(source)) return@launch
                     try {
@@ -722,6 +804,7 @@ class RoomLive(
     }
 
     private fun revert() {
+        recordRejection()
         cancelRollback()
         pending = emptyList()
         confirmed?.let(::adopt)
