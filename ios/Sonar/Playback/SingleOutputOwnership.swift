@@ -50,7 +50,7 @@ struct SingleOutputOwnership: Sendable {
     }
 
     enum Reason: Equatable, Sendable {
-        case switchBackend, explicitStop, routeChanged, mediaServicesLost, mediaServicesReset, startFailed, backendFailed, stopFailed
+        case switchBackend, naturalEnd, explicitStop, routeChanged, mediaServicesLost, mediaServicesReset, startFailed, backendFailed, stopFailed
     }
     enum Phase: Equatable, Sendable {
         case idle, starting(Lease), running(Lease), retiring(Retirement)
@@ -208,6 +208,15 @@ struct SingleOutputOwnership: Sendable {
         return try retire(lease, reason: .switchBackend)
     }
 
+    /// Natural queue end is a real event, not an automatic switch. Retire the exact owner and
+    /// require an explicit new user action before another backend can start.
+    mutating func finishNaturally(_ lease: Lease) throws -> Retirement {
+        guard acceptsPlaybackEvent(lease) else { throw Failure.staleLease }
+        let stop = try retire(lease, reason: .naturalEnd)
+        requireRecovery(.naturalEnd)
+        return stop
+    }
+
     /// Mark a partially failed system start or backend fault. Old ownership is retained as a
     /// retirement obligation until actual quiescence. Never auto-fallback, seek or restart here.
     mutating func startingFailed(_ lease: Lease) throws -> Retirement {
@@ -233,7 +242,7 @@ struct SingleOutputOwnership: Sendable {
         guard expectedOwner == owningLease else { throw Failure.staleLease }
         switch reason {
         case .explicitStop, .routeChanged, .mediaServicesLost, .mediaServicesReset: break
-        case .switchBackend, .startFailed, .backendFailed, .stopFailed: throw Failure.wrongState
+        case .switchBackend, .naturalEnd, .startFailed, .backendFailed, .stopFailed: throw Failure.wrongState
         }
         // Compute both serial allocations transactionally so overflow cannot leave a partial epoch.
         let (next, overflow) = serial.addingReportingOverflow(1)

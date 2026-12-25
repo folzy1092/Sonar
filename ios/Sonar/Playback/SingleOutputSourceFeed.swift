@@ -82,7 +82,7 @@ actor SingleOutputSourceFeed {
         guard let authorized = store.singleOutputAuthorization(ref: ref) else { throw Failure.ineligibleSource }
         let worker = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            let decoder = try await SingleOutputLocalDecoder.openAuthorizedDownload(at: authorized.url)
+            let decoder = try await SingleOutputLocalDecoder.openAuthorizedDownload(at: authorized.url, expectedBytes: authorized.bytes)
             try Task.checkCancellation()
             return try SingleOutputSourceFeed(authorized: authorized, decoder: decoder, generation: generation,
                                               startFrame: startFrame, parameters: parameters, leveler: leveler)
@@ -106,7 +106,7 @@ actor SingleOutputSourceFeed {
 
     /// Explicitly invalidate old work on user seek/Next/account or settings generation change. A new
     /// position requires a new feed and lease; old chunks can never be re-tagged for the new lease.
-    func cancel() { invalidated = true }
+    func cancel() { invalidated = true; decoder.cancel() }
 
     /// Decoded media position, NOT audible/presented position. Only the graph clock can advance playback UI.
     func decodedPosition(expected lease: Lease) throws -> Int64 {
@@ -140,6 +140,7 @@ actor SingleOutputSourceFeed {
         } catch {
             // Decode or processing may have advanced internal state. No hidden retry/seek on any fault.
             invalidated = true
+            decoder.cancel()
             throw error
         }
     }

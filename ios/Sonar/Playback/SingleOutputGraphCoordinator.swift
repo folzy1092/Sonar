@@ -19,6 +19,7 @@ final class SingleOutputGraphCoordinator {
         let logical: Lease
         let native: Native.Lease
         let start: Int64
+        var mediaStart: Int64 = 0
         var next: Int64
         var sealed = false
         var admitted = false
@@ -26,7 +27,7 @@ final class SingleOutputGraphCoordinator {
         // A plan is installed only after BOTH prepared prefixes pass admission.
         var fadeIn: Range<Int64>?
         var fadeOut: Range<Int64>?
-        var naturalEnd: Int64 { start + logical.source.frames }
+        var naturalEnd: Int64 { start + logical.source.frames - mediaStart }
     }
 
     private let graph: Native
@@ -41,11 +42,37 @@ final class SingleOutputGraphCoordinator {
     var identity: Native.Identity { graph.identity }
     var format: AVAudioFormat { graph.format }
     var isRunning: Bool { graph.isRunning }
+    var isPaused: Bool { timeline.paused && graph.isPaused }
+    /// A live pause reports only its last measured native lower bound; the first resumed
+    /// node/mixer proof reconciles the actual preserved schedule before new progress.
+    var positionNeedsReconciliation: Bool { graph.positionNeedsReconciliation }
+    var pausedOwnerUncertain: Bool {
+        guard isPaused, positionNeedsReconciliation else { return false }
+        guard let evidence = graph.pauseEvidence else { return true }
+        if let plan = timeline.handoff {
+            return Self.pauseMayCrossBoundary(evidence, boundary: plan.end)
+        }
+        if let active, let a = entries[active.node.rawValue] {
+            return Self.pauseMayCrossBoundary(evidence, boundary: a.naturalEnd)
+        }
+        return true
+    }
+    /// The upper bound is only an acceptance allowance, not a measured cursor. It is
+    /// used to reject ambiguous owner changes, never to advance the logical timeline.
+    static func pauseMayCrossBoundary(_ evidence: SingleOutputPauseEvidence, boundary: Int64) -> Bool {
+        !evidence.exactManual && evidence.lowerBound < boundary && evidence.upperAcceptanceBound >= boundary
+    }
+    /// Exact current slot's native start receipt; not sample-clock or acoustic evidence.
+    var nativeStartConfirmed: Bool {
+        guard !failed, let active, let entry = entries[active.node.rawValue],
+              entry.logical == active, entry.admitted else { return false }
+        return graph.startObservation(for: entry.native).running
+    }
     var nativeOutputActive: Bool { graph.nativeOutputActive }
     var stopObservation: SingleOutputOwnership.GraphStop { graph.stopObservation }
     var maximumQueuedFrames: Int64 { graph.maximumQueuedFrames }
     var maximumChunkFrames: AVAudioFrameCount { graph.maximumChunkFrames }
-    var canReserveNext: Bool { !failed && !reportedEnd && timeline.handoff == nil && timeline.retirement == nil && timeline.inactive == nil }
+    var canReserveNext: Bool { !failed && !timeline.paused && !reportedEnd && timeline.handoff == nil && timeline.retirement == nil && timeline.inactive == nil }
     static let minimumStreamingPrefix: Int64 = 8_192
 
     func renderCursor() throws -> Int64 { try graph.renderedFrames() }
@@ -69,14 +96,15 @@ final class SingleOutputGraphCoordinator {
         }
     }
 
-    /// First source starts at the graph's zero frame. Schedule actual PCM before start.
-    func prepareFirst(_ source: Timeline.Source) throws -> Lease {
+    /// First source starts at the graph's zero frame. On an explicitly rebuilt graph,
+    /// its source-local starting frame may be nonzero. No native seek or restart here.
+    func prepareFirst(_ source: Timeline.Source, mediaFrame: Int64 = 0) throws -> Lease {
         try check(source)
         guard !started, entries.isEmpty else { throw Failure.wrongState }
         var candidate = timeline
-        let logical = try candidate.start(source, at: 0)
+        let logical = try candidate.start(source, mediaFrame: mediaFrame, at: 0)
         let native = try graph.reserve(slot: logical.node.rawValue, at: 0)
-        entries[logical.node.rawValue] = .init(logical: logical, native: native, start: 0, next: 0, admitted: true)
+        entries[logical.node.rawValue] = .init(logical: logical, native: native, start: 0, mediaStart: mediaFrame, next: 0, admitted: true)
         timeline = candidate
         return logical
     }
@@ -85,7 +113,7 @@ final class SingleOutputGraphCoordinator {
     /// incoming/outgoing envelopes. `admit` later verifies actual prepared data.
     func reserveNext(_ source: Timeline.Source, expectedActive: Lease, at start: Int64) throws -> Lease {
         try check(source)
-        guard !reportedEnd, let entry = entries[expectedActive.node.rawValue], entry.logical == expectedActive,
+        guard !timeline.paused, !reportedEnd, let entry = entries[expectedActive.node.rawValue], entry.logical == expectedActive,
               start >= entry.start, start <= entry.naturalEnd else { throw Failure.invalidBoundary }
         // Validate arithmetic before touching native graph state.
         guard !start.addingReportingOverflow(source.frames).overflow else { throw Failure.invalidBoundary }
@@ -101,9 +129,9 @@ final class SingleOutputGraphCoordinator {
     /// position. The native graph owns an immutable buffer copy, bounded horizon
     /// and sample format. EOF and short reads are not inferred from clocks.
     func append(_ chunk: SingleOutputPCMChunk, to lease: Lease) throws {
-        guard chunk.lease == lease, chunk.valid, !failed, var entry = entries[lease.node.rawValue], entry.logical == lease,
+        guard chunk.lease == lease, chunk.valid, !failed, !timeline.paused, var entry = entries[lease.node.rawValue], entry.logical == lease,
               !entry.sealed, entry.admitted else { throw Failure.staleLease }
-        guard chunk.startFrame == entry.next - entry.start else { throw Failure.invalidBoundary }
+        guard chunk.startFrame == entry.mediaStart + entry.next - entry.start else { throw Failure.invalidBoundary }
         let (end, overflow) = entry.next.addingReportingOverflow(chunk.frameCount)
         guard !overflow, end <= entry.naturalEnd else { throw Failure.invalidBoundary }
         let buffer = try chunk.makeBuffer()
@@ -129,7 +157,7 @@ final class SingleOutputGraphCoordinator {
     /// For stage 1, the outgoing source plays to its real EOF. Later the DJ
     /// planner may admit a shorter explicit trim before committing any PCM.
     func seal(_ lease: Lease) throws {
-        guard !failed, var entry = entries[lease.node.rawValue], entry.logical == lease,
+        guard !failed, !timeline.paused, var entry = entries[lease.node.rawValue], entry.logical == lease,
               !entry.sealed else { throw Failure.staleLease }
         guard entry.next == entry.naturalEnd else { throw Failure.incomplete }
         try graph.seal(entry.native)
@@ -142,9 +170,13 @@ final class SingleOutputGraphCoordinator {
     /// A native failure during commit is terminal, never a partial fake promotion.
     func admit(outgoing: Lease, incoming: Lease, end: Int64,
                prepared: [SingleOutputPCMChunk]) throws -> Timeline.Handoff {
-        guard !failed, let a = entries[outgoing.node.rawValue], a.logical == outgoing,
+        guard !failed, !timeline.paused, let a = entries[outgoing.node.rawValue], a.logical == outgoing,
               var b = entries[incoming.node.rawValue], b.logical == incoming, !b.admitted,
               a.admitted, a.sealed else { throw Failure.staleLease }
+        // Preflight both native schedules before logical admission; an idle clock
+        // contradiction is not permission to fade the still-healthy current source.
+        try graph.validateSchedulingClock(for: a.native)
+        try graph.validateSchedulingClock(for: b.native)
         let cursor = try graph.renderedFrames()
         guard end == a.naturalEnd, b.start >= cursor, b.start <= end,
               !prepared.isEmpty, prepared.count <= 16 else { throw Failure.invalidBoundary }
@@ -198,10 +230,12 @@ final class SingleOutputGraphCoordinator {
     /// A native scheduling failure after commit is terminal; no rollback/hidden seek is attempted.
     func admitStreaming(outgoing: Lease, incoming: Lease, end: Int64,
                         outgoingPrefix: [SingleOutputPCMChunk], incomingPrefix: [SingleOutputPCMChunk]) throws -> Timeline.Handoff {
-        guard !failed, var a = entries[outgoing.node.rawValue], a.logical == outgoing,
+        guard !failed, !timeline.paused, var a = entries[outgoing.node.rawValue], a.logical == outgoing,
               var b = entries[incoming.node.rawValue], b.logical == incoming,
               a.admitted, !a.sealed, !b.admitted, a.next == b.start,
               a.fadeOut == nil, a.fadeIn.map({ $0.upperBound <= b.start }) ?? true else { throw Failure.staleLease }
+        try graph.validateSchedulingClock(for: a.native)
+        try graph.validateSchedulingClock(for: b.native)
         let cursor = try graph.renderedFrames()
         let overlap = end - b.start
         guard end == a.naturalEnd, overlap >= 2, b.start - cursor >= Self.minimumStreamingPrefix,
@@ -216,7 +250,7 @@ final class SingleOutputGraphCoordinator {
             }
             return next - from
         }
-        let countA = try coverage(outgoingPrefix, lease: outgoing, from: b.start - a.start)
+        let countA = try coverage(outgoingPrefix, lease: outgoing, from: a.mediaStart + b.start - a.start)
         let countB = try coverage(incomingPrefix, lease: incoming, from: 0)
         guard countA >= min(overlap, Self.minimumStreamingPrefix), countA <= overlap,
               countB >= min(b.logical.source.frames, Self.minimumStreamingPrefix), countB <= b.logical.source.frames,
@@ -260,10 +294,37 @@ final class SingleOutputGraphCoordinator {
     /// Reject a confirmed source coverage gap instead of recording a silent
     /// fake play. Unknown clock errors are returned without guessing progress.
     func poll() throws -> Update {
-        guard !failed, started, let active, let a = entries[active.node.rawValue] else {
-            throw Failure.wrongState
-        }
-        let cursor = try graph.renderedFrames()
+        guard !failed, started, !timeline.paused else { throw Failure.wrongState }
+        return try reconcileCursor(graph.renderedFrames(), mayRetireNative: true)
+    }
+
+    /// Both native schedules freeze first. Reconcile the measured frozen frame before
+    /// pausing the logical timeline: a handoff crossed during the command must still be
+    /// reported exactly once. Native retirement waits until the graph resumes.
+    func pause() throws -> Update {
+        guard !failed, started, !timeline.paused, !reportedEnd else { throw Failure.wrongState }
+        let cursor = try graph.pause()
+        do {
+            let update = try reconcileCursor(cursor, mayRetireNative: false)
+            do { try timeline.pause(at: cursor) }
+            catch { promotionBeforeFailure = update.promotion; throw error }
+            return update
+        } catch { failed = true; timeline.failGraph(); graph.invalidate(); throw error }
+    }
+
+    /// Resume the same frozen schedules from the same native sample epoch. No resetting
+    /// either node and no timeline rebasing from elapsed wall time is permitted.
+    func resume() throws {
+        guard !failed, started, timeline.paused, graph.isPaused, !reportedEnd else { throw Failure.wrongState }
+        var candidate = timeline
+        try candidate.resume(at: timeline.now, schedulesIntact: true)
+        do { try graph.resume() }
+        catch { failed = true; timeline.failGraph(); graph.invalidate(); throw error }
+        timeline = candidate
+    }
+
+    private func reconcileCursor(_ cursor: Int64, mayRetireNative: Bool) throws -> Update {
+        guard let active, let a = entries[active.node.rawValue] else { throw Failure.wrongState }
         if cursor >= a.next, !a.sealed { return try underflow() }
         if let plan = timeline.handoff, cursor >= plan.start {
             guard let b = entries[plan.incoming.node.rawValue], b.logical == plan.incoming else {
@@ -276,6 +337,7 @@ final class SingleOutputGraphCoordinator {
         if let retired = timeline.retirement {
             guard timeline.mayRetire(retired.retired), let old = entries[retired.retired.node.rawValue],
                   old.logical == retired.retired, old.sealed else { promotionBeforeFailure = promotion; return try underflow() }
+            guard mayRetireNative else { return .init(promotion: promotion, naturalEnd: nil) }
             do { try graph.retire(old.native) }
             catch Native.GraphError.unavailableClock {
                 // Clock uncertainty neither retires a node nor stops the live graph.

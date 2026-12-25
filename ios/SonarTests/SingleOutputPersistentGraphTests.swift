@@ -34,6 +34,36 @@ final class SingleOutputPersistentGraphTests: XCTestCase {
         return lease
     }
 
+    func testNativeStartReceiptRequiresActualEngineBothNodesAndExactScheduledLease() throws {
+        let graph = try Graph(); defer { graph.invalidate() }
+        try graph.enableOfflineRendering()
+        let a = try enqueue(graph, slot: 0, at: 0, leftHz: 400, rightHz: 800, fadeIn: false, fadeOut: false)
+        let idle = try graph.reserve(slot: 1, at: 4_800)
+        let staged = graph.startObservation(for: a)
+        XCTAssertTrue(staged.activeSlotScheduled)
+        XCTAssertFalse(staged.engineRunning)
+        XCTAssertFalse(staged.running)
+        try graph.start()
+        let active = graph.startObservation(for: a)
+        XCTAssertTrue(active.engineRunning)
+        XCTAssertTrue(active.firstNodePlaying)
+        XCTAssertTrue(active.secondNodePlaying)
+        XCTAssertTrue(active.activeSlotScheduled)
+        XCTAssertTrue(active.running) // native command state only, no render yet
+        XCTAssertFalse(graph.startObservation(for: idle).activeSlotScheduled)
+        XCTAssertFalse(graph.startObservation(for: idle).running)
+        try graph.cancelEmpty(idle)
+        XCTAssertFalse(graph.startObservation(for: idle).running)
+        _ = try graph.renderOffline(frames: 1_200)
+        _ = try graph.pause()
+        XCTAssertFalse(graph.startObservation(for: a).running)
+        try graph.resume()
+        XCTAssertTrue(graph.startObservation(for: a).running)
+        graph.invalidate()
+        XCTAssertFalse(graph.startObservation(for: a).running)
+        XCTAssertTrue(graph.stopObservation.quiescent)
+    }
+
     func testNativeThreeSourceChainReusesInactiveNodeAndKeepsStereoAndMixedOutput() throws {
         let graph = try Graph()
         defer { graph.invalidate() }
@@ -113,6 +143,131 @@ final class SingleOutputPersistentGraphTests: XCTestCase {
                 XCTAssertGreaterThan(rms, 0.015, "silent window at frame \(start)")
             }
         }
+    }
+
+    func testSyntheticLiveMixerClockUsesNativeSamplesWithIdleNodeAndNewResumeEpoch() throws {
+        let origin = AVAudioTime.hostTime(forSeconds: 10)
+        func host(_ seconds: Double) -> UInt64 { origin + AVAudioTime.hostTime(forSeconds: seconds) }
+        var clock = SingleOutputLiveClock(rate: 48_000, anchorHost: origin, anchorFrame: 0)
+        let first = SingleOutputLiveClock.Stamp(host: host(0.1), sample: 100_000, rate: 44_100)
+        XCTAssertEqual(Double(try clock.mixer(first)), 4_800, accuracy: 1)
+        XCTAssertTrue(try clock.node(slot: 0, host: host(0.1), playerFrame: 4_800, playerRate: 48_000))
+        // B has no observation at all: A's measured common mixer clock still advances.
+        let second = SingleOutputLiveClock.Stamp(host: host(0.2), sample: 104_410, rate: 44_100)
+        XCTAssertEqual(Double(try clock.mixer(second)), 9_600, accuracy: 1)
+        XCTAssertEqual(Double(try clock.mixer(second)), 9_600, accuracy: 1) // same stamp never projects wall time
+        XCTAssertTrue(try clock.node(slot: 1, host: host(0.2), playerFrame: 9_600, playerRate: 48_000))
+        XCTAssertFalse(try clock.node(slot: 1, host: host(0.01), playerFrame: 480, playerRate: 48_000))
+        XCTAssertThrowsError(try clock.node(slot: 1, host: host(0.2), playerFrame: 40_000, playerRate: 48_000))
+        XCTAssertThrowsError(try clock.mixer(.init(host: host(0.19), sample: 104_400, rate: 44_100)))
+        XCTAssertThrowsError(try clock.mixer(.init(host: host(0.3), sample: 104_410, rate: 44_100)))
+        var resumed = SingleOutputLiveClock(rate: 48_000, anchorHost: host(50), anchorFrame: 9_600)
+        XCTAssertEqual(try resumed.mixer(.init(host: host(49), sample: 99, rate: 48_000)), 9_600)
+        XCTAssertEqual(Double(try resumed.mixer(.init(host: host(50.1), sample: 900_000, rate: 48_000))), 14_400, accuracy: 1)
+        XCTAssertTrue(try resumed.node(slot: 0, host: host(50.1), playerFrame: 14_400, playerRate: 48_000))
+    }
+
+    func testLivePauseWithoutPostStopTimestampKeepsLowerBoundUntilNativeResumeEvidence() throws {
+        let origin = AVAudioTime.hostTime(forSeconds: 10)
+        func host(_ seconds: Double) -> UInt64 { origin + AVAudioTime.hostTime(forSeconds: seconds) }
+        var before = SingleOutputLiveClock(rate: 48_000, anchorHost: origin, anchorFrame: 0)
+        _ = try before.mixer(.init(host: host(0.1), sample: 100_000, rate: 48_000))
+        // Simulates AVAudioNode.lastRenderTime == nil after stopping: only the previously
+        // validated native stamp and stop-command host bound are used. NOT a final frame reading.
+        let lower = before.cursor
+        let evidence = try before.pauseEvidence(stoppedHost: host(0.11), maximumMixerFrames: 512)
+        XCTAssertEqual(evidence.lowerBound, lower)
+        XCTAssertFalse(evidence.exactManual)
+        XCTAssertGreaterThan(evidence.upperAcceptanceBound, lower)
+        XCTAssertEqual(before.cursor, lower) // upper bound never advances media
+        let resumeHost = host(50)
+        let resumedMixer = SingleOutputLiveClock.Stamp(host: host(50.02), sample: 999_999, rate: 48_000)
+        XCTAssertThrowsError(try SingleOutputLiveClock.reconciledResumeFrame(evidence: evidence,
+            anchorHost: resumeHost, mixer: resumedMixer, nodes: [], rate: 48_000)) { error in
+            XCTAssertEqual(error as? SingleOutputLiveClock.Failure, .unavailable)
+        }
+        // Fresh native A observation proves a preserved coordinate 320 frames beyond the last
+        // pre-pause mixer timestamp. The 49.9s pause itself contributes ZERO media frames.
+        let preserved = lower + 320
+        let a = SingleOutputLiveClock.NodeStamp(slot: 0, host: host(50.02), playerFrame: preserved + 960, rate: 48_000)
+        let reconciled = try SingleOutputLiveClock.reconciledResumeFrame(evidence: evidence,
+            anchorHost: resumeHost, mixer: resumedMixer, nodes: [a], rate: 48_000)
+        XCTAssertEqual(Double(reconciled), Double(preserved), accuracy: 1)
+        var newEpoch = SingleOutputLiveClock(rate: 48_000, anchorHost: resumeHost, anchorFrame: reconciled)
+        XCTAssertEqual(Double(try newEpoch.mixer(resumedMixer)), Double(preserved + 960), accuracy: 2)
+        XCTAssertTrue(try newEpoch.node(slot: 0, host: a.host, playerFrame: a.playerFrame, playerRate: a.rate))
+        let wrong = SingleOutputLiveClock.NodeStamp(slot: 1, host: a.host, playerFrame: a.playerFrame + 600, rate: a.rate)
+        XCTAssertThrowsError(try SingleOutputLiveClock.reconciledResumeFrame(evidence: evidence,
+            anchorHost: resumeHost, mixer: resumedMixer, nodes: [a, wrong], rate: 48_000)) { error in
+            XCTAssertEqual(error as? SingleOutputLiveClock.Failure, .contradictory)
+        }
+        let outside = SingleOutputLiveClock.NodeStamp(slot: 0, host: a.host,
+            playerFrame: evidence.upperAcceptanceBound + 2_000, rate: a.rate)
+        XCTAssertThrowsError(try SingleOutputLiveClock.reconciledResumeFrame(evidence: evidence,
+            anchorHost: resumeHost, mixer: resumedMixer, nodes: [outside], rate: 48_000)) { error in
+            XCTAssertEqual(error as? SingleOutputLiveClock.Failure, .contradictory)
+        }
+    }
+
+    func testNativeIdleBThenAReuseAndPauseResumePreserveGraphAndQueuedFrames() throws {
+        let graph = try Graph(); defer { graph.invalidate() }
+        try graph.enableOfflineRendering()
+        let identity = graph.identity
+        let a = try enqueue(graph, slot: 0, at: 0, leftHz: 400, rightHz: 800, fadeIn: false, fadeOut: true)
+        try graph.start()
+        let firstEpoch = graph.clockEpoch
+        // The second node has NOTHING scheduled when A begins. Its idle clock does not gate A.
+        _ = try graph.renderOffline(frames: 2_400)
+        XCTAssertEqual(try graph.renderedFrames(), 2_400)
+        let frozen = try graph.pause()
+        XCTAssertEqual(frozen, 2_400)
+        XCTAssertTrue(graph.isPaused)
+        XCTAssertEqual(graph.pauseEvidence, .init(lowerBound: frozen, upperAcceptanceBound: frozen, exactManual: true))
+        XCTAssertFalse(graph.positionNeedsReconciliation)
+        XCTAssertFalse(graph.nativeOutputActive)
+        XCTAssertFalse(graph.stopObservation.quiescent, "Paused native schedules are not retired")
+        XCTAssertEqual(try graph.renderedFrames(), frozen)
+        XCTAssertThrowsError(try graph.renderOffline(frames: 1_200))
+        XCTAssertThrowsError(try graph.reserve(slot: 1, at: 4_800))
+        try graph.resume()
+        XCTAssertNotEqual(graph.clockEpoch, firstEpoch)
+        XCTAssertEqual(graph.identity, identity)
+        XCTAssertEqual(try graph.renderedFrames(), frozen)
+        XCTAssertFalse(graph.positionNeedsReconciliation)
+        let resumed = try graph.renderOffline(frames: 1_200)
+        XCTAssertEqual(try graph.renderedFrames(), 3_600)
+        let p = try XCTUnwrap(resumed.floatChannelData)
+        XCTAssertGreaterThan(abs(p[0][31]), 0.01)
+        XCTAssertGreaterThan(abs(p[1][31]), 0.01)
+        let b = try enqueue(graph, slot: 1, at: 4_800, leftHz: 1_200, rightHz: 1_600, fadeIn: true, fadeOut: true)
+        _ = try graph.renderOffline(frames: 2_400)
+        try graph.retire(a)
+        let c = try enqueue(graph, slot: 0, at: 9_600, leftHz: 2_000, rightHz: 2_400, fadeIn: true, fadeOut: false)
+        for _ in 0..<4 { _ = try graph.renderOffline(frames: 1_200) }
+        try graph.retire(b)
+        XCTAssertNotEqual(a, c)
+        XCTAssertEqual(graph.identity, identity)
+        XCTAssertEqual(try graph.renderedFrames(), 10_800)
+        let epoch = graph.clockEpoch
+        graph.invalidateForRouteChange()
+        XCTAssertNotEqual(graph.clockEpoch, epoch)
+        XCTAssertTrue(graph.stopObservation.quiescent)
+        XCTAssertThrowsError(try graph.resume())
+        XCTAssertThrowsError(try graph.renderedFrames())
+    }
+
+    func testMediaResetDuringPausedGraphCannotResumeOldEpoch() throws {
+        let graph = try Graph(); defer { graph.invalidate() }
+        try graph.enableOfflineRendering()
+        _ = try enqueue(graph, slot: 0, at: 0, leftHz: 400, rightHz: 800, fadeIn: false, fadeOut: false)
+        try graph.start()
+        _ = try graph.renderOffline(frames: 1_200)
+        _ = try graph.pause()
+        let epoch = graph.clockEpoch
+        graph.invalidateForMediaReset()
+        XCTAssertNotEqual(graph.clockEpoch, epoch)
+        XCTAssertTrue(graph.stopObservation.quiescent)
+        XCTAssertThrowsError(try graph.resume())
     }
 
     func testNativeOptInCommonMixerDiagnosticsDistinguishStereoSignalAndObservedSilence() async throws {

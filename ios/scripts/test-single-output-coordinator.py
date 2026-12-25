@@ -14,7 +14,7 @@ class Contract(unittest.TestCase):
     def test_incoming_not_audible_before_admission(self):
         append = method(C, 'func append(', 'func seal(')
         self.assertIn('entry.admitted', append)
-        self.assertIn('chunk.startFrame == entry.next - entry.start', append)
+        self.assertIn('chunk.startFrame == entry.mediaStart + entry.next - entry.start', append)
         admit = method(C, 'func admit(', 'func start()')
         self.assertLess(admit.index('scheduleHandoff('), admit.index('try append('))
         self.assertLess(admit.index('b.admitted = true'), admit.index('try append('))
@@ -31,6 +31,29 @@ class Contract(unittest.TestCase):
         poll = method(C, 'func poll()', 'private func underflow()')
         self.assertIn('catch Native.GraphError.unavailableClock', poll)
         self.assertIn('timeline.acknowledgeRetired', poll)
+    def test_pause_fences_native_schedule_and_freezes_logical_clock(self):
+        pause = method(C, 'func pause()', 'func resume()')
+        self.assertLess(pause.index('graph.pause()'), pause.index('reconcileCursor(cursor, mayRetireNative: false)'))
+        self.assertIn('timeline.pause(at: cursor)', pause)
+        resume = method(C, 'func resume()', 'private func reconcileCursor')
+        self.assertIn('candidate.resume(at: timeline.now, schedulesIntact: true)', resume)
+        self.assertIn('graph.resume()', resume)
+        self.assertNotIn('seek(', resume)
+        self.assertIn('guard mayRetireNative else', C)
+        self.assertIn('positionNeedsReconciliation', C)
+        self.assertIn('evidence.upperAcceptanceBound >= boundary', C)
+        self.assertNotIn('upperAcceptanceBound', pause)
+    def test_rebuilt_source_media_origin_is_not_native_graph_origin(self):
+        prepare = method(C, 'func prepareFirst(', 'func reserveNext(')
+        self.assertIn('candidate.start(source, mediaFrame: mediaFrame, at: 0)', prepare)
+        self.assertIn('mediaStart: mediaFrame', prepare)
+        self.assertIn('start + logical.source.frames - mediaStart', C)
+        self.assertIn('a.mediaStart + b.start - a.start', C)
+    def test_admission_checks_both_native_clocks_before_commit(self):
+        for signature, after in [('func admit(', 'func canCancelUnadmitted'), ('func admitStreaming(', 'func start()')]:
+            admit = method(C, signature, after)
+            self.assertLess(admit.index('graph.validateSchedulingClock(for: b.native)'), admit.index('timeline = candidate'))
+            self.assertIn('graph.validateSchedulingClock(for: a.native)', admit)
     def test_terminal_end_does_not_readmit(self):
         self.assertIn('!reportedEnd, let entry', C)
         self.assertIn('reportedEnd = true', C)

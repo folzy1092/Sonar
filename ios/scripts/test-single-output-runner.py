@@ -6,6 +6,7 @@ P = ROOT / 'Sonar' / 'Playback'
 R = (P / 'SingleOutputQueueRunner.swift').read_text()
 C = (P / 'SingleOutputGraphCoordinator.swift').read_text()
 G = (P / 'SingleOutputPersistentGraph.swift').read_text()
+A = (P / 'SingleOutputPlaybackAdapter.swift').read_text()
 
 def section(src, start, end): return src.split(start,1)[1].split(end,1)[0]
 
@@ -75,11 +76,125 @@ class RunnerContract(unittest.TestCase):
         self.assertIn('canCancelUnadmitted',step)
         self.assertIn('last.duration(to: now)',R)
         self.assertIn('throw Failure.clockUnavailable',R)
+    def test_pause_resume_preserve_queue_and_native_identity(self):
+        pause = section(R, 'func pause()', 'func resume()')
+        self.assertIn('acquireCommand(allowPaused: false)', pause)
+        self.assertIn('graph.pause()', pause)
+        self.assertIn('state = .paused', pause)
+        resume = section(R, 'func resume()', 'func stopForSeek(')
+        self.assertIn('graph.resume()', resume)
+        self.assertNotIn('openingFeed(', resume)
+        self.assertNotIn('prepareFirst(', resume)
+        self.assertIn('if commandPending || state == .paused { return [] }', R)
+    def test_explicit_seek_requires_matching_lease_then_actual_stop_then_new_admission(self):
+        seek = section(R, 'func stopForSeek(', 'func stop()')
+        self.assertIn('generation > lease.source.generation', seek)
+        self.assertIn('generation > (maximumQueuedSourceGeneration ?? lease.source.generation)', seek)
+        self.assertLess(seek.index('generation > (maximumQueuedSourceGeneration'), seek.index('apply(graph.poll()'))
+        self.assertIn('maximumQueuedSourceGeneration = requests.map(\\.generation).max()', R)
+        self.assertIn('Set(requests.map(\\.generation)).count == requests.count', R)
+        self.assertIn('!graph.pausedOwnerUncertain', seek)
+        self.assertIn('lastStepClockObserved = !graph.positionNeedsReconciliation', R)
+        self.assertLess(seek.index('current.lease == lease'), seek.index('terminate(.stopped)'))
+        self.assertLess(seek.index('terminate(.stopped)'), seek.index('guard stopped.quiescent'))
+        self.assertLess(seek.index('guard stopped.quiescent'), seek.index('return SeekPlan'))
+        self.assertNotIn('graph.start()', seek)
+        prepare = section(R, 'func prepare(_ plan:', 'private func prepare(')
+        self.assertIn('try plan.claim()', prepare)
+        self.assertIn('explicitSeek: true', prepare)
+        self.assertNotIn('startPrepared()', prepare)
+        self.assertIn('guard !consumed', R)
+    def test_near_eof_seek_keeps_order_and_stages_b_without_start(self):
+        self.assertIn('let planRequests = [sought] + remaining', R)
+        self.assertIn('slot.end < 2 * Self.admissionLead', R)
+        prep = section(R, 'private func prepareShortSeekSuccessor(', 'private func abandonStagedSuccessor()')
+        self.assertNotIn('graph.start()', prep)
+        self.assertNotIn('graph.append(', prep)
+        self.assertIn('prefix(slot, count: Self.prefixFrames', prep)
+        self.assertIn('remainingRequestsAfterFailure = queue', R)
     def test_native_long_source_regressions_exist(self):
         tests = (ROOT / 'SonarTests' / 'SingleOutputQueueRunnerTests.swift').read_text()
         for item in ('seconds: Int64 = 22', 'requests([6, 8, 10, 0])', 'r.queuedCoverage()',
                      'testUncommittedCancellationKeepsCurrentGraphAndDrySourceRunning',
                      'testMissedRefillFailsWithoutSeekingOrFakePromotion', 'tone(planes[channel]'):
             self.assertIn(item,tests)
+
+class AdapterContract(unittest.TestCase):
+    def test_only_dispatcher_commits_prepared_graph(self):
+        start = section(A, 'private func startGraphCommit(', 'private func checkedActive')
+        self.assertIn('dispatcher.startPrepared(token.ticket)', start)
+        self.assertNotIn('runner.startPrepared()', start)
+        self.assertIn('isQueueCurrent(token.queue)', start)
+        self.assertIn('position: nil', start)
+
+    def test_event_and_queue_validation_precedes_publication(self):
+        publish = section(A, 'private func publish(', 'func invalidate(')
+        self.assertLess(publish.index('checkedActive(session)'), publish.index('onUpdate?(update)'))
+        self.assertLess(publish.index('reconcile(raw'), publish.index('onUpdate?(update)'))
+        self.assertIn('runner.lastStepClockObserved, !uncertain', publish)
+        self.assertIn('evidence: .conservativeFrozenLowerBound', publish)
+
+    def test_seek_stops_actual_owner_before_new_session_and_never_plays_during_preparation(self):
+        seek = section(A, 'func stopForExplicitSeek(', 'func prepareExplicitSeek(')
+        self.assertIn('runner.position?.lease == expected.sourceLease', seek)
+        self.assertIn('plan.oldStop.quiescent', seek)
+        self.assertLess(seek.index('runner.stopForSeek('), seek.index('case .confirmed = stop'))
+        self.assertLess(seek.index('case .confirmed = stop'), seek.index('pendingSeek = handoff'))
+        prep = section(A, 'func prepareExplicitSeek(', 'func outputDiagnostics(')
+        self.assertIn('pendingSeek === handoff', prep)
+        self.assertIn('pendingSeek = nil', prep)
+        self.assertIn('try await runner.prepare(handoff.plan)', prep)
+        self.assertNotIn('startGraphCommit(', prep)
+
+    def test_paused_seek_does_not_inherit_play(self):
+        normal = section(A, 'func startGraph(', 'func startSeekGraph(')
+        self.assertIn('guard !token.isSeek', normal)
+        seek_start = section(A, 'func startSeekGraph(', 'private func startGraphCommit(')
+        self.assertIn('issuedSeekPermit == permit', seek_start)
+        self.assertIn('permit.environment == environment', seek_start)
+        self.assertIn('permit.intentEpoch == intentEpoch', seek_start)
+        self.assertLess(seek_start.index('issuedSeekPermit = nil'), seek_start.index('startGraphCommit(token)'))
+        self.assertIn('let retained = !wasPaused && playIntent != nil && playIntent == currentPlayIntent', A)
+        self.assertIn('token.continuationEpoch == intentEpoch', A)
+        self.assertNotIn('userIntendsPlaying: Bool', A)
+
+    def test_native_callbacks_and_backend_admission_are_bound_to_actual_queue_item(self):
+        self.assertIn('loadGeneration: track.queue.generation', A)
+        self.assertIn('let track: NativeTrackIdentity', A)
+        self.assertIn('candidate.player.currentItem === candidate.item', A)
+        self.assertIn('return hooks.isCurrent(lease, candidate)', A)
+        self.assertIn('item === token.binding.item', A)
+        self.assertIn('guard lease.backend == .persistentGraph, dispatcher.acceptsPlaybackEvent', A)
+        self.assertIn('try hooks.fenceGapless(lease, previous, next)', A)
+        self.assertIn('binding.item.status == .readyToPlay', A)
+
+    def test_start_requires_session_gate_and_native_receipt_before_fresh_position(self):
+        start = section(A, 'private func startGraphCommit(', 'private func checkedActive')
+        self.assertLess(start.index('try requireAudioSession(.persistentGraph)'), start.index('dispatcher.startPrepared'))
+        self.assertIn('r.state == .running && r.nativeStartConfirmed', A)
+        self.assertIn('status: .waiting', start)
+        self.assertIn('observed.frame > anchor.frame', A)
+        self.assertIn('state = .waiting; positionToPublish = nil', A)
+        claimed = section(A, 'func start(_ ticket: Owner.Preparation, lease: Owner.Lease) throws {\n            guard active', 'func observeStart(')
+        self.assertLess(claimed.index('active = .init'), claimed.index('guard hasPrepared(ticket)'))
+
+    def test_seek_generation_rejects_reuse_across_tail_and_intent_revokes_on_route(self):
+        self.assertIn('sourceGeneration > (runner.maximumQueuedSourceGeneration ?? expected.sourceGeneration)', A)
+        self.assertIn('Set(plan.requests.map', A)
+        self.assertIn('Set(handoff.plan.requests.map', A)
+        invalidate = section(A, 'func invalidate(in expected:', 'func refreshStop(')
+        self.assertIn('revokeIntent()', invalidate)
+        self.assertIn('clearNativePreparation()', invalidate)
+
+    def test_no_production_backend_activation_and_native_cases_present(self):
+        self.assertNotIn('SingleOutputPlaybackAdapter(', (P / 'PlaybackEngine.swift').read_text())
+        tests = (ROOT / 'SonarTests' / 'SingleOutputPlaybackAdapterTests.swift').read_text()
+        for item in ('testRealRunnerAdmissionRefusesActualNonemptyNativeQueue',
+                     'testQueueReplacementFencesOldActualRunner',
+                     'testExplicitPausedSeekStopsOldGraphRebuildsSilently',
+                     'testExplicitPlayingSeekRequiresRetainedCurrentUserIntent',
+                     'testRealNativeBridgePendingItemIsNotRunning'):
+            self.assertIn(item, tests)
+
 
 if __name__ == '__main__': unittest.main()

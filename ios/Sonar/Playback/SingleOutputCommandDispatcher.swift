@@ -186,6 +186,14 @@ final class SingleOutputCommandDispatcher {
         }
     }
 
+    /// Reconcile a genuine natural end; no automatic successor or synthesized stop receipt.
+    func finishNaturally(_ lease: Lease) throws -> StopOutcome {
+        try exclusively {
+            let stop = try ownership.finishNaturally(lease)
+            return try issueStop(stop)
+        }
+    }
+
     func failBackend(_ lease: Lease) throws -> StopOutcome {
         try exclusively {
             let stop = try ownership.backendFailed(lease)

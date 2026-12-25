@@ -181,5 +181,92 @@ final class SingleOutputGraphCoordinatorTests: XCTestCase {
         catch SingleOutputSourceFeed.Failure.ineligibleSource { }
     }
 
+    func testPauseBeforeAndInsideHandoffAndAtPromotionPreservesSchedules() async throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try testStore(dir)
+        let c = try Coordinator(); defer { c.stop() }
+        try c.enableOfflineRendering()
+        let identity = c.identity
+        let aFeed = try await open(store, index: 0), bFeed = try await open(store, index: 1)
+        let a = try c.prepareFirst(aFeed.source)
+        for chunk in try await chunks(aFeed, lease: a) { try c.append(chunk, to: a) }
+        try c.seal(a)
+        let b = try c.reserveNext(bFeed.source, expectedActive: a, at: 4800)
+        _ = try c.admit(outgoing: a, incoming: b, end: 6000, prepared: try await chunks(bFeed, lease: b))
+        try c.seal(b); try c.start()
+        _ = try c.renderOffline(frames: 2400)
+        for (frame, remaining) in [(2400, 3000), (5400, 600)] {
+            let update = try c.pause()
+            XCTAssertNil(update.promotion); XCTAssertNil(update.naturalEnd)
+            XCTAssertTrue(c.isPaused)
+            XCTAssertFalse(c.positionNeedsReconciliation) // manual/offline evidence is exact
+            XCTAssertFalse(c.pausedOwnerUncertain)
+            XCTAssertFalse(c.stopObservation.quiescent, "Paused graph still owns queued schedules")
+            XCTAssertEqual(c.position?.lease, a)
+            XCTAssertEqual(c.position?.mediaFrame, Int64(frame))
+            XCTAssertThrowsError(try c.poll())
+            XCTAssertThrowsError(try c.renderOffline(frames: 1200))
+            XCTAssertEqual(try c.renderCursor(), Int64(frame))
+            try c.resume()
+            XCTAssertEqual(c.position?.mediaFrame, Int64(frame))
+            XCTAssertEqual(c.identity, identity)
+            let block = try c.renderOffline(frames: AVAudioFrameCount(remaining))
+            let planes = try XCTUnwrap(block.floatChannelData)
+            for channel in 0..<2 {
+                // Native resumed PCM has real energy, not a cursor-only success.
+                let power = (0..<Int(block.frameLength)).reduce(0.0) { $0 + pow(Double(planes[channel][$1]), 2) }
+                XCTAssertGreaterThan(sqrt(power / Double(block.frameLength)), 0.008)
+            }
+        }
+        // No poll yet at 6000; the pause command itself must observe the promotion once.
+        let boundary = try c.pause()
+        XCTAssertEqual(boundary.promotion?.active, b)
+        XCTAssertEqual(boundary.promotion?.retired, a)
+        XCTAssertEqual(c.position?.mediaFrame, 1200)
+        XCTAssertFalse(c.canReserveNext, "retirement is still fenced while frozen")
+        try c.resume()
+        XCTAssertNil(try c.poll().promotion)
+        XCTAssertTrue(c.canReserveNext)
+        XCTAssertEqual(c.identity, identity)
+    }
+
+    func testLivePauseAllowanceNeverFabricatesPromotionOrSelectsAmbiguousOwner() {
+        let live = SingleOutputPauseEvidence(lowerBound: 5400, upperAcceptanceBound: 6100, exactManual: false)
+        XCTAssertTrue(Coordinator.pauseMayCrossBoundary(live, boundary: 6000))
+        XCTAssertFalse(Coordinator.pauseMayCrossBoundary(live, boundary: 6200))
+        XCTAssertFalse(Coordinator.pauseMayCrossBoundary(live, boundary: 5300))
+        let exact = SingleOutputPauseEvidence(lowerBound: 5400, upperAcceptanceBound: 5400, exactManual: true)
+        XCTAssertFalse(Coordinator.pauseMayCrossBoundary(exact, boundary: 6000))
+    }
+
+    func testRebuiltGraphMapsNonzeroMediaOriginAndActualEOF() async throws {
+        let dir = try temp(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try testStore(dir)
+        let old = try Coordinator(); defer { old.stop() }
+        let original = try await open(store, index: 0)
+        let oldLease = try old.prepareFirst(original.source)
+        let oldChunks = try await chunks(original, lease: oldLease)
+        old.stop()
+        XCTAssertTrue(old.stopObservation.quiescent)
+        let graph = try Coordinator(); defer { graph.stop() }
+        try graph.enableOfflineRendering()
+        let target: Int64 = 2300
+        let feed = try await open(store, index: 0, generation: 90, startFrame: target)
+        let lease = try graph.prepareFirst(feed.source, mediaFrame: target)
+        let prepared = try await chunks(feed, lease: lease)
+        XCTAssertEqual(prepared.first?.startFrame, target)
+        XCTAssertNotEqual(lease.graph, oldLease.graph)
+        XCTAssertEqual(graph.position?.mediaFrame, target)
+        XCTAssertThrowsError(try graph.append(oldChunks[0], to: lease))
+        for chunk in prepared { try graph.append(chunk, to: lease) }
+        try graph.seal(lease); try graph.start()
+        _ = try graph.renderOffline(frames: 1200)
+        XCTAssertNil(try graph.poll().naturalEnd)
+        XCTAssertEqual(graph.position?.mediaFrame, target + 1200)
+        _ = try graph.renderOffline(frames: 2500)
+        XCTAssertEqual(try graph.poll().naturalEnd, lease)
+        XCTAssertEqual(graph.position?.mediaFrame, 6000)
+    }
+
 }
 #endif
