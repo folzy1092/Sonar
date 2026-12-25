@@ -17,6 +17,9 @@ const strings = {
   by: { playlist: t('{nick} делится плейлистом'), album: t('{nick} делится альбомом') },
   tracksForms: t('трек|трека|треков'),
   partial: t('здесь первые {n}'),
+  openTrack: t('Открыть трек'),
+  copied: t('Ссылка скопирована'),
+  copyManual: t('Выделенная ссылка готова к копированию.'),
 }
 ---
 
@@ -62,11 +65,18 @@ const strings = {
           <p class="artist" data-artist hidden></p>
           <p class="count muted" data-count></p>
           <div class="actions">
-            <a class="btn btn--primary btn--big" data-open hidden>{t('Открыть в Sonar')}</a>
+            <a class="btn btn--primary btn--big" data-open hidden><Icon name="mc:play-fill" size={20} /><span>{t('Открыть в Sonar')}</span></a>
             <a class="btn btn--big" href={href(lang, '/download')}>
               <Icon name="mc:download-2-line" size={20} />
-              <span>{t('Скачать')}</span>
+              <span>{t('Скачать Sonar')}</span>
             </a>
+          </div>
+          <p class="fine muted">{t('В Sonar можно слушать эту подборку или сохранить её копию. Доступность треков зависит от источников.')}</p>
+          <p class="fine muted" data-open-help role="status" hidden>{t('Если Sonar не открылся, разреши браузеру открыть приложение или скачай его. Ссылку можно скопировать ниже.')}</p>
+          <div class="share">
+            <button type="button" class="btn share__copy" data-copy>{t('Скопировать ссылку')}</button>
+            <input type="text" class="share__url" data-copy-url readonly hidden dir="ltr" aria-label={t('Ссылка на подборку')} />
+            <p class="fine muted" data-copy-status role="status"></p>
           </div>
         </div>
       </header>
@@ -162,6 +172,10 @@ const strings = {
   .btn--big { min-height: 48px; padding-inline: 22px; font-size: 16px; gap: 8px; }
 
   .fine { font-size: 13px; margin: 0; }
+  .share { display: grid; justify-items: start; gap: 6px; min-width: 0; }
+  .share__copy { min-height: 44px; font-size: 14px; }
+  .share__url { width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-md); color: var(--text); background: var(--surface-1); font: inherit; padding: 10px; }
+  [data-copy-status]:empty { display: none; }
   .card { padding: clamp(18px, 3vw, 26px); }
   .sec-title { font-size: clamp(20px, 2.4vw, 26px); }
   .tracks { display: grid; gap: 12px; }
@@ -243,7 +257,7 @@ const strings = {
       border-radius: var(--r-xl) var(--r-xl) 0 0;
       animation: sheet-in 420ms var(--ease) both;
     }
-    .actions > * { flex: 1; justify-content: center; }
+    .actions > * { flex: 1; min-width: 0; justify-content: center; padding-inline: 8px; white-space: normal; text-align: center; }
     .rows :global(.row) { grid-template-columns: 44px minmax(0, 1fr) auto; }
     .rows :global(.row__num) { display: none; }
   }
