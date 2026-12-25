@@ -54,7 +54,7 @@ OPS_WINDOW_S = 1.0             # лишнее — молча (иначе оди�
 HITS_PRUNE_AT = 1000           # столько ключей учёта частоты — вычистить давно молчавших
 _last_prune = 0.0
 
-OPS = ("play", "pause", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move", "queue.clear",
+OPS = ("play", "pause", "speed.set", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move", "queue.clear",
        "leader.set", "dj.set", "close", "leave", "suggest")
 
 Room = dict
@@ -87,7 +87,7 @@ def roles_of(room: Room, username: str) -> list[str]:
 
 
 def can_control(room: Room, username: str) -> bool:
-    return _is_member(room, username) and room["leader"] == username
+    return _is_member(room, username) and username in (room["host"], room["leader"])
 
 
 def can_edit_queue(room: Room, username: str) -> bool:
@@ -96,7 +96,7 @@ def can_edit_queue(room: Room, username: str) -> bool:
 
 
 def can_manage_roles(room: Room, username: str) -> bool:
-    return _is_member(room, username) and (room["host"] == username or room["leader"] == username)
+    return _is_member(room, username) and room["host"] == username
 
 
 def can(room: Room, username: str, op: str) -> bool:
@@ -107,7 +107,11 @@ def can(room: Room, username: str, op: str) -> bool:
         return False
     if op in ("leave", "suggest"):
         return True
-    if op in ("play", "pause", "seek", "next", "prev", "jump"):
+    if op in ("play", "pause"):
+        return username == room["host"]
+    if op == "speed.set":
+        return username == room["host"] or username in room["djs"]
+    if op in ("seek", "next", "prev", "jump"):
         return can_control(room, username)
     if op in ("queue.add", "queue.remove", "queue.move"):
         return can_edit_queue(room, username)
@@ -119,7 +123,10 @@ def can(room: Room, username: str, op: str) -> bool:
 def anchor_position(room: Room, server_now: int) -> int:
     """Позиция лидера сейчас по якорю (часы сервера)."""
     a = room["anchor"]
-    return a["position_ms"] + max(0, server_now - a["server_ts_ms"]) if room["playing"] else a["position_ms"]
+    if not room["playing"]:
+        return a["position_ms"]
+    elapsed = max(0, server_now - a["server_ts_ms"])
+    return a["position_ms"] + (elapsed * round(room.get("speed", 1) * 100) + 50) // 100
 
 
 def moved_pos(pos: int, src: int, dst: int) -> int:
@@ -157,14 +164,34 @@ def _start_track(now: int, pos: int) -> dict:
 
 
 def _op_play(room: Room, by: str, op: dict, now: int) -> Result:
-    if room["playing"] and op.get("position_ms") is None:
+    if room["playing"]:
         return _fail("noop")
     pos = op["position_ms"] if op.get("position_ms") is not None else anchor_position(room, now)
     return _ok(room, **_at(room, now, pos, True))
 
 
 def _op_pause(room: Room, by: str, op: dict, now: int) -> Result:
-    return _fail("noop") if not room["playing"] else _ok(room, **_at(room, now, op["position_ms"], False))
+    return _fail("noop") if not room["playing"] else _ok(room, **_at(room, now, anchor_position(room, now), False))
+
+
+def _valid_speed(v) -> bool:
+    # Сотые для всех трёх плееров. Сравнение диапазона до умножения исключает бесконечность и огромные int.
+    return type(v) in (int, float) and 0.5 <= v <= 2 and round(v, 2) == v
+
+
+def _reanchor(room: Room, now: int) -> dict:
+    """Переносим точку отсчёта, сохраняя назначенный старт и прежнюю позицию."""
+    start = max(now, room["anchor"]["server_ts_ms"]) if room["playing"] else now
+    return {"server_ts_ms": start, "position_ms": anchor_position(room, now)}
+
+
+def _op_speed(room: Room, by: str, op: dict, now: int) -> Result:
+    speed = op.get("speed")
+    if not _valid_speed(speed):
+        return _fail("bad_speed")
+    if speed == room.get("speed", 1):
+        return _fail("noop")
+    return _ok(room, speed=speed, anchor=_reanchor(room, now))
 
 
 def _op_seek(room: Room, by: str, op: dict, now: int) -> Result:
@@ -225,7 +252,7 @@ def _op_leader_set(room: Room, by: str, op: dict, now: int) -> Result:
     if room["leader"] == op["username"]:
         return _fail("noop")
     # новый лидер подхватывает с той же точки — у слушателей ничего не дёргается
-    return _ok(room, leader=op["username"], **_at(room, now, anchor_position(room, now)))
+    return _ok(room, leader=op["username"], anchor=_reanchor(room, now))
 
 
 def _op_dj_set(room: Room, by: str, op: dict, now: int) -> Result:
@@ -254,11 +281,11 @@ def _op_leave(room: Room, by: str, op: dict, now: int) -> Result:
         return _ok(room, members=members, djs=djs)
     # ушёл лидер — пульт возвращается хосту с той же точки
     return _ok(room, members=members, djs=djs, leader=room["host"],
-               anchor={"server_ts_ms": now, "position_ms": anchor_position(room, now)})
+               anchor=_reanchor(room, now))
 
 
 _OP_HANDLERS: dict[str, Callable[[Room, str, dict, int], Result]] = {
-    "play": _op_play, "pause": _op_pause, "seek": _op_seek, "next": _op_next, "prev": _op_prev, "jump": _op_jump,
+    "speed.set": _op_speed, "play": _op_play, "pause": _op_pause, "seek": _op_seek, "next": _op_next, "prev": _op_prev, "jump": _op_jump,
     "queue.clear": _op_queue_clear, "queue.add": _op_queue_add, "queue.remove": _op_queue_remove, "queue.move": _op_queue_move,
     "leader.set": _op_leader_set, "dj.set": _op_dj_set, "close": _op_close, "leave": _op_leave, "suggest": _op_suggest,
 }
@@ -288,7 +315,7 @@ def apply_op(room: Room, by: str, op: dict, server_now: int, max_members: int = 
 def new_room(room_id: str, host: dict, server_now: int) -> Room:
     """Пустая комната хоста: он же лидер и единственный участник; открывается на паузе."""
     return {"id": room_id, "host": host["username"], "leader": host["username"], "djs": [], "members": [host],
-            "queue": [], "pos": 0, "playing": False, "anchor": {"server_ts_ms": server_now, "position_ms": 0},
+            "queue": [], "pos": 0, "playing": False, "speed": 1, "anchor": {"server_ts_ms": server_now, "position_ms": 0},
             "rev": 1, "closed": False}
 
 
@@ -328,6 +355,8 @@ def parse_op(raw) -> dict | None:
     if not isinstance(raw, dict) or raw.get("type") not in OPS:
         return None
     t = raw["type"]
+    if t == "speed.set":
+        return {"type": t, "speed": raw["speed"]} if _valid_speed(raw.get("speed")) else None
     if t == "play":
         pos = _position(raw.get("position_ms"))
         return None if raw.get("position_ms") is not None and pos is None else {"type": t, "position_ms": pos}
@@ -376,7 +405,7 @@ def load(con: sqlite3.Connection, room_id: str) -> Room | None:
                 "members": [F.member(con, m) for m in rows],
                 "queue": [{"ref": q["ref"], "added_by": q["added_by"],
                            "entry_id": q["entry_id"] or f'l{q["idx"]}'} for q in queue],
-                "pos": r["pos"], "playing": bool(r["playing"]),
+                "pos": r["pos"], "playing": bool(r["playing"]), "speed": r["speed_hundredths"] / 100,
                 "anchor": {"server_ts_ms": r["anchor_ts"], "position_ms": r["anchor_pos"]},
                 "rev": r["rev"], "closed": r["closed_at"] is not None}
 
@@ -395,9 +424,10 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
     ids = _ids(con, names)
     with tx(con):
         con.execute("UPDATE rooms SET leader_id = ?, pos = ?, playing = ?, anchor_ts = ?, anchor_pos = ?, rev = ?,"
-                    " closed_at = COALESCE(closed_at, ?) WHERE id = ?",
+                    " speed_hundredths = ?, closed_at = COALESCE(closed_at, ?) WHERE id = ?",
                     (ids[new["leader"]], new["pos"], int(new["playing"]), new["anchor"]["server_ts_ms"],
-                     new["anchor"]["position_ms"], new["rev"], now if new["closed"] else None, new["id"]))
+                     new["anchor"]["position_ms"], new["rev"], round(new["speed"] * 100),
+                     now if new["closed"] else None, new["id"]))
         before = {m["username"] for m in old["members"]}
         after = {m["username"] for m in new["members"]}
         for name in before - after:
@@ -427,17 +457,24 @@ def members_limit(con: sqlite3.Connection, room_id: str) -> int:
 
 
 def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: int | None = None,
-          *, client_rev: int | None = None) -> Result:
+          *, client_rev: int | None = None, speed_supported: bool = True) -> Result:
     """Захватываем запись до чтения версии, иначе два соединения могут записать один и тот же rev + 1."""
     with tx(con):
         now = now or now_ms()
         room, me = load(con, room_id), F.user_row(con, user_id)
         if room is None or me is None or not _is_member(room, me["username"]):
             return _fail("not_member")      # постороннему — `not_member` раньше `closed`: закрытая комната не выдаётся
-        # Очистку подтвердили для конкретного снимка. Проверяем версию под той же блокировкой, что и запись.
-        if op["type"] == "queue.clear" and not room["closed"] and room["host"] == me["username"]:
-            if type(client_rev) is not int or client_rev != room["rev"]:
-                return _fail("stale")
+        # Версия и право сверяются с тем же состоянием, в которое пишем. Старые пульты присылают 0.
+        kind = op["type"]
+        if not room["closed"] and can(room, me["username"], kind):
+            required = kind in ("queue.clear", "speed.set")
+            transport = kind in ("play", "pause", "next", "prev", "jump", "seek")
+            legacy = client_rev is None or (type(client_rev) is int and client_rev == 0)
+            if required or (transport and not legacy):
+                if type(client_rev) is not int or client_rev != room["rev"]:
+                    return _fail("stale")
+            if kind == "speed.set" and op.get("speed") != 1 and not speed_supported:
+                return _fail("incompatible")
         new, err = apply_op(room, me["username"], op, now, members_limit(con, room_id))
         if new is None:
             return _fail(err)
@@ -445,7 +482,8 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         return new, None
 
 
-def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None) -> tuple[Room | None, str | None, bool]:
+def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None, *,
+         speed_supported: bool = True) -> tuple[Room | None, str | None, bool]:
     """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
     → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
     with tx(con):
@@ -453,8 +491,9 @@ def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = 
         room, me = load(con, room_id), F.user_row(con, user_id)
         if room is None or me is None:
             return None, "not_member", False
+        incompatible = not speed_supported and not room["closed"] and room["speed"] != 1
         if _is_member(room, me["username"]):
-            return room, None, False
+            return (None, "incompatible", False) if incompatible else (room, None, False)
         invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
                              " ON m.room_id = i.room_id AND m.user_id = i.from_id"
                              " WHERE i.room_id = ? AND i.user_id = ? AND i.created_at > ?",
@@ -462,6 +501,8 @@ def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = 
         # с приглашения могло пройти время: дружбу, блоки и `privacy.room_invites` сверяем заново, а не верим старой записи
         if invite is None or not _may_invite(con, invite["from_id"], user_id, room_id):
             return None, "not_member", False
+        if incompatible:
+            return None, "incompatible", False
         new, err = apply_op(room, me["username"], {"type": "join", "member": F.member(con, me)}, now, members_limit(con, room_id))
         if new is None:
             return None, err, False
@@ -692,14 +733,15 @@ async def leave_all(con: sqlite3.Connection, hub: Hub, user_id: str) -> None:
             log.exception("комната %s: выход при удалении аккаунта упал", room_id)
 
 
-async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str) -> None:
-    room, err, changed = join(con, room_id, conn.user_id)
+async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, transport: int) -> None:
+    room, err, changed = join(con, room_id, conn.user_id, speed_supported=transport >= 2)
     if room is None:
         await conn.send(_error(room_id, err or "not_member"))
         return
     if room["closed"]:
         await conn.send(_state(room))
         return
+    conn.room_transport[channel(room_id)] = transport
     hub.join(conn, channel(room_id))
     if _host_id(con, room_id) == conn.user_id:
         unwatch(hub, room_id)
@@ -713,11 +755,16 @@ async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str) 
 
 async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op: dict,
                  client_rev: int | None = None) -> None:
-    room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev)
-    if err == "stale":
+    compatible = True
+    if op["type"] == "speed.set":
+        peers = hub.channels.get(channel(room_id), ())
+        compatible = conn in peers and all(peer.room_transport.get(channel(room_id), 1) >= 2 for peer in peers)
+    room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev, speed_supported=compatible)
+    if err in ("stale", "incompatible"):
         snapshot = load(con, room_id)
+        me = F.user_row(con, conn.user_id)
         await conn.send(_error(room_id, err))
-        if snapshot and _host_id(con, room_id) == conn.user_id:
+        if snapshot and me and _is_member(snapshot, me["username"]):
             await conn.send(_state(snapshot))
         return
     if room is None:
@@ -750,13 +797,16 @@ async def handle(conn: Conn, msg: dict) -> None:
     st = conn.ws.app.state
     con, hub, kind = st.con, st.hub, msg["type"]
     if kind == "room.join":
-        await _on_join(conn, con, hub, room_id)
+        version = msg.get("transport_version")
+        await _on_join(conn, con, hub, room_id, version if type(version) is int and version >= 2 else 1)
     elif kind == "room.leave":
         await _on_op(conn, con, hub, room_id, {"type": "leave"})
     elif kind == "room.suggest" or kind == "room.op":
         op = {"type": "suggest", "ref": _ref(msg.get("ref"))} if kind == "room.suggest" else parse_op(msg.get("op"))
         if op is None or (op["type"] == "suggest" and op["ref"] is None):
-            return      # битое сообщение игнорируем
+            if isinstance(msg.get("op"), dict) and msg["op"].get("type") == "speed.set":
+                await conn.send(_error(room_id, "bad_speed"))
+            return
         if throttled(hub, room_id, conn.user_id):
             return      # слишком часто — молча
         if op["type"] == "suggest":

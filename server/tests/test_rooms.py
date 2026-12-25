@@ -178,8 +178,9 @@ def test_leader_and_dj_management():
     assert err(op(room, "kostya", "dj.set", username="lev", on=True)) == "forbidden"
     assert ok(op(room, "mira", "dj.set", username="lev", on=True))["djs"] == ["kostya", "lev"]
     assert ok(op(room, "mira", "dj.set", username="kostya", on=False))["djs"] == []
-    # новый лидер сам раздаёт роли
-    assert ok(op(new, "lev", "dj.set", username="dasha", on=True))["djs"] == ["kostya", "dasha"]
+    # Передача смены трека не передаёт управление ролями.
+    assert err(op(new, "lev", "dj.set", username="dasha", on=True)) == "forbidden"
+    assert ok(op(new, "mira", "dj.set", username="dasha", on=True))["djs"] == ["kostya", "dasha"]
 
 
 def test_leader_leaves_host_takes_remote_at_same_second():
@@ -334,7 +335,7 @@ def test_create_room_snapshot(client, tok, con):
     assert [m["username"] for m in room["members"]] == ["mira"] and room["members"][0]["display_name"]
     assert (room["playing"], room["rev"], room["closed"], room["pos"]) == (False, 1, False, 0)
     assert room["anchor"]["position_ms"] == 0 and abs(room["anchor"]["server_ts_ms"] - now_ms()) < 5000
-    assert set(room) == {"id", "host", "leader", "djs", "members", "queue", "pos", "playing", "anchor", "rev", "closed"}
+    assert set(room) == {"id", "host", "leader", "djs", "members", "queue", "pos", "playing", "speed", "anchor", "rev", "closed"}
     assert con.execute("SELECT user_id FROM room_invites WHERE room_id = ?", (room["id"],)).fetchone()["user_id"] == uid(con, "kostya")
 
 
@@ -923,3 +924,138 @@ def test_confirmed_clear_cannot_remove_a_later_dj_entry(client, tok, con):
     assert ws.receive_json() == {"type": "room.state", "room": fresh}
     assert rooms.load(con, rid) == fresh
     quiet(ws)
+
+
+def test_host_keeps_pause_seek_and_roles_after_handing_off_remote():
+    r = ok(op(fresh(), "mira", "leader.set", username="lev"))
+    assert rooms.can_control(r, "mira") and rooms.can_control(r, "lev")
+    for who in ("lev", "kostya", "dasha"):
+        assert err(op(r, who, "play")) == "forbidden"
+        assert err(op(r, who, "pause", position_ms=700)) == "forbidden"
+        assert err(op(r, who, "dj.set", username=who, on=True)) == "forbidden"
+        assert err(op(r, who, "leader.set", username="dasha")) == "forbidden"
+    for who in ("mira", "lev"):
+        state = ok(op(r, who, "next"))
+        assert not state["playing"] and state["pos"] == 1
+        assert not ok(op(state, who, "jump", index=2))["playing"]
+        assert not ok(op(state, who, "seek", position_ms=900))["playing"]
+    playing = ok(op(r, "mira", "play"))
+    assert err(op(playing, "mira", "play", position_ms=0)) == "noop"
+    stopped = ok(op(playing, "mira", "pause", now=NOW + 7000, position_ms=5))
+    assert rooms.anchor_position(stopped, NOW + 37000) == 7000
+
+
+@pytest.mark.parametrize("speed", [0.5, 0.51, 0.9, 1, 1.25, 1.99, 2])
+def test_room_speed_validated_and_synchronized(speed):
+    raw = {"type": "speed.set", "speed": speed}
+    assert rooms.parse_op({**raw, "position_ms": 400}) == raw
+    playing = ok(op(fresh(), "mira", "play"))
+    assert rooms.anchor_position({**playing, "speed": speed}, NOW + 10000) == round(speed * 10000)
+    assert rooms.anchor_position({**playing, "speed": 0.5}, NOW + 1) == 1
+
+
+@pytest.mark.parametrize("speed", [0, -1, 0.49, 2.01, 1.005, 1.001, 1e120, 10**400, True, None, "1", float("inf"), float("nan")])
+def test_room_speed_rejects_unusable_numbers(speed):
+    assert rooms.parse_op({"type": "speed.set", "speed": speed}) is None
+
+
+def test_room_speed_rebases_anchor_on_server_clock_and_preserves_start():
+    r = ok(op(fresh(), "mira", "leader.set", username="lev"))
+    assert r["speed"] == 1
+    assert err(op(r, "lev", "speed.set", speed=1.25)) == "forbidden"
+    assert err(op(r, "dasha", "speed.set", speed=1.25)) == "forbidden"
+    assert err(op(r, "mira", "speed.set", speed=1)) == "noop"
+    playing = ok(op(r, "mira", "play"))
+    fast = ok(op(playing, "kostya", "speed.set", now=NOW + 2000, speed=1.25))
+    assert fast["anchor"] == {"server_ts_ms": NOW + 2000, "position_ms": 2000}
+    slow = ok(op(fast, "mira", "speed.set", now=NOW + 12000, speed=0.9))
+    assert slow["anchor"]["position_ms"] == 14500
+    paused = ok(op(slow, "mira", "pause", now=NOW + 13000, position_ms=1))
+    assert paused["anchor"]["position_ms"] == 15400
+    normal = ok(op(paused, "mira", "speed.set", now=NOW + 60000, speed=1))
+    assert rooms.anchor_position(normal, NOW + 100000) == 15400
+    waiting = ok(op(fast, "lev", "next", now=NOW + 3000))
+    changed = ok(op(waiting, "mira", "speed.set", now=NOW + 3200, speed=0.9))
+    assert changed["anchor"] == waiting["anchor"] and changed["playing"]
+    assert rooms.anchor_position(changed, NOW + 3000 + rooms.START_DELAY_MS + 1000) == 900
+
+
+def test_room_speed_after_revocation_and_stale_host_on_second_device(client, tok, con):
+    r = make_room(client, tok, ["kostya"])
+    assert r.get("speed") == 1
+    rid = r["id"]
+    assert rooms.join(con, rid, uid(con, "kostya"))[2]
+    host, dj = uid(con, "mira"), uid(con, "kostya")
+    add = ok(rooms.apply(con, rid, host, {"type": "dj.set", "username": "kostya", "on": True}))
+    speed = {"type": "speed.set", "speed": 1.25}
+    updated = ok(rooms.apply(con, rid, dj, speed, client_rev=add["rev"]))
+    assert updated == rooms.load(con, rid)
+    assert rooms.apply(con, rid, host, {**speed, "speed": 0.9}, client_rev=add["rev"]) == (None, "stale")
+    assert rooms.apply(con, rid, host, {"type": "play"}, client_rev=add["rev"]) == (None, "stale")
+    revoked = ok(rooms.apply(con, rid, host, {"type": "dj.set", "username": "kostya", "on": False}))
+    assert rooms.apply(con, rid, dj, speed, client_rev=updated["rev"]) == (None, "forbidden")
+    assert rooms.load(con, rid) == revoked
+
+
+def test_room_speed_mixed_clients_keep_invite_and_existing_clock(client, tok, con):
+    r = make_room(client, tok, ["kostya"])
+    assert r.get("speed") == 1
+    rid = r["id"]
+    host = open_ws(client, tok, "mira")
+    guest = open_ws(client, tok, "kostya")
+    host.send_json({"type": "room.join", "room": rid, "transport_version": 2})
+    assert host.receive_json()["room"] == r
+    change = {"type": "room.op", "room": rid, "op": {"type": "speed.set", "speed": 1.25}, "client_rev": 1}
+    host.send_json(change)
+    fast = host.receive_json()["room"]
+    assert fast["speed"] == 1.25 and fast["rev"] == 2
+    assert join(guest, rid)["code"] == "incompatible"
+    assert rooms.mine(con, uid(con, "kostya"))["invites"][0]["room_id"] == rid
+    host.send_json({**change, "client_rev": 2, "op": {"type": "speed.set", "speed": 1}})
+    normal = host.receive_json()["room"]
+    assert normal["speed"] == 1
+    joined = join(guest, rid)["room"]
+    assert host.receive_json()["room"] == joined
+    host.send_json({**change, "client_rev": joined["rev"]})
+    assert host.receive_json()["code"] == "incompatible"
+    assert host.receive_json()["room"] == joined
+    assert rooms.load(con, rid) == joined
+    guest.send_json({"type": "room.join", "room": rid, "transport_version": 2})
+    assert guest.receive_json()["room"] == joined
+    host.send_json({**change, "client_rev": joined["rev"]})
+    assert host.receive_json()["room"]["speed"] == 1.25
+    assert guest.receive_json()["room"]["speed"] == 1.25
+
+
+def test_room_leader_transfer_and_leave_keep_future_start():
+    r = ok(op(fresh(), "mira", "play"))
+    ready = ok(op(r, "mira", "next", now=NOW + 1000))
+    handed = ok(op(ready, "mira", "leader.set", now=NOW + 1100, username="lev"))
+    returned = ok(op(handed, "lev", "leave", now=NOW + 1200))
+    assert returned["anchor"] == handed["anchor"] == ready["anchor"]
+    assert rooms.anchor_position(returned, NOW + 1000 + rooms.START_DELAY_MS) == 0
+
+
+@pytest.mark.parametrize("rev", [True, False, 0.0, 1.0, "1", [], {}])
+def test_room_transport_only_accepts_integer_revision(client, tok, con, rev):
+    r = make_room(client, tok)
+    assert rooms.apply(con, r["id"], uid(con, "mira"), {"type": "play"}, client_rev=rev) == (None, "stale")
+    assert rooms.load(con, r["id"]) == r
+
+
+def test_transport_version_belongs_to_the_joined_channel(client, tok):
+    first = make_room(client, tok, ["kostya"])
+    second = make_room(client, tok, who="kostya")
+    host, guest = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    rid = first["id"]
+    host.send_json({"type": "room.join", "room": rid, "transport_version": 2})
+    assert host.receive_json()["room"] == first
+    r = join(guest, rid)["room"]
+    assert host.receive_json()["room"] == r
+    guest.send_json({"type": "room.join", "room": second["id"], "transport_version": 2})
+    assert guest.receive_json()["room"] == second
+    host.send_json({"type": "room.op", "room": rid, "op": {"type": "speed.set", "speed": 1.25},
+                    "client_rev": r["rev"]})
+    assert host.receive_json() == {"type": "room.error", "room": rid, "code": "incompatible"}
+    assert host.receive_json()["room"] == r
+    quiet(guest)

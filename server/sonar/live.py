@@ -39,6 +39,7 @@ class Conn:
     def __init__(self, ws: WebSocket, user_id: str, device_id: str, session_id: str = ""):
         self.ws, self.user_id, self.device_id, self.session_id = ws, user_id, device_id, session_id
         self.channels: set[str] = set()
+        self.room_transport: dict[str, int] = {}
         self.hits: deque[float] = deque()
 
     async def send(self, event: dict) -> bool:
@@ -90,6 +91,7 @@ class Hub:
 
     def leave(self, conn: Conn, channel: str) -> None:
         conn.channels.discard(channel)
+        conn.room_transport.pop(channel, None)
         self.channels[channel].discard(conn)
         if not self.channels[channel]:
             self.channels.pop(channel, None)
