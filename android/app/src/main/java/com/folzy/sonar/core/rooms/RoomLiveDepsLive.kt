@@ -132,6 +132,7 @@ class RoomLiveDepsLive(
     private val offline: () -> Boolean = { OfflineFlag.isOn },
     private val now: () -> Long = System::currentTimeMillis,
     private val sessionToken: () -> String? = { null },
+    private val sessionGeneration: () -> Long = { 0L },
 ) : RoomLiveDeps {
     private val toastId = AtomicLong()
     private val toastFlow = MutableStateFlow<RoomToast?>(null)
@@ -145,6 +146,8 @@ class RoomLiveDepsLive(
     }
 
     override fun me(): String = username().orEmpty()
+
+    override fun ownerGeneration(): Long = sessionGeneration()
 
     override fun usable(): Boolean = !offline() && hasSession()
 

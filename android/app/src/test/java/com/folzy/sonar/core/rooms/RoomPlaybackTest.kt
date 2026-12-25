@@ -630,12 +630,31 @@ class RoomPlaybackTest {
     }
 
     @Test
+    fun resyncExplicitlyRetriesAMissingTrackOnce() = runTest {
+        val player = FakePlayer()
+        var attempts = 0
+        val playback = RoomPlayback(player, { ref ->
+            attempts++
+            if (attempts == 1) null else makeTrack(ref)
+        }, { 1000L }, backgroundScope)
+        playback.follow(room())
+        advanceTimeBy(2100)
+        assertEquals(1, attempts)
+        playback.resyncNow()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals("sc:1", player.state?.ref)
+        assertEquals(true, player.state?.playing)
+        playback.stop()
+    }
+
+    @Test
     fun resyncNowIsDroppedWhenRoomTrackIsMissing() = runTest {
         val player = FakePlayer()
         player.state = RoomLocal(ref = "sc:9", positionMs = 0, durationMs = 200_000, playing = true) // в плеере чужой трек
         val playback = follow(room(), player, serverNow = 5000, found = false) // sc:1 не нашли — он «пропавший»
         playback.resyncNow()
-        runCurrent() // шаг выходит по `missing`: флаг гасится
+        runCurrent() // повторный поиск ничего не нашёл, флаг гасится
         // трек комнаты появился в плеере сам: перемотки по старой просьбе нет
         player.state = RoomLocal(ref = "sc:1", positionMs = 4100, durationMs = 200_000, playing = true)
         player.calls.clear()

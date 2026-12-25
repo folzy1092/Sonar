@@ -18,6 +18,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -419,7 +420,8 @@ internal fun QueueCard(
     live: RoomLive,
 ) {
     val edit = RoomCore.canEditQueue(room, live.me)
-    var confirmClear by remember(room.id, room.rev) { mutableStateOf(false) }
+    val waiting by live.awaitingConfirmation.collectAsState()
+    var confirmClear by remember(room.id, room.rev, waiting) { mutableStateOf(false) }
     val full = room.queue.size >= RoomCore.MAX_QUEUE
     SettingsSection(title = t("Очередь комнаты")) {
         RoomActionRow(
@@ -430,8 +432,11 @@ internal fun QueueCard(
         )
         if (room.host == live.me && room.queue.isNotEmpty()) {
             RowDivider()
-            RoomActionRow(R.drawable.ic_trash, t("Очистить очередь"), onClick = { confirmClear = true }, tint = Theme.danger)
-            if (confirmClear) ConfirmDialog(
+            RoomActionRow(
+                R.drawable.ic_trash, t("Очистить очередь"), enabled = !waiting,
+                onClick = { confirmClear = true }, tint = Theme.danger,
+            )
+            if (confirmClear && !waiting) ConfirmDialog(
                 title = t("Очистить очередь комнаты?"),
                 message = t("Остановить музыку и убрать {count} у всех?", mapOf("count" to tracksCount(room.queue.size))),
                 confirmLabel = t("Очистить"),

@@ -70,7 +70,7 @@ internal fun RoomSeedAction(live: RoomLive, peer: String? = null, onOpenRooms: (
                 scope.launch {
                     checking = true
                     try {
-                        if (active == null) live.load()
+                        if (active == null && !live.load()) return@launch
                         if (clickedBy != SonarApp.account.ownerGeneration.value || !live.usable) return@launch
                         if (live.loadFailed.value || live.room.value?.takeUnless { it.closed }?.isMember(peer) == true ||
                             live.invites.value.any { it.from == peer }) onOpenRooms()
@@ -122,6 +122,7 @@ private fun RoomSeedSheet(live: RoomLive, peer: String?, onDismiss: () -> Unit, 
     var choice by remember(view) { mutableStateOf(view.defaultChoice) }
     var pending by remember(view, choice) { mutableStateOf(live.retryFor(view, choice, listOfNotNull(peer))) }
     var failed by remember(view, choice) { mutableStateOf(pending != null) }
+    var expired by remember(view, choice) { mutableStateOf(false) }
     val stale = view.origin != seedOrigin() || remember(view, removed) { view.tracks.any { it.ref in removed } }
     val selection = when (choice) {
         RoomSeedChoice.All -> view.tracks
@@ -143,11 +144,15 @@ private fun RoomSeedSheet(live: RoomLive, peer: String?, onDismiss: () -> Unit, 
         ).also { pending = it }
         scope.launch {
             failed = false
-            val created = live.createFromQueue(seed) {
+            expired = false
+            val created = live.createFromQueue(seed, onClosed = {
+                pending = null
+                expired = true
+            }) {
                 val hidden = SonarApp.removedTracks.refs.value
                 if (seed.refs.any { it in hidden }) null else seedOrigin()
             }
-            if (created) onCreated() else failed = true
+            if (created) onCreated() else failed = !expired
         }
     }
 
@@ -192,6 +197,7 @@ private fun RoomSeedSheet(live: RoomLive, peer: String?, onDismiss: () -> Unit, 
             }
             RowDivider()
             if (stale) RoomInfoRow(t("Очередь изменилась. Проверь её перед отправкой."))
+            else if (expired) RoomInfoRow(t("Комната закрыта"))
             else if (failed) RoomInfoRow(t("Не удалось передать всю очередь. Попробуй ещё раз."))
             RoomActionRow(
                 icon = if (stale || failed) R.drawable.ic_refresh else R.drawable.ic_plus,

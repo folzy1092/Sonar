@@ -837,6 +837,7 @@ class SonarApp : Application() {
             filesDir = filesDir,
             hasSession = { accountStore.sessionToken != null },
             sessionToken = { accountStore.sessionToken },
+            ownerGeneration = { accountStore.ownerGeneration.value },
             username = { accountStore.user?.username },
             baseUrl = ::serverBaseUrl,
             syncNow = { syncService.syncNow() },

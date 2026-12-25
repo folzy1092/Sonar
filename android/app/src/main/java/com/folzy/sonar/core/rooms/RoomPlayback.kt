@@ -252,9 +252,10 @@ class RoomPlayback(
         if (owner != current) {
             selectionEpoch++
             owner = current
-            missing = null
             stalled = null
         }
+        // Автоматический тик не долбит каталог, но явная просьба повторяет даже неудачный поиск.
+        missing = null
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
         player.releaseRoomHold()
         forceSeek = true

@@ -67,6 +67,9 @@ class RoomLiveTest {
 
     private class Rig(scope: CoroutineScope) : RoomLiveDeps {
         var me = "host"
+        var generation = 1L
+        var onLimits: suspend () -> Unit = {}
+        var onList: suspend () -> Unit = {}
         var usable = true
         var localNow = 1000L
         val sent = mutableListOf<String>()
@@ -91,6 +94,7 @@ class RoomLiveTest {
         val live = RoomLive(this, scope, follower)
 
         override fun me() = me
+        override fun ownerGeneration() = generation
 
         override fun usable() = usable
 
@@ -103,11 +107,16 @@ class RoomLiveTest {
 
         override suspend fun list(): RoomList {
             listCalls += 1
+            val result = RoomList(rooms, invites)
+            onList()
             listError?.let { throw it }
-            return RoomList(rooms, invites)
+            return result
         }
 
-        override suspend fun limits(): RoomLimit? = null
+        override suspend fun limits(): RoomLimit? {
+            onLimits()
+            return RoomLimit(3, 6)
+        }
 
         override suspend fun create(invite: List<String>): Room {
             delay(createDelayMs)
@@ -280,6 +289,32 @@ class RoomLiveTest {
     // --- чужие снимки
 
     @Test
+    fun clearWaitsForServerAckAndCarriesTheConfirmedRevision() = runTest {
+        val rig = joined()
+        rig.live.op(RoomOp.QueueAdd("sc:9"))
+        val predicted = assertNotNull(rig.live.room.value)
+        assertTrue(rig.live.awaitingConfirmation.value)
+        rig.live.op(RoomOp.QueueClear)
+        settle()
+        assertEquals(predicted, rig.live.room.value)
+        assertEquals(listOf("queue.add"), rig.sentOps)
+        rig.live.receive(state(predicted))
+        assertFalse(rig.live.awaitingConfirmation.value)
+        rig.live.op(RoomOp.QueueClear)
+        settle()
+        assertEquals(listOf("queue.add", "queue.clear"), rig.sentOps)
+        assertEquals(predicted.rev, obj(rig.sent.last())["client_rev"]?.jsonPrimitive?.int)
+        assertTrue(assertNotNull(rig.live.room.value).queue.isEmpty())
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"stale"}""")
+        assertFalse(rig.live.awaitingConfirmation.value)
+        assertEquals(RoomLive.roomErrorText("stale"), rig.said.last())
+        val actual = predicted.copy(rev = predicted.rev + 1, queue = predicted.queue + RoomItem("sc:8", "host", "r3"))
+        rig.live.receive(state(actual))
+        assertEquals(actual, rig.live.room.value)
+        assertEquals(listOf("queue.add", "queue.clear"), rig.sentOps)
+    }
+
+    @Test
     fun clearIsPredictedAndNextAdditionHasFreshIdWithoutAutoplay() = runTest {
         val rig = joined()
         val base = assertNotNull(rig.live.room.value)
@@ -384,6 +419,75 @@ class RoomLiveTest {
         rig.live.syncUsable()
         assertNull(rig.live.room.value)
         assertEquals(false, rig.keep.last())
+    }
+
+    @Test
+    fun accountChangedDuringLimitsCannotPublishLimitsOrRequestRooms() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.onLimits = { delay(1); rig.me = "next"; rig.generation++ }
+        rig.live.load()
+        assertEquals(0, rig.listCalls)
+        assertEquals(RoomLimit.standard, rig.live.limit.value)
+        assertFalse(rig.live.loaded.value)
+    }
+
+    @Test
+    fun returningToSameAccountDuringListCannotReceiveOldInvitesOrJoin() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.rooms = listOf(room())
+        rig.invites = listOf(RoomInvite("old", "ann"))
+        rig.onList = {
+            rig.me = "other"
+            rig.generation++
+            delay(1)
+            rig.me = "host"
+            rig.generation++
+        }
+        rig.live.load()
+        settle()
+        assertNull(rig.live.room.value)
+        assertTrue(rig.live.invites.value.isEmpty())
+        assertTrue(rig.follower.followed.isEmpty())
+        assertTrue(rig.sentTypes.isEmpty())
+        assertFalse(rig.live.loaded.value)
+    }
+
+    @Test
+    fun listStartedBeforeLeaveOrBeforeItsAcknowledgementCannotReopenRoom() = runTest {
+        for (alreadyLeaving in listOf(false, true)) {
+            val rig = joined()
+            rig.invites = listOf(RoomInvite("old", "ann"))
+            if (alreadyLeaving) rig.live.leave()
+            rig.onList = {
+                if (!alreadyLeaving) rig.live.leave()
+                delay(1)
+                rig.live.receive("""{"type":"room.error","room":"r1","code":"not_member"}""")
+            }
+            rig.live.load()
+            settle()
+            assertNull(rig.live.room.value)
+            assertTrue(rig.live.invites.value.isEmpty())
+            assertEquals(1, rig.follower.followed.size)
+            assertEquals(1, rig.sentTypes.count { it == "room.join" })
+        }
+    }
+
+    @Test
+    fun staleCreateAndDelayedJoinCannotStartAnotherSession() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.created = room()
+        rig.createDelayMs = 50
+        val job = launch { assertFalse(rig.live.create()) }
+        settle()
+        rig.generation += 2
+        job.join()
+        assertNull(rig.live.room.value)
+        assertTrue(rig.sentTypes.isEmpty())
+        rig.rooms = listOf(room())
+        rig.live.load()
+        rig.generation += 2
+        settle()
+        assertTrue(rig.sentTypes.isEmpty())
     }
 
     @Test
@@ -618,6 +722,38 @@ class RoomLiveTest {
         assertEquals(rig.attempts.first().requestId, rig.attempts.last().requestId)
         assertEquals(31_000L, rig.attempts.last().positionMs)
         assertEquals(36, rig.follower.followed.single().pos)
+    }
+
+    @Test
+    fun lostFinalReplyThenClosedRoomDropsRetryWithoutJoiningAndAllowsFreshCreation() = runTest {
+        val rig = Rig(backgroundScope)
+        val player = PlaybackState()
+        val origin = RoomSeedOrigin.of(1, RoomGeneration(0, 0), player)
+        val view = RoomSeedPreview(origin, player)
+        fun prepare() = view.prepare(RoomSeedChoice.Empty, 0, false)
+        val first = prepare()
+        rig.onFinish = { throw IOException("lost response") }
+        assertFalse(rig.live.createFromQueue(first) { origin })
+        val retry = assertNotNull(rig.live.retryFor(view, RoomSeedChoice.Empty, emptyList()))
+        assertEquals(first.requestId, retry.requestId)
+        rig.onFinish = {}
+        rig.created = room().copy(closed = true)
+        var pending: RoomSeed? = retry
+        assertFalse(rig.live.createFromQueue(retry, onClosed = { pending = null }) { origin })
+        assertNull(pending)
+        settle()
+        assertEquals(RoomLive.roomErrorText("closed"), rig.said.last())
+        assertNull(rig.live.retryFor(view, RoomSeedChoice.Empty, emptyList()))
+        assertNull(rig.live.room.value)
+        assertTrue(rig.sentTypes.isEmpty())
+        assertTrue(rig.follower.followed.isEmpty())
+        assertFalse(rig.live.busy.value)
+        rig.created = room().copy(id = "fresh")
+        assertTrue(rig.live.createFromQueue(prepare()) { origin })
+        settle()
+        assertTrue(first.requestId != rig.attempts.last().requestId)
+        assertEquals("fresh", rig.live.room.value?.id)
+        assertEquals(listOf("room.join"), rig.sentTypes)
     }
 
     @Test
