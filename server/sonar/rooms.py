@@ -44,6 +44,7 @@ QUEUE_MAX = 500
 REF_MAX = 200
 MAX_POSITION_MS = 24 * 3600_000
 HOST_GRACE_S = 120             # хост без соединения в комнате дольше этого — комната закрывается
+INVITE_TTL_MS = 86_400_000      # одни сутки с отправки или повторного приглашения
 CLOSED_KEEP_MS = 7 * 86_400_000
 PRUNE_EVERY_S = 3600
 OPS_PER_WINDOW = 5             # `room.op` / `room.suggest` от одного человека в одной комнате: не чаще 5 за OPS_WINDOW_S,
@@ -346,20 +347,21 @@ class RoomError(Exception):
 
 def load(con: sqlite3.Connection, room_id: str) -> Room | None:
     """Снимок комнаты — ровно `Room` из `room-core.ts`."""
-    r = con.execute("SELECT r.*, h.username AS host, l.username AS leader FROM rooms r"
-                    " JOIN users h ON h.id = r.host_id JOIN users l ON l.id = r.leader_id WHERE r.id = ?",
-                    (room_id,)).fetchone()
-    if r is None:
-        return None
-    rows = con.execute("SELECT u.id, u.username, u.display_name, m.dj FROM room_members m JOIN users u ON u.id = m.user_id"
-                       " WHERE m.room_id = ? ORDER BY m.joined_at, u.username", (room_id,)).fetchall()
-    queue = con.execute("SELECT q.ref, COALESCE(u.username, '') AS added_by FROM room_queue q"
-                        " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
-    return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
-            "members": [F.member(con, m) for m in rows], "queue": [{"ref": q["ref"], "added_by": q["added_by"]} for q in queue],
-            "pos": r["pos"], "playing": bool(r["playing"]),
-            "anchor": {"server_ts_ms": r["anchor_ts"], "position_ms": r["anchor_pos"]},
-            "rev": r["rev"], "closed": r["closed_at"] is not None}
+    with tx(con, immediate=False):
+        r = con.execute("SELECT r.*, h.username AS host, l.username AS leader FROM rooms r"
+                        " JOIN users h ON h.id = r.host_id JOIN users l ON l.id = r.leader_id WHERE r.id = ?",
+                        (room_id,)).fetchone()
+        if r is None:
+            return None
+        rows = con.execute("SELECT u.id, u.username, u.display_name, m.dj FROM room_members m JOIN users u ON u.id = m.user_id"
+                           " WHERE m.room_id = ? ORDER BY m.joined_at, u.username", (room_id,)).fetchall()
+        queue = con.execute("SELECT q.ref, COALESCE(u.username, '') AS added_by FROM room_queue q"
+                            " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
+        return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
+                "members": [F.member(con, m) for m in rows], "queue": [{"ref": q["ref"], "added_by": q["added_by"]} for q in queue],
+                "pos": r["pos"], "playing": bool(r["playing"]),
+                "anchor": {"server_ts_ms": r["anchor_ts"], "position_ms": r["anchor_pos"]},
+                "rev": r["rev"], "closed": r["closed_at"] is not None}
 
 
 def _ids(con: sqlite3.Connection, names: set[str]) -> dict[str, str]:
@@ -382,6 +384,7 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
         before = {m["username"] for m in old["members"]}
         after = {m["username"] for m in new["members"]}
         for name in before - after:
+            con.execute("DELETE FROM room_invites WHERE room_id = ? AND from_id = ?", (new["id"], ids[name]))
             con.execute("DELETE FROM room_members WHERE room_id = ? AND user_id = ?", (new["id"], ids[name]))
         for name in after - before:
             con.execute("INSERT OR IGNORE INTO room_members (room_id, user_id, dj, joined_at) VALUES (?,?,0,?)",
@@ -407,48 +410,54 @@ def members_limit(con: sqlite3.Connection, room_id: str) -> int:
 
 
 def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: int | None = None) -> Result:
-    """Операция участника: загрузить → ядро → записать. Комнаты нет или человек не в ней — `not_member`."""
-    now = now or now_ms()
-    room, me = load(con, room_id), F.user_row(con, user_id)
-    if room is None or me is None or not _is_member(room, me["username"]):
-        return _fail("not_member")      # постороннему — `not_member` раньше `closed`: закрытая комната не выдаётся
-    new, err = apply_op(room, me["username"], op, now, members_limit(con, room_id))
-    if new is None:
-        return _fail(err)
-    _commit(con, room, new, now)
-    return new, None
+    """Захватываем запись до чтения версии, иначе два соединения могут записать один и тот же rev + 1."""
+    with tx(con):
+        now = now or now_ms()
+        room, me = load(con, room_id), F.user_row(con, user_id)
+        if room is None or me is None or not _is_member(room, me["username"]):
+            return _fail("not_member")      # постороннему — `not_member` раньше `closed`: закрытая комната не выдаётся
+        new, err = apply_op(room, me["username"], op, now, members_limit(con, room_id))
+        if new is None:
+            return _fail(err)
+        _commit(con, room, new, now)
+        return new, None
 
 
 def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None) -> tuple[Room | None, str | None, bool]:
     """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
     → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
-    now = now or now_ms()
-    room, me = load(con, room_id), F.user_row(con, user_id)
-    if room is None or me is None:
-        return None, "not_member", False
-    if _is_member(room, me["username"]):
-        return room, None, False
-    invite = con.execute("SELECT from_id FROM room_invites WHERE room_id = ? AND user_id = ?", (room_id, user_id)).fetchone()
-    # с приглашения могло пройти время: дружбу, блоки и `privacy.room_invites` сверяем заново, а не верим старой записи
-    if invite is None or not _may_invite(con, invite["from_id"], user_id, room_id):
-        return None, "not_member", False
-    new, err = apply_op(room, me["username"], {"type": "join", "member": F.member(con, me)}, now, members_limit(con, room_id))
-    if new is None:
-        return None, err, False
     with tx(con):
+        now = now or now_ms()
+        room, me = load(con, room_id), F.user_row(con, user_id)
+        if room is None or me is None:
+            return None, "not_member", False
+        if _is_member(room, me["username"]):
+            return room, None, False
+        invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
+                             " ON m.room_id = i.room_id AND m.user_id = i.from_id"
+                             " WHERE i.room_id = ? AND i.user_id = ? AND i.created_at > ?",
+                             (room_id, user_id, now - INVITE_TTL_MS)).fetchone()
+        # с приглашения могло пройти время: дружбу, блоки и `privacy.room_invites` сверяем заново, а не верим старой записи
+        if invite is None or not _may_invite(con, invite["from_id"], user_id, room_id):
+            return None, "not_member", False
+        new, err = apply_op(room, me["username"], {"type": "join", "member": F.member(con, me)}, now, members_limit(con, room_id))
+        if new is None:
+            return None, err, False
         _commit(con, room, new, now)
         con.execute("DELETE FROM room_invites WHERE room_id = ? AND user_id = ?", (room_id, user_id))
-    return new, None, True
+        return new, None, True
 
 
 def mine(con: sqlite3.Connection, user_id: str) -> dict:
     """Мои открытые комнаты и приглашения, на которые я ещё не ответил."""
-    ids = [r[0] for r in con.execute("SELECT m.room_id FROM room_members m JOIN rooms r ON r.id = m.room_id"
-                                     " WHERE m.user_id = ? AND r.closed_at IS NULL ORDER BY r.created_at", (user_id,))]
-    invites = con.execute("SELECT i.room_id, u.username AS \"from\" FROM room_invites i JOIN rooms r ON r.id = i.room_id"
-                          " JOIN users u ON u.id = i.from_id WHERE i.user_id = ? AND r.closed_at IS NULL"
-                          " ORDER BY i.created_at", (user_id,)).fetchall()
-    return {"rooms": [load(con, i) for i in ids], "invites": [{"room_id": i["room_id"], "from": i["from"]} for i in invites]}
+    with tx(con, immediate=False):
+        ids = [r[0] for r in con.execute("SELECT m.room_id FROM room_members m JOIN rooms r ON r.id = m.room_id"
+                                         " WHERE m.user_id = ? AND r.closed_at IS NULL ORDER BY r.created_at", (user_id,))]
+        invites = con.execute("SELECT i.room_id, u.username AS \"from\" FROM room_invites i JOIN rooms r ON r.id = i.room_id"
+                              " JOIN room_members m ON m.room_id = i.room_id AND m.user_id = i.from_id"
+                              " JOIN users u ON u.id = i.from_id WHERE i.user_id = ? AND r.closed_at IS NULL"
+                              " AND i.created_at > ? ORDER BY i.created_at", (user_id, now_ms() - INVITE_TTL_MS)).fetchall()
+        return {"rooms": [load(con, i) for i in ids], "invites": [{"room_id": i["room_id"], "from": i["from"]} for i in invites]}
 
 
 def for_member(con: sqlite3.Connection, room_id: str, user_id: str) -> Room:
@@ -496,9 +505,9 @@ def create(con: sqlite3.Connection, host_id: str, invite: list[str], now: int | 
     most = room_limit(True) - 1       # потолок самой большой комнаты без хоста; сколько войдёт на деле, решает `full` при входе
     if len(invite) > most:
         raise RoomError(400, "too_many", f"Позвать сразу можно не больше {most}")
-    peers = list(dict.fromkeys(invitable(con, host_id, name) for name in invite))
     rid = "r_" + secrets.token_urlsafe(9)
     with tx(con):
+        peers = list(dict.fromkeys(invitable(con, host_id, name) for name in invite))
         if con.execute("SELECT 1 FROM rooms WHERE host_id = ? AND closed_at IS NULL", (host_id,)).fetchone():
             raise RoomError(409, "already_open", "У тебя уже есть открытая комната")
         con.execute("INSERT INTO rooms (id, host_id, leader_id, anchor_ts, created_at) VALUES (?,?,?,?,?)",
@@ -512,24 +521,27 @@ def create(con: sqlite3.Connection, host_id: str, invite: list[str], now: int | 
 
 def invite_to(con: sqlite3.Connection, room_id: str, me: str, username: str, now: int | None = None) -> str | None:
     """Позвать друга в комнату (может любой участник). → id приглашённого; уже в комнате — None (молча)."""
-    now = now or now_ms()
-    room = for_member(con, room_id, me)
-    if room["closed"]:
-        raise RoomError(409, "closed", "Комната закрыта")
-    peer = invitable(con, me, username, room_id)
-    if con.execute("SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?", (room_id, peer)).fetchone():
-        return None
-    if len(room["members"]) >= members_limit(con, room_id):
-        raise RoomError(409, "full", "В комнате нет мест")
-    con.execute("INSERT OR REPLACE INTO room_invites (room_id, user_id, from_id, created_at) VALUES (?,?,?,?)",
-                (room_id, peer, me, now))
-    return peer
+    with tx(con):
+        now = now or now_ms()
+        room = for_member(con, room_id, me)
+        if room["closed"]:
+            raise RoomError(409, "closed", "Комната закрыта")
+        peer = invitable(con, me, username, room_id)
+        if con.execute("SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?", (room_id, peer)).fetchone():
+            return None
+        if len(room["members"]) >= members_limit(con, room_id):
+            raise RoomError(409, "full", "В комнате нет мест")
+        con.execute("INSERT OR REPLACE INTO room_invites (room_id, user_id, from_id, created_at) VALUES (?,?,?,?)",
+                    (room_id, peer, me, now))
+        return peer
 
 
 def prune(con: sqlite3.Connection, now: int | None = None) -> int:
     """Стереть закрытые комнаты старше недели (участники, очередь и приглашения — каскадом)."""
-    cutoff = (now or now_ms()) - CLOSED_KEEP_MS
+    now = now or now_ms()
+    cutoff = now - CLOSED_KEEP_MS
     with tx(con):
+        con.execute("DELETE FROM room_invites WHERE created_at <= ?", (now - INVITE_TTL_MS,))
         return con.execute("DELETE FROM rooms WHERE closed_at IS NOT NULL AND closed_at < ?", (cutoff,)).rowcount
 
 
