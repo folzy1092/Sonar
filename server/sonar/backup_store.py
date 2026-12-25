@@ -327,11 +327,24 @@ class LocalBackupStore:
         archives = {name: date for name in names if name.endswith(".age") == uploaded_name.endswith(".age")
                     and (date := _archive_time(name)) is not None}
         verified = {name for name in archives if name + VERIFIED in names}
-        self.last_verified_at = max((archives[name].timestamp() for name in verified), default=None)
+        self.last_verified_at = None
         if uploaded_name not in archives:
             raise BackupNotVisible("Локальная копия отсутствует", reason="not_visible", phase="lsf")
         if not verified:
             return []
+        # Ротация может удалить предыдущую проверенную копию. Сначала сверяем
+        # именно тот архив, который останется вместо неё, с отметкой восстановления.
+        latest = max(verified, key=lambda name: (archives[name], name))
+        try:
+            with (self.directory / (latest + VERIFIED)).open("rb") as marker:
+                expected = marker.readline(66).rstrip(b"\r\n")
+            with (self.directory / latest).open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii")
+        except OSError as exc:
+            raise self._error(exc, "hashsum") from None
+        if actual != expected:
+            raise BackupStoreError("Проверенная копия не совпадает с отметкой", phase="hashsum")
+        self.last_verified_at = archives[latest].timestamp()
         deleted = []
         for name in sorted(archives.keys() - _retained(archives, verified, uploaded_name)):
             try:

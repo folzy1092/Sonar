@@ -572,3 +572,40 @@ def test_archive_failure_gives_operator_a_safe_next_step(con, tmp_path, monkeypa
     assert "private-fixture" not in notices[0][1] + caplog.text
     assert kv_get(con, backup_jobs.LAST) is None
     assert float(kv_get(con, backup_jobs.RETRY_AT)) > time.time()
+
+
+def test_local_damaged_verified_copy_clears_date_and_stops_retention(con, tmp_path):
+    from sonar import backup_store, db
+
+    settings = Settings(data_dir=tmp_path, backup_remote="local", backup_encryption=False)
+    db.connect(settings.db_path).close()
+    store = backup_store.LocalBackupStore(settings.backup_directory)
+    saved = settings.backup_directory / backup_store.backup_name(encrypted=False)
+    saved.write_bytes(b"changed")
+    saved.with_suffix(".zip.verified").write_text("0" * 64 + "\n", encoding="ascii")
+    kv_set(con, backup_jobs.STORAGE_MODE, "local")
+    kv_set(con, backup_jobs.VERIFIED, "1234")
+    reports = []
+
+    async def exercise():
+        notified = asyncio.Event()
+
+        async def alert(state, message):
+            reports.append((state, message))
+            notified.set()
+
+        task = asyncio.create_task(backup_jobs.backup_loop(con, settings, alert))
+        try:
+            await asyncio.wait_for(notified.wait(), timeout=10)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+    assert saved.read_bytes() == b"changed"
+    assert len(list(store.directory.glob("*.zip"))) == 2
+    assert float(kv_get(con, backup_jobs.LAST)) > 0
+    assert kv_get(con, backup_jobs.VERIFIED) == "0"
+    assert kv_get(con, backup_jobs.CURRENT_STATE) == "retention_failed"
+    assert len(reports) == 1 and "Проверь восстановление" in reports[0][1]

@@ -86,6 +86,7 @@ class BackupResult:
     metadata: BackupMetadata
     retention_ok: bool
     verified_at: float | None = None
+    verification_failed: bool = False
 
 
 def run_backup(settings: Settings) -> BackupResult:
@@ -103,8 +104,9 @@ def run_backup(settings: Settings) -> BackupResult:
             store.prune(uploaded_name=output.name)
         except BackupNotVisible:
             raise  # Не обновлять LAST и не считать это только сбоем очистки.
-        except BackupStoreError:
-            return BackupResult(metadata, retention_ok=False)
+        except BackupStoreError as error:
+            return BackupResult(metadata, retention_ok=False,
+                                verification_failed=settings.backup_local and error.phase == "hashsum")
     return BackupResult(metadata, retention_ok=True, verified_at=store.last_verified_at)
 
 
@@ -248,6 +250,10 @@ async def backup_loop(
                                if settings.backup_local else "Резервное копирование восстановлено.")
                         if settings.backup_local:
                             log.info("Локальная резервная копия сохранена; файл проверен по SHA-256.")
+                    elif result.verification_failed:
+                        kv_set(con, VERIFIED, "0")
+                        record("retention_failed", "Копия сохранена. Сверка ранее проверенного архива не прошла. "
+                               "Старые копии сохранены. Проверь восстановление новой копии.")
                     else:
                         record("retention_failed", "Копия сохранена. Не удалось завершить очистку старых копий.")
         await deliver()

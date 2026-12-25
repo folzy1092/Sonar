@@ -282,3 +282,42 @@ def test_local_store_retains_verified_and_never_overwrites(tmp_path):
     with pytest.raises(BackupStoreError):
         store.prune(uploaded_name=recent.name)
     assert not list(store.directory.glob(".partial-*"))
+
+
+@pytest.mark.parametrize("corrupt", ["archive", "marker"])
+def test_local_retention_rechecks_latest_verified_before_deleting_older_copy(tmp_path, corrupt):
+    from sonar.backup_store import LocalBackupStore
+
+    store = LocalBackupStore(tmp_path / "private")
+
+    def upload(days, *, verified=False):
+        archive = tmp_path / backup_name(START - timedelta(days=days), encrypted=False)
+        archive.write_bytes(f"archive-{days}".encode())
+        store.upload(archive)
+        if verified:
+            store.mark_verified(archive, expected_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+        return store.directory / archive.name
+
+    # Обе отмеченные копии вне обычных дневных и недельных слотов.
+    old = upload(107, verified=True)
+    newer = upload(100, verified=True)
+    for age in (31, 24, 17, 10, 6, 5, 4, 3, 2, 1):
+        upload(age)
+    latest = upload(0)
+    if corrupt == "archive":
+        newer.write_bytes(b"damaged-100")
+    else:
+        newer.with_suffix(".zip.verified").write_bytes(b"")
+    before = set(store.directory.iterdir())
+    with pytest.raises(BackupStoreError) as error:
+        store.prune(uploaded_name=latest.name)
+    assert error.value.phase == "hashsum"
+    assert store.last_verified_at is None
+    assert old.read_bytes() == b"archive-107"
+    assert set(store.directory.iterdir()) == before
+
+    # После проверки новой копии очистка снова доступна.
+    store.mark_verified(latest, expected_sha256=hashlib.sha256(latest.read_bytes()).hexdigest())
+    assert set(store.prune(uploaded_name=latest.name)) == {old.name, newer.name}
+    assert store.last_verified_at == START.timestamp()
+    assert latest.read_bytes() == b"archive-0"

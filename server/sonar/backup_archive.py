@@ -537,7 +537,10 @@ def verify_restore(encrypted: Path, identity: Path | None = None, output: Path |
                 _fsync_directory(restore)
                 restore.rename(output)
                 _fsync_directory(output.parent)
-    except (sqlite3.Error, ValueError, TypeError, zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
+    except sqlite3.Error as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        raise BackupError("no_space" if code == sqlite3.SQLITE_FULL else "invalid_archive") from None
+    except (ValueError, TypeError, zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
         raise BackupError("invalid_archive") from None
     except OSError as error:
         raise BackupError(_error_code(error)) from None
