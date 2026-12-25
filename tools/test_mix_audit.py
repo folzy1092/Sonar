@@ -1,7 +1,7 @@
 import io
 import unittest
 
-from mix_audit import BLEND, MIX, android_summary, mix_summary
+from mix_audit import BLEND, MIX, android_summary, mix_summary, report
 
 
 def stream(cols, *rows):
@@ -41,3 +41,60 @@ class SummaryTests(unittest.TestCase):
             list(mix_summary(stream(MIX, "обрезано на 200000")))
         with self.assertRaises(ValueError):
             list(android_summary(stream(BLEND, "2026-12-23,android,1,filter,nan,0,,,,,0,,1")))
+
+    def test_invalid_track_measurement_or_source_is_not_counted(self):
+        for bpm, source in (("nan", "sc"), ("0", "sc"), ("401", "sc"), ("inf", "sc"),
+                            ("-3", "sc"), ("", "private"), ("", "")):
+            with self.subTest(bpm=bpm, source=source), self.assertRaises(ValueError):
+                list(mix_summary(stream(MIX, f"2026-12-24,ios,1,track,own,skip,{bpm},,,{source},,,")))
+
+    def test_mix_preserves_repeated_rows_and_splits_outcomes_by_source_and_bpm(self):
+        track = "2026-12-24,ios,1,track,own,skip,120,,hidden,sc,,,"
+        row, = mix_summary(stream(MIX, track, track,
+            "2026-12-24,ios,1,track,own,finish,,,,sc,,,",
+            "2026-12-24,ios,1,track,own,partial,400,,,ym,,,",
+            "2026-12-24,ios,1,mode,own,,,,,,4,2,1"))
+        self.assertEqual((row["tracks"], row["with_bpm"], row["repeat_track_rows"]), (4, 3, 1))
+        self.assertEqual(row["by_source_bpm"], [
+            dict(source="sc", has_bpm=False, tracks=1, skip=0, partial=0, finish=1),
+            dict(source="sc", has_bpm=True, tracks=2, skip=2, partial=0, finish=0),
+            dict(source="ym", has_bpm=True, tracks=1, skip=0, partial=1, finish=0)])
+        self.assertNotIn("hidden", str(row))
+        self.assertNotIn("manual", str(row))
+
+    def test_report_counts_every_platform_and_keeps_empty_ratings_separate(self):
+        duplicate = "2026-12-24,ios,1,filter,8,0,,,,,0,-1,0,1"
+        stats = report(stream(MIX), stream(BLEND + ["b_clock_stall"],
+            duplicate, duplicate,
+            "2026-12-24,ios,1,filter,8,0,,,,,0,,0,",
+            "2026-12-24,ios,1,filter,8,0,,,,,0,1,0,0",
+            "2026-12-24,android,1,none,0,0,,,,,0,,1,",
+            "2026-12-24,windows,1,filter,8,0,,,,,0,,1,"))
+        self.assertEqual(len(stats["android"]), 1)
+        self.assertEqual(stats["android"][0]["rows"], 1)
+        self.assertEqual(stats["blend_totals"], dict(rows=6, rated=3, unrated=3, negative=2,
+                         fallback=2, zero_plan_length=1, repeat_rows=1))
+        android, ios, windows = stats["blend"]
+        self.assertFalse(android["positive_plan_length"])
+        self.assertEqual((ios["rated"], ios["unrated"], ios["negative"]), (3, 1, 2))
+        self.assertEqual((ios["clock_observed"], ios["clock_stall"]), (3, 2))
+        self.assertEqual((windows["platform"], windows["clock_observed"]), ("windows", 0))
+
+    def test_invalid_blend_on_other_platform_is_not_silently_ignored(self):
+        for row in ("2026-12-24,windows,1,filter,nan,0,,,,,0,,1,",
+                    "2026-12-24,windows,1,filter,8,0,,,,,0,,0,1",
+                    "2026-12-24,ios,1,filter,8,0,,,,,0,,1,0",
+                    "2026-12-24,ios,1,filter,8,0,,,,,0,0,0,"):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                list(android_summary(stream(BLEND + ["b_clock_stall"], row)))
+
+    def test_totals_distinguish_tracks_and_mode_rows_across_groups(self):
+        mode = "2026-12-24,windows,1,mode,own,,,,,,3,1,2"
+        track = "2026-12-24,windows,1,track,own,skip,100,,genre,sc,,,"
+        stats = report(stream(MIX, mode, mode, track, track, track.replace("genre", "other"),
+            "2026-12-23,ios,2,track,calm,finish,,,,ym,,,",
+            "2026-12-23,ios,2,track,calm,partial,,,,ym,,,"), stream(BLEND))
+        self.assertEqual(stats["mix_totals"], dict(rows=7, tracks=5, mode_rows=2, with_bpm=3,
+                         skip=3, finish=1, partial=1, repeat_track_rows=1, repeat_mode_rows=1))
+        self.assertEqual(stats["blend_totals"]["rows"], 0)
+        self.assertEqual(stats["mix"][1]["served"], 6)
