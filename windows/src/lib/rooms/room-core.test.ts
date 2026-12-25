@@ -118,7 +118,7 @@ describe('комната: воспроизведение и очередь', () 
   it('диджей добавляет с подписью, играющий трек убрать нельзя, перестановка держит играющий', () => {
     let r = ok(applyOp(room(), 'host', { type: 'jump', index: 1 }, 0))
     r = ok(applyOp(r, 'dj', { type: 'queue.add', ref: 'sc:9' }, 0))
-    expect(r.queue.at(-1)).toEqual({ ref: 'sc:9', added_by: 'dj' })
+    expect(r.queue.at(-1)).toEqual({ ref: 'sc:9', added_by: 'dj', entry_id: 'r' + r.rev })
     expect(err(r, 'dj', { type: 'queue.remove', index: 1 })).toBe('bad_index')
     r = ok(applyOp(r, 'dj', { type: 'queue.remove', index: 0 }, 0))
     expect([r.queue[r.pos].ref, r.pos]).toEqual(['ym:2', 0])
@@ -148,5 +148,29 @@ describe('комната: воспроизведение и очередь', () 
     expect(acceptSnapshot(newer, r)).toBe(newer)
     expect(acceptSnapshot(null, r)).toBe(r)
     expect(acceptSnapshot(r, { ...r, id: 'other', rev: 0 }).id).toBe('other')
+  })
+})
+
+describe('перенос и очистка очереди', () => {
+  it('1000 вхождений сохраняют порядок, идентификаторы и предел при добавлении', () => {
+    const r = room()
+    r.queue = Array.from({ length: 999 }, (_, i) => ({ ref: 'sc:1', entry_id: 'q' + i, added_by: 'host' }))
+    r.pos = 36
+    const full = ok(applyOp(r, 'dj', { type: 'queue.add', ref: 'sc:1' }, 0))
+    expect(full.queue).toHaveLength(1000)
+    expect(new Set(full.queue.map(q => q.entry_id)).size).toBe(1000)
+    expect(err(full, 'host', { type: 'queue.add', ref: 'sc:1' })).toBe('full')
+    const moved = ok(applyOp(full, 'host', { type: 'queue.move', from: 36, to: 0 }, 0))
+    expect(moved.pos).toBe(0)
+    expect(moved.queue[0].entry_id).toBe('q36')
+  })
+
+  it('очистка доступна только хосту, оставляет участников и останавливает якорь', () => {
+    const r = { ...room(), playing: true, pos: 1 }
+    expect(err(r, 'dj', { type: 'queue.clear' })).toBe('forbidden')
+    const empty = ok(applyOp(r, 'host', { type: 'queue.clear' }, 1500))
+    expect(empty).toEqual({ ...r, playing: false, queue: [], pos: 0, rev: r.rev + 1,
+      anchor: { server_ts_ms: 1500, position_ms: 0 } })
+    expect(err(empty, 'host', { type: 'queue.clear' })).toBe('noop')
   })
 })

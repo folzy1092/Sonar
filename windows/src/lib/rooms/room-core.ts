@@ -12,6 +12,8 @@ export interface RoomMember {
 export interface RoomItem {
   ref: string
   added_by: string
+  /** Стабилен при перестановках. На прежнем сервере отсутствует. */
+  entry_id?: string
 }
 
 /** Якорь времени: в момент `server_ts_ms` (часы сервера) лидер был на `position_ms`. */
@@ -51,6 +53,7 @@ export type RoomOp =
   | { type: 'prev' }
   | { type: 'jump'; index: number }
   | { type: 'queue.add'; ref: string }
+  | { type: 'queue.clear' }
   | { type: 'queue.remove'; index: number }
   | { type: 'queue.move'; from: number; to: number }
   | { type: 'leader.set'; username: string }
@@ -64,6 +67,7 @@ export type RoomResult = { ok: true; room: Room } | { ok: false; error: RoomErro
 
 /** Участников бесплатно и с Sonar Deep у хоста (решение владельца 2026-11-25; потом — `GET /config`). */
 export const ROOM_MAX_MEMBERS = 4
+export const ROOM_QUEUE_MAX = 1000
 export const ROOM_MAX_MEMBERS_DEEP = 8
 
 /** Предел комнаты: решает подписка хоста, а не того, кто заходит. */
@@ -123,6 +127,7 @@ export function can(room: Room, username: string, op: RoomOp['type']): boolean {
     case 'leader.set':
     case 'dj.set':
       return canManageRoles(room, username)
+    case 'queue.clear':
     case 'close':
       return room.host === username
   }
@@ -181,7 +186,11 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
       if (!inRange(room.queue, op.index)) return fail('bad_index')
       return done(room, startTrack(op.index))
     case 'queue.add':
-      return done(room, { queue: [...room.queue, { ref: op.ref, added_by: by }] })
+      if (room.queue.length >= ROOM_QUEUE_MAX) return fail('full')
+      return done(room, { queue: [...room.queue, { ref: op.ref, added_by: by, entry_id: 'r' + (room.rev + 1) }] })
+    case 'queue.clear':
+      if (!room.queue.length && !room.playing) return fail('noop')
+      return done(room, { queue: [], pos: 0, ...at(0, false) })
     case 'queue.remove': {
       if (!inRange(room.queue, op.index) || op.index === room.pos) return fail('bad_index')
       const queue = room.queue.filter((_, i) => i !== op.index)
@@ -256,7 +265,7 @@ export function newRoom(id: string, host: RoomMember, queue: string[], serverNow
     leader: host.username,
     djs: [],
     members: [host],
-    queue: queue.map((ref) => ({ ref, added_by: host.username })),
+    queue: queue.map((ref, i) => ({ ref, added_by: host.username, entry_id: 'q' + i })),
     pos: 0,
     // комната открывается на паузе: хост сам решает, когда начать
     playing: false,
