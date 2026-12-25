@@ -116,6 +116,18 @@ class RoomCoreTest {
     }
 
     @Test
+    fun changeOfLeaderDuringWarmupDoesNotStartTheSongEarly() {
+        for (playing in listOf(false, true)) {
+            val next = ok(RoomCore.apply(room().copy(playing = playing), "host", RoomOp.Next, 2000))
+            val delegated = ok(RoomCore.apply(next, "host", RoomOp.LeaderSet("ann"), 2001))
+            val returned = ok(RoomCore.apply(delegated, "ann", RoomOp.Leave, 2002))
+            assertEquals(if (playing) next.anchor else RoomAnchor(2001, 0), delegated.anchor)
+            assertEquals(if (playing) next.anchor else RoomAnchor(2002, 0), returned.anchor)
+            assertEquals(0L, RoomCore.anchorPosition(returned, next.anchor.serverTs))
+        }
+    }
+
+    @Test
     fun leaderLeavesThenHostLeaves() {
         val r = ok(RoomCore.apply(room(), "host", RoomOp.LeaderSet("dj"), 2000))
         val left = ok(RoomCore.apply(r, "dj", RoomOp.Leave, 3000))

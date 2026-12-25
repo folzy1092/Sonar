@@ -399,6 +399,80 @@ class RoomPlaybackTest {
     }
 
     @Test
+    fun guestHoldBlocksBothTrackChangesHostResumeAndScheduledStartForThirtySeconds() = runTest {
+        val player = FakePlayer()
+        var now = 1000L
+        val playback = RoomPlayback(player, { makeTrack(it) }, { now }, backgroundScope)
+        val initial = room(queue = listOf("a","b","c"), serverTs = 1200)
+        playback.follow(initial)
+        runCurrent()
+        playback.pauseLocally()
+        player.calls.clear()
+        now = 1500
+        advanceTimeBy(500)
+        playback.follow(initial.copy(rev = 2, pos = 1))
+        runCurrent()
+        playback.follow(initial.copy(rev = 3, pos = 2))
+        playback.follow(initial.copy(rev = 4, pos = 2, playing = false))
+        playback.follow(initial.copy(rev = 5, pos = 2))
+        now = 31_200
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertFalse(player.calls.any { it.startsWith("open:") || it == "resume" })
+        playback.resyncNow()
+        runCurrent()
+        assertEquals("c", player.state?.ref)
+        assertTrue("seek:30000" in player.calls)
+        assertEquals(1, player.calls.count { it == "resume" })
+        playback.stop()
+    }
+
+    @Test
+    fun guestHoldCancelsResolutionAndReturnAtHostPauseWaitsForSharedPlay() = runTest {
+        val player = FakePlayer()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val playback = RoomPlayback(player, { gate.await(); makeTrack(it) }, { 1000L }, backgroundScope)
+        playback.follow(room())
+        runCurrent()
+        playback.pauseLocally()
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse(player.calls.any { it.startsWith("open:") })
+        playback.follow(room(rev = 2, playing = false, position = 1))
+        playback.resyncNow()
+        runCurrent()
+        assertTrue("seek:1" in player.calls)
+        assertFalse("resume" in player.calls)
+        playback.follow(room(rev = 3, playing = true, position = 1))
+        runCurrent()
+        assertEquals(true, player.state?.playing)
+        playback.pauseLocally()
+        assertEquals(false, player.state?.playing)
+        playback.stop()
+        playback.follow(room())
+        runCurrent()
+        assertEquals(true, player.state?.playing)
+        playback.stop()
+    }
+
+    @Test
+    fun sharedPauseSilencesTheOpeningTrackBeforeTheNextTick() = runTest {
+        val player = FakePlayer()
+        val playback = RoomPlayback(player, { makeTrack(it) }, { 1000L }, backgroundScope)
+        playback.follow(room())
+        runCurrent()
+        assertEquals(true, player.state?.playing)
+        player.opening = true
+        playback.follow(room(rev = 2, playing = false))
+        assertEquals(false, player.state?.playing)
+        player.opening = false
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertEquals(1, player.calls.count { it == "resume" })
+        playback.stop()
+    }
+
+    @Test
     fun manualQueueDuringResolveBlocksOpeningAndTicksUntilExplicitResync() = runTest {
         val player = FakePlayer()
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
