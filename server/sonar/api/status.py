@@ -94,8 +94,9 @@ def avatars(con, limit: int = 5) -> list[str]:
 
 
 def summary(status: Status, con) -> dict:
-    items, checked_at = _public_sample(status, con, now_ms())
-    unset = status.never_ok()
+    now = now_ms()
+    items, checked_at = _public_sample(status, con, now)
+    unset = status.never_ok(now)
 
     def row(key: str, id_: str, name: str, icon: str, infra: bool = False) -> dict:
         i = items.get(key)
@@ -114,7 +115,7 @@ def summary(status: Status, con) -> dict:
         any(r["state"] in ("degraded", "down") for r in platforms if r["id"] in CORE)
     core_observed = all(k in items for k in ("main", "bot"))
     state = "down" if down else "degraded" if shaky else "ok" if core_observed else "unknown"
-    up = status.uptime()
+    up = status.uptime(now)
     return {
         "state": state,
         "title": f"Сбой: {', '.join(down)}" if down else TITLES[state],
@@ -148,18 +149,34 @@ def history(status: Status, con, days: int) -> dict:
     `down`, медленные ответы (`partial`) и отказы чужих сервисов для серверов (403 / 429) сбоем не считаются.
     Процент дня = (все проверки − проверки в сериях-сбоях) / все проверки. Пункт, ни разу не работавший, не показываем."""
     ids = {k: id_ for k, id_, _, _ in INFRA} | {k: k for k, _, _ in PLATFORMS}
-    hidden = status.never_ok()
-    keep = [k for k in ids if k not in hidden]
     now = now_ms()
+    hidden = status.never_ok(now)
+    keep = [k for k in ids if k not in hidden]
     since = (now // DAY_MS - days + 1) * DAY_MS
     total: dict[int, dict[str, int]] = {}      # день → пункт → все проверки
     bad: dict[int, dict[str, int]] = {}        # день → пункт → проверки в сериях-сбоях
     incidents: list[dict] = []
 
+    def before_window(key: str, first: int) -> list[int]:
+        # Полночь не прерывает сбой. Идём назад по индексу (item, ts)
+        # только для серии, начавшей день, до первого разрыва или восстановления.
+        previous = []
+        if first - since <= RUN_GAP_MS:
+            for row in con.execute("SELECT ts, state FROM status_checks WHERE item = ? AND ts < ? ORDER BY ts DESC",
+                                   (key, since)):
+                if row["state"] != DOWN or first - row["ts"] > RUN_GAP_MS:
+                    break
+                first = row["ts"]
+                previous.append(first)
+        previous.reverse()
+        return previous
+
     def close(key: str, run: list[int], latest: bool) -> None:
         if len(run) < INCIDENT_MIN_CHECKS:
             return
         for ts in run:
+            if ts < since:
+                continue
             d = bad.setdefault(ts // DAY_MS, {})
             d[key] = d.get(key, 0) + 1
         end = run[-1] + CHECK_EVERY_MS
@@ -167,15 +184,16 @@ def history(status: Status, con, days: int) -> dict:
                           "ongoing": latest and now - run[-1] <= ONGOING_MS})
 
     if keep:
-        rows = con.execute(f"SELECT item, ts, state FROM status_checks WHERE ts >= ? AND item IN ({','.join('?' * len(keep))})"
-                           " ORDER BY item, ts", (since, *keep)).fetchall()
+        rows = con.execute(f"SELECT item, ts, state FROM status_checks WHERE ts BETWEEN ? AND ? AND item IN ({','.join('?' * len(keep))})"
+                           " ORDER BY item, ts", (since, now, *keep)).fetchall()
         cur, run, prev = None, [], 0
         for r in rows:
             item, ts = r["item"], r["ts"]
             if item != cur:
                 if cur is not None:
                     close(cur, run, True)       # серия дошла до самой свежей проверки пункта
-                cur, run = item, []
+                cur = item
+                run = before_window(item, ts) if r["state"] == DOWN else []
             elif ts - prev > RUN_GAP_MS:
                 close(cur, run, False)
                 run = []

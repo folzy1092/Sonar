@@ -339,3 +339,45 @@ def test_public_summary_first_failed_core_is_not_optional_and_unproven_probe_hid
     assert not any(row["id"] == "genius" for row in snap["platforms"])
     con.execute("INSERT INTO status_checks(ts,item,state) VALUES (?, 'genius', ?)", (t - 500, OK))
     assert next(row for row in summary(monitor, con)["platforms"] if row["id"] == "genius")["state"] == "degraded"
+
+
+def test_history_day_window_preserves_a_cross_midnight_outage(con, tmp_path, monkeypatch):
+    midnight = 20 * HDAY
+    start = midnight - 4 * STEP
+    checks = _run(start, 5) + [(midnight + STEP, "ok")]
+    today = _hist(con, tmp_path, monkeypatch, checks, days=1)
+    assert len(today["days"]) == 1
+    assert _pct(today, 20) == 50.0
+    assert today["incidents"] == [{"id": "lrclib", "from": start, "to": midnight + STEP,
+                                   "minutes": 25, "ongoing": False}]
+
+
+def test_history_window_does_not_join_a_previous_gap_or_recovery(con, tmp_path, monkeypatch):
+    midnight = 20 * HDAY
+    checks = _run(midnight - 7 * STEP, 3) + _run(midnight, 2)
+    assert _hist(con, tmp_path, monkeypatch, checks, days=1)["incidents"] == []
+    con.execute("DELETE FROM status_checks")
+    checks = _run(midnight - 3 * STEP, 2) + [(midnight - STEP, "ok")] + _run(midnight, 2)
+    assert _hist(con, tmp_path, monkeypatch, checks, days=1)["incidents"] == []
+
+
+def test_history_ignores_future_checks_and_recovers_from_a_clock_jump(con, tmp_path, monkeypatch):
+    checks = _run(HNOW - STEP, 3) + _run(HNOW + HDAY, 3)
+    history = _hist(con, tmp_path, monkeypatch, checks, days=1)
+    assert history["incidents"] == []
+    assert len(history["days"]) == 1
+    assert _pct(history, 20) == 100.0
+
+
+def test_future_success_cannot_publish_an_unproven_probe_or_change_uptime(con, tmp_path, monkeypatch):
+    from sonar.api import status as api
+    monkeypatch.setattr(api, "now_ms", lambda: HNOW)
+    monitor = Status(con, tmp_path, Settings())
+    con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                    [(HNOW, "main", OK), (HNOW, "bot", OK), (HNOW, "genius", PARTIAL),
+                     (HNOW + STEP, "genius", OK), (HNOW + STEP, "main", DOWN)])
+    snap = api.summary(monitor, con)
+    assert snap["uptime_30d"] == 100.0
+    assert "genius" not in {row["id"] for row in snap["platforms"]}
+    history = api.history(monitor, con, days=1)
+    assert history["days"][0]["items"] == {"api": 100.0, "bot": 100.0}

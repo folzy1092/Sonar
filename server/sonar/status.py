@@ -277,14 +277,16 @@ class Status:
             await self.check()
         return self.last
 
-    def never_ok(self) -> set[str]:
+    def never_ok(self, at: int | None = None) -> set[str]:
         """Пункты, которые ещё ни разу не работали (сайт и туннель до запуска) — «не настроен»."""
-        rows = self.con.execute("SELECT item, MAX(state = 'ok') AS ever FROM status_checks GROUP BY item").fetchall()
+        rows = self.con.execute("SELECT item, MAX(state = 'ok') AS ever FROM status_checks"
+                                " WHERE ts <= ? GROUP BY item", (now_ms() if at is None else at,)).fetchall()
         return {r["item"] for r in rows if not r["ever"]}
 
-    def uptime(self) -> float | None:
-        r = self.con.execute("SELECT COUNT(*) AS n, SUM(state = 'ok') AS ok FROM status_checks WHERE item = 'main' AND ts > ?",
-                             (now_ms() - 30 * 86400_000,)).fetchone()
+    def uptime(self, at: int | None = None) -> float | None:
+        at = now_ms() if at is None else at
+        r = self.con.execute("SELECT COUNT(*) AS n, SUM(state = 'ok') AS ok FROM status_checks WHERE item = 'main'"
+                             " AND ts > ? AND ts <= ?", (at - 30 * 86400_000, at)).fetchone()
         return None if not r["n"] else r["ok"] * 100 / r["n"]
 
     async def loop(self, every_s: int = 300) -> None:
