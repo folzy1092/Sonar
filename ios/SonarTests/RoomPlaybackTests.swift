@@ -158,9 +158,9 @@ final class RoomPlaybackTests: XCTestCase {
         XCTAssertTrue(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "cat"))
     }
 
-    func testLeaderAndNonMemberCannotResync() {
+    func testDelegatedLeaderCanResyncButHostAndNonMemberCannot() {
         XCTAssertFalse(RoomPlan.canResync(roomWithMembers(), me: "host"))
-        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "bob"))
+        XCTAssertTrue(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "bob"))
         XCTAssertFalse(RoomPlan.canResync(roomWithMembers(), me: "zed"))
     }
 
@@ -247,6 +247,32 @@ final class RoomPlaybackTests: XCTestCase {
         await playback.run()
         for _ in 0 ..< 20 { await Task.yield() }
         return playback
+    }
+
+    func testSharedRateUsesRelativeDriftAndExplicitReturnRestoresBase() {
+        var r = room()
+        r.speed = 1.25
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 4000, playing: true), serverNow: 5000).rate, 1.25 * 1.03)
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 6000, playing: true), serverNow: 5000).rate, 1.25 * 0.97)
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 6000, playing: true), serverNow: 5000, force: true).rate, 1.25)
+    }
+
+    func testGuestPauseSurvivesTwoTrackChangesAndHostPauseUntilExplicitReturn() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player)
+        defer { playback.stop() }
+        playback.pauseLocally()
+        player.calls.removeAll()
+        for (i, position) in [1, 2, 2, 2].enumerated() {
+            playback.follow(room(queue: ["sc:1", "sc:2", "sc:3"], playing: i != 2, pos: position, rev: i + 2))
+            await playback.run()
+            XCTAssertFalse(player.calls.contains("resume"))
+        }
+        playback.resyncNow()
+        await playback.run()
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(player.state?.ref, "sc:3")
+        XCTAssertEqual(player.state?.playing, true)
     }
 
     func testLoadsRoomTrackAndStartsPlaying() async {

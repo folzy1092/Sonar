@@ -73,6 +73,7 @@ enum RoomWire {
         var out: [String: Any] = ["type": op.name]
         switch op {
         case let .play(position): if let position { out["position_ms"] = position }
+        case let .speedSet(value): out["speed"] = value
         case let .pause(position), let .seek(position): out["position_ms"] = position
         case let .jump(index), let .queueRemove(index): out["index"] = index
         case let .queueAdd(ref), let .suggest(ref): out["ref"] = ref
@@ -92,7 +93,7 @@ enum RoomWire {
         json(["type": "room.op", "room": room, "op": op(operation), "client_rev": clientRev])
     }
 
-    static func join(_ room: String) -> String { json(["type": "room.join", "room": room]) }
+    static func join(_ room: String) -> String { json(["type": "room.join", "room": room, "transport_version": 2]) }
     static func leave(_ room: String) -> String { json(["type": "room.leave", "room": room]) }
     static func suggest(_ room: String, ref: String) -> String { json(["type": "room.suggest", "room": room, "ref": ref]) }
     static func ping(_ t0: Int) -> String { json(["type": "ping", "t0": t0]) }
@@ -174,11 +175,16 @@ struct RoomLiveDeps {
 protocol RoomFollower: AnyObject {
     func follow(_ room: Room)
     func stop()
+    func pauseLocally()
     /// «Синхронизировать»: встать на якорь комнаты сейчас.
     func resyncNow()
 }
 
 extension RoomPlayback: RoomFollower {}
+
+enum RoomIntent {
+    case play, pause, toggle, next, previous, seek(Int), speed(Double)
+}
 
 @MainActor
 @Observable
@@ -204,6 +210,15 @@ final class RoomLive {
     private(set) var listLoad = SocialListLoad()
     var loaded: Bool { listLoad.loaded }
     private(set) var busy = false
+    private(set) var localPaused = false
+    var effectivePlaying: Bool { room?.playing == true && !localPaused && room?.closed == false }
+    var speedRestriction: String? {
+        guard let room, let speed = room.speed, RoomCore.validSpeed(speed) else {
+            return Self.roomErrorText("incompatible")
+        }
+        guard RoomCore.can(room, me, .speedSet(1)) else { return t("Общую скорость меняют хост и диджей.") }
+        return queueConfirmed ? nil : t("Дождись подтверждения очереди.")
+    }
     private(set) var clock: ClockEstimate?
 
     @ObservationIgnored private let deps: RoomLiveDeps
@@ -226,6 +241,8 @@ final class RoomLive {
     @ObservationIgnored private var samples: [ClockSample] = []
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var roomEpoch = 0
+    @ObservationIgnored private var outgoingOp: Task<Void, Never>?
+    @ObservationIgnored private var advanceGeneration = 0
     @ObservationIgnored private var asking = Set<String>()
     @ObservationIgnored private var limitLoaded = false
     @ObservationIgnored private var screens = 0
@@ -278,6 +295,10 @@ final class RoomLive {
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
     private func clear() {
         roomEpoch &+= 1
+        localPaused = false
+        outgoingOp?.cancel()
+        outgoingOp = nil
+        advancedKey = ""
         busy = false
         roomId = nil
         confirmed = nil
@@ -297,6 +318,7 @@ final class RoomLive {
     }
 
     private func cancelAdvance() {
+        advanceGeneration &+= 1
         cancelAdvanceTimer?()
         cancelAdvanceTimer = nil
     }
@@ -422,6 +444,7 @@ final class RoomLive {
         let refs = room.queue.map(\.ref)
         Task { await fillTracks(refs) }
         if room.closed {
+            localPaused = false
             roomId = nil // сервер отписал нас сам; закрытую комнату оставляем на экране
             pending = []
             cancelAdvance()
@@ -645,7 +668,39 @@ final class RoomLive {
     /// «Синхронизировать» у слушателя: плеер встаёт на якорь комнаты сразу (`RoomPlayback.resyncNow`); вне комнаты — ничего.
     func resyncNow() {
         guard let room, !room.closed else { return }
+        localPaused = false
         follower?.resyncNow()
+    }
+
+    /// Только нажатия пользователя. Коррекция часов, аудиофокус и смена источника идут прямо в движок.
+    func transport(_ intent: RoomIntent) {
+        guard let room, !room.closed, room.id == roomId, room.isMember(me) else { return }
+        switch intent {
+        case .play, .pause, .toggle:
+            let wantsPlay: Bool
+            switch intent {
+            case .play: wantsPlay = true
+            case .pause: wantsPlay = false
+            default: wantsPlay = !effectivePlaying
+            }
+            if room.host == me {
+                if room.playing == wantsPlay {
+                    if wantsPlay { resyncNow() }
+                    return
+                }
+                op(wantsPlay ? .play(position: nil) : .pause(position: RoomCore.anchorPosition(room, serverNow: now())))
+            } else if wantsPlay {
+                resyncNow()
+                if !room.playing { say(t("Хост поставил на паузу")) }
+            } else if !localPaused {
+                localPaused = true
+                follower?.pauseLocally()
+            }
+        case .next: op(.next)
+        case .previous: op(.prev)
+        case let .seek(ms): op(.seek(position: ms))
+        case let .speed(value): op(.speedSet(value))
+        }
     }
 
     /// Выйти из комнаты (хост — закрывает её: так решает сервер).
@@ -677,6 +732,10 @@ final class RoomLive {
             return
         }
         if case .leave = operation { return leave() }
+        if case .speedSet = operation, !queueConfirmed {
+            say(t("Дождись подтверждения очереди."))
+            return
+        }
         if operation == .queueClear, !queueConfirmed {
             say(t("Дождись подтверждения очереди."))
             return
@@ -691,11 +750,16 @@ final class RoomLive {
             scheduleAdvance()
             cancelRollback()
             cancelRollbackTimer = deps.after(Self.predictTTLMs) { [weak self] in self?.revert() }
-            let message = RoomWire.opMessage(room: id, op: operation, clientRev: confirmed?.rev ?? cur.rev)
-            Task {
-                do { try await deps.send(message) } catch {
-                    say(Self.failText(error))
-                    revert()
+            let message = RoomWire.opMessage(room: id, op: operation, clientRev: cur.rev)
+            let epoch = roomEpoch
+            let previous = outgoingOp
+            outgoingOp = Task { [weak self] in
+                await previous?.value
+                guard let self, !Task.isCancelled, self.roomEpoch == epoch, self.roomId == id else { return }
+                do { try await self.deps.send(message) } catch {
+                    guard self.roomEpoch == epoch, self.roomId == id else { return }
+                    self.say(Self.failText(error))
+                    self.revert()
                 }
             }
         }
@@ -710,19 +774,23 @@ final class RoomLive {
     /// Лидер: трек доиграл по часам сервера — `next`. Таймер ставим на каждое новое состояние и когда пришла длительность.
     private func scheduleAdvance() {
         cancelAdvance()
-        guard let room, !room.closed, room.playing, room.leader == me, room.queue.indices.contains(room.pos),
+        guard let room, queueConfirmed, !room.closed, room.playing, room.leader == me, room.queue.indices.contains(room.pos),
               room.pos + 1 < room.queue.count else { return }
         let duration = tracks[room.queue[room.pos].ref]?.durationMs ?? 0
         let key = "\(room.id):\(room.rev):\(room.pos)"
         guard duration > 0, key != advancedKey else { return }
-        let now = now()
-        let wait = max(0, room.anchor.serverTs - now) + max(0, duration - RoomCore.anchorPosition(room, serverNow: now))
-        cancelAdvanceTimer = deps.after(wait) { [weak self] in self?.advance(key) }
+        let wait = RoomCore.advanceDelay(room, durationMs: duration, serverNow: now())
+        let generation = advanceGeneration
+        cancelAdvanceTimer = deps.after(wait) { [weak self] in
+            guard let self, self.advanceGeneration == generation else { return }
+            self.advance(key)
+        }
     }
 
     private func advance(_ key: String) {
         cancelAdvanceTimer = nil
-        guard let room, "\(room.id):\(room.rev):\(room.pos)" == key else { return }
+        guard let room, queueConfirmed, room.playing, !room.closed, room.leader == me,
+              "\(room.id):\(room.rev):\(room.pos)" == key, advancedKey != key else { return }
         advancedKey = key
         op(.next)
     }
@@ -794,6 +862,8 @@ final class RoomLive {
     /// Код ошибки сервера или ядра → текст без технических кодов.
     static func roomErrorText(_ code: String) -> String {
         switch code {
+        case "bad_speed": t("Выбери скорость от 0,5× до 2× с шагом 0,01.")
+        case "incompatible": t("Для общей скорости нужна новая версия Sonar у всех участников.")
         case "forbidden": t("У этой роли нет на это прав")
         case "full": t("В комнате нет мест")
         case "queue_changed", "stale": t("Очередь изменилась. Проверь выбор ещё раз.")
@@ -818,7 +888,9 @@ final class RoomLive {
     /// Ошибка запроса → текст для тоста: код комнат — его текст, сеть и офлайн — готовое сообщение клиента.
     static func failText(_ error: Error) -> String {
         guard let api = error as? APIError else { return roomErrorText("") }
-        if knownCodes.contains(api.code) || api.message.isEmpty { return roomErrorText(api.code) }
+        if knownCodes.contains(api.code) || ["bad_speed", "incompatible"].contains(api.code) || api.message.isEmpty {
+            return roomErrorText(api.code)
+        }
         return api.code.hasPrefix("banned") || api.code == "account_banned" ? roomErrorText("") : t(api.message)
     }
 }

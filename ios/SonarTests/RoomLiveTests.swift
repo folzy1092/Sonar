@@ -25,6 +25,8 @@ final class RoomLiveTests: XCTestCase {
         var followed: [Room] = []
         var stops = 0
         var resyncs = 0
+        var localPauses = 0
+        func pauseLocally() { localPauses += 1 }
         func follow(_ room: Room) { followed.append(room) }
         func stop() { stops += 1 }
         func resyncNow() { resyncs += 1 }
@@ -468,6 +470,71 @@ final class RoomLiveTests: XCTestCase {
 
     // MARK: автопереход
 
+    func testHostTransportAfterDelegationSendsVisibleRevisionForEachClick() async {
+        let rig = await joined(room(leader: "ann", members: ["ann"], playing: true))
+        rig.live.transport(.toggle)
+        rig.live.transport(.toggle)
+        rig.live.transport(.speed(1.25)) // надо дождаться подтверждения
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["pause", "play"])
+        XCTAssertEqual(rig.sent.compactMap { Rig.object($0)?["client_rev"] as? Int }, [1, 2])
+        rig.live.receive(state(room(leader: "ann", members: ["ann"], playing: true, rev: 3)))
+        rig.live.transport(.speed(1.25))
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["pause", "play", "speed.set"])
+        XCTAssertEqual(rig.live.room?.sharedSpeed, 1.25)
+    }
+
+    func testGuestPausePersistsAcrossHostCommandsAndReconnectUntilReturn() async {
+        let rig = Rig()
+        rig.me = "ann"
+        var r = room(leader: "ann", members: ["ann"], playing: true)
+        rig.rooms = [r]
+        await rig.live.load()
+        rig.live.transport(.pause)
+        rig.live.transport(.speed(1.25))
+        rig.live.onConnected()
+        for playing in [false, true] {
+            r.rev += 1
+            r.playing = playing
+            rig.live.receive(state(r))
+            XCTAssertTrue(rig.live.localPaused)
+            XCTAssertFalse(rig.live.effectivePlaying)
+        }
+        rig.live.transport(.play)
+        await settle()
+        XCTAssertTrue(rig.live.effectivePlaying)
+        XCTAssertEqual(rig.follower.localPauses, 1)
+        XCTAssertEqual(rig.follower.resyncs, 1)
+        XCTAssertEqual(rig.sentOps, [])
+        rig.live.transport(.pause)
+        rig.live.leave()
+        XCTAssertFalse(rig.live.localPaused)
+    }
+
+    func testAdvanceRequiresConfirmedPlayAndAccountsForSpeedAndFutureStart() async throws {
+        let rig = Rig()
+        rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 12_501)]
+        var r = room()
+        r.speed = 1.25
+        rig.rooms = [r]
+        await rig.live.load()
+        rig.live.transport(.play)
+        await settle()
+        XCTAssertEqual(rig.liveTimers.map(\.ms), [RoomLive.predictTTLMs])
+        r.rev += 1
+        r.playing = true
+        r.anchor.serverTs = 2000
+        rig.live.receive(state(r))
+        await settle()
+        XCTAssertEqual(rig.liveTimers.map(\.ms), [11_001])
+        let old = try XCTUnwrap(rig.liveTimers.first)
+        rig.live.transport(.pause)
+        old.work()
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["play", "pause"])
+    }
+
     func testOnlyLeaderAdvancesWhenTrackEnds() async {
         let rig = Rig()
         rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 200_000), "sc:2": makeTrack("sc:2", "B")]
@@ -799,7 +866,7 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertEqual(move["type"] as? String, "queue.move")
         XCTAssertEqual(move["from"] as? Int, 2)
         XCTAssertEqual(move["to"] as? Int, 0)
-        XCTAssertEqual(RoomWire.join("r1"), #"{"room":"r1","type":"room.join"}"#)
+        XCTAssertEqual(RoomWire.join("r1"), #"{"room":"r1","transport_version":2,"type":"room.join"}"#)
         XCTAssertEqual(RoomWire.leave("r1"), #"{"room":"r1","type":"room.leave"}"#)
     }
 

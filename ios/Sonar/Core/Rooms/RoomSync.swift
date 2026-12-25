@@ -44,17 +44,18 @@ enum RoomSync {
     static func serverTime(localNow: Int, clock: ClockEstimate?) -> Int { localNow + (clock?.offset ?? 0) }
 
     /// Что сделать слушателю; `drift` > 0 — мы отстаём, < 0 — убежали вперёд.
-    static func action(playing: Bool, anchor: RoomAnchor, localPosition: Int, serverNow: Int) -> SyncAction {
+    static func action(playing: Bool, anchor: RoomAnchor, localPosition: Int, serverNow: Int, speed: Double = 1) -> SyncAction {
         if playing && anchor.serverTs > serverNow { return .wait(startIn: anchor.serverTs - serverNow) }
-        let target = RoomCore.anchorPosition(playing: playing, anchor: anchor, serverNow: serverNow)
+        let target = RoomCore.anchorPosition(playing: playing, anchor: anchor, serverNow: serverNow, speed: speed)
         let drift = target - localPosition
         if abs(drift) < okMs { return .none(drift: drift) }
         if !playing || abs(drift) > nudgeMaxMs { return .seek(position: target, drift: drift) }
-        return .nudge(rate: drift > 0 ? 1 + rate : 1 - rate, drift: drift)
+        return .nudge(rate: min(2, max(0.5, speed * (drift > 0 ? 1 + rate : 1 - rate))), drift: drift)
     }
 
     static func action(_ room: Room, localPosition: Int, serverNow: Int) -> SyncAction {
-        action(playing: room.playing, anchor: room.anchor, localPosition: localPosition, serverNow: serverNow)
+        action(playing: room.playing, anchor: room.anchor, localPosition: localPosition, serverNow: serverNow,
+               speed: room.sharedSpeed)
     }
 
     /// За сколько мс подстройка скоростью закроет расхождение.

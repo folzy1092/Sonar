@@ -44,7 +44,7 @@ struct Room: Codable, Hashable, Sendable {
     var id: String
     /// Создал комнату, единственный может её закрыть.
     var host: String
-    /// Чьи Play / пауза / перемотка главные.
+    /// Ведущий переключает треки и отвечает за автопереход.
     var leader: String
     /// Могут менять очередь (хост и лидер — всегда, без записи здесь).
     var djs: [String]
@@ -56,6 +56,10 @@ struct Room: Codable, Hashable, Sendable {
     var anchor: RoomAnchor
     var rev: Int
     var closed: Bool
+    var speed: Double?
+
+    /// На старом сервере играем на 1× без возможности менять общий темп.
+    var sharedSpeed: Double { speed.flatMap { RoomCore.validSpeed($0) ? $0 : nil } ?? 1 }
 
     func isMember(_ username: String) -> Bool { members.contains { $0.username == username } }
 }
@@ -79,6 +83,7 @@ enum RoomOp: Equatable, Sendable {
     case leave
     case play(position: Int?)
     case pause(position: Int)
+    case speedSet(Double)
     case seek(position: Int)
     case next
     case prev
@@ -99,6 +104,7 @@ enum RoomOp: Equatable, Sendable {
         case .leave: "leave"
         case .play: "play"
         case .pause: "pause"
+        case .speedSet: "speed.set"
         case .seek: "seek"
         case .next: "next"
         case .prev: "prev"
@@ -117,6 +123,7 @@ enum RoomOp: Equatable, Sendable {
 
 enum RoomError: String, Error, Sendable {
     case closed, forbidden, full, notMember = "not_member", badIndex = "bad_index", noUser = "no_user", noop
+    case badSpeed = "bad_speed", incompatible
 
     /// Ключ перевода для всплывашки; `noop` молчит.
     var message: String? {
@@ -127,6 +134,8 @@ enum RoomError: String, Error, Sendable {
         case .notMember: "Ты не в комнате"
         case .badIndex: "Так нельзя: этот трек играет или очередь кончилась"
         case .noUser: "Этого участника уже нет в комнате"
+        case .badSpeed: "Выбери скорость от 0,5× до 2× с шагом 0,01."
+        case .incompatible: "Для общей скорости нужна новая версия Sonar у всех участников."
         case .noop: nil
         }
     }
@@ -156,7 +165,7 @@ enum RoomCore {
     static func mainRole(_ room: Room, _ username: String) -> RoomRole? { roles(room, username).first }
 
     static func canControl(_ room: Room, _ username: String) -> Bool {
-        room.isMember(username) && room.leader == username
+        room.isMember(username) && (room.host == username || room.leader == username)
     }
 
     static func canEditQueue(_ room: Room, _ username: String) -> Bool {
@@ -164,7 +173,7 @@ enum RoomCore {
     }
 
     static func canManageRoles(_ room: Room, _ username: String) -> Bool {
-        room.isMember(username) && (room.host == username || room.leader == username)
+        room.isMember(username) && room.host == username
     }
 
     static func can(_ room: Room, _ username: String, _ op: RoomOp) -> Bool {
@@ -173,20 +182,41 @@ enum RoomCore {
         switch op {
         case .join: return !room.closed
         case .leave, .suggest: return true
-        case .play, .pause, .seek, .next, .prev, .jump: return canControl(room, username)
+        case .play, .pause: return room.host == username
+        case .speedSet: return room.host == username || room.djs.contains(username)
+        case .seek, .next, .prev, .jump: return canControl(room, username)
         case .queueAdd, .queueRemove, .queueMove: return canEditQueue(room, username)
         case .leaderSet, .djSet: return canManageRoles(room, username)
         case .close, .queueClear: return room.host == username
         }
     }
 
-    /// Позиция лидера сейчас по якорю (часы сервера).
-    static func anchorPosition(playing: Bool, anchor: RoomAnchor, serverNow: Int) -> Int {
-        playing ? anchor.position + max(0, serverNow - anchor.serverTs) : anchor.position
+    static func validSpeed(_ speed: Double) -> Bool {
+        speed.isFinite && (0.5 ... 2).contains(speed) && (speed * 100).rounded() / 100 == speed
+    }
+
+    /// Сервер считает в целых сотых и округляет половину миллисекунды вверх.
+    static func anchorPosition(playing: Bool, anchor: RoomAnchor, serverNow: Int, speed: Double = 1) -> Int {
+        guard playing, serverNow > anchor.serverTs else { return anchor.position }
+        let hundredths = validSpeed(speed) ? Int((speed * 100).rounded()) : 100
+        let elapsed = serverNow - anchor.serverTs
+        return anchor.position + (elapsed * hundredths + 50) / 100
     }
 
     static func anchorPosition(_ room: Room, serverNow: Int) -> Int {
-        anchorPosition(playing: room.playing, anchor: room.anchor, serverNow: serverNow)
+        anchorPosition(playing: room.playing, anchor: room.anchor, serverNow: serverNow, speed: room.sharedSpeed)
+    }
+
+    /// Смена темпа или лидера не должна ускорять запланированный старт следующего трека.
+    private static func reanchored(_ room: Room, serverNow: Int) -> RoomAnchor {
+        RoomAnchor(serverTs: room.playing ? max(serverNow, room.anchor.serverTs) : serverNow,
+                   position: anchorPosition(room, serverNow: serverNow))
+    }
+
+    static func advanceDelay(_ room: Room, durationMs: Int, serverNow: Int) -> Int {
+        let remaining = max(0, durationMs - anchorPosition(room, serverNow: serverNow))
+        let hundredths = Int((room.sharedSpeed * 100).rounded())
+        return max(0, room.anchor.serverTs - serverNow) + (remaining * 100 + hundredths - 1) / hundredths
     }
 
     /// Применить операцию участника `by` в момент `serverNow`. Принятая — `rev + 1`, отказ — ошибка.
@@ -221,11 +251,19 @@ enum RoomCore {
         case .leave:
             return leave(room, by: by, serverNow: serverNow)
         case let .play(position):
-            if room.playing && position == nil { return .failure(.noop) }
+            if room.playing { return .failure(.noop) }
             return done(room, at(position ?? now, playing: true))
-        case let .pause(position):
+        case .pause:
             if !room.playing { return .failure(.noop) }
-            return done(room, at(position, playing: false))
+            return done(room, at(now, playing: false))
+        case let .speedSet(value):
+            guard let speed = room.speed, validSpeed(speed) else { return .failure(.incompatible) }
+            guard validSpeed(value) else { return .failure(.badSpeed) }
+            guard speed != value else { return .failure(.noop) }
+            return done(room) { r in
+                r.speed = value
+                r.anchor = reanchored(room, serverNow: serverNow)
+            }
         case let .seek(position):
             return done(room, at(position))
         case .next:
@@ -268,7 +306,7 @@ enum RoomCore {
             // новый лидер подхватывает с той же точки — у слушателей ничего не дёргается
             return done(room) { r in
                 r.leader = username
-                r.anchor = RoomAnchor(serverTs: serverNow, position: now)
+                r.anchor = reanchored(room, serverNow: serverNow)
             }
         case let .djSet(username, on):
             guard room.isMember(username) else { return .failure(.noUser) }
@@ -287,7 +325,6 @@ enum RoomCore {
     }
 
     private static func leave(_ room: Room, by: String, serverNow: Int) -> Result<Room, RoomError> {
-        let now = anchorPosition(room, serverNow: serverNow)
         return done(room) { r in
             r.members.removeAll { $0.username == by }
             // ушёл хост — комната закрывается: чужую комнату без хозяина никто не закроет
@@ -300,7 +337,7 @@ enum RoomCore {
             // ушёл лидер — пульт возвращается хосту с той же точки
             if room.leader == by {
                 r.leader = room.host
-                r.anchor = RoomAnchor(serverTs: serverNow, position: now)
+                r.anchor = reanchored(room, serverNow: serverNow)
             }
         }
     }
@@ -331,6 +368,6 @@ enum RoomCore {
         Room(id: id, host: host.username, leader: host.username, djs: [], members: [host],
              queue: queue.enumerated().map { RoomItem(ref: $1, addedBy: host.username, entryID: "q\($0)") },
              pos: 0, playing: false,
-             anchor: RoomAnchor(serverTs: serverNow, position: 0), rev: 1, closed: false)
+             anchor: RoomAnchor(serverTs: serverNow, position: 0), rev: 1, closed: false, speed: 1)
     }
 }
