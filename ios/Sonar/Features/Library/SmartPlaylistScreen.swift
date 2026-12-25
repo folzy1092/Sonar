@@ -180,8 +180,8 @@ struct SmartPlaylistScreen: View {
         HStack(spacing: 12) {
             ListenCapsuleButton(playing: listen.showsPause) {
                 switch listen {
-                case .pause: engine.pause()
-                case .resume: engine.resume()
+                case .pause: engine.userPause()
+                case .resume: engine.userResume()
                 case .start: play(shuffle: false)
                 }
             }

@@ -111,9 +111,9 @@ struct SocialPreviewView: View {
     private func nowPlaying(_ room: Room) -> some View {
         let current = room.queue.indices.contains(room.pos) ? live.tracks[room.queue[room.pos].ref] : nil
         let control = RoomCore.canControl(room, me)
-        return SystemSection(title: roomTitle, footer: control
-            ? t("Пульт у тебя: пауза и перемотка — у всех сразу")
-            : t("Пультом управляет {name}", ["name": live.nameOf(room.leader)])) {
+        let hint = room.host == me ? t("Пульт у тебя: пауза и перемотка — у всех сразу")
+            : t("Пауза действует только у тебя.")
+        return SystemSection(title: roomTitle, footer: hint) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 14) {
                     CoverImage(url: current?.coverURL, cornerRadius: 12).frame(width: 72, height: 72)
@@ -134,23 +134,30 @@ struct SocialPreviewView: View {
                             Spacer()
                             HStack(spacing: 8) {
                                 CircleButton(icon: .prev, size: 38, iconSize: 18, label: t("Предыдущий трек")) { act(.prev) }
-                                CircleButton(icon: room.playing ? .pause : .play, size: 44, iconSize: 20, filled: true,
-                                             label: room.playing ? t("Пауза") : t("Играть")) {
-                                    // паузу ставим на позиции по часам сервера в момент нажатия, а не на последней отрисованной
-                                    let now = min(duration > 0 ? duration : .max, RoomCore.anchorPosition(room, serverNow: live.now()))
-                                    act(room.playing ? .pause(position: now) : .play(position: nil))
+                                    .disabled(!control).opacity(control ? 1 : 0.4)
+                                CircleButton(icon: live.effectivePlaying ? .pause : .play, size: 44, iconSize: 20, filled: true,
+                                             label: live.effectivePlaying ? t("Пауза") : t("Играть")) {
+                                    live.transport(.toggle)
+                                    Haptics.select()
                                 }
+                                .disabled(room.queue.isEmpty)
                                 CircleButton(icon: .next, size: 38, iconSize: 18, label: t("Следующий трек")) { act(.next) }
+                                    .disabled(!control).opacity(control ? 1 : 0.4)
                             }
-                            .disabled(!control)
-                            .opacity(control ? 1 : 0.4)
                         }
                     }
                 }
                 if RoomPlan.canResync(room, me: me) {
-                    // слушатель уехал от ведущего (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки
-                    chip(t("Синхронизировать"), on: false) { live.resyncNow() }
+                    if live.localPaused || !room.playing {
+                        Text(live.localPaused ? t("Пауза у тебя") : t("Хост поставил на паузу"))
+                            .font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    }
+                    chip(live.localPaused ? t("Вернуться в эфир") : t("Синхронизировать"), on: live.localPaused) {
+                        live.resyncNow()
+                    }
                 }
+                Divider().overlay(Theme.line)
+                RoomSpeedControl(live: live)
             }
             .padding(16)
         }
@@ -159,7 +166,7 @@ struct SocialPreviewView: View {
     private func membersCard(_ room: Room) -> some View {
         let manage = RoomCore.canManageRoles(room, me)
         return SystemSection(title: "\(t("Участники")) · \(room.members.count) / \(capacity(room))",
-                             footer: t("Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.")) {
+                             footer: t("Эквалайзер, эффекты и громкость у каждого свои.")) {
             ForEach(Array(room.members.enumerated()), id: \.element.username) { index, member in
                 if index > 0 { RowDivider() }
                 memberRow(room, member, manage: manage)
@@ -336,6 +343,38 @@ struct SocialPreviewView: View {
     private static func clock(_ ms: Int) -> String {
         let s = ms / 1000
         return "\(s / 60):\(String(format: "%02d", s % 60))"
+    }
+}
+
+/// Один и тот же регулятор в комнате и в полном плеере. На сервер уходит одно значение при отпускании.
+struct RoomSpeedControl: View {
+    let live: RoomLive
+    @State private var preview: Double?
+
+    static func value(_ speed: Double) -> String {
+        String(format: "%.2f×", locale: currentLang().locale, speed)
+    }
+
+    var body: some View {
+        if let room = live.room, !room.closed {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(t("В комнате {speed}", ["speed": Self.value(preview ?? room.sharedSpeed)]))
+                    .font(.headline.monospacedDigit()).foregroundStyle(Theme.text)
+                if let reason = live.speedRestriction {
+                    Text(reason).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                } else {
+                    DrumRuler(value: room.sharedSpeed, range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
+                              label: { Self.value($0) }, reset: 1, onPreview: { preview = $0 }) { value in
+                        guard live.room?.id == room.id, live.room?.rev == room.rev else { return }
+                        live.transport(.speed((value * 100).rounded() / 100))
+                    }
+                    .id(room.rev)
+                    .accessibilityLabel(t("Скорость"))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: room.rev) { _, _ in preview = nil }
+        }
     }
 }
 

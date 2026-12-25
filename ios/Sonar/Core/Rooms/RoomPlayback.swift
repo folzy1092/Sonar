@@ -116,7 +116,7 @@ struct RoomPlan: Equatable, Sendable {
         return plan
     }
 
-    /// «Синхронизировать» видна слушателю: он в комнате, пульт не у него (у ведущего якорь — он сам) и есть что играть.
+    /// «Синхронизировать» доступна каждому гостю, включая назначенного лидера.
     /// Зеркало ПК `canResync` и Android `RoomsLogic.canResync` (менять везде сразу).
     nonisolated static func canResync(_ room: Room, me: String) -> Bool {
         room.isMember(me) && room.host != me && currentRef(room) != nil
@@ -397,7 +397,7 @@ extension PlaybackEngine: RoomPlayer {
         return RoomLocal(ref: current?.ref, positionMs: Int(position * 1000), durationMs: Int(duration * 1000), playing: isPlaying)
     }
 
-    var isOpening: Bool { isLoading }
+    var isOpening: Bool { roomStartBlocked }
 
     func syncRate(_ rate: Double?) { setRoomRate(rate.map { Float($0) }) }
 

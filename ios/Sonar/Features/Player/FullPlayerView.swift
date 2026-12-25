@@ -445,7 +445,7 @@ struct FullPlayerView: View {
                                  release: coverTap, cancel: cancelCoverTaps))
         .accessibilityElement(children: .ignore)
         .accessibilityHidden(coverPlaybackKey == nil)
-        .accessibilityLabel(t(engine.isPlaying ? "Пауза" : "Играть"))
+        .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             guard coverPlaybackKey != nil else { return }
@@ -647,7 +647,7 @@ struct FullPlayerView: View {
                         // слой начинается у верхней и кончается у нижней безопасной зоны (PLAYER_D4 §3.2)
                         topInset: PlayerMetrics.LyricsField.topInset,
                         bottomInset: lyricsPlaybackBottomInset,
-                        onSeek: { engine.seek(to: $0) },
+                        onSeek: { engine.userSeek(to: $0) },
                         onTouch: touched,
                         onLineChange: { _ in lineChanged() }
                     )
@@ -1147,7 +1147,7 @@ struct FullPlayerView: View {
                                          preview: { scrubbing = $0 },
                                          seek: { position, key in
                                              guard timelinePlayback?.key == key else { return }
-                                             engine.seek(to: position)
+                                             engine.userSeek(to: position)
                                          }))
             // В режиме обложки линия и её рамка на 2 pt толще, касание остаётся шире.
             // «Волновой» выше линии и держит свою высоту
@@ -1307,7 +1307,8 @@ struct FullPlayerView: View {
     /// «1×» — число, не значок: скорость, акцент — если скорость ≠ 1 или тон сдвинут. Открывает лист скорости и тона.
     private var speedButton: some View {
         let c = PlayerMetrics.Bottom.IconCapsule.self
-        let label = PlayerControlsLayout.speedLabel(rate: engine.displayRate)
+        let label = engine.inRoom ? RoomSpeedControl.value(Double(engine.displayRate))
+            : PlayerControlsLayout.speedLabel(rate: engine.displayRate)
         let changed = PlayerControlsLayout.speedChanged(rate: engine.displayRate, semitones: engine.displaySemitones)
         return Button { touched(); showSpeed = true } label: {
             capsuleCell {
@@ -1319,7 +1320,7 @@ struct FullPlayerView: View {
             }
         }
         .accessibilityLabel(t("Скорость и тональность"))
-        .accessibilityValue(label)
+        .accessibilityValue(engine.inRoom ? t("В комнате {speed}", ["speed": label]) : label)
     }
 
     /// Метка загрузки на «⋮» шапки (там же «Скачать» / «Удалить загрузку», `TrackSheet.downloadRow`): кольцо, пока
@@ -1409,7 +1410,7 @@ struct FullPlayerView: View {
         let shrink = m.playCircle / PlayerControlsLayout.playDrawn
         switch PlayButtonStyle.current(settings) {
         case .circle:
-            SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: m.playIcon)
+            SonarIcon(engine.transportPlaying ? .pause : .play, filled: true, size: m.playIcon)
                 .contentTransition(.opacity)
                 .foregroundStyle(onArt ? Color(m.playIconColor) : Theme.isLight ? Theme.text : Color.black)
                 .frame(width: m.playCircle, height: m.playCircle)
@@ -1418,7 +1419,7 @@ struct FullPlayerView: View {
                             in: Circle())
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
         case .square:
-            SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 34)
+            SonarIcon(engine.transportPlaying ? .pause : .play, filled: true, size: 34)
                 .contentTransition(.opacity)
                 .foregroundStyle(Theme.accentInk)
                 .frame(width: 70, height: 70)
@@ -1427,7 +1428,7 @@ struct FullPlayerView: View {
                 .scaleEffect(shrink)
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
         case .clean:
-            SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 46)
+            SonarIcon(engine.transportPlaying ? .pause : .play, filled: true, size: 46)
                 .contentTransition(.opacity)
                 .foregroundStyle(Theme.text)
                 .frame(width: 72, height: 72)
@@ -1490,28 +1491,11 @@ struct SpeedSheet: View {
     var body: some View {
         ScrollView {
         VStack(spacing: 18) {
-            Text(Self.label(Float(shownRate)))
-                .font(.system(size: 54, weight: .heavy).monospacedDigit())
-                .foregroundStyle(Theme.text)
-                .contentTransition(.numericText(value: shownRate))
-                .padding(.top, 22)
-            HStack(spacing: 8) {
-                ForEach(presets, id: \.self) { value in
-                    Button { withAnimation(Motion.spring) { engine.setRate(value) } } label: {
-                        Text(String(format: "%g×", value))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(engine.editableRate == value ? Theme.accentInk : Theme.text)
-                            .frame(maxWidth: .infinity, minHeight: 38)
-                            .background(engine.editableRate == value ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.92))
-                }
+            if engine.inRoom {
+                RoomSpeedControl(live: .shared).padding(.top, 22)
+            } else {
+                personalSpeed
             }
-            // скорость — «барабан», как на ПК: шаг 0.01, деление каждые 0.05, подпись каждые 0.25
-            DrumRuler(value: rateDrag == nil ? shownRate : Double(engine.editableRate), range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
-                      label: { String(format: "%g×", $0) }, reset: 1,
-                      onPreview: { rateDrag = $0 }) { engine.setRate(Float($0)) }
-                .accessibilityLabel(t("Скорость"))
             tempoControls
         }
         .padding(.horizontal, 18)
@@ -1524,6 +1508,61 @@ struct SpeedSheet: View {
         .scrollIndicators(.hidden)
     }
 
+    @ViewBuilder private var personalSpeed: some View {
+        Text(Self.label(Float(shownRate)))
+            .font(.system(size: 54, weight: .heavy).monospacedDigit())
+            .foregroundStyle(Theme.text)
+            .contentTransition(.numericText(value: shownRate))
+            .padding(.top, 22)
+        HStack(spacing: 8) {
+            ForEach(presets, id: \.self) { value in
+                Button { withAnimation(Motion.spring) { engine.setRate(value) } } label: {
+                    Text(String(format: "%g×", value))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(engine.editableRate == value ? Theme.accentInk : Theme.text)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(engine.editableRate == value ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.92))
+            }
+        }
+        // скорость — «барабан», как на ПК: шаг 0.01, деление каждые 0.05, подпись каждые 0.25
+        DrumRuler(value: rateDrag == nil ? shownRate : Double(engine.editableRate), range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
+                  label: { String(format: "%g×", $0) }, reset: 1,
+                  onPreview: { rateDrag = $0 }) { engine.setRate(Float($0)) }
+            .accessibilityLabel(t("Скорость"))
+    }
+
+    @ViewBuilder private var personalPitch: some View {
+        HStack(spacing: 12) {
+            Text(t("Тон"))
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.text)
+            Spacer()
+            stepButton(.dash, label: t("Тон ниже")) { engine.setPitch(engine.semitones - 0.5) }
+            Text(Self.pitchLabel(shownSemitones))
+                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.text)
+                .contentTransition(.numericText(value: shownSemitones))
+                .frame(minWidth: 66)
+                .onTapGesture(count: 2) { withAnimation(Motion.spring) { engine.setPitch(0) } }
+            stepButton(.plus, label: t("Тон выше")) { engine.setPitch(engine.semitones + 0.5) }
+        }
+        .padding(.top, 8)
+        .animation(Motion.spring, value: engine.semitones)
+        // тон — «барабан»: шаг 0.1 пт, деление каждые 0.5, подпись каждый полутон
+        DrumRuler(value: pitchDrag == nil ? shownSemitones : engine.semitones, range: -12 ... 12, step: 0.1, medium: 5, major: 10,
+                  label: { st in
+                      let n = Int(st.rounded())
+                      return n == 0 ? "0" : (n > 0 ? "+" : "−") + "\(abs(n))"
+                  }, onPreview: { pitchDrag = $0 }) { engine.setPitch($0) }
+            .accessibilityLabel(t("Тон"))
+            .padding(.bottom, 10)
+        Divider().overlay(Theme.line)
+        toggleRow(t("Связать тон со скоростью"), t("Slowed / sped up: скорость меняет высоту звука"),
+                  isOn: Binding(get: { engine.pitchLinked }, set: { engine.setPitchLinked($0) }))
+    }
+
     /// Сила реверба, к которой он вернётся, когда его снова включат.
     @State private var reverbStrength = 0.35
 
@@ -1531,33 +1570,14 @@ struct SpeedSheet: View {
     @ViewBuilder
     private var tempoControls: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(t("Тон"))
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                Spacer()
-                stepButton(.dash, label: t("Тон ниже")) { engine.setPitch(engine.semitones - 0.5) }
-                Text(Self.pitchLabel(shownSemitones))
-                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Theme.text)
-                    .contentTransition(.numericText(value: shownSemitones))
-                    .frame(minWidth: 66)
-                    .onTapGesture(count: 2) { withAnimation(Motion.spring) { engine.setPitch(0) } }
-                stepButton(.plus, label: t("Тон выше")) { engine.setPitch(engine.semitones + 0.5) }
+            if engine.inRoom {
+                Text(t("В комнате тон не меняется. Твои настройки вернутся после выхода."))
+                    .font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 12)
+            } else {
+                personalPitch
             }
-            .padding(.top, 8)
-            .animation(Motion.spring, value: engine.semitones)
-            // тон — «барабан»: шаг 0.1 пт, деление каждые 0.5, подпись каждый полутон
-            DrumRuler(value: pitchDrag == nil ? shownSemitones : engine.semitones, range: -12 ... 12, step: 0.1, medium: 5, major: 10,
-                      label: { st in
-                          let n = Int(st.rounded())
-                          return n == 0 ? "0" : (n > 0 ? "+" : "−") + "\(abs(n))"
-                      }, onPreview: { pitchDrag = $0 }) { engine.setPitch($0) }
-                .accessibilityLabel(t("Тон"))
-                .padding(.bottom, 10)
-            Divider().overlay(Theme.line)
-            toggleRow(t("Связать тон со скоростью"), t("Slowed / sped up: скорость меняет высоту звука"),
-                      isOn: Binding(get: { engine.pitchLinked }, set: { engine.setPitchLinked($0) }))
             Divider().overlay(Theme.line)
             toggleRow(t("Реверберация"), deepLocked ? t("Только с Sonar Deep") : t("Атмосферное пространство и объёмная глубина"),
                       isOn: Binding(get: { engine.reverb > 0 && !deepLocked }, set: { on in

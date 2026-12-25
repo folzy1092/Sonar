@@ -66,7 +66,7 @@ struct PausePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if !SingleOutputLabLaunch.stopIfActive(), SingleOutputLabLaunch.admitOrdinaryIntent() { PlaybackEngine.shared.pause() }
+        if !SingleOutputLabLaunch.stopIfActive(), SingleOutputLabLaunch.admitOrdinaryIntent() { PlaybackEngine.shared.userPause() }
         return .result()
     }
 }
@@ -82,12 +82,12 @@ struct ResumePlaybackIntent: AudioPlaybackIntent {
             throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
         }
         let engine = PlaybackEngine.shared
-        guard engine.current != nil else {
+        guard engine.current != nil || engine.inRoom else {
             // очереди нет (первый запуск) — Sonar Mix, как кнопка на Главной
             try await runQuick(.wave)
             return .result()
         }
-        engine.resume()
+        engine.userResume()
         return .result()
     }
 }
@@ -103,7 +103,7 @@ struct NextTrackIntent: AudioPlaybackIntent {
             throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
         }
         let engine = PlaybackEngine.shared
-        guard engine.current != nil else { throw SonarIntentError(message: t("Сейчас ничего не играет")) }
+        guard engine.current != nil || engine.inRoom else { throw SonarIntentError(message: t("Сейчас ничего не играет")) }
         engine.next()
         return .result()
     }

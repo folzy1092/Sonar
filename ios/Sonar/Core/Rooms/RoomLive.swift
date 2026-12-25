@@ -8,7 +8,7 @@ import Observation
 // (`RoomCore.apply`) и держим в очереди неподтверждённых (`pending`); настоящее состояние принимаем только по
 // `room.state` с бо́льшим `rev` — не новее последнего снимка, он ничего не трогает. `rev` растёт на 1 за принятую
 // операцию, поэтому новый снимок «съедает» столько наших операций, на сколько вырос `rev`, остальные накатываются
-// поверх заново. `room.error` или тишина дольше `predictTTLMs` откатывают на последний снимок сервера. Оборвалась
+// поверх заново. По таймауту паузы запрашиваем свежий снимок, другие предсказания откатываем. Оборвалась
 // связь — при каждом открытии сокета шлём `room.join` заново (участник из комнаты не выходил, сервер отдаёт свежий
 // снимок) и `room.leave`, если выход ещё не подтверждён. Часы сервера — по `pong` на пинги (`RoomSync`).
 //
@@ -243,6 +243,7 @@ final class RoomLive {
     @ObservationIgnored private var roomEpoch = 0
     @ObservationIgnored private var outgoingOp: Task<Void, Never>?
     @ObservationIgnored private var advanceGeneration = 0
+    @ObservationIgnored private var rollbackGeneration = 0
     @ObservationIgnored private var asking = Set<String>()
     @ObservationIgnored private var limitLoaded = false
     @ObservationIgnored private var screens = 0
@@ -324,6 +325,7 @@ final class RoomLive {
     }
 
     private func cancelRollback() {
+        rollbackGeneration &+= 1
         cancelRollbackTimer?()
         cancelRollbackTimer = nil
     }
@@ -407,7 +409,9 @@ final class RoomLive {
 
     private func onPong(sent: Int, server: Int) {
         samples = Array((samples + [ClockSample(sent: sent, server: server, received: deps.localNow())]).suffix(RoomSync.clockSamples * 2))
+        let oldOffset = clock?.offset
         clock = RoomSync.clockOffset(samples)
+        if clock?.offset != oldOffset { scheduleAdvance() }
     }
 
     func onState(_ snapshot: Room) {
@@ -465,7 +469,7 @@ final class RoomLive {
         guard errorRoom == roomId else { return }
         say(Self.roomErrorText(code))
         // «stale» сопровождается свежим снимком. Не запускаем старый трек между ответами.
-        if code == "stale", pending.contains(.queueClear) { return }
+        if code == "stale", pending.contains(.queueClear) || awaitingPause { return }
         cancelRollback()
         cancelJoinTimer()
         pending = []
@@ -674,6 +678,7 @@ final class RoomLive {
 
     /// Только нажатия пользователя. Коррекция часов, аудиофокус и смена источника идут прямо в движок.
     func transport(_ intent: RoomIntent) {
+        resetIfOtherAccount()
         guard let room, !room.closed, room.id == roomId, room.isMember(me) else { return }
         switch intent {
         case .play, .pause, .toggle:
@@ -749,20 +754,35 @@ final class RoomLive {
             follower?.follow(next)
             scheduleAdvance()
             cancelRollback()
-            cancelRollbackTimer = deps.after(Self.predictTTLMs) { [weak self] in self?.revert() }
-            let message = RoomWire.opMessage(room: id, op: operation, clientRev: cur.rev)
             let epoch = roomEpoch
+            let timeout = rollbackGeneration
+            cancelRollbackTimer = deps.after(Self.predictTTLMs) { [weak self] in
+                guard let self, self.rollbackGeneration == timeout else { return }
+                if self.awaitingPause {
+                    // Задержка ответа не даёт права снова запустить трек с устаревшего снимка.
+                    Task {
+                        guard self.roomEpoch == epoch, self.awaitingPause else { return }
+                        await self.sendJoin()
+                    }
+                } else { self.revert() }
+            }
+            let message = RoomWire.opMessage(room: id, op: operation, clientRev: cur.rev)
             let previous = outgoingOp
             outgoingOp = Task { [weak self] in
                 await previous?.value
-                guard let self, !Task.isCancelled, self.roomEpoch == epoch, self.roomId == id else { return }
+                guard let self, !Task.isCancelled, self.roomEpoch == epoch, self.roomId == id, self.owner == self.me else { return }
                 do { try await self.deps.send(message) } catch {
-                    guard self.roomEpoch == epoch, self.roomId == id else { return }
+                    guard self.roomEpoch == epoch, self.roomId == id, self.owner == self.me,
+                          let base = self.confirmed, base.rev <= cur.rev, self.pending.contains(operation) else { return }
                     self.say(Self.failText(error))
                     self.revert()
                 }
             }
         }
+    }
+
+    private var awaitingPause: Bool {
+        room?.playing == false && pending.contains { if case .pause = $0 { return true }; return false }
     }
 
     private func revert() {

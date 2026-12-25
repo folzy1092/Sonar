@@ -216,6 +216,45 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertTrue(rig.live.queueConfirmed)
     }
 
+    func testTimeoutAndStaleNeverResumeFromBeforeTheHostPause() async {
+        let rig = await joined(room(playing: true))
+        rig.live.transport(.pause)
+        rig.fire(RoomLive.predictTTLMs)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["pause"])
+        XCTAssertEqual(rig.sentTypes.last, "room.join")
+        rig.live.receive(state(room(playing: true)))
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"stale"}"#))
+        XCTAssertEqual(rig.follower.followed.last?.playing, false)
+        rig.live.receive(state(room(playing: false, rev: 2)))
+        XCTAssertEqual(rig.live.room?.playing, false)
+        XCTAssertTrue(rig.live.queueConfirmed)
+    }
+
+    func testRevokedDJAndOldServerCannotSendSharedSpeed() async {
+        let rig = Rig()
+        rig.me = "ann"
+        var r = room(members: ["ann"])
+        r.djs = ["ann"]
+        rig.rooms = [r]
+        await rig.live.load()
+        XCTAssertNil(rig.live.speedRestriction)
+        r.djs = []
+        r.rev += 1
+        rig.live.receive(state(r))
+        XCTAssertNotNil(rig.live.speedRestriction)
+        rig.live.transport(.speed(1.25))
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("forbidden"))
+        r.djs = ["ann"]
+        r.speed = nil
+        r.rev += 1
+        rig.live.receive(state(r))
+        rig.live.transport(.speed(1.25))
+        await settle()
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("incompatible"))
+        XCTAssertTrue(rig.sentOps.isEmpty)
+    }
+
     func testPredictionRollsBackAfterTTL() async {
         let rig = await joined()
         rig.live.op(.play(position: nil))

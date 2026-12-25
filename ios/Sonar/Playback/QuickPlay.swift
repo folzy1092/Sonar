@@ -34,7 +34,7 @@ enum QuickPlay {
             try playList(LibraryStore.shared.liked, context: "Любимые", empty: t("В Любимых пока пусто"))
         case .wave:
             if engine.isWave, engine.waveSeed == nil, engine.current != nil {
-                if !engine.isPlaying { engine.resume() }
+                if !engine.isPlaying { engine.userResume() }
             } else {
                 engine.playMyWave()
             }
