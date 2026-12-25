@@ -206,6 +206,18 @@ final class PlaybackEngine {
         return standby
     }
     fileprivate var audibleIsCurrent: Bool { audibleDeck === player }
+
+    /// Shared presentation contract; currently only the native adapter is active.
+    /// A future exclusive graph owner supplies the same facts, never a dummy AVPlayerItem.
+    fileprivate var playbackPresentation: PlaybackPresentationSnapshot {
+        let deck = audibleDeck
+        let deckTime = deck.currentTime().seconds
+        let item = deck.currentItem
+        return .init(transport: LockScreenClock.transport(deck.timeControlStatus),
+                     hasOwner: item != nil, failed: item.map { $0.status == .failed } ?? true,
+                     elapsed: audibleIsCurrent || !deckTime.isFinite ? position : deckTime,
+                     heardRate: heardRate, targetRate: effectiveRate)
+    }
     @ObservationIgnored private var currentItem: AVPlayerItem?
     /// Настоящая длина YouTube-трека, когда AVPlayer насчитал вдвое больше (`GVideo.trusted`); дальше неё — тишина.
     @ObservationIgnored private var endCap: Double?
@@ -4041,15 +4053,9 @@ final class NowPlaying {
         }
         // скорость — по тому, идёт ли звук у слышимого дека, а не по нажатой кнопке: иначе iOS двигает полосу,
         // пока трек ещё грузится (FIXES Э5б §4)
-        let deck = engine.audibleDeck
-        let clock = LockScreenClock.state(
-            status: deck.timeControlStatus,
-            failed: deck.currentItem.map { $0.status == .failed } ?? true,
-            // скорость, которая звучит: после сведения до возврата — коэффициент перехода, потом цель
-            rate: engine.heardRate
-        )
-        let deckTime = deck.currentTime().seconds
-        let elapsed = engine.audibleIsCurrent || !deckTime.isFinite ? engine.position : deckTime
+        let observation = engine.playbackPresentation
+        let clock = LockScreenClock.state(observation: observation)
+        let elapsed = observation.displayPosition(fallback: engine.position)
         MPNowPlayingInfoCenter.default().playbackState = clock.playbackState
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
@@ -4058,7 +4064,7 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
             // «по умолчанию» — цель трека, а не временный коэффициент сведения: после возврата скорость там же
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.effectiveRate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(observation.targetRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
         // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)

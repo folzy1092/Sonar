@@ -146,6 +146,54 @@ final class DownloadStore {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// One immutable local-file admission snapshot. No URL can be supplied by a playback caller.
+    /// A missing, replaced, truncated or symlinked file invalidates the snapshot. Do not log paths/IDs.
+    struct SingleOutputAuthorization: Sendable {
+        let ref: String
+        let url: URL
+        let bytes: Int64
+        private let inode: UInt64
+        private let volume: UInt64
+        private let modification: Date
+
+        fileprivate init?(ref: String, url: URL, bytes: Int64) {
+            guard bytes > 0, let stamp = Self.stamp(url), stamp.bytes == bytes else { return nil }
+            self.ref = ref; self.url = url; self.bytes = bytes
+            inode = stamp.inode; volume = stamp.volume; modification = stamp.modification
+        }
+
+        private static func stamp(_ url: URL) -> (bytes: Int64, inode: UInt64, volume: UInt64, modification: Date)? {
+            guard let resource = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  resource.isRegularFile == true, resource.isSymbolicLink != true,
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular,
+                  let bytes = (attrs[.size] as? NSNumber)?.int64Value,
+                  let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value,
+                  let volume = (attrs[.systemNumber] as? NSNumber)?.uint64Value,
+                  let modification = attrs[.modificationDate] as? Date else { return nil }
+            return (bytes, inode, volume, modification)
+        }
+
+        func isCurrent() -> Bool {
+            guard let now = Self.stamp(url) else { return false }
+            return now.bytes == bytes && now.inode == inode && now.volume == volume && now.modification == modification
+        }
+    }
+
+    /// Admit only files from the completed download index, with their original byte length and
+    /// identity. Corrupt/migrated entries that cannot establish this contract are not eligible.
+    func singleOutputAuthorization(ref: String) -> SingleOutputAuthorization? {
+        guard !ref.isEmpty, let entry = entries[ref], entry.track.ref == ref, progress[ref] == nil else { return nil }
+        let url = directory.appendingPathComponent(entry.file)
+        let ext = url.pathExtension.lowercased()
+        guard ["wav", "aiff", "aif", "caf", "mp3", "flac", "aac"].contains(ext),
+              entry.file == Self.fileName(ref: ref, ext: ext),
+              entries.values.filter({ $0.file == entry.file }).count == 1,
+              url.standardizedFileURL.deletingLastPathComponent().path == directory.standardizedFileURL.path,
+              url.resolvingSymlinksInPath().deletingLastPathComponent().path == directory.resolvingSymlinksInPath().path else { return nil }
+        return SingleOutputAuthorization(ref: ref, url: url, bytes: entry.bytes)
+    }
+
     /// Качество скачанного — для плашки в плеере.
     func quality(_ ref: String) -> String? {
         guard let entry = entries[ref] else { return nil }
