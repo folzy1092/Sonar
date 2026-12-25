@@ -3,7 +3,7 @@ import os, re
 from playwright.sync_api import sync_playwright, expect
 url = os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5187') + '/tests/settings-preview/fixture.html'
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM','/usr/bin/chromium'), args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu'])
+    browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM','/usr/bin/chromium'), args=['--disable-dev-shm-usage','--disable-gpu'])
     for width,height,mode in [(1280,720,'dark'),(1340,1240,'light'),(1240,900,'dark'),(1920,1080,'light')]:
         page=browser.new_page(viewport={'width':width,'height':height},locale='ru-RU')
         page.route('https://**',lambda route:route.abort())
@@ -23,8 +23,14 @@ with sync_playwright() as pw:
         expect(look.get_by_text('Сила темы под обложку',exact=True)).to_be_visible()
         look.get_by_role('button',name='Слабо',exact=True).click()
         assert page.evaluate("fixture.settings.get('appearance.cover_strength')")=='weak'
+        look.get_by_role('button',name='Спокойно',exact=True).click()
         look.get_by_role('button',name='Под трек',exact=True).click(button='right')
         expect(look.get_by_text('Сила темы под обложку',exact=True)).to_have_count(0)
+        # Сменили тему и вернулись. Выбранные сила и подкраска не сбрасываются.
+        look.locator('.theme').nth(1).click()
+        look.get_by_role('button',name='Под трек',exact=True).click()
+        assert page.evaluate("fixture.settings.get('appearance.cover_strength')")=='weak'
+        assert page.evaluate("fixture.settings.get('appearance.tint')")=='calm'
         expect(look.get_by_text('Значок приложения',exact=True)).to_have_count(0)
         expect(look.get_by_text('Жирность шрифта',exact=True)).to_have_count(0)
         demo=style.locator('.live-demo')
@@ -37,7 +43,8 @@ with sync_playwright() as pw:
         expect(demo.locator('.ld.ring')).to_be_visible(timeout=1000)
         assert not page.evaluate('fixture.player.playing')
         assert not errors,errors
-        page.screenshot(path=f'/tmp/sonar-win-a3-{width}-{mode}.png')
+        if os.getenv('SONAR_PREVIEW_DIR'):
+            page.screenshot(path=os.path.join(os.environ['SONAR_PREVIEW_DIR'],f'sonar-win-a3-{width}-{mode}.png'))
         page.close()
         print(width,mode,'pass',flush=True)
     browser.close()

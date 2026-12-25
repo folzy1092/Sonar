@@ -3,15 +3,34 @@
 import { mount } from 'svelte'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { settings } from '/src/lib/settings.svelte.ts'
+import { onProfileV2Overlay } from '/src/lib/settings-profile-v2-live.ts'
+import { invalidateImportScope } from '/src/lib/import-scope.ts'
 import { player } from '/src/player/player.svelte.ts'
 import { theme } from '/src/theme/theme.svelte.ts'
 import Style from '/src/pages/settings/Style.svelte'
 import Look from '/src/pages/settings/Look.svelte'
 import '/src/theme/fonts.css'
 import '/src/app.css'
-const base = {'general.language':'ru','appearance.mode':'dark','appearance.surface':'classic','appearance.style':'classic','appearance.classic_switched':true,'tabs.sonar_switched':true,'tabs.titlebar_switched':true,'appearance.cover_theme':false,'appearance.preset':'neutral','appearance.tint':'calm','appearance.cover_strength':'weak','appearance.app_icon':'echo'}
+const base = {'general.language':'ru','appearance.mode':'dark','appearance.surface':'classic','appearance.style':'classic','appearance.classic_switched':true,'tabs.sonar_switched':true,'tabs.titlebar_switched':true,'appearance.cover_theme':false,'appearance.preset':'neutral','appearance.app_icon':'echo'}
 const calls=[]
+const pending=[]
+let scope=0, values=new Map()
+const overlay=()=>({scopeToken:'fixture-'+scope,values:[...values]})
+function profile(rows) {
+  invalidateImportScope()
+  scope++
+  values=new Map(rows)
+  settings.replaceProfileOverrides(overlay())
+}
+onProfileV2Overlay(next=>settings.replaceProfileOverrides(next))
+function finish(ok) {
+  const {key,value,scopeToken,resolve,reject}=pending.shift()
+  if(!ok) return reject('fixture')
+  if(scopeToken===overlay().scopeToken) values.delete(key)
+  resolve({...overlay(),scopeToken,accepted:{key,value}})
+}
 mockIPC((cmd,args)=>{
+ if(cmd==='set_profile_v2_preference') return new Promise((resolve,reject)=>pending.push({...args,resolve,reject}))
  if(cmd==='all_settings') return {...base}
  if(cmd==='get_setting') return base[args.key]??null
  if(cmd==='set_setting'){calls.push([args.key,args.value]);base[args.key]=args.value}
@@ -20,11 +39,9 @@ mockIPC((cmd,args)=>{
 await settings.load()
 settings.set('general.language','ru')
 settings.set('appearance.cover_theme',false)
-settings.set('appearance.cover_strength','weak')
-settings.set('appearance.tint','calm')
 theme.init()
 mount(Look,{target:document.getElementById('look')})
 mount(Style,{target:document.getElementById('style')})
-window.fixture={calls,settings,player}
+window.fixture={calls,settings,player,profile,pending,finish}
 </script>
 <style>body{overflow:auto}#look,#style{max-width:760px;margin:20px auto;padding:16px;box-sizing:border-box}</style>

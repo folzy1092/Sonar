@@ -384,6 +384,8 @@ export const DEFAULTS = {
 }
 export type SettingKey = keyof typeof DEFAULTS
 type Value<K extends SettingKey> = (typeof DEFAULTS)[K]
+const PREVIEW_EFFECTS = ['appearance.anim_track', 'appearance.anim_like', 'appearance.loading'] as const
+type PreviewEffect = (typeof PREVIEW_EFFECTS)[number]
 
 /** Заставка (index.html) рисуется раньше, чем настройки дочитываются из базы, — ей нужен свой
  *  быстрый флаг: «Звук при запуске» дублируется в localStorage. */
@@ -399,6 +401,7 @@ class Settings {
   private values = $state<Record<string, unknown>>({})
   private profileOverrides = $state<Record<string, ProfileV2RuntimeValue>>({})
   private profileListDrafts = $state<Record<string, ProfileV2RuntimeValue[]>>({})
+  private previewChoices = $state<Record<string, unknown>>({})
   private profileScopeToken: string | undefined
   private readonly profileKeyRevisions = new Map<string, number>()
   private profileEditTail: Promise<void> = Promise.resolve()
@@ -435,6 +438,7 @@ class Settings {
 
   /** Presentation-only projection. Neither base values, mirrors, nor unioned values are written to sync here. */
   replaceProfileOverrides(profile: ProfileV2Overlay) {
+    if (this.profileScopeToken !== profile.scopeToken) this.previewChoices = {}
     this.profileScopeToken = profile.scopeToken
     const next = Object.fromEntries(profile.values)
     // A reset may clear this list without changing the native session token.
@@ -502,6 +506,12 @@ class Settings {
     return value as Value<K>
   }
 
+  /** До ответа Windows только образец и его переключатели показывают новый эффект.
+   * Сам плеер и сохранение стиля по-прежнему читают подтверждённые настройки. */
+  previewChoice<K extends PreviewEffect>(key: K): Value<K> {
+    return (this.previewChoices[key] ?? this.get(key)) as Value<K>
+  }
+
   async saveReviewedAccount(id: string) {
     await this.load()
     await api.setSetting('update.reviewed_account', id)
@@ -516,6 +526,7 @@ class Settings {
     const epoch = importScopeEpoch()
     const operation = { token: scopeToken }
     this.queuedProfileEdits.set(key, operation)
+    if (PREVIEW_EFFECTS.some(effect => effect === key)) this.previewChoices[key] = value
     const localList = key === 'appearance.custom_styles' || key === 'audio.eq_presets'
     if (localList && this.hasProfileOverride(key) && Array.isArray(value)) this.profileListDrafts[key] = value
     this.profileEditTail = this.profileEditTail.catch(() => {}).then(async () => {
@@ -534,6 +545,7 @@ class Settings {
       } finally {
         if (this.queuedProfileEdits.get(key) === operation) {
           this.queuedProfileEdits.delete(key)
+          delete this.previewChoices[key]
           if (localList) delete this.profileListDrafts[key]
         }
       }

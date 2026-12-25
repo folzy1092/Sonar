@@ -26,6 +26,8 @@
   const current = $derived(theme.activeStyle)
   const customs = $derived(settings.get('appearance.custom_styles'))
   const axes = $derived(theme.axes)
+  const previewTrackEffect = $derived(settings.previewChoice('appearance.anim_track'))
+  const previewLikeEffect = $derived(settings.previewChoice('appearance.anim_like'))
   // цвет миниатюр — текущей темы (под трек или готовой)
   const accent = $derived<RGB | null>(
     settings.get('appearance.cover_theme') ? theme.accent : (PRESETS.find((p) => p.id === settings.get('appearance.preset'))?.accent ?? null),
@@ -261,9 +263,9 @@
     {/key}
   </div></div>
   <p class="preview-note">{t('Выбери вариант ниже — эффект сразу появится здесь. Музыка не изменится.')}</p>
-  <Choice title={t('Смена трека')} hint={t(descriptions[axes.anim_track])} wide fill value={axes.anim_track} options={[...ANIMS, { id: 'fade' as const, label: t('Плавно') }]} onchange={(v) => selectDemo({ axis: 'anim_track', value: v })} />
-  <Choice title={t('Лайк')} hint={t(descriptions[axes.anim_like])} wide fill value={axes.anim_like} options={[...ANIMS, { id: 'pop' as const, label: t('Прыжок') }]} onchange={(v) => selectDemo({ axis: 'anim_like', value: v })} />
-  <Choice title={t('Загрузка трека')} hint={t('Пока трек грузится: по настоящему прогрессу')} wide fill value={axes.loading} options={[{ id: 'color' as const, label: t('Цвет возвращается') }, { id: 'ring' as const, label: t('Круг') }]} onchange={(v) => selectDemo({ axis: 'loading', value: v })} />
+  <Choice title={t('Смена трека')} hint={t(descriptions[previewTrackEffect])} wide fill value={previewTrackEffect} options={[...ANIMS, { id: 'fade' as const, label: t('Плавно') }]} onchange={(v) => selectDemo({ axis: 'anim_track', value: v })} />
+  <Choice title={t('Лайк')} hint={t(descriptions[previewLikeEffect])} wide fill value={previewLikeEffect} options={[...ANIMS, { id: 'pop' as const, label: t('Прыжок') }]} onchange={(v) => selectDemo({ axis: 'anim_like', value: v })} />
+  <Choice title={t('Загрузка трека')} hint={t('Пока трек грузится: по настоящему прогрессу')} wide fill value={settings.previewChoice('appearance.loading')} options={[{ id: 'color' as const, label: t('Цвет возвращается') }, { id: 'ring' as const, label: t('Круг') }]} onchange={(v) => selectDemo({ axis: 'loading', value: v })} />
 </div>
 <Choice
   title={t('Выбранный раздел')}
