@@ -810,16 +810,17 @@ def now_ms() -> int:
 
 
 @contextmanager
-def tx(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+def tx(con: sqlite3.Connection, *, immediate: bool = True) -> Iterator[sqlite3.Connection]:
     """Явная транзакция: база открыта с isolation_level=None, а при нём `with con:` ничего не начинает.
 
     BEGIN IMMEDIATE сразу берёт запись — шаги действия (бан + выход + журнал) либо все, либо ни одного.
+    Для согласованного чтения immediate=False не резервирует запись.
     Вложенный вызов входит во внешнюю транзакцию.
     """
     if con.in_transaction:
         yield con
         return
-    con.execute("BEGIN IMMEDIATE")
+    con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield con
     except BaseException:
