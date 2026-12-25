@@ -25,8 +25,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.root.MiniPlayerState
+import com.folzy.sonar.app.root.MiniRoomReturn
 import com.folzy.sonar.app.root.miniPlayerState
 import com.folzy.sonar.app.root.playbackProgress
+import com.folzy.sonar.app.root.projectMiniPlayer
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.core.blend.BlendRatingView
@@ -184,7 +186,12 @@ class PlayerController internal constructor(
 
     fun toggle() = PlaybackService.commands.toggle()
 
-    internal fun toggleMini() = PlaybackService.commands.toggle(RoomControl.MiniPlayer)
+    internal fun toggleMini(roomReturn: MiniRoomReturn?) {
+        if (roomReturn == null) return PlaybackService.commands.toggle(RoomControl.MiniPlayer)
+        if (SonarApp.buildPlaybackAllowed()) {
+            roomReturn.resume(SonarApp.rooms, state.value.context, PlaybackCommands.roomGeneration)
+        }
+    }
 
     internal fun toggleIfCurrent(ref: String, epoch: Long) = PlaybackService.commands.toggleIfCurrent(ref, epoch)
 
@@ -451,10 +458,14 @@ internal fun errorToShow(error: String?, lastShown: String?): String? = error?.t
 fun PlayerController.collectMiniState(): MiniPlayerState? {
     val progress = remember(this) { state.map(::playbackProgress) }.collectAsState(playbackProgress(state.value))
     val progressOf: () -> Float = remember(progress) { { progress.value } }
-    val mini = remember(this, progressOf) {
-        combine(state, liked) { playback, refs -> miniPlayerState(playback, refs, progressOf) }.distinctUntilChanged()
-    }.collectAsState(miniPlayerState(state.value, liked.value, progressOf))
-    val context by remember(this) { state.map { it.context }.distinctUntilChanged() }.collectAsState(state.value.context)
-    val controls = roomControls(context)
-    return if (controls == null) mini.value else mini.value?.withRoom(controls)
+    // Контекст и карточка — из одного снимка. При возврате личной очереди не смешиваем её с комнатой.
+    val (context, mini) = remember(this, progressOf) {
+        combine(state, liked) { playback, refs ->
+            playback.context to miniPlayerState(playback, refs, progressOf)
+        }.distinctUntilChanged()
+    }.collectAsState(state.value.let { it.context to miniPlayerState(it, liked.value, progressOf) }).value
+    val controls = roomControls(context) ?: return mini
+    val live = SonarApp.rooms
+    val tracks = if (mini == null && controls.localPaused) live.tracks.collectAsState().value else emptyMap()
+    return projectMiniPlayer(mini, context, controls, tracks, live.session, PlaybackCommands.roomGeneration)
 }

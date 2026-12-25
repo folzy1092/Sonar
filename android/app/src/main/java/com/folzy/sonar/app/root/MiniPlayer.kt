@@ -45,6 +45,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomCommand
+import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomControl
+import com.folzy.sonar.core.rooms.RoomGeneration
+import com.folzy.sonar.core.rooms.RoomLive
+import com.folzy.sonar.core.rooms.RoomPlan
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.features.player.RoomControls
 import com.folzy.sonar.features.player.PlayerSurfaceRole
@@ -73,6 +80,7 @@ data class MiniPlayerState(
     val remoteName: String? = null,
     val toggleLabel: String? = null,
     val canToggle: Boolean = true,
+    val roomReturn: MiniRoomReturn? = null,
 ) {
     internal fun withRoom(controls: RoomControls) = copy(
         artist = controls.pauseNote ?: artist,
@@ -86,6 +94,43 @@ data class MiniPlayerState(
 fun playbackProgress(playback: PlaybackState): Float {
     val fraction = if (playback.durationMs > 0) playback.positionMs.toFloat() / playback.durationMs else 0f
     return fraction.coerceIn(0f, 1f)
+}
+
+/** Кнопка относится к посещению комнаты. Двойное нажатие не должно вернуть личную паузу. */
+data class MiniRoomReturn(val roomId: String, val session: Long, val generation: RoomGeneration) {
+    internal fun resume(live: RoomLive, context: String?, current: RoomGeneration) {
+        if (generation != current || !live.localPaused.value || context != RoomContext.of(roomId)) return
+        if (live.room.value?.let(RoomPlan::currentRef) == null) return
+        live.transport(roomId, RoomCommand.SetPlaying(true), RoomControl.MiniPlayer, session)
+    }
+}
+
+/** На личной паузе новый источник не открывается. Карточку берём из очереди комнаты без запуска плеера. */
+internal fun projectMiniPlayer(
+    current: MiniPlayerState?,
+    context: String?,
+    controls: RoomControls?,
+    tracks: Map<String, Track>,
+    session: Long,
+    generation: RoomGeneration,
+): MiniPlayerState? {
+    if (controls == null) return current
+    if (current != null) return current.withRoom(controls)
+    if (!controls.localPaused || !controls.canToggle) return null
+    val room = controls.room ?: return null
+    if (RoomContext.of(room.id) != context) return null
+    val ref = RoomPlan.currentRef(room) ?: return null
+    val track = tracks[ref]
+    return MiniPlayerState(
+        title = track?.title?.takeIf { it.isNotBlank() } ?: t("Комната"),
+        artist = controls.pauseNote.orEmpty(),
+        isPlaying = false,
+        isLiked = false,
+        progress = { 0f },
+        coverUrl = track?.coverUrl,
+        toggleLabel = controls.toggleLabel,
+        roomReturn = MiniRoomReturn(room.id, session, generation),
+    )
 }
 
 /**
@@ -186,7 +231,7 @@ fun MiniPlayer(
                 }
                 // зазор до кнопки едет вместе с ней: уезжающий лайк не оставляет пустого места
                 AnimatedVisibility(
-                    visible = !compact && state.remoteName == null,
+                    visible = !compact && state.remoteName == null && state.roomReturn == null,
                     enter = fadeIn() + expandHorizontally(),
                     exit = fadeOut() + shrinkHorizontally(),
                 ) {

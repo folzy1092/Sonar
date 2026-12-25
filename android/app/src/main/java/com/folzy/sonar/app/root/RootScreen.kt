@@ -725,9 +725,12 @@ private fun RootContent(
                         // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
                         if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
                     },
-                    onMiniOpen = { Actions.note(Action.OPEN, Action.PLAYER_OPEN); openPlayer() },
+                    onMiniOpen = if (mini?.roomReturn != null) openRooms else ({
+                        Actions.note(Action.OPEN, Action.PLAYER_OPEN)
+                        openPlayer()
+                    }),
                     onMiniToggleLike = player::toggleLike,
-                    onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggleMini,
+                    onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else ({ player.toggleMini(mini?.roomReturn) }),
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindOverlay),
                     nested = nested,
                 )

@@ -1,6 +1,9 @@
 package com.folzy.sonar.core.rooms
 
 import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.app.root.miniPlayerState
+import com.folzy.sonar.app.root.projectMiniPlayer
+import com.folzy.sonar.features.player.RoomControls
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.Lang
 import com.folzy.sonar.core.model.SonarJson
@@ -1241,6 +1244,72 @@ class RoomLiveTest {
             assertFalse(live.localPaused.value)
             assertEquals(emptyList(), rig.sentOps)
         }
+    }
+
+    @Test
+    fun miniKeepsReturnAfterTwoTrackChangesWithNoLoadedPersonalEntry() = runTest {
+        val initial = room("other", members = listOf("host"), queue = listOf("a", "b", "c"), playing = true)
+        val rig = joined(initial)
+        val live = rig.live
+        live.transport("r1", RoomCommand.Toggle, RoomControl.MiniPlayer)
+        live.receive(state(initial.copy(rev = 2, pos = 1)))
+        live.receive(state(initial.copy(rev = 3, pos = 2, speed = 1.25)))
+        val cleared = PlaybackState(context = "room:r1")
+        val controls = RoomControls(live.room.value, live.me, live.localPaused.value)
+        val card = assertNotNull(projectMiniPlayer(
+            miniPlayerState(cleared, emptySet()), cleared.context, controls,
+            mapOf("c" to makeTrack("c", "Сейчас играет C")), live.session, RoomGeneration(1, 2),
+        ))
+        assertEquals("Сейчас играет C", card.title)
+        assertEquals("Пауза у тебя", card.artist)
+        assertEquals("Вернуться в эфир", card.toggleLabel)
+        assertTrue(card.canToggle)
+        assertFalse(card.isPlaying)
+        assertEquals("В комнате 1,25×", controls.speedLabel())
+        val action = assertNotNull(card.roomReturn)
+        action.resume(live, cleared.context, RoomGeneration(1, 3)) // успели выбрать личную очередь
+        action.resume(live, "room:r2", RoomGeneration(1, 2))
+        assertTrue(live.localPaused.value)
+        live.receive(state(initial.copy(rev = 4, pos = 2, playing = false)))
+        repeat(2) { action.resume(live, cleared.context, RoomGeneration(1, 2)) }
+        assertEquals(1, rig.follower.resyncs)
+        assertFalse(live.localPaused.value)
+        assertEquals(RoomControl.MiniPlayer, live.lastCommand?.source)
+        assertEquals(false, live.room.value?.playing)
+        assertEquals(emptyList(), rig.sentOps)
+    }
+
+    @Test
+    fun miniReturnWorksWithoutMetadataButNeverAfterLeavingOrClearing() = runTest {
+        val initial = room("other", members = listOf("host"), playing = true)
+        val rig = joined(initial)
+        val live = rig.live
+        val generation = RoomGeneration(1, 2)
+        fun card(context: String = "room:r1") = projectMiniPlayer(
+            null, context, RoomControls(live.room.value, live.me, live.localPaused.value),
+            emptyMap(), live.session, generation,
+        )
+        assertNull(card())
+        live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        assertNull(card("Любимые"))
+        val held = assertNotNull(card())
+        assertEquals("Комната", held.title)
+        val oldAction = assertNotNull(held.roomReturn)
+        live.receive(state(initial.copy(queue = emptyList(), playing = false, rev = 2)))
+        assertNull(card())
+        oldAction.resume(live, "room:r1", generation)
+        assertTrue(live.localPaused.value)
+        live.leave()
+        live.receive(state(initial.copy(members = emptyList(), rev = 3)))
+        live.load()
+        live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        oldAction.resume(live, "room:r1", generation)
+        assertTrue(live.localPaused.value)
+        assertNotNull(card()?.roomReturn).resume(live, "room:r1", generation)
+        assertFalse(live.localPaused.value)
+        assertEquals(1, rig.follower.resyncs)
+        assertEquals(true, live.room.value?.playing)
+        assertTrue(rig.sentOps.isEmpty())
     }
 
     @Test
