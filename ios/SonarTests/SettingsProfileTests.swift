@@ -24,12 +24,16 @@ final class SettingsProfileTests: XCTestCase {
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-sentinel"))
         let invalid = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "Бас", with: "file:///name")
         XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
-        let profile = try XCTUnwrap(SettingsProfile(file: data))
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension(SettingsProfile.fileExtension)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file, options: .atomic)
+        let profile = try SettingsProfile.readLocal(from: file)
         XCTAssertEqual(Set(profile.updates.keys), SettingsFileV2.keys)
         source.reset()
         let target = SettingsStore(storage: defaults, owner: { "A" })
         // Отменённый просмотр не пишет ни одного ключа.
-        _ = try XCTUnwrap(SettingsProfile(file: data))
+        _ = try SettingsProfile.readLocal(from: file)
         XCTAssertFalse(target.hasLocalProfile)
         var writes = 0
         target.onChange = { _ in writes += 1 }
@@ -48,6 +52,42 @@ final class SettingsProfileTests: XCTestCase {
         XCTAssertEqual(restarted.string("appearance.mode"), "system")
         XCTAssertTrue(restarted.bool("audio.eq_enabled"))
         XCTAssertFalse(SettingsStore(storage: defaults, owner: { "A" }).hasLocalProfile)
+    }
+
+    @MainActor
+    func testFullProfilePreservesSavedStyleAndRejectsUnsafeOrDanglingValues() throws {
+        let name = "style-profile-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = SettingsStore(storage: defaults)
+        let axes = CustomStyleAxes(preset: StylePreset.all[1])
+        let own = CustomStyle(id: "abc123", name: "Вечер", axes: axes)
+        store.set(CustomStyles.key, .string(CustomStyles.encode([own])))
+        CustomStyles.apply(own, store)
+        let data = try SettingsFileV2.export(store)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("Вечер"))
+        XCTAssertFalse(text.contains("{"))
+        let imported = try XCTUnwrap(SettingsProfile(file: data))
+        store.reset()
+        store.apply(imported)
+        XCTAssertEqual(store.string(LookKey.style), own.styleID)
+        XCTAssertEqual(CustomStyles.load(store), [own])
+        XCTAssertEqual(CustomStyles.currentAxes(store), axes)
+        let orphan = #"["sonarprefs",2,"ios",[["appearance.custom_styles",[]]]]"#
+        XCTAssertNil(SettingsProfile(file: Data(orphan.utf8)))
+        XCTAssertEqual(try SettingsFileV2.export(store), data)
+        XCTAssertTrue(store.storedValues.isEmpty)
+        for (old, bad) in [("Вечер", "../private"), ("custom:abc123", "custom:zzzzzz"),
+                           ("Golos Text Variable", "/tmp/a.ttf"), ("anim_track", "anim_like")] {
+            let changed = text.replacingOccurrences(of: old, with: bad)
+            XCTAssertNotEqual(changed, text)
+            XCTAssertNil(SettingsProfile(file: Data(changed.utf8)))
+        }
+        store.clearProfile()
+        XCTAssertTrue(CustomStyles.load(store).isEmpty)
+        store.set(LookKey.style, .string(own.styleID))
+        XCTAssertThrowsError(try SettingsFileV2.export(store))
     }
 
     func testInvalidV2IsRejectedAsAWhole() {

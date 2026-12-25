@@ -443,7 +443,9 @@ final class BlendDeckDSP: @unchecked Sendable {
         guard frames >= 128, stride > 0, abs(delta) <= 0.12, delta != 0 else { return }
         let last = frames - 1
         // x + d x(1−x)^6. Начальная производная 1+d, конечная 1.
-        // Читаем только ещё не изменённые отсчёты. Один закон времени для L и R.
+        // Для четырёхточечной интерполяции нужен один исходный сосед за уже
+        // обработанной границей. Держим его в регистре, без копии буфера в аудиопотоке.
+        var previous = data[delta > 0 ? 0 : last * stride]
         for k in 1..<last {
             let i = delta > 0 ? k : last - k
             let u = 1 - Double(i) / Double(last)
@@ -451,7 +453,22 @@ final class BlendDeckDSP: @unchecked Sendable {
             let x = Double(i) * (1 + delta * cube * cube)
             let j = min(last - 1, Int(x))
             let t = Float(x - Double(j))
-            data[i * stride] = data[j * stride] * (1 - t) + data[(j + 1) * stride] * t
+            let original = data[i * stride]
+            let b = data[j * stride], c = data[(j + 1) * stride]
+            let linear = b * (1 - t) + c * t
+            if j > 0, j + 1 < last, t > 0 {
+                let a = delta > 0 && j == i ? previous : data[(j - 1) * stride]
+                let d = delta < 0 && j + 1 == i ? previous : data[(j + 2) * stride]
+                let left = (2 - t) * (2 * b - c - a)
+                let right = (1 + t) * (2 * c - b - d)
+                let cubic = linear + (t * (1 - t) / 6) * (left + right)
+                // Не добавлять перегруз на фронте. Уровень уже горячего входа остаётся за лимитером.
+                let peak = max(1, abs(b), abs(c))
+                data[i * stride] = min(peak, max(-peak, cubic))
+            } else {
+                data[i * stride] = linear
+            }
+            previous = original
         }
     }
     private var pitchMix: Float = 0

@@ -89,6 +89,11 @@ struct SettingsProfileReviewSheet: View {
     @State private var exportFailed = false
 
     private static let titles = [
+        "appearance.custom_styles": "Свои стили", "appearance.font": "Шрифт",
+        "appearance.font_display": "Шрифт заголовков", "appearance.title_style": "Стиль заголовков",
+        "appearance.icon_stroke": "Толщина иконок", "appearance.anim_track": "Смена трека",
+        "appearance.anim_like": "Анимация лайка", "appearance.anim_nav": "Анимация вкладок",
+        "appearance.progress_look": "Индикатор прогресса", "appearance.loading": "Загрузка",
         "appearance.animations": "Анимации",
         "appearance.background": "Фон приложения",
         "appearance.bg_blur": "Размытие",
@@ -176,6 +181,12 @@ struct SettingsProfileReviewSheet: View {
         case .int(let n): return key.hasSuffix("opacity") ? "\(n)%" : String(n)
         case .double(let n): return n.formatted()
         case .string(let raw):
+            if key == CustomStyles.key {
+                let names = CustomStyles.decode(raw).map(\.name)
+                return names.isEmpty ? "—" : names.joined(separator: ", ")
+            }
+            if key == LookKey.style, case let .string(styles) = request.profile.local?[CustomStyles.key],
+               let selected = CustomStyles.named(raw, in: CustomStyles.decode(styles)) { return selected.name }
             if key == EqualizerUserPresets.key {
                 let names = EqualizerUserPresets.parse(raw).map(\.name)
                 return names.isEmpty ? "—" : names.joined(separator: ", ")

@@ -25,7 +25,11 @@ enum SettingsFileV2 {
         "appearance.mode": "dark light system", "appearance.tint": "calm full duo",
         "appearance.cover_strength": "weak medium strong", "appearance.glass_type": "balance ultra no_blur",
         "appearance.tab_style": "standard rounded floating compact",
-        "appearance.style": "classic sonar echo signal edge tactile monolith",
+        "appearance.style": "classic sonar echo signal edge tactile monolith custom",
+        "appearance.title_style": "plain editorial", "appearance.anim_nav": "dot capsule plate inset",
+        "appearance.anim_track": "classic echo signal edge tactile monolith fade",
+        "appearance.anim_like": "classic echo signal edge tactile monolith pop",
+        "appearance.progress_look": "line wave groove", "appearance.loading": "color ring",
         "appearance.surface": "classic echo signal edge tactile monolith",
         "appearance.preset": "neutral amoled crimson nord sky mint violet blossom sakura terminal aqua sunset slate",
         "appearance.background": "standard cover_color cover",
@@ -51,11 +55,86 @@ enum SettingsFileV2 {
         "audio.blend_tempo": 0...12, "audio.space": 0...16, "audio.blend_length": 6...16
     ]
     static let extra: [String: SettingValue] = [
-        "audio.eq_presets": .string(""),
+        CustomStyles.key: .string("[]"), "audio.eq_presets": .string(""),
         "appearance.mini_background": .string("cover_color"), "appearance.corner_radius": .string("pill"),
         "appearance.cover_shape": .string("circle"), "appearance.progress_indicator": .string("ring")
     ]
-    static let keys = flags.union(options.keys).union(ranges.keys).union(["audio.eq_presets", "audio.eq", "player.pitch", "player.reverb"])
+    static let keys = flags.union(options.keys).union(ranges.keys).union(axisDefaults.keys).union([CustomStyles.key, "audio.eq_presets", "audio.eq", "player.pitch", "player.reverb"])
+    // Те же оси и шрифты, что в settings_profile_v2_codec.rs. Никаких URL или имён файлов.
+    private static let fonts = Set((
+        "default|Segoe UI Variable Display|Bahnschrift|Segoe UI|Arial|Verdana|Trebuchet MS|" +
+        "Inter Variable|Manrope Variable|Onest Variable|Golos Text Variable|Geologica Variable|Inter Tight Variable|Geist Variable|" +
+        "Wix Madefor Display Variable|Commissioner Variable|Roboto Flex Variable|Montserrat Variable|Rubik Variable|Nunito Variable|" +
+        "Raleway Variable|Exo 2 Variable|Comfortaa Variable|Jost Variable|Mulish Variable|Sofia Sans Variable|Sofia Sans Extra Condensed Variable|" +
+        "Open Sans Variable|IBM Plex Sans Variable|Fira Sans|Ubuntu|PT Sans|Oswald Variable|Play|Lora Variable|Playfair Display Variable|" +
+        "Literata Variable|Source Serif 4 Variable|Merriweather Variable|Noto Serif Variable|EB Garamond Variable|Cormorant Variable|" +
+        "Spectral|PT Serif|Alice|Prata|Yeseva One|JetBrains Mono Variable|Geist Mono Variable|Fira Code Variable|Martian Mono Variable|" +
+        "IBM Plex Mono|Source Code Pro Variable|Roboto Mono Variable|Ubuntu Mono|PT Mono|Cascadia Code|Consolas|Unbounded Variable|" +
+        "Science Gothic Variable|Tektur Variable|Dela Gothic One|Russo One|Days One|Rubik Mono One|Pixelify Sans Variable|Press Start 2P|" +
+        "Pacifico|Lobster|Caveat Variable|Amatic SC|Neucha|Marck Script"
+    ).split(separator: "|").map(String.init))
+    private static let axisDefaults = CustomStyleAxes.classic.settingValues
+
+    private static func styleID(_ id: String) -> Bool {
+        id.utf8.count == 6 && id.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) }
+    }
+
+    private struct SavedStyle: Codable {
+        let style: CustomStyle
+        init(_ style: CustomStyle) { self.style = style }
+        init(from decoder: Decoder) throws {
+            let error = CocoaError(.fileReadCorruptFile)
+            var row = try decoder.unkeyedContainer()
+            let id = try row.decode(String.self)
+            let name = try row.decode(String.self)
+            var axes = try row.nestedUnkeyedContainer()
+            var values: [String: SettingValue] = [:]
+            while !axes.isAtEnd {
+                var pair = try axes.nestedUnkeyedContainer()
+                let key = "appearance." + (try pair.decode(String.self))
+                let value = try pair.decode(SettingValue.self)
+                guard axisDefaults[key] != nil, pair.isAtEnd, values[key] == nil, valid(key, value) else { throw error }
+                values[key] = value
+            }
+            guard row.isAtEnd, values.count == axisDefaults.count else { throw error }
+            style = CustomStyle(id: id, name: name, axes: CustomStyleAxes(values: { values[$0] }))
+        }
+        func encode(to encoder: Encoder) throws {
+            var row = encoder.unkeyedContainer()
+            try row.encode(style.id)
+            try row.encode(style.name)
+            var axes = row.nestedUnkeyedContainer()
+            let values = style.axes.settingValues
+            for key in values.keys.sorted() {
+                var pair = axes.nestedUnkeyedContainer()
+                try pair.encode(String(key.dropFirst("appearance.".count)))
+                try pair.encode(values[key])
+            }
+        }
+    }
+
+    private static func checkedStyles(_ raw: String) -> Bool {
+        guard raw.utf8.count <= limit, let rows = try? JSONDecoder().decode([CustomStyle].self, from: Data(raw.utf8)),
+              rows.count <= 64, let source = try? JSONValue(data: Data(raw.utf8)),
+              source == CustomStyles.json(rows) else { return false }
+        var ids: Set<String> = []
+        let denied = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:@"))
+        return rows.allSatisfy { item in
+            styleID(item.id) && ids.insert(item.id).inserted && !item.name.isEmpty
+                && item.name == CustomStyles.cleanName(item.name)
+                && item.name.rangeOfCharacter(from: denied) == nil
+                && item.axes.settingValues.allSatisfy { valid($0.key, $0.value) }
+        }
+    }
+
+    private static func selectionExists(_ values: [String: SettingValue]) -> Bool {
+        // При частичном импорте нельзя заменить каталог, оставив старую ссылку на стиль.
+        guard case let .string(id) = values[LookKey.style] else { return values[CustomStyles.key] == nil }
+        guard id.hasPrefix(CustomStyles.prefix) else { return true }
+        guard case let .string(raw) = values[CustomStyles.key] else { return false }
+        return CustomStyles.named(id, in: CustomStyles.decode(raw)) != nil
+    }
+
     private struct Preset: Codable {
         let name: String
         let gains: [Double]
@@ -88,6 +167,9 @@ enum SettingsFileV2 {
         switch value {
         case .bool: return flags.contains(key)
         case let .string(s):
+            if key == CustomStyles.key { return checkedStyles(s) }
+            if key == LookKey.style, s.hasPrefix(CustomStyles.prefix) { return styleID(String(s.dropFirst(CustomStyles.prefix.count))) }
+            if key == "appearance.font" || key == "appearance.font_display" { return fonts.contains(s) }
             if key == EqualizerUserPresets.key {
                 if s.isEmpty { return true }
                 let parsed = EqualizerUserPresets.parse(s)
@@ -102,6 +184,7 @@ enum SettingsFileV2 {
             if let range = ranges[key] { return range.contains(n) }
             return valid(key, .double(Double(n)))
         case let .double(n):
+            if key == "appearance.icon_stroke" { return [1.5, 1.75, 2].contains(n) }
             if key == "player.pitch" { return (-12...12).contains(n) }
             if key == "player.reverb" { return (0...1).contains(n) }
             guard let range = ranges[key], let i = Int(exactly: n), range.contains(i) else { return false }
@@ -125,7 +208,10 @@ enum SettingsFileV2 {
                 let key = try pair.decode(String.self)
                 guard keys.contains(key), out[key] == nil else { throw error }
                 let value: SettingValue
-                if key == EqualizerUserPresets.key {
+                if key == CustomStyles.key {
+                    let styles = try pair.decode([SavedStyle].self)
+                    value = .string(CustomStyles.encode(styles.map(\.style)))
+                } else if key == EqualizerUserPresets.key {
                     let presets = try pair.decode([Preset].self)
                     guard checked(presets) else { throw error }
                     value = .string(EqualizerUserPresets.encode(presets.map { .init(name: $0.name, gains: $0.gains) }))
@@ -137,6 +223,7 @@ enum SettingsFileV2 {
                 guard pair.isAtEnd, valid(key, value) else { throw error }
                 out[key] = value
             }
+            guard selectionExists(out) else { throw error }
             values = out
         }
         func encode(to encoder: Encoder) throws {
@@ -148,7 +235,9 @@ enum SettingsFileV2 {
             for key in values.keys.sorted() {
                 var row = rows.nestedUnkeyedContainer()
                 try row.encode(key)
-                if key == EqualizerUserPresets.key, case let .string(raw) = values[key] {
+                if key == CustomStyles.key, case let .string(raw) = values[key] {
+                    try row.encode(CustomStyles.decode(raw).map(SavedStyle.init))
+                } else if key == EqualizerUserPresets.key, case let .string(raw) = values[key] {
                     try row.encode(EqualizerUserPresets.parse(raw).map(Preset.init))
                 } else if key == "audio.eq", case let .string(raw) = values[key] {
                     try row.encode(Equalizer.parse(raw))
@@ -166,12 +255,18 @@ enum SettingsFileV2 {
 
     @MainActor static func export(_ store: SettingsStore) throws -> Data {
         var values: [String: SettingValue] = [:]
+        let selected = store.string(LookKey.style)
+        let style = CustomStyles.named(selected, in: CustomStyles.load(store))?.axes.settingValues
+            ?? StylePreset.named(selected)?.axes ?? axisDefaults
         for key in keys {
-            guard var value = store.value(key) ?? extra[key] else { continue }
+            guard var value = store.value(key) ?? extra[key] ?? style[key] else { continue }
             if key == "audio.eq", case let .string(raw) = value { value = .string(Equalizer.encode(Equalizer.parse(raw))) }
-            if key == EqualizerUserPresets.key && !valid(key, value) { throw CocoaError(.fileWriteUnknown) }
             if valid(key, value) { values[key] = value }
+            else if key == EqualizerUserPresets.key || key == CustomStyles.key || key == LookKey.style || axisDefaults[key] != nil {
+                throw CocoaError(.fileWriteUnknown)
+            }
         }
+        guard selectionExists(values) else { throw CocoaError(.fileWriteUnknown) }
         let data = try JSONEncoder().encode(File(values))
         guard data.count <= limit else { throw CocoaError(.fileWriteUnknown) }
         return data

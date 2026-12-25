@@ -40,6 +40,40 @@ final class BlendDeckDSPTests: XCTestCase {
         XCTAssertEqual(block(), 0)
     }
 
+    func testReturnOnStereoTonesComparedWithLinearInterpolation() {
+        let n = 2048
+        for delta in [0.083, -0.1] {
+            let tones = [440.0, 8_000.0]
+            func sample(_ x: Double, _ c: Int) -> Double {
+                0.8 * sin(x * (2 * Double.pi * tones[c] / 48_000) + 0.17)
+            }
+            let input = (0..<(2*n)).map { Float(sample(Double($0 / 2), $0 % 2)) }
+            var output = input
+            for c in 0...1 {
+                output.withUnsafeMutableBufferPointer { p in
+                    BlendDeckDSP.smooth(p.baseAddress! + c, stride: 2, frames: n, delta: delta)
+                }
+                var sum = 0.0, linear = 0.0
+                for i in 1..<(n-1) {
+                    let x = Double(i) * (1 + delta * pow(1 - Double(i)/Double(n-1), 6))
+                    let j = Int(x), t = x - Double(j)
+                    let expected = sample(x, c)
+                    let previous = sample(Double(j), c) * (1 - t) + sample(Double(j+1), c) * t
+                    let observed = Double(output[2*i+c])
+                    XCTAssertTrue(observed.isFinite && abs(observed) <= 1)
+                    sum += (observed - expected) * (observed - expected)
+                    linear += (previous - expected) * (previous - expected)
+                }
+                XCTAssertEqual(input[c], output[c])
+                XCTAssertEqual(input[2*(n-1)+c], output[2*(n-1)+c])
+                XCTAssertLessThan(sqrt(sum / Double(n)), sqrt(linear / Double(n)) * 0.25)
+            }
+        }
+        var full = (0..<n).map { Float(($0 / 3).isMultiple(of: 2) ? -1 : 1) }
+        BlendDeckDSP.smooth(&full, stride: 1, frames: n, delta: -0.12)
+        XCTAssertTrue(full.allSatisfy { abs($0) <= 1 })
+    }
+
     func testOneWriteRateEdgeAgainstStepAndLinearRamp() {
         for delta in [0.083, -0.038, 0.077, -0.1] {
             let n = 2048
