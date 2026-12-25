@@ -9,6 +9,7 @@ import com.folzy.sonar.core.rooms.RoomMember
 import com.folzy.sonar.core.rooms.RoomOp
 import com.folzy.sonar.core.rooms.RoomSuggestion
 import com.folzy.sonar.core.social.FriendMember
+import com.folzy.sonar.features.player.RoomControls
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -179,13 +180,31 @@ class RoomsLogicTest {
     }
 
     @Test
-    fun `play pause button pauses at server position and plays from the anchor`() {
-        val t = track("sc:2", durationMs = 60_000)
-        assertEquals(RoomOp.Play(null), RoomsLogic.playPauseOp(room(playing = false), t, 30_000))
-        assertEquals(RoomOp.Pause(25_000), RoomsLogic.playPauseOp(room(playing = true), t, 30_000))
-        assertEquals(RoomOp.Pause(60_000), RoomsLogic.playPauseOp(room(playing = true), t, 500_000))
-        // длительность неизвестна — сверху не режем
-        assertEquals(RoomOp.Pause(490_000), RoomsLogic.playPauseOp(room(playing = true), null, 495_000))
+    fun roomTransportShowsTheDifferenceBetweenGuestHoldAndHostPause() {
+        val initial = room(playing = true, leader = "cat", djs = listOf("bob")).copy(speed = 1.15)
+        val listener = RoomControls(initial, "bob", false)
+        assertTrue(listener.playing)
+        assertTrue(listener.canToggle)
+        assertFalse(listener.canSeek)
+        assertNull(listener.speedRestriction)
+        assertEquals("В комнате 1,15×", listener.speedLabel())
+        val leader = RoomControls(initial, "cat", false)
+        assertTrue(leader.canSeek && leader.canPrevious && leader.canNext)
+        assertEquals("Скорость меняет хост или диджей", leader.speedRestriction)
+        val paused = initial.copy(playing = false)
+        val waiting = RoomControls(paused, "bob", false)
+        assertEquals("Хост поставил на паузу", waiting.pauseNote)
+        assertFalse(waiting.canToggle)
+        assertTrue(RoomControls(paused, "ann", false).canToggle)
+        val held = RoomControls(paused, "bob", true)
+        assertTrue(held.canToggle)
+        assertEquals("Пауза у тебя", held.pauseNote)
+        assertEquals("Вернуться в эфир", held.toggleLabel)
+        assertFalse(held.copy(room = initial).playing)
+        val oldServer = RoomControls(room(), "ann", false)
+        assertEquals("В комнате 1,00×", oldServer.speedLabel())
+        assertEquals("Эта комната не поддерживает смену скорости", oldServer.speedRestriction)
+        assertFalse(RoomControls(room(queue = emptyList()), "ann", false).canToggle)
     }
 
     @Test

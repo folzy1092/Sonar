@@ -1006,6 +1006,22 @@ class RoomLiveTest {
     }
 
     @Test
+    fun pauseFromRoomSendsAnchorAtClickTimeForOlderServers() = runTest {
+        for (duration in listOf(0, 60_000)) {
+            val rig = Rig(backgroundScope)
+            rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = duration)
+            rig.rooms = listOf(room(playing = true).copy(speed = 1.25))
+            rig.live.load()
+            settle()
+            rig.localNow = 101_000
+            rig.live.transport("r1", RoomCommand.Toggle, RoomControl.Room)
+            settle()
+            val sent = obj(rig.sent.last())["op"]!!.jsonObject
+            assertEquals(if (duration == 0) 125_000 else 60_000, sent["position_ms"]!!.jsonPrimitive.int)
+        }
+    }
+
+    @Test
     fun hostPauseFromEachControlIsIdempotentAndWaitsForAnActualReply() = runTest {
         for (source in RoomControl.entries) {
             val initial = room(leader = "guest", members = listOf("guest"), playing = true)

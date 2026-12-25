@@ -40,6 +40,8 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomControl
+import com.folzy.sonar.features.player.roomControls
 import com.folzy.sonar.playback.wave.MyWave
 import com.folzy.sonar.playback.wave.SonarWaveInputs
 import com.folzy.sonar.playback.wave.SonarWaveSource
@@ -181,6 +183,8 @@ class PlayerController internal constructor(
     fun endFixedTempo() = PlaybackService.commands.endFixedTempo()
 
     fun toggle() = PlaybackService.commands.toggle()
+
+    internal fun toggleMini() = PlaybackService.commands.toggle(RoomControl.MiniPlayer)
 
     internal fun toggleIfCurrent(ref: String, epoch: Long) = PlaybackService.commands.toggleIfCurrent(ref, epoch)
 
@@ -450,5 +454,7 @@ fun PlayerController.collectMiniState(): MiniPlayerState? {
     val mini = remember(this, progressOf) {
         combine(state, liked) { playback, refs -> miniPlayerState(playback, refs, progressOf) }.distinctUntilChanged()
     }.collectAsState(miniPlayerState(state.value, liked.value, progressOf))
-    return mini.value
+    val context by remember(this) { state.map { it.context }.distinctUntilChanged() }.collectAsState(state.value.context)
+    val controls = roomControls(context)
+    return if (controls == null) mini.value else mini.value?.withRoom(controls)
 }

@@ -657,7 +657,12 @@ class RoomLive(
             !usable || owner != account() || !cur.isMember(me)
         ) return
         val result = when (command) {
-            RoomCommand.Toggle -> setPlaying(cur, if (me == cur.host) !cur.playing else _localPaused.value)
+            RoomCommand.Toggle -> when {
+                me == cur.host -> setPlaying(cur, !cur.playing)
+                _localPaused.value -> setPlaying(cur, true)
+                cur.playing -> setPlaying(cur, false)
+                else -> CommandResult.Unchanged
+            }
             is RoomCommand.SetPlaying -> setPlaying(cur, command.playing)
             RoomCommand.Next -> sendControl(RoomOp.Next)
             RoomCommand.Previous -> sendControl(RoomOp.Prev)
@@ -671,7 +676,10 @@ class RoomLive(
     private fun setPlaying(cur: Room, play: Boolean): CommandResult {
         if (me == cur.host) {
             if (play != cur.playing) {
-                return sendControl(if (play) RoomOp.Play() else RoomOp.Pause(RoomCore.anchorPosition(cur, now())))
+                if (play) return sendControl(RoomOp.Play())
+                // Старые серверы читают position_ms. На новом точку остановки фиксирует сам сервер.
+                val duration = _tracks.value[RoomPlan.currentRef(cur)]?.durationMs?.takeIf { it > 0 }?.toLong()
+                return sendControl(RoomOp.Pause(minOf(RoomCore.anchorPosition(cur, now()), duration ?: Long.MAX_VALUE)))
             }
         } else if (!play && !_localPaused.value) {
             _localPaused.value = true

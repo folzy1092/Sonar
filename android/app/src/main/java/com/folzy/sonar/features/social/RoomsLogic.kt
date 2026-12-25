@@ -105,17 +105,6 @@ object RoomsLogic {
 
     fun timeLine(positionMs: Long, durationMs: Long): String = "${clock(positionMs)} / ${clock(durationMs)}"
 
-    /**
-     * Что отправить кнопкой «Пауза / Играть». Паузу ставим на позиции по часам сервера в момент нажатия, а не на последней
-     * отрисованной; длительность неизвестна — ограничения сверху нет.
-     */
-    fun playPauseOp(room: Room, track: Track?, serverNow: Long): RoomOp {
-        if (!room.playing) return RoomOp.Play(null)
-        val duration = durationOf(track)
-        val limit = if (duration > 0) duration else Long.MAX_VALUE
-        return RoomOp.Pause(minOf(limit, RoomCore.anchorPosition(room, serverNow)))
-    }
-
     // --- участники
 
     fun membersTitle(room: Room, capacity: Int): String = "${t("Участники")} · ${room.members.size} / $capacity"
