@@ -530,5 +530,6 @@
  "В комнате {speed}": "Room speed {speed}",
  "Ждём подтверждения": "Waiting for confirmation",
  "В комнате личная скорость и тон отключены.": "Your personal speed and pitch settings are off in the room.",
- "Эквалайзер и эффекты остаются на твоём устройстве.": "Equalizer and effects stay on your device."
+ "Эквалайзер и эффекты остаются на твоём устройстве.": "Equalizer and effects stay on your device.",
+ "Сервер не подтвердил паузу. Комната продолжает играть.": "The server didn’t confirm the pause. Playback continues in the room."
 }

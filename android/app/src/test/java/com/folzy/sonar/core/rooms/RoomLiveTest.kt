@@ -79,6 +79,7 @@ class RoomLiveTest {
         var localNow = 1000L
         val sent = mutableListOf<String>()
         var sendError: Throwable? = null
+        var beforeSend: suspend (String) -> Unit = {}
         var rooms: List<Room> = emptyList()
         var invites: List<RoomInvite> = emptyList()
         val timers = mutableListOf<FakeTimer>()
@@ -107,6 +108,7 @@ class RoomLiveTest {
 
         override suspend fun send(text: String) {
             sendError?.let { throw it }
+            beforeSend(text)
             sent += text
         }
 
@@ -210,6 +212,9 @@ class RoomLiveTest {
 
         fun state(room: Room): String =
             """{"type":"room.state","room":${SonarJson.encodeToString(Room.serializer(), room)}}"""
+
+        fun checked(room: Room, key: String): String =
+            """{"pause_check":"$key",${state(room).drop(1)}"""
     }
 
     private fun TestScope.settle() = runCurrent()
@@ -1050,13 +1055,154 @@ class RoomLiveTest {
     }
 
     @Test
-    fun rejectedPauseReturnsToConfirmedStateAndReportsTheReason() = runTest {
-        val rig = joined(room(playing = true))
-        rig.live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
-        rig.live.receive("""{"type":"room.error","room":"r1","code":"stale"}""")
-        assertEquals(true, rig.live.room.value?.playing)
-        assertEquals(CommandResult.Rejected, rig.live.lastCommand?.result)
+    fun quickNavigationUsesDisplayedRevisionAndPreservesOrderWhenFirstSendSuspends() = runTest {
+        val rig = joined(room(rev = 7))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        rig.beforeSend = { if (obj(it)["op"]?.jsonObject?.get("type")?.string == "next") gate.await() }
+        rig.live.op(RoomOp.Next)
+        rig.live.op(RoomOp.Prev)
+        rig.live.op(RoomOp.Seek(250))
+        rig.live.op(RoomOp.Jump(1))
+        settle()
+        assertEquals(emptyList(), rig.sentOps)
+        gate.complete(Unit)
+        settle()
+        assertEquals(listOf("next", "prev", "seek", "jump"), rig.sentOps)
+        assertEquals(listOf(7, 8, 9, 10), rig.sent.drop(1).map { obj(it)["client_rev"]!!.jsonPrimitive.int })
+    }
+
+    @Test
+    fun seekToEndWaitsForConfirmationBeforeSchedulingAdvance() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 10_000)
+        rig.rooms = listOf(room(playing = true))
+        rig.live.load()
+        settle()
+        val oldTimer = rig.liveTimers.single()
+        rig.live.op(RoomOp.Seek(10_000))
+        oldTimer.work()
+        assertFalse(rig.liveTimers.any { it.ms == 0L })
+        rig.fire(0)
+        settle()
+        assertEquals(listOf("seek"), rig.sentOps)
+        rig.live.onState(assertNotNull(rig.live.room.value))
+        rig.fire(0)
+        settle()
+        assertEquals(listOf("seek", "next"), rig.sentOps)
+        assertEquals(2, obj(rig.sent.last())["client_rev"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun missingPauseReplyChecksTheRoomOnTimeoutAndAgainOnReconnect() = runTest {
+        val initial = room(playing = true, rev = 7)
+        val rig = joined(initial)
+        val live = rig.live
+        live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        settle()
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        settle()
+        assertEquals("room.join", rig.sentTypes.last())
+        val first = assertNotNull(obj(rig.sent.last())["pause_check"]?.string)
+        assertTrue(first.matches(Regex("[a-zA-Z0-9-]{1,64}")))
+        live.receive(state(initial))
+        live.onConnected()
+        settle()
+        val key = assertNotNull(rig.sent.mapNotNull { obj(it)["pause_check"]?.string }.lastOrNull())
+        assertTrue(first != key)
+        live.receive(checked(initial, first)) // запоздалый ответ первого запроса
+        live.receive(checked(initial.copy(rev = 6), key))
+        live.receive(state(initial)) // обычный повтор
+        assertEquals(false, live.room.value?.playing)
+        live.receive(checked(initial, key))
+        assertEquals(initial, live.room.value)
+        assertFalse(live.awaitingConfirmation.value)
+        assertEquals(CommandResult.Rejected, live.lastCommand?.result)
+        assertTrue(rig.said.isNotEmpty())
+        assertEquals(listOf("pause"), rig.sentOps)
+    }
+
+    @Test
+    fun failedPauseSendAndLostFirstCheckStaySilentUntilServerConfirmsThePause() = runTest {
+        val initial = room(playing = true, rev = 7)
+        val rig = joined(initial)
+        val live = rig.live
+        rig.sendError = IOException("offline")
+        live.transport("r1", RoomCommand.Toggle, RoomControl.MiniPlayer)
+        settle()
+        assertEquals(false, live.room.value?.playing)
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        settle()
+        assertEquals(false, live.room.value?.playing)
+        rig.sendError = null
+        rig.fire(RoomLive.JOIN_TTL_MS)
+        settle()
+        val key = assertNotNull(obj(rig.sent.last())["pause_check"]?.string)
+        val paused = initial.copy(rev = 8, playing = false)
+        live.receive(checked(paused, key))
+        assertEquals(paused, live.room.value)
+        assertEquals(CommandResult.Confirmed, live.lastCommand?.result)
+        assertFalse(live.awaitingConfirmation.value)
+        assertTrue(rig.liveTimers.isEmpty())
+        assertTrue(rig.sentOps.isEmpty())
+    }
+
+    @Test
+    fun checkedSnapshotCannotUndoManualPlayConfirmationOrNewVisit() = runTest {
+        for (finish in listOf("play", "ack", "leave")) {
+            val initial = room(playing = true)
+            val rig = joined(initial)
+            val live = rig.live
+            live.transport("r1", RoomCommand.Toggle, RoomControl.Room)
+            settle()
+            rig.fire(RoomLive.PREDICT_TTL_MS)
+            settle()
+            val key = assertNotNull(obj(rig.sent.last())["pause_check"]?.string)
+            when (finish) {
+                "play" -> live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+                "ack" -> live.receive(state(initial.copy(playing = false, rev = 2)))
+                else -> {
+                    live.leave()
+                    live.receive(state(initial.copy(members = emptyList(), rev = 2)))
+                    live.load()
+                }
+            }
+            val shown = assertNotNull(live.room.value)
+            live.receive(checked(initial.copy(rev = 9, playing = !shown.playing), key))
+            assertEquals(shown, live.room.value)
+        }
+    }
+
+    @Test
+    fun stalePauseWaitsAfterAnUnrelatedStateEvenWhenTheReplyRepeatsItsRevision() = runTest {
+        checkRejectedPause(stateBeforeError = true)
+    }
+
+    @Test
+    fun stalePauseBeforeStateDoesNotRestartFromThePreviousSnapshot() = runTest {
+        checkRejectedPause(stateBeforeError = false)
+    }
+
+    private suspend fun TestScope.checkRejectedPause(stateBeforeError: Boolean) {
+        val before = room(playing = true, rev = 7)
+        val changed = before.copy(queue = before.queue + RoomItem("sc:3", "dj"), rev = 8)
+        val rig = joined(before)
+        val live = rig.live
+        live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        settle()
+        val pauseIndex = rig.follower.followed.lastIndex
+        if (stateBeforeError) live.receive(state(changed))
+        live.receive("""{"type":"room.error","room":"r1","code":"stale"}""")
+        live.receive(state(before)) // дубликат запоздалого кадра до операции
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        assertFalse(rig.follower.followed.drop(pauseIndex).any { it.playing })
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+        assertEquals(CommandResult.Rejected, live.lastCommand?.result)
         assertEquals(RoomLive.roomErrorText("stale"), rig.said.last())
+        live.receive(state(changed))
+        assertEquals(changed, live.room.value)
+        assertTrue(live.canPlay("room:r1", "sc:1"))
+        assertFalse(live.awaitingConfirmation.value)
+        assertEquals(listOf("pause"), rig.sentOps)
     }
 
     @Test

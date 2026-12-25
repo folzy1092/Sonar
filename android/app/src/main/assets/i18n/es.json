@@ -2513,6 +2513,7 @@
  "Сервер Sonar сейчас недоступен. Войти можно, когда он ответит.": "El servidor de Sonar no está disponible. Podrás entrar cuando responda.",
  "Сервер не найден — проверь адрес": "Servidor no encontrado — revisa la dirección",
  "Сервер не ответил, попробуй позже.": "El servidor no respondió, inténtalo más tarde.",
+ "Сервер не подтвердил паузу. Комната продолжает играть.": "El servidor no confirmó la pausa. La reproducción continúa en la sala.",
  "Сервер не прислал код": "El servidor no envió el código",
  "Сервер не прислал сессию": "El servidor no envió la sesión",
  "Сервер обновлений не ответил": "El servidor de actualizaciones no respondió",

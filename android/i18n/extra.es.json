@@ -530,5 +530,6 @@
  "В комнате {speed}": "En la sala {speed}",
  "Ждём подтверждения": "Esperando confirmación",
  "В комнате личная скорость и тон отключены.": "Tus ajustes de velocidad y tono están desactivados en la sala.",
- "Эквалайзер и эффекты остаются на твоём устройстве.": "El ecualizador y los efectos se quedan en tu dispositivo."
+ "Эквалайзер и эффекты остаются на твоём устройстве.": "El ecualizador y los efectos se quedan en tu dispositivo.",
+ "Сервер не подтвердил паузу. Комната продолжает играть.": "El servidor no confirmó la pausa. La reproducción continúa en la sala."
 }

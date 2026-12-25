@@ -3,6 +3,7 @@ package com.folzy.sonar.core.rooms
 import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,15 +13,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // Живая комната совместного прослушивания (docs/ROOMS.md, API.md «Комнаты») — порт iPhone `ios/Sonar/Core/Rooms/RoomLive.swift`
 // и ПК `windows/src/lib/rooms/room-live.svelte.ts`; **менять во всех трёх местах**. REST (`ApiClient`) — создать, позвать,
 // найти мою открытую комнату; игра — тот же сокет `WS /api/live`, что у личных сообщений (`DMLive`): `room.*` приходят в
 // [RoomLive.receive], отправка — [RoomLiveDeps.send]. Сервер — источник истины. Своё действие показываем сразу как предсказание
-// (`RoomCore.apply`) и держим в очереди неподтверждённых (`pending`); настоящее состояние принимаем только по `room.state` с
-// бо́льшим `rev` — не новее последнего снимка, он ничего не трогает. `rev` растёт на 1 за принятую операцию, поэтому новый
-// снимок «съедает» столько наших операций, на сколько вырос `rev`, остальные накатываются поверх заново. `room.error` или
-// тишина дольше [RoomLive.PREDICT_TTL_MS] откатывают на последний снимок сервера. Оборвалась связь — при каждом открытии
+// (`RoomCore.apply`) и держим в очереди неподтверждённых (`pending`). Снимок обычно должен быть новее предыдущего.
+// После тайм-аута паузы запрашиваем снимок с уникальным pause_check. При отказе stale дожидаемся состояния за ним.
+// Оборвалась связь — при каждом открытии
 // сокета шлём `room.join` заново (участник из комнаты не выходил, сервер отдаёт свежий снимок) и `room.leave`, если выход
 // ещё не подтверждён. Часы сервера — по `pong` на пинги (`RoomSync`).
 //
@@ -140,6 +142,12 @@ class RoomLive(
         }
     private var confirmed: Room? = null
     private var retrySeed: RoomSeed? = null
+    private class PendingPause(val clientRev: Int) {
+        var rejected = false
+        var check: String? = null
+    }
+    private var pendingPause: PendingPause? = null
+    private val opOrder = Mutex()
 
     /** Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`). */
     private val _awaitingConfirmation = MutableStateFlow(false)
@@ -207,6 +215,7 @@ class RoomLive(
 
     /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
     private fun clear() {
+        pendingPause = null
         _localPaused.value = false
         lastCommand = null
         joiningInvite = null
@@ -290,7 +299,9 @@ class RoomLive(
         if (!usable) return
         resetIfOtherAccount()
         launchCurrent { measureClock() }
-        launchCurrent { sendJoin() }
+        val pause = pendingPause
+        pause?.check = null
+        launchCurrent { sendJoin(pause?.takeIf { it === pendingPause }) }
         launchCurrent { sendLeave() }
         launchCurrent { load() }
     }
@@ -302,9 +313,27 @@ class RoomLive(
         }
     }
 
-    private suspend fun sendJoin() {
+    private suspend fun sendJoin(pause: PendingPause? = null) {
         val id = roomId ?: return
-        attempt { deps.send(RoomWire.join(id)) } // связи нет — уйдёт при следующем открытии сокета
+        if (pause == null) {
+            attempt { deps.send(RoomWire.join(id)) }
+            return
+        }
+        opOrder.withLock {
+            if (pause !== pendingPause || id != roomId || owner != account() || !usable) return
+            val key = UUID.randomUUID().toString()
+            pause.check = key
+            schedulePauseCheck(pause, JOIN_TTL_MS)
+            attempt { deps.send(RoomWire.join(id, key)) }
+        }
+    }
+
+    private fun schedulePauseCheck(pause: PendingPause, delay: Long) {
+        cancelRollback()
+        val source = visit()
+        cancelRollbackTimer = deps.after(delay) {
+            if (current(source) && pendingPause === pause) launchCurrent { sendJoin(pause) }
+        }
     }
 
     /** Кадр сокета (`room.*` и `pong`); чужие типы молча отбрасываются. */
@@ -313,7 +342,7 @@ class RoomLive(
         resetIfOtherAccount()
         when (val event = RoomWire.parse(text) ?: return) {
             is RoomEvent.Pong -> onPong(sent = event.t0, server = event.serverTs)
-            is RoomEvent.State -> onState(event.room)
+            is RoomEvent.State -> applyState(event.room, event.pauseCheck)
             is RoomEvent.Error -> onError(event.room, event.code)
             is RoomEvent.Suggested -> onSuggested(event.room, event.by, event.ref)
             is RoomEvent.Invite -> onInvite(event.roomId, event.from)
@@ -328,14 +357,33 @@ class RoomLive(
         _clock.value = RoomSync.clockOffset(samples)
     }
 
-    fun onState(snapshot: Room) {
+    fun onState(snapshot: Room) = applyState(snapshot, null)
+
+    private fun applyState(snapshot: Room, pauseCheck: String?) {
+        val held = pendingPause
+        if (pauseCheck != null && pauseCheck != held?.check) return
         if (snapshot.id == leaving) return onLeaveState(snapshot)
         if (snapshot.id != roomId) return
         joiningInvite = null
         cancelJoinTimer()
         val base = confirmed
-        // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
-        if (base != null && base.id == snapshot.id && snapshot.rev <= base.rev) return
+        if (base != null && snapshot.rev < base.rev) return
+        // После stale кадр с серверной ревизией мог уже прийти от другого участника.
+        // Дубликат исходного снимка и запоздалый ответ обычного join не отменяют паузу.
+        if (held != null && (pauseCheck != null || (held.rejected && snapshot.rev != held.clientRev))) {
+            pendingPause = null
+            pending = emptyList()
+            cancelRollback()
+            confirmed = snapshot
+            if (snapshot.playing && !snapshot.closed) {
+                recordRejection()
+                if (!held.rejected) say(t("Сервер не подтвердил паузу. Комната продолжает играть."))
+            } else {
+                recordConfirmation()
+            }
+            return adopt(snapshot)
+        }
+        if (base != null && snapshot.rev == base.rev) return
         // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
         val taken = if (base == null) 0 else maxOf(0, snapshot.rev - base.rev)
         confirmed = snapshot
@@ -345,11 +393,13 @@ class RoomLive(
         if (snapshot.playing && !snapshot.closed && pause != null && pause !in pending) {
             pending = listOf(pause) + pending
         }
-        lastCommand?.takeIf { it.result == CommandResult.Waiting && snapshot.rev > it.rev }?.let {
-            if (pending.isEmpty()) lastCommand = it.copy(result = CommandResult.Confirmed)
+        val shown = predicted(snapshot)
+        if (pending.none { it is RoomOp.Pause }) pendingPause = null
+        if (pending.isEmpty()) {
+            cancelRollback()
+            recordConfirmation()
         }
-        if (pending.isEmpty()) cancelRollback()
-        adopt(predicted(snapshot))
+        adopt(shown)
     }
 
     /** Снимок сервера с нашими неподтверждёнными операциями поверх; операция, которая больше не проходит, и всё после неё — отброшены. */
@@ -371,6 +421,8 @@ class RoomLive(
         val refs = room.queue.map { it.ref }
         scope.launch { fillTracks(refs) }
         if (room.closed) {
+            pendingPause = null
+            cancelRollback()
             _localPaused.value = false
             lastCommand = null
             roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
@@ -393,6 +445,12 @@ class RoomLive(
         if (errorRoom != roomId) return
         recordRejection()
         say(roomErrorText(code))
+        val pause = pendingPause
+        if (pause != null && code == "stale") {
+            pause.rejected = true
+            return
+        }
+        pendingPause = null
         cancelRollback()
         cancelJoinTimer()
         pending = emptyList()
@@ -706,6 +764,12 @@ class RoomLive(
         }
     }
 
+    private fun recordConfirmation() {
+        lastCommand?.takeIf { it.result == CommandResult.Waiting }?.let {
+            lastCommand = it.copy(result = CommandResult.Confirmed)
+        }
+    }
+
     fun changeSpeed(id: String, expectedSession: Long, rev: Int, speed: Double) {
         val cur = _room.value ?: return
         if (session == expectedSession && roomId == id && rev == cur.rev && RoomCore.canChangeSpeed(cur, me)) {
@@ -779,7 +843,7 @@ class RoomLive(
         // Очистку подтверждают для точного состава очереди, который уже принял сервер.
         if ((operation == RoomOp.QueueClear || operation is RoomOp.SpeedSet) && (pending.isNotEmpty() || confirmed != cur)) return
         val clientRev = when (operation) {
-            is RoomOp.Play, is RoomOp.Pause, RoomOp.Next -> cur.rev
+            is RoomOp.Play, is RoomOp.Pause, RoomOp.Next, RoomOp.Prev, is RoomOp.Seek, is RoomOp.Jump -> cur.rev
             else -> confirmed?.rev ?: cur.rev
         }
         if (operation is RoomOp.Suggest) {
@@ -792,6 +856,8 @@ class RoomLive(
             is RoomResult.Ok -> {
                 val next = result.room
                 pending = pending + operation
+                if (operation is RoomOp.Play) pendingPause = null
+                if (operation is RoomOp.Pause) pendingPause = PendingPause(clientRev)
                 _room.value = next
                 follower?.follow(next)
                 scheduleAdvance()
@@ -799,7 +865,10 @@ class RoomLive(
                 val message = RoomWire.opMessage(id, operation, clientRev)
                 val source = visit()
                 // Медленный ответ на pause не является командой play. Откатить можно при явном отказе.
-                if (pending.lastOrNull { it is RoomOp.Pause || it is RoomOp.Play } !is RoomOp.Pause) {
+                val hold = pendingPause
+                if (hold != null) {
+                    schedulePauseCheck(hold, PREDICT_TTL_MS)
+                } else {
                     val prediction = next.rev
                     cancelRollbackTimer = deps.after(PREDICT_TTL_MS) {
                         if (current(source) && _room.value?.rev == prediction && pending.isNotEmpty()) revert()
@@ -808,7 +877,9 @@ class RoomLive(
                 scope.launch {
                     if (!current(source)) return@launch
                     try {
-                        deps.send(message)
+                        opOrder.withLock {
+                            if (current(source)) deps.send(message)
+                        }
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (error: Exception) {
@@ -822,6 +893,7 @@ class RoomLive(
     }
 
     private fun revert() {
+        if (pendingPause != null) return
         recordRejection()
         cancelRollback()
         pending = emptyList()
@@ -832,6 +904,7 @@ class RoomLive(
     private fun scheduleAdvance() {
         cancelAdvance()
         val room = _room.value ?: return
+        if (pending.isNotEmpty() || room != confirmed) return
         if (room.closed || !room.playing || room.leader != me || room.pos !in room.queue.indices ||
             room.pos + 1 >= room.queue.size
         ) {
@@ -850,6 +923,7 @@ class RoomLive(
 
     private fun advance(key: String) {
         val room = _room.value ?: return
+        if (pending.isNotEmpty() || room != confirmed) return
         if (advanceKey(room) != key || room.closed || !room.playing || room.leader != me) return
         cancelAdvanceTimer = null
         advancedKey = key
