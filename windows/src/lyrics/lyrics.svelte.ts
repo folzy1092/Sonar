@@ -100,7 +100,7 @@ class LyricsStore {
 
   private lookup = new LyricsLookup()
   private presented: Lyrics | null = null
-  private viewEpoch = 0
+  private offsetEpoch = 0
   private loadEpoch = 0
   private checkEpoch = 0
   private clearCheck: ReturnType<typeof setTimeout> | undefined
@@ -230,7 +230,7 @@ class LyricsStore {
     const token = ++this.loadEpoch
     this.lookupFailed = false
     if (this.ref !== ref) {
-      this.viewEpoch += 1
+      this.offsetEpoch += 1
       if (!refresh) this.resetCheck()
       this.ref = ref
       this.presented = null
@@ -239,9 +239,9 @@ class LyricsStore {
       this.offset = 0
       this.status = 'idle'
       if (ref !== null) {
-        const view = this.viewEpoch
+        const revision = this.offsetEpoch
         void api.lyricsOffset(ref).then((ms) => {
-          if (this.viewEpoch === view) this.offset = fromMs(ms)
+          if (this.offsetEpoch === revision) this.offset = fromMs(ms)
         }).catch(() => {})
       }
     }
@@ -417,6 +417,8 @@ class LyricsStore {
   setOffset(sec: number) {
     const ref = this.ref
     if (!ref) return
+    // Поздний ответ из базы не должен отменить ручной сдвиг или сброс на ноль.
+    this.offsetEpoch += 1
     this.offset = clampOffset(sec)
     void api.setLyricsOffset(ref, toMs(this.offset)).catch(() => {})
   }
