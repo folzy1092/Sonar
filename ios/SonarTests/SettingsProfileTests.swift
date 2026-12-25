@@ -55,6 +55,78 @@ final class SettingsProfileTests: XCTestCase {
     }
 
     @MainActor
+    func testUnifiedSurfaceLocalFileMigratesAliasesAndExportsEffectiveChoice() throws {
+        let suite = "unified-surface-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(storage: defaults, owner: { "A" })
+        settings.set(LookKey.glass, false)
+        settings.set(LookKey.opacity, .int(80))
+        let legacy = #"["sonarprefs",2,"ios",[["player.surface_material","glass"],["player.surface_opacity",15]]]"#
+        let profile = try XCTUnwrap(SettingsProfile(file: Data(legacy.utf8)))
+        // Preview receives the same canonical changes which apply will use.
+        XCTAssertEqual(profile.updates[LookKey.glass], .bool(true))
+        XCTAssertEqual(profile.updates[LookKey.opacity], .int(15))
+        XCTAssertEqual(SettingsFileV2.previewKeys(profile.updates), [LookKey.glass, LookKey.opacity].sorted())
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).material, .matte)
+        let storedBefore = settings.storedValues
+        settings.apply(profile)
+        XCTAssertEqual(settings.storedValues, storedBefore)
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).opacity, 15)
+        let reopened = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 15)
+        let full = try XCTUnwrap(SettingsFileV2.decode(SettingsFileV2.export(reopened)))
+        XCTAssertEqual(full[LookKey.glass], .bool(true))
+        XCTAssertEqual(full[LookKey.opacity], .int(15))
+        XCTAssertEqual(full[PlayerSurfaceMaterial.key], .string("glass"))
+        XCTAssertEqual(full[PlayerSurfacePreferences.opacityKey], .int(15))
+        reopened.clearProfile()
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 80)
+        let conflicting = #"["sonarprefs",2,"ios",[["appearance.glass",false],["appearance.opacity",20],["player.surface_material","glass"],["player.surface_opacity",90]]]"#
+        reopened.apply(try XCTUnwrap(SettingsProfile(file: Data(conflicting.utf8))))
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 20)
+        PlayerSurfacePreferences.setMaterial(.glass, in: reopened)
+        PlayerSurfacePreferences.setOpacity(35, in: reopened)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 35)
+        let afterRestart = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(afterRestart).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(afterRestart).opacity, 35)
+        let otherAccount = SettingsStore(storage: defaults, owner: { "B" })
+        XCTAssertFalse(otherAccount.hasLocalProfile)
+        XCTAssertEqual(PlayerSurfacePreferences.current(otherAccount).opacity, 35)
+    }
+
+    @MainActor
+    func testCachedLegacySurfaceOverridesSurviveUntilEdited() throws {
+        let suite = "cached-legacy-surface-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(storage: defaults, owner: { "A" })
+        settings.set(LookKey.glass, false)
+        settings.set(LookKey.opacity, .int(80))
+        let legacy: [String: SettingValue] = [PlayerSurfaceMaterial.key: .string("glass"),
+            PlayerSurfacePreferences.opacityKey: .int(15), "wave.mode": .string("calm")]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "sonar.local.profile.2.A")
+        let reopened = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 15)
+        let other = SettingsStore(storage: defaults, owner: { "B" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(other).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(other).opacity, 80)
+        PlayerSurfacePreferences.setMaterial(.matte, in: reopened)
+        PlayerSurfacePreferences.setOpacity(40, in: reopened)
+        let restarted = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(restarted).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(restarted).opacity, 40)
+        XCTAssertEqual(restarted.string("wave.mode"), "calm")
+        XCTAssertEqual(other.string("wave.mode"), "own")
+    }
+
+    @MainActor
     func testFullProfilePreservesSavedStyleAndRejectsUnsafeOrDanglingValues() throws {
         let name = "style-profile-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

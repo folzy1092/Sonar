@@ -17,6 +17,17 @@ import Foundation
 // windows/src/player/blend-rate-return.test.ts (ПК), android/app/src/main/java/com/folzy/sonar/playback/BlendRateReturn.kt
 // (Android), docs/BLEND.md §6.3.
 
+/// Fixed numeric vocabulary for exported diagnostics (not acoustic evidence).
+struct RateCommandContext: Sendable {
+    enum Algorithm: Int, Sendable { case unknown = 0, varispeed = 1, timeDomain = 2, other = 3 }
+    enum State: Int, Sendable { case unknown = 0, paused = 1, waiting = 2, playing = 3 }
+    let algorithm: Algorithm
+    let state: State
+    let actualRate: Float?
+    let defaultRate: Float?
+    static let unknown = RateCommandContext(algorithm: .unknown, state: .unknown, actualRate: nil, defaultRate: nil)
+}
+
 /// Слышимый дек глазами возврата скорости: только команды скорости и провала громкости.
 @MainActor
 protocol RateReturnDeck: AnyObject {
@@ -40,12 +51,15 @@ protocol RateReturnDeck: AnyObject {
     var lastPCMAt: Double { get }
     /// Callback cadence at the source tap, not an acoustic gap.
     var rateCallbackNote: String? { get }
+    /// Non-acoustic diagnostic: native state immediately before/after command.
+    var rateCommandContext: RateCommandContext { get }
 }
 
 extension RateReturnDeck {
     func softenReturn(from: Float, to: Float) {}
     func cancelSmoothing() {}
     var rateCallbackNote: String? { nil }
+    var rateCommandContext: RateCommandContext { .unknown }
 }
 
 @MainActor
@@ -88,6 +102,9 @@ final class BlendRateReturn {
     struct Measurement {
         let phase: String, waitedMs: Int, from: Float, requested: Float, actual: Float, step: Int
         let protectedMute: Bool, writeMs: Int
+        /// Command latency, not time until hardware emitted sound.
+        let writeCallUs: Int
+        let contextBefore, contextAfter: RateCommandContext
     }
     var onMeasurement: (@MainActor (Measurement) -> Void)?
 
@@ -109,6 +126,8 @@ final class BlendRateReturn {
     private var from: Float = 1
     private var requested: Float = 1
     private var returnStartedAt = 0.0
+    private var rateContextBefore = RateCommandContext.unknown
+    private var rateContextAfter = RateCommandContext.unknown
     // A previous slow rebuild indicates that the healthy-file fast path is not reliable this session.
     private var directWasSlow = false
 
@@ -261,9 +280,11 @@ final class BlendRateReturn {
         gate.reset()
         if deck.hasTap { _ = gate.accept(block: Self.ticks(deck.lastPCMAt), age: 0) }
         requested = value
+        rateContextBefore = deck.rateCommandContext
         wroteAt = now()
         deck.setRate(value)
         writeCompletedAt = now()
+        rateContextAfter = deck.rateCommandContext
         if temporary != nil {
             temporary = nil
             onChange?()
@@ -286,7 +307,9 @@ final class BlendRateReturn {
         let source = !deck.isPlaying ? "stopped" : fresh ? (deck.hasTap ? "pcm_fresh" : "hls_transport") : "timeout"
         let measured = Measurement(phase: source, waitedMs: ms, from: from, requested: requested,
                                    actual: deck.playingRate, step: 1, protectedMute: ducked,
-                                   writeMs: Int((max(0, wroteAt - returnStartedAt) * 1000).rounded()))
+                                   writeMs: Int((max(0, wroteAt - returnStartedAt) * 1000).rounded()),
+                                   writeCallUs: Int((max(0, writeCompletedAt - wroteAt) * 1_000_000).rounded()),
+                                   contextBefore: rateContextBefore, contextAfter: rateContextAfter)
         onMeasurement?(measured)
         let line = String(format: "%.3f→%.3f", Double(from), Double(requested))
         let missing = !fresh ? (deck.hasTap ? " (PCM не дождались)" : " (подтверждения не дождались)") : ""
@@ -420,6 +443,19 @@ final class PlayerRateDeck: RateReturnDeck {
     }
 
     var rateCallbackNote: String? { dsp?.pcmObservation.rateCallbackNote }
+    var rateCommandContext: RateCommandContext {
+        let algorithm = item?.audioTimePitchAlgorithm
+        let kind: RateCommandContext.Algorithm = algorithm == nil ? .unknown
+            : algorithm == .varispeed ? .varispeed : algorithm == .timeDomain ? .timeDomain : .other
+        let state: RateCommandContext.State
+        switch player.timeControlStatus {
+        case .paused: state = .paused
+        case .waitingToPlayAtSpecifiedRate: state = .waiting
+        case .playing: state = .playing
+        @unknown default: state = .unknown
+        }
+        return RateCommandContext(algorithm: kind, state: state, actualRate: player.rate, defaultRate: player.defaultRate)
+    }
 
     var lastPCMAt: Double {
         guard let block = dsp?.latestPCMBlock, block > 0 else { return 0 }

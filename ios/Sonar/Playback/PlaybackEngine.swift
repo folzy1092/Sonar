@@ -313,7 +313,15 @@ final class PlaybackEngine {
         let liveSame = graph != nil && report?.liveGraphStartSec == graph
         let live: [PlaybackTrace.Field] = [.init("captureMs", atMs), .init("livePhase", liveSame ? report?.livePhase ?? 0 : 0),
             .init("liveAgeMs", liveSame && (report?.liveEntrySec ?? -1) > 0 ? PlaybackFlight.ms(now-(report?.liveEntrySec ?? now)) : -1)]
-        let summary = state + live + Self.traceItem(item)
+        // User marker/outcome/export summaries have independent bounded retention. Preserve
+        // the contemporaneous peer/ownership facts even if ordinary PLAY logs roll off.
+        let ownerFacts: [PlaybackTrace.Field]
+        if audioPlayer === player, item === currentItem, phase == .marker || phase == .outcome || phase == .export {
+            ownerFacts = serialOwnerFacts()
+        } else {
+            ownerFacts = []
+        }
+        let summary = state + live + ownerFacts + Self.traceItem(item)
         // Host state is measured NOW, separately from earlier bins. No backdating flags or title/route UID.
         // Take the immutable observation here; reduction/sorting/text formatting belongs off the
         // main actor and NEVER inside an AV callback or the promotion's critical path.
@@ -490,6 +498,10 @@ final class PlaybackEngine {
             .init("externalPlayback", player.isExternalPlaybackActive), .init("categoryPlayback", system.category == .playback),
             .init("modeDefault", system.mode == .default), .init("routeLatencyMs", ms(system.outputLatency)),
             .init("secondaryHint", system.secondaryAudioShouldBeSilencedHint)]
+        fields += serialOwnerFacts()
+        fields += [.init("routeOutputs", ports.count), .init("routeSampleRateHz", PlaybackFlight.ms(system.sampleRate / 1000)),
+            .init("routeBufferUsec", PlaybackFlight.ms(system.ioBufferDuration * 1000)),
+            .init("systemMono", UIAccessibility.isMonoAudioEnabled)]
         if let sourceMs = measured?.mediaStartMs, sourceMs.isFinite, position.isFinite, abs(sourceMs) < 999_999_999 {
             fields += [.init("tapSourceMs", Int(sourceMs)), .init("tapMinusItemMs", ms(sourceMs / 1000 - position))]
         }
@@ -498,6 +510,28 @@ final class PlaybackEngine {
             .init("interrupted", sessionActivation.interrupted), .init("sleepMilli", ms(sleepGain)), .init("recapMilli", ms(recapGain)),
             .init("ramp", rampStart != nil || fadeIn != nil), .init("duck", rateReturn.isDucked), .init("hold", blendHold)]
         Journal.shared.trace(trace, event, fields + Self.traceItem(item) + extra)
+    }
+
+    /// Sample only anonymous native state, on the main actor at emitted milestones.
+    private func serialOwnerFacts() -> [PlaybackTrace.Field] {
+        let peer = standby
+        let peerItem = peer.currentItem
+        let peerSerial = peerItem.flatMap { blendDecks[ObjectIdentifier($0)]?.traceSerial } ?? -1
+        // This is exact native ownership, not a claim about the headphone signal.
+        let exclusive = serialPlaybackActive && currentItem != nil && player.currentItem === currentItem
+            && player.items().count == 1 && peer.items().isEmpty && peer.rate == 0 && peer.timeControlStatus == .paused
+            && stagedPair == nil && !stagedRetire.hasOwner && outgoing == nil && !blendHold && !blend.isActive
+        return [.init("serialRequested", UserDefaults.standard.bool(forKey: PlaybackSerialPolicy.requestKey)),
+            .init("serialPlayback", serialPlaybackActive),
+            .init("serialExclusive", exclusive),
+            .init("peerItems", peer.items().count),
+            .init("peerState", peer.timeControlStatus.rawValue), .init("peerSerial", peerSerial),
+            .init("peerRateMilli", PlaybackTrace.rateMilli(peer.rate)), .init("peerVolumeMilli", PlaybackTrace.rateMilli(peer.volume)),
+            .init("peerMuted", peer.isMuted), .init("peerHasMix", peerItem?.audioMix != nil),
+            .init("peerIsPreloaded", peerItem != nil && preloaded?.item === peerItem),
+            .init("activeItems", player.items().count), .init("retireArmed", stagedPair != nil),
+            .init("retiring", stagedRetire.hasOwner), .init("outgoing", outgoing != nil),
+            .init("otherAudioPlaying", AVAudioSession.sharedInstance().isOtherAudioPlaying)]
     }
 
     nonisolated private static func traceRouteFamily(_ ports: [AVAudioSession.Port]) -> StaticString {
@@ -707,6 +741,37 @@ final class PlaybackEngine {
     /// Кроссфейд, секунды (0 — выкл), бесшовность и нормализация — из настроек.
     @ObservationIgnored private var crossfade: Double = 0
     @ObservationIgnored private var gapless = true
+    /// Local request sampled only at an accepted logical track boundary. The prior transition
+    /// may finish; no subsequent ordinary transition may prepare or play a second item.
+    private(set) var serialPlaybackActive = false
+    private var effectiveGapless: Bool { PlaybackSerialPolicy.gapless(requested: gapless, serial: serialPlaybackActive) }
+    private var serialRequestedForSession: Bool {
+        PlaybackSerialPolicy.atBoundary(requested: UserDefaults.standard.bool(forKey: PlaybackSerialPolicy.requestKey), inRoom: inRoom)
+    }
+    /// A pending request fences NEW admissions immediately. An already admitted DJ
+    /// pair may finish and an already enqueued native successor may advance normally.
+    private var serialAdmissionBlocked: Bool { PlaybackSerialPolicy.blocksNewAdmission(active: serialPlaybackActive, requested: serialRequestedForSession) }
+
+    private func sampleSerialPlayback() {
+        serialPlaybackActive = serialRequestedForSession
+    }
+
+    /// Enable on an idle current owner without any media mutation. Never remove a queued
+    /// native successor (AVPlayer may advance between checks), never cancel an audible pair.
+    /// Disabling is sampled on the next track boundary to avoid starting a late transition.
+    private func adoptSerialPlaybackIfIdle() {
+        guard serialRequestedForSession, !serialPlaybackActive,
+              let currentItem, player.currentItem === currentItem, preloaded == nil,
+              outgoing == nil, stagedPair == nil, !stagedRetire.hasOwner,
+              standby.items().isEmpty, standby.rate == 0, standby.timeControlStatus == .paused,
+              blend.phase == .idle || blend.phase == .planned || blend.phase == .fallback else { return }
+        // An unstarted plan has no audible B or active DSP program. Closing it only
+        // abandons planning; the currently playing item's output is left untouched.
+        if blend.phase == .planned || blend.phase == .fallback { blend.cancel(reason: "serial_diagnostic") }
+        preloadLease.invalidate()
+        serialPlaybackActive = true
+        outputSnapshot("output.serial_enabled")
+    }
     @ObservationIgnored private var normalize = true
     @ObservationIgnored private var waveOffline: Bool?
     /// Возвращение после звонка: с какого момента нарастает громкость.
@@ -775,7 +840,15 @@ final class PlaybackEngine {
             guard let self, let attempt = self.currentTrace, attempt.generation == self.loadToken,
                   let item = self.currentItem, self.player.currentItem === item else { return }
             Journal.shared.trace(attempt, "rate.result", [.init("deck", self.active), .init("phase", tag: m.phase),
-                .init("waitedMs", m.waitedMs), .init("writeMs", m.writeMs), .init("protectedMute", m.protectedMute),
+                .init("waitedMs", m.waitedMs), .init("writeMs", m.writeMs),
+                .init("writeCallUs", m.writeCallUs),
+                .init("beforeAlgorithm", m.contextBefore.algorithm.rawValue), .init("afterAlgorithm", m.contextAfter.algorithm.rawValue),
+                .init("beforeState", m.contextBefore.state.rawValue), .init("afterState", m.contextAfter.state.rawValue),
+                .init("beforeRateMilli", PlaybackTrace.rateMilli(m.contextBefore.actualRate)),
+                .init("afterRateMilli", PlaybackTrace.rateMilli(m.contextAfter.actualRate)),
+                .init("beforeDefaultMilli", PlaybackTrace.rateMilli(m.contextBefore.defaultRate)),
+                .init("afterDefaultMilli", PlaybackTrace.rateMilli(m.contextAfter.defaultRate)),
+                .init("protectedMute", m.protectedMute),
                 .init("step", m.step), .init("fromMilli", PlaybackTrace.rateMilli(m.from)),
                 .init("requestedMilli", PlaybackTrace.rateMilli(m.requested)), .init("actualMilli", PlaybackTrace.rateMilli(m.actual))])
         }
@@ -1703,7 +1776,12 @@ final class PlaybackEngine {
             let ports = session.currentRoute.outputs.map(\.portType)
             var fields: [PlaybackTrace.Field] = [.init("outputs", ports.count), .init("route", fixed: Self.traceRouteFamily(ports)),
                 .init("bluetooth", ports.contains(.bluetoothA2DP) || ports.contains(.bluetoothHFP) || ports.contains(.bluetoothLE)),
-                .init("speaker", ports.contains(.builtInSpeaker)), .init("channels", session.outputNumberOfChannels)]
+                .init("speaker", ports.contains(.builtInSpeaker)), .init("channels", session.outputNumberOfChannels),
+                .init("sampleRateHz", PlaybackFlight.ms(session.sampleRate / 1000)),
+                .init("bufferUsec", PlaybackFlight.ms(session.ioBufferDuration * 1000)),
+                .init("latencyUsec", PlaybackFlight.ms(session.outputLatency * 1000)),
+                .init("systemMono", UIAccessibility.isMonoAudioEnabled), .init("sessionPrepared", sessionActivation.ready),
+                .init("serialPlayback", serialPlaybackActive)]
             if let routeReason { fields.append(.init("reason", Int(routeReason.rawValue))) }
             if let previous { fields.append(.init("previous", fixed: previous)) }
             Journal.shared.trace(trace, "session.route", fields)
@@ -1862,6 +1940,7 @@ final class PlaybackEngine {
             pos = target
         }
         guard let track = current else { return }
+        sampleSerialPlayback()
         loadToken += 1
         let token = loadToken
         loadIntent = newLoadIntent(autoplay: autoplay, fresh: fresh, userSelection: userSelection)
@@ -1882,6 +1961,13 @@ final class PlaybackEngine {
         rateReturn.cancel()
         dropPreload()
         stopOutgoing()
+        // Explicit new load is the safe cut, not a timer or missing-sound marker.
+        // A pre-promotion cancel can still have a delayed release; stop only the
+        // inactive physical player now, before installing the serial owner.
+        if serialPlaybackActive, !standby.items().isEmpty || standby.rate != 0 {
+            standby.pause()
+            standby.removeAllItems()
+        }
         fadeIn = nil
         // звук — стоп сразу, но сам элемент снимаем, только когда есть ссылка на новый (Б1): пока ссылки нет,
         // на экране блокировки — прежняя обложка, а фоновая задача держит процесс, пока идёт запрос
@@ -1908,7 +1994,7 @@ final class PlaybackEngine {
         beginClockTrace(trace)
         logMarkedAction("load")
         Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue),
-            .init("autoplay", autoplay), .init("fresh", fresh), .init("safe", safe), .init("broken", broken),
+            .init("serialPlayback", serialPlaybackActive), .init("autoplay", autoplay), .init("fresh", fresh), .init("safe", safe), .init("broken", broken),
             .init("prepared", prepared?.ref == track.ref), .init("offlineMode", OfflineFlag.isOn)])
         Task {
             do {
@@ -2185,6 +2271,7 @@ final class PlaybackEngine {
         // Тик, уже поставленный в очередь до паузы или звонка, ещё обновляет позицию,
         // но не должен заново начинать подготовку B после остановки контроллера.
         guard duration > 0, loadIntent.autoplay, !sessionActivation.interrupted else { return }
+        adoptSerialPlaybackIfIdle()
         topUpFixedTempo()
         // сведение ведёт переход само — обычная подгрузка и кроссфейд не нужны
         if considerBlend(seconds: seconds) { return }
@@ -2215,13 +2302,13 @@ final class PlaybackEngine {
     /// выключено (и нет кроссфейда) — следующий грузится, когда текущий кончился, с короткой паузой.
     /// Таймер сна «конец трека» — следующий не подгружается.
     private func preloadNext() {
-        guard preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
+        guard !serialAdmissionBlocked, preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
               Date() >= preloadRetryAt, sleep?.isEndOfTrack != true, let currentItem,
               player.currentItem === currentItem,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               target != pos, order.indices.contains(target), tracks.indices.contains(order[target]) else { return }
         let track = tracks[order[target]]
-        guard gapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
+        guard effectiveGapless || (overlapSec > 0 && !needsSingleDeckFallback(to: track.ref)) else { return }
         let token = loadToken
         let lease = preloadLease.begin(position: target, ref: track.ref)
         let trace = traceAttempt(.preload, ref: track.ref)
@@ -2229,7 +2316,7 @@ final class PlaybackEngine {
         Task {
             defer { self.preloadLease.finish(lease) }
             @MainActor func stillOwnsRequest() -> Bool {
-                self.preloadLease.owns(lease) && token == self.loadToken && self.currentItem === currentItem &&
+                !self.serialAdmissionBlocked && self.preloadLease.owns(lease) && token == self.loadToken && self.currentItem === currentItem &&
                     self.player.currentItem === currentItem && self.preloaded == nil && self.outgoing == nil &&
                     self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: track.ref)
             }
@@ -2257,7 +2344,7 @@ final class PlaybackEngine {
             Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
             // После неудачного сведения не переиспользуем вторую деку для обычного кроссфейда.
             let overlap = self.overlapSec > 0 && !self.needsSingleDeckFallback(to: track.ref)
-            guard self.gapless || overlap else { return }
+            guard self.effectiveGapless || overlap else { return }
             self.preloadFailure = nil
             let source = playable.source
             let item = self.makeItem(source)
@@ -2298,7 +2385,7 @@ final class PlaybackEngine {
     /// Кроссфейд: ушедшая дека затихает за span секунд, подгруженный во второй деке начинает играть и
     /// нарастает. Для истории и волны ушедший трек — дослушан.
     private func startCrossfade(span: Double) {
-        guard InstalledBuildAccess.shared.permitsUse, let next = preloaded, next.onStandby else { return }
+        guard !serialAdmissionBlocked, InstalledBuildAccess.shared.permitsUse, let next = preloaded, next.onStandby else { return }
         guard order.indices.contains(next.pos), !needsSingleDeckFallback(to: tracks[order[next.pos]].ref) else {
             dropPreload()
             return
@@ -2333,11 +2420,13 @@ final class PlaybackEngine {
     private func advance(to next: Preloaded) {
         closeStagedRetire()
         pos = next.pos
+        sampleSerialPlayback()
         loadToken += 1
         let trace = traceAttempt(.promoted, ref: next.ref)
         beginClockTrace(trace)
         expectClock(trace)
         var handoff: [PlaybackTrace.Field] = [.init("standby", next.onStandby), .init("hls", next.hls),
+            .init("serialPlayback", serialPlaybackActive),
             .init("via", tag: next.via?.service.rawValue)]
         if next.forBlend { handoff.append(.init(blendID: blend.traceId)) }
         Journal.shared.trace(trace, "handoff", handoff + Self.traceItem(next.item))
@@ -2466,7 +2555,7 @@ final class PlaybackEngine {
         }
         // A pending beatmix cue must not turn into a raw advance at a
         // transition-only offset when the outgoing item has ended.
-        if preloaded?.forBlend == true { dropPreload() }
+        if serialPlaybackActive || preloaded?.forBlend == true || (serialRequestedForSession && preloaded?.onStandby == true) { dropPreload() }
         if let next = preloaded, next.onStandby, !next.withoutOverlap,
            order.indices.contains(next.pos), needsSingleDeckFallback(to: tracks[order[next.pos]].ref) {
             dropPreload()
@@ -2492,8 +2581,8 @@ final class PlaybackEngine {
         }
         let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false)
         let nextRef = target.map { tracks[order[$0]].ref }
-        if let reason = PreloadMiss.reason(PreloadMiss.Facts(
-            hasNext: target != nil, gapless: gapless || overlapSec > 0, preloading: preloadLease.isActive,
+        if !serialPlaybackActive, let reason = PreloadMiss.reason(PreloadMiss.Facts(
+            hasNext: target != nil, gapless: effectiveGapless || overlapSec > 0, preloading: preloadLease.isActive,
             failure: preloadFailure.flatMap { $0.ref == nextRef ? $0.reason : nil },
             blend: blendOn, durationKnown: duration > 0, topUpPending: autoplayLoading || waveMoreLoading)) {
             CrashLog.warn("следующий не подгружен заранее: \(reason)")
@@ -2982,7 +3071,7 @@ final class PlaybackEngine {
         gapless = settings.bool("audio.gapless")
         normalize = settings.bool("audio.normalize")
         // подгруженный лежит не там, где нужен новому режиму (очередь деки ⇄ вторая дека) — подгрузить заново
-        if let preloaded, preloaded.onStandby != (overlapSec > 0) || (!gapless && overlapSec == 0) { dropPreload() }
+        if let preloaded, serialPlaybackActive || preloaded.onStandby != (overlapSec > 0) || (!effectiveGapless && overlapSec == 0) { dropPreload() }
         // громкость — вне слежения за настройками (иначе оно подписалось бы на позицию и очередь)
         if wasCrossfade != crossfade || wasNormalize != normalize { Task { self.updateFades() } }
         let offline = settings.bool("storage.wave_offline")
@@ -3340,6 +3429,7 @@ final class PlaybackEngine {
         flightOldItem = nil; flightNextItem = nil
         currentTrace = nil
         traceIdentity = PlaybackTrace.Identity()
+        serialPlaybackActive = false
         Journal.shared.clearPlaybackTrace(through: traceSequence)
         // идущий старт Mix принадлежит прежнему аккаунту: отменить и погасить индикатор (токен — чтобы его defer не мешал)
         cancelWaveStart()
@@ -3443,7 +3533,8 @@ extension PlaybackEngine: BlendHost {
 
     /// Длина наложения для обычного перехода: кроссфейд из настроек, а со сведением — запасной, если пара не сложится.
     fileprivate var overlapSec: Double {
-        crossfade > 0 ? crossfade : (blendOn ? BlendPrefs.crossfadeDefaultSec : 0)
+        PlaybackSerialPolicy.overlap(requested: crossfade > 0 ? crossfade : (blendOn ? BlendPrefs.crossfadeDefaultSec : 0),
+                                     serial: serialPlaybackActive)
     }
 
     /// Дек сведения у элемента: один на элемент, отпущенные выбрасываются.
@@ -3463,6 +3554,14 @@ extension PlaybackEngine: BlendHost {
     fileprivate func considerBlend(seconds: Double) -> Bool {
         guard let track = current, let currentItem, loopMode != .one else { return false }
         BlendPartyStore.shared.step()
+        // If serial mode became active on an already accepted promotion, let the old
+        // transition complete. No new planning or preroll may start on this owner.
+        if serialAdmissionBlocked {
+            // Do not touch already admitted preroll/audio. A planned but not yet
+            // started transition cannot obtain a second output after the request.
+            if blend.phase == .planned { blend.cancel(reason: "serial_diagnostic") }
+            return blend.isActive || blend.phase == .prerolling
+        }
         let next = upNext.first?.ref
         let on = blendOn
         if on {
@@ -3616,6 +3715,8 @@ extension PlaybackEngine: BlendHost {
         BlendTaskTimer(sec, run)
     }
 
+    func ownTempoTransitionReady() -> Bool { rateReturn.phase == .idle }
+
     func settings() -> BlendSettings {
         let store = SettingsStore.shared
         func raw(_ key: String) -> Any? {
@@ -3632,6 +3733,7 @@ extension PlaybackEngine: BlendHost {
             tempo: raw("audio.blend_tempo"), key: raw("audio.blend_key"), timing: raw("audio.blend_timing"), startBefore: raw("audio.blend_start_before")
         ))
         settings.ratings = BlendRatings.shared.balance
+        settings.keepOwnTempo = SonarDeep.amDev && UserDefaults.standard.bool(forKey: BlendSettings.ownTempoDiagnosticKey)
         return settings
     }
 
@@ -3651,7 +3753,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
-        guard let currentItem, player.currentItem === currentItem, sleep?.isEndOfTrack != true,
+        guard !serialAdmissionBlocked, let currentItem, player.currentItem === currentItem, sleep?.isEndOfTrack != true,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: ref) else {
             done(nil)
@@ -3669,7 +3771,7 @@ extension PlaybackEngine: BlendHost {
         let task = Task { @MainActor in
             defer { self.preloadLease.finish(lease) }
             @MainActor func stillOwnsRequest() -> Bool {
-                self.preloadLease.owns(lease) && token == self.loadToken && blendToken == self.blend.generation &&
+                !self.serialPlaybackActive && self.preloadLease.owns(lease) && token == self.loadToken && blendToken == self.blend.generation &&
                     self.currentItem === currentItem && self.player.currentItem === currentItem &&
                     self.sleep?.isEndOfTrack != true && self.preloadTargetMatches(target, ref: ref)
             }
@@ -3762,7 +3864,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
-        guard let next = preloaded, next.forBlend, next.onStandby,
+        guard !serialPlaybackActive, let next = preloaded, next.forBlend, next.onStandby,
               let incoming = deck as? BlendPlayerDeck, incoming.item === next.item,
               blendDecks[ObjectIdentifier(next.item)] === incoming,
               incoming.player === standby, standby.currentItem === next.item,

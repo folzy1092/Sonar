@@ -15,6 +15,7 @@ struct AudioSettingsView: View {
     @State private var picker: Pick?
     @State private var showEqualizer = false
     @State private var showHeadphones = false
+    @AppStorage(PlaybackSerialPolicy.requestKey) private var serialRequested = false
 
     private var quality: AudioQuality { .current(settings) }
 
@@ -98,6 +99,20 @@ struct AudioSettingsView: View {
                 BlendSettingsCard()
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
+
+            PlayerCard(title: t("Диагностика звука"), footer: t("В следующем треке без сведения, кроссфейда и бесшовной подгрузки. Возможна пауза. Настройки переходов сохраняются. Не действует в комнатах и не гарантирует устранение тишины.")) {
+                PlayerToggleRow(icon: .sliders, title: t("Один проигрыватель"),
+                                subtitle: t("Уже начатый переход завершится. Только на этом iPhone."),
+                                isOn: $serialRequested)
+                if serialRequested != engine.serialPlaybackActive {
+                    Text(t("Новые переходы не начнутся. Уже подгруженный трек или начатый переход может доиграть; выключение вступит в силу при смене трека."))
+                        .sonarFont(.meta)
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 10)
+                }
+            }
+            .cascade(5)
 
             PlayerCard(title: "Звук") {
                 PlayerPickRow(title: "Эквалайзер", value: equalizerSummary, icon: .sliders) { showEqualizer = true }

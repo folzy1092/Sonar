@@ -8,6 +8,8 @@ struct CircleButton: View {
     var iconSize: CGFloat = 22
     var filled = false
     var label: String = ""
+    // Только элементы хрома; другие круглые действия сохраняют прежнюю поверхность.
+    var chromeMaterial = false
     let action: @MainActor () -> Void
 
     var body: some View {
@@ -15,7 +17,10 @@ struct CircleButton: View {
             SonarIcon(icon, filled: filled, size: iconSize)
                 .foregroundStyle(Theme.text)
                 .frame(width: size, height: size)
-                .background(Theme.raised.opacity(0.92), in: Circle())
+                .background {
+                    if chromeMaterial { GlassFill(shape: Circle()) }
+                    else { Circle().fill(Theme.raised.opacity(0.92)) }
+                }
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle(scale: 0.9))

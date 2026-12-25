@@ -2,6 +2,13 @@
 
 extension I18n {
     static let journalEN: [String: String] = [
+        "Диагностика звука": "Audio diagnostics",
+        "Один проигрыватель": "Single player",
+        "В следующем треке без сведения, кроссфейда и бесшовной подгрузки. Возможна пауза. Настройки переходов сохраняются. Не действует в комнатах и не гарантирует устранение тишины.": "The next track plays without DJ blending, crossfade or gapless preloading. There may be a pause. Your transition settings are kept. Does not apply in rooms or guarantee a fix for silence.",
+        "Уже начатый переход завершится. Только на этом iPhone.": "An existing transition will finish. Only on this iPhone.",
+        "Новые переходы не начнутся. Уже подгруженный трек или начатый переход может доиграть; выключение вступит в силу при смене трека.": "No new transitions will start. A preloaded track or existing transition may finish; turning off takes effect on the next track.",
+        "Сведение без изменения темпа": "Blend without tempo changes",
+        "Dev: со следующего перехода каждый трек играет на своей выбранной скорости, без синхронизации долей. Кривые сведения остаются. Это не плавное управление темпом.": "Dev: from the next transition, each track plays at its selected speed, without beat synchronization. Mixing curves remain. This is not a gradual tempo ramp.",
         "Проход прерван из-за изменения аудиовыхода или аудиосессии. Начни заново.": "Trial interrupted by an audio output or session change. Start again.",
         "Тест единого аудиовыхода": "Single audio output test",
         "Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера.": "Close and reopen Sonar. One test launch with two downloaded tracks, without the normal player.",
@@ -36,6 +43,13 @@ extension I18n {
         "Скопировать ещё раз": "Copy again",
     ]
     static let journalUK: [String: String] = [
+        "Диагностика звука": "Діагностика звуку",
+        "Один проигрыватель": "Один програвач",
+        "В следующем треке без сведения, кроссфейда и бесшовной подгрузки. Возможна пауза. Настройки переходов сохраняются. Не действует в комнатах и не гарантирует устранение тишины.": "Наступний трек без зведення, кросфейду та безшовного завантаження. Можлива пауза. Налаштування переходів зберігаються. Не діє в кімнатах і не гарантує усунення тиші.",
+        "Уже начатый переход завершится. Только на этом iPhone.": "Уже розпочатий перехід завершиться. Лише на цьому iPhone.",
+        "Новые переходы не начнутся. Уже подгруженный трек или начатый переход может доиграть; выключение вступит в силу при смене трека.": "Нові переходи не почнуться. Попередньо завантажений трек або розпочатий перехід може дограти; вимкнення набуде чинності при зміні треку.",
+        "Сведение без изменения темпа": "Зведення без зміни темпу",
+        "Dev: со следующего перехода каждый трек играет на своей выбранной скорости, без синхронизации долей. Кривые сведения остаются. Это не плавное управление темпом.": "Dev: з наступного переходу кожен трек грає на вибраній швидкості, без синхронізації долей. Криві зведення залишаються. Це не плавна зміна темпу.",
         "Проход прерван из-за изменения аудиовыхода или аудиосессии. Начни заново.": "Прохід перервано через зміну аудіовиходу або аудіосесії. Почни заново.",
         "Тест единого аудиовыхода": "Тест єдиного аудіовиходу",
         "Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера.": "Закрий і знову відкрий Sonar. Один запуск тесту двох завантажених треків без звичайного плеєра.",
@@ -70,6 +84,13 @@ extension I18n {
         "Скопировать ещё раз": "Скопіювати ще раз",
     ]
     static let journalES: [String: String] = [
+        "Диагностика звука": "Diagnóstico de audio",
+        "Один проигрыватель": "Un solo reproductor",
+        "В следующем треке без сведения, кроссфейда и бесшовной подгрузки. Возможна пауза. Настройки переходов сохраняются. Не действует в комнатах и не гарантирует устранение тишины.": "La siguiente pista se reproduce sin mezcla DJ, fundido cruzado ni precarga sin pausas. Puede haber una pausa. Se conservan los ajustes de transición. No se aplica en salas ni garantiza resolver el silencio.",
+        "Уже начатый переход завершится. Только на этом iPhone.": "Se completará la transición ya iniciada. Solo en este iPhone.",
+        "Новые переходы не начнутся. Уже подгруженный трек или начатый переход может доиграть; выключение вступит в силу при смене трека.": "No se iniciarán nuevas transiciones. Una pista precargada o transición ya iniciada puede terminar; al desactivar, el cambio se aplica en la siguiente pista.",
+        "Сведение без изменения темпа": "Mezcla sin cambios de tempo",
+        "Dev: со следующего перехода каждый трек играет на своей выбранной скорости, без синхронизации долей. Кривые сведения остаются. Это не плавное управление темпом.": "Dev: desde la siguiente transición, cada pista suena a su velocidad seleccionada, sin sincronizar los pulsos. Se mantienen las curvas de mezcla. No es un cambio progresivo de tempo.",
         "Проход прерван из-за изменения аудиовыхода или аудиосессии. Начни заново.": "Prueba interrumpida por un cambio de salida o sesión de audio. Empieza de nuevo.",
         "Тест единого аудиовыхода": "Prueba de salida de audio única",
         "Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера.": "Cierra y vuelve a abrir Sonar. Una sesión de prueba con dos pistas descargadas, sin el reproductor habitual.",
@@ -104,6 +125,13 @@ extension I18n {
         "Скопировать ещё раз": "Copiar otra vez",
     ]
     static let journalDE: [String: String] = [
+        "Диагностика звука": "Audio-Diagnose",
+        "Один проигрыватель": "Ein einzelner Player",
+        "В следующем треке без сведения, кроссфейда и бесшовной подгрузки. Возможна пауза. Настройки переходов сохраняются. Не действует в комнатах и не гарантирует устранение тишины.": "Der nächste Titel wird ohne DJ-Mix, Überblendung oder lückenloses Vorladen abgespielt. Eine Pause ist möglich. Die Übergangseinstellungen bleiben erhalten. Gilt nicht in Räumen und garantiert keine Behebung von Tonaussetzern.",
+        "Уже начатый переход завершится. Только на этом iPhone.": "Ein bereits begonnener Übergang wird beendet. Nur auf diesem iPhone.",
+        "Новые переходы не начнутся. Уже подгруженный трек или начатый переход может доиграть; выключение вступит в силу при смене трека.": "Es beginnen keine neuen Übergänge. Ein vorgeladener Titel oder bereits begonnener Übergang kann beendet werden; das Ausschalten gilt ab dem nächsten Titel.",
+        "Сведение без изменения темпа": "Übergang ohne Tempoänderung",
+        "Dev: со следующего перехода каждый трек играет на своей выбранной скорости, без синхронизации долей. Кривые сведения остаются. Это не плавное управление темпом.": "Dev: Ab dem nächsten Übergang läuft jeder Titel mit seiner gewählten Geschwindigkeit, ohne Taktsynchronisierung. Die Mischkurven bleiben erhalten. Dies ist keine gleitende Tempoanpassung.",
         "Проход прерван из-за изменения аудиовыхода или аудиосессии. Начни заново.": "Versuch durch Änderung des Audioausgangs oder der Audiositzung unterbrochen. Starte erneut.",
         "Тест единого аудиовыхода": "Test eines Audioausgangs",
         "Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера.": "Schließe Sonar und öffne es erneut. Ein Teststart mit zwei Downloads ohne normalen Player.",
@@ -138,6 +166,13 @@ extension I18n {
         "Скопировать ещё раз": "Nochmal kopieren",
     ]
     static let journalPL: [String: String] = [
+        "Диагностика звука": "Diagnostyka dźwięku",
+        "Один проигрыватель": "Jeden odtwarzacz",
+        "В следующем треке без сведения, кроссфейда и бесшовной подгрузки. Возможна пауза. Настройки переходов сохраняются. Не действует в комнатах и не гарантирует устранение тишины.": "Następny utwór bez miksowania DJ, przenikania i bezprzerwowego wczytywania. Może wystąpić przerwa. Ustawienia przejść pozostają zachowane. Nie działa w pokojach ani nie gwarantuje usunięcia ciszy.",
+        "Уже начатый переход завершится. Только на этом iPhone.": "Rozpoczęte przejście zostanie zakończone. Tylko na tym iPhonie.",
+        "Новые переходы не начнутся. Уже подгруженный трек или начатый переход может доиграть; выключение вступит в силу при смене трека.": "Nie rozpoczną się nowe przejścia. Wczytany utwór lub rozpoczęte przejście może się zakończyć; wyłączenie obowiązuje od następnego utworu.",
+        "Сведение без изменения темпа": "Miksowanie bez zmian tempa",
+        "Dev: со следующего перехода каждый трек играет на своей выбранной скорости, без синхронизации долей. Кривые сведения остаются. Это не плавное управление темпом.": "Dev: od następnego przejścia każdy utwór odtwarza się z wybraną prędkością, bez synchronizacji uderzeń. Krzywe miksowania pozostają. To nie jest płynna zmiana tempa.",
         "Проход прерван из-за изменения аудиовыхода или аудиосессии. Начни заново.": "Próba przerwana przez zmianę wyjścia lub sesji audio. Zacznij ponownie.",
         "Тест единого аудиовыхода": "Test jednego wyjścia audio",
         "Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера.": "Zamknij i ponownie otwórz Sonar. Jedno uruchomienie testu dwóch pobranych utworów bez zwykłego odtwarzacza.",

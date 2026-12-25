@@ -70,6 +70,8 @@ struct PlanOpts: Hashable, Sendable {
     var ratings: [BlendKind: Double] = [:]
     var timing: BlendTiming? = nil
     var vocalsA: BlendVocalTiming? = nil
+    /// Explicit local continuity experiment: replan on each track's actual target rate.
+    var keepOwnTempo = false
 }
 
 struct TransitionPlan: Codable, Hashable, Sendable {
@@ -334,7 +336,7 @@ struct BlendPair {
         let diff = abs(tempoB / beatRatio / tempoA - 1)
         let tol = max(0, opts.tempoTolPct) / 100
         tempoScore = tol > 0 ? BlendMath.clamp(1 - diff / tol, 0, 1) : (diff < 1e-6 ? 1 : 0)
-        syncOk = diff <= tol + 1e-9 && a.gridStable && b.gridStable
+        syncOk = !opts.keepOwnTempo && diff <= tol + 1e-9 && a.gridStable && b.gridStable
         let driftA = Self.drift(opts.linkedA, opts.rateA)
         // в синке B играет со скоростью, при которой его доли совпадают с долями A
         let syncRateB = (tempoA * beatRatio) / b.bpm

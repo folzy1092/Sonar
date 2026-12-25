@@ -12,6 +12,8 @@ final class PlaybackStagedRetire<Owner: AnyObject> {
     private var perform: ((Stage, Bool) -> Void)?
     private var timers: [BlendTimer] = []
 
+    var hasOwner: Bool { owner != nil }
+
     func owns(_ candidate: Owner) -> Bool { owner === candidate }
 
     // Do not let a near-end item auto-advance its AVQueuePlayer while parked.

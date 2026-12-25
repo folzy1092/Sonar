@@ -17,10 +17,10 @@ extension SettingsDefaults {
         "appearance.background": .string("cover_color"),
         "appearance.bg_dim": .int(0),
         "appearance.bg_blur": .int(0),
-        // iPhone: панели стеклом с самого начала (на ПК прозрачность окна по умолчанию выключена)
-        "appearance.glass": .bool(true),
+        // iPhone: общий материал интерфейса и плеера по умолчанию матовый.
+        "appearance.glass": .bool(false),
         "appearance.glass_type": .string("ultra"),
-        "appearance.opacity": .int(80),
+        "appearance.opacity": .int(PlayerSurfacePreferences.appearanceDefaultOpacity),
         "appearance.tab_style": .string("floating"),
         "tabs.adapt": .bool(false),
         "tabs.collapse": .bool(true),

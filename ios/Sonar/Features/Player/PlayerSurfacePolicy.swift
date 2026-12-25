@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local, platform-stable preferences for player surfaces. Independent of the layout and general appearance glass.
+/// Общий материал интерфейса и плеера iPhone. Старый локальный ключ сохранён для совместимости.
 enum PlayerSurfaceMaterial: String, CaseIterable, Sendable {
     case matte, glass
     static let key = "player.surface_material"
@@ -11,12 +11,25 @@ enum PlayerSurfaceMaterial: String, CaseIterable, Sendable {
 struct PlayerSurfacePreferences: Equatable, Sendable {
     static let opacityKey = "player.surface_opacity"
     static let defaultOpacity = 35
+    static let appearanceDefaultOpacity = 80
     let material: PlayerSurfaceMaterial
     let opacity: Int
 
     init(material: String, opacity: Double?) {
         self.material = PlayerSurfaceMaterial.resolve(material)
         self.opacity = Self.clampOpacity(opacity)
+    }
+
+    /// Явный выбор интерфейса имеет приоритет; старые значения читаем только при его отсутствии.
+    /// Не удаляем локальные ключи плеера и не записываем их автоматически в синхронизируемые настройки.
+    static func unified(appearanceGlass: Bool?, appearanceOpacity: Double?,
+                        legacyMaterial: String?, legacyOpacity: Double?) -> Self {
+        let material = appearanceGlass.map { $0 ? PlayerSurfaceMaterial.glass : .matte }
+            ?? PlayerSurfaceMaterial.resolve(legacyMaterial ?? "")
+        let usesLegacyMaterial = appearanceGlass == nil && legacyMaterial == PlayerSurfaceMaterial.glass.rawValue
+        let opacity = [appearanceOpacity, legacyOpacity].compactMap { $0 }.first { $0.isFinite }
+            ?? Double(usesLegacyMaterial ? defaultOpacity : appearanceDefaultOpacity)
+        return Self(material: material.rawValue, opacity: opacity)
     }
 
     /// Reject malformed/non-finite values before conversion to Int; accept integer range inclusively.
@@ -29,17 +42,25 @@ struct PlayerSurfacePreferences: Equatable, Sendable {
     func effectiveMaterial(reduceTransparency: Bool, increasedContrast: Bool) -> PlayerSurfaceMaterial {
         reduceTransparency || increasedContrast ? .matte : material
     }
+
+    /// При стекле нижний градиент не должен скрывать тот фон, который просит показать ползунок.
+    func chromeFadeAlpha(reduceTransparency: Bool, increasedContrast: Bool) -> Double {
+        let glass = effectiveMaterial(reduceTransparency: reduceTransparency, increasedContrast: increasedContrast) == .glass
+        return 0.92 * (glass ? tintAlpha : 1)
+    }
 }
 
 enum PlayerSurfaceRole: Equatable, Sendable {
-    case context, lyrics, controls, next, theme, miniPalette
+    case context, lyrics, controls, next, theme, miniPalette, chrome, chromePalette
 
     var onArtwork: Bool {
         switch self {
         case .context, .lyrics, .controls, .next: true
-        case .theme, .miniPalette: false
+        case .theme, .miniPalette, .chrome, .chromePalette: false
         }
     }
+
+    var isChrome: Bool { self == .chrome || self == .chromePalette }
 }
 
 /// All colors follow the active palette. Artwork controls retain their existing light ink,
@@ -80,6 +101,10 @@ enum PlayerSurfacePalette {
             initial = mix(tokens.s2, tokens.accent, by: tokens.mono ? 0.08 : 0.22)
         case .theme:
             initial = tokens.s2
+        case .chrome:
+            initial = tokens.s1
+        case .chromePalette:
+            initial = tokens.tint
         }
         let safer = darkInk(tokens: tokens, role: role) ? RGB(255, 255, 255) : RGB(0, 0, 0)
         // Keep the intended hue; only move lightness toward the safer end if a theme requires it.
@@ -97,22 +122,29 @@ enum PlayerSurfacePalette {
         return Palette.rgb(Lch(l: max(0.81, accent.l), c: tokens.mono ? 0 : accent.c, h: accent.h))
     }
 
-    /// Worst background bound, regardless of cover or the compositor's material adaptation.
-    /// This contrast scrim remains below the tint layer; the slider changes exactly the tint alpha.
-    static func scrimAlpha(_ tokens: ThemeTokens, role: PlayerSurfaceRole, tintAlpha: Double) -> Double {
+    /// Контрастная подложка под tint: для неизвестных пикселей (обложка, фон-картинка) — границы RGB;
+    /// для хрома на цветовой теме — её поверхности и цветовой градиент. Так стекло в 15% не превращается
+    /// в непрозрачную плашку на уже тёмном фоне. Системные ограничения прозрачности обрабатываются отдельно.
+    static func scrimAlpha(_ tokens: ThemeTokens, role: PlayerSurfaceRole, tintAlpha: Double,
+                           knownThemeBackdrop: Bool = false) -> Double {
         let color = matte(tokens, role: role)
         let darkText = darkInk(tokens: tokens, role: role)
         let worst = darkText ? RGB(0, 0, 0) : RGB(255, 255, 255)
         let scrim = darkText ? RGB(255, 255, 255) : RGB(0, 0, 0)
+        let backgrounds = role.isChrome && knownThemeBackdrop
+            ? themeBackdrops(tokens) : [worst, scrim]
         for step in 0...20 {
             let alpha = Double(step) / 20
-            let substrate = mix(worst, scrim, by: alpha)
-            // Bound both extremes, because custom palettes can be unusually light/dark.
-            let other = mix(scrim, scrim, by: alpha)
-            if readable(mix(substrate, color, by: tintAlpha), tokens: tokens, role: role),
-               readable(mix(other, color, by: tintAlpha), tokens: tokens, role: role) { return alpha }
+            if backgrounds.allSatisfy({ background in
+                let substrate = mix(background, scrim, by: alpha)
+                return readable(mix(substrate, color, by: tintAlpha), tokens: tokens, role: role)
+            }) { return alpha }
         }
         return 1
+    }
+
+    static func themeBackdrops(_ tokens: ThemeTokens) -> [RGB] {
+        [tokens.bg, tokens.s0, tokens.s1, tokens.s2, tokens.s3, tokens.tint, tokens.glow]
     }
 
 }

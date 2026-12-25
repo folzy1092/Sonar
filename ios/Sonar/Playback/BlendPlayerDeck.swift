@@ -74,6 +74,14 @@ final class BlendPlayerDeck: BlendDeckControl {
     }
 
     var isPaused: Bool { player.timeControlStatus == .paused }
+    var canConfigurePausedRate: Bool {
+        ownsCurrentItem && item.status == .readyToPlay && player.rate == 0 && isPaused
+    }
+    var ownTempoMediaDuration: Double? {
+        guard ownsCurrentItem else { return nil }
+        let seconds = item.duration.seconds
+        return seconds.isFinite && seconds > 0 ? seconds : nil
+    }
 
     func outputConfirmed() -> Bool {
         guard !hls, player.currentItem === item, item.status == .readyToPlay,

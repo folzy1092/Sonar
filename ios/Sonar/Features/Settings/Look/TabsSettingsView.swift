@@ -56,6 +56,7 @@ struct TabsSettingsView: View {
 /// Маленькая схема экрана с панелью выбранного стиля — перетекает при смене.
 private struct TabBarPreview: View {
     let style: TabBarStyle
+    @Environment(SettingsStore.self) private var settings
 
     var body: some View {
         GeometryReader { geo in
@@ -99,7 +100,7 @@ private struct TabBarPreview: View {
                     }
                 }
                 .frame(width: barW, height: barH)
-                .background(GlassFill(shape: shape))
+                .background(GlassFill(shape: shape, adapted: settings.bool(LookKey.tabsAdapt)))
                 .overlay(shape.stroke(Theme.line, lineWidth: 1))
                 .position(x: w / 2, y: h - bottomGap - barH / 2)
             }

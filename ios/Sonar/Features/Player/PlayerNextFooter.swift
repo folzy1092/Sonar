@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// Оформление кнопки не зависит от текущей позиции плеера: меняется только
-/// отсчет, а не строка, которую двигает MarqueeText.
+/// Капсула следующего трека: постоянная строка без обратного отсчета.
+/// Текущее и полное время остаются снаружи, доступное место занимают название и исполнитель.
 struct PlayerNextFooter: View {
     let title: String
     let artist: String
     let coverURL: String?
-    let countdown: Int?
     let openQueue: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var line: String { "\(t("Далее")): \(title)" }
-    private var accessLabel: String { artist.isEmpty ? line : "\(line), \(artist)" }
+    private var nextTitle: String { "\(t("Далее")): \(title)" }
+    private var line: String { artist.isEmpty ? nextTitle : "\(nextTitle) · \(artist)" }
+    private var accessLabel: String { artist.isEmpty ? nextTitle : "\(nextTitle), \(artist)" }
 
     var body: some View {
         Button(action: openQueue) {
@@ -29,12 +29,6 @@ struct PlayerNextFooter: View {
                     MarqueeText(text: line, font: .caption.weight(.semibold), color: Color(PlayerMetrics.text),
                                 speed: 24, gap: 24, initialPause: 1.2)
                         .layoutPriority(1)
-                }
-                if let countdown {
-                    Text(verbatim: FullPlayerView.time(Double(countdown)))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(Color(PlayerMetrics.inactive))
-                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             // Обложка физически слева при любом языке интерфейса; строка

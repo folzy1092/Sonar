@@ -91,6 +91,37 @@ final class BlendPlannerTests: XCTestCase {
         XCTAssertTrue(auto.allSatisfy { !$0.sync })
     }
 
+    func testExplicitOwnTempoModeReplansInsteadOfMutatingSyncFlag() throws {
+        for bpmB in [128.0 / 0.935, 128.0, 64.0, 256.0] {
+            let a = F.track("a", bpm: 128)
+            let b = F.track("b", bpm: bpmB)
+            let regular = plan(a, b, F.opts { $0.tempoTolPct = 12 })
+            XCTAssertTrue(regular.contains(where: { $0.sync }))
+            let own = plan(a, b, F.opts { $0.tempoTolPct = 12; $0.keepOwnTempo = true })
+            XCTAssertFalse(own.isEmpty)
+            XCTAssertTrue(own.allSatisfy { !$0.sync && [.filter, .echo, .smooth].contains($0.kind) })
+            let filter = plan(a, b, F.opts { $0.keepOwnTempo = true; $0.type = .filter })
+            XCTAssertFalse(filter.isEmpty)
+            XCTAssertTrue(filter.allSatisfy { !$0.sync && $0.kind == .filter })
+        }
+    }
+
+    func testOwnTempoPlanRejectsIncomingSourceThatEndsBeforeItsActualCurve() throws {
+        let a = F.track("a", bpm: 128)
+        let b = F.track("short", bpm: 140, nBars: 1, tailMs: 0)
+        let opts = F.opts { $0.keepOwnTempo = true; $0.type = .smooth; $0.rateB = 1.1 }
+        XCTAssertTrue(plan(a, b, opts).isEmpty)
+        let long = F.track("long", bpm: 140, nBars: 64)
+        let choices = plan(a, long, opts)
+        XCTAssertFalse(choices.isEmpty)
+        for choice in choices {
+            let needed = BlendPlanner.ownTempoRequiredBMs(choice, anA: a,
+                rateA: opts.rateA, rateB: opts.rateB)
+            XCTAssertLessThanOrEqual(needed, long.durationMs)
+            XCTAssertGreaterThan(needed, choice.inMs)
+        }
+    }
+
     func testBassSwapLooksForBDrop() throws {
         let base = F.track("ym:b")
         func with(_ phrases: [BlendPhrase]) -> BlendAnalysis {

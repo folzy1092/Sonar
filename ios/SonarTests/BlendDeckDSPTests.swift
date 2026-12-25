@@ -185,6 +185,23 @@ final class BlendDeckDSPTests: XCTestCase {
         XCTAssertEqual(map.bar(atMs: 9000), 3.5, accuracy: eps)
     }
 
+    func testOwnTempoMapKeepsGainCurveOnSameWallClockWithUnequalRates() throws {
+        let a = BlendFixtures.track("a", bpm: 128)
+        let b = BlendFixtures.track("b", bpm: 128 / 0.935)
+        let rateA = 1.15, rateB = 0.9
+        let plan = try XCTUnwrap(BlendPlanner.plan(a, b, opts: BlendFixtures.opts {
+            $0.keepOwnTempo = true; $0.rateA = rateA; $0.rateB = rateB; $0.type = .filter
+        }).first)
+        let am = BlendBarMap.a(plan, a)
+        let bm = BlendBarMap.bOwnTempo(plan, a, rateA: rateA, rateB: rateB)
+        for seconds in stride(from: 0.0, through: 12.0, by: 0.125) {
+            let wallMs = 1000 * seconds
+            let aMedia = plan.outMs + Double(plan.inAtBar) * BlendPlanner.barMs(a) + wallMs * rateA
+            let bMedia = plan.inMs + wallMs * rateB
+            XCTAssertEqual(am.bar(atMs: aMedia), bm.bar(atMs: bMedia), accuracy: eps)
+        }
+    }
+
     func testIdleWithoutProgram() {
         var auto = BlendDeckAutomation()
         XCTAssertTrue(auto.isIdle)
