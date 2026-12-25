@@ -49,13 +49,13 @@ describe('комната: роли', () => {
     expect(err(played, 'host', { type: 'play' })).toBe('noop')
   })
 
-  it('передача лидера: новый лидер управляет, старый — нет, позиция не прыгает', () => {
+  it('при передаче пульта пауза остаётся у хоста, позиция не прыгает', () => {
     const r = ok(applyOp(room(), 'host', { type: 'play', position_ms: 10_000 }, 2000))
     const passed = ok(applyOp(r, 'host', { type: 'leader.set', username: 'ann' }, 5000))
     expect(passed.leader).toBe('ann')
     expect(anchorPosition(passed, 5000)).toBe(13_000)
-    expect(can(passed, 'ann', 'pause')).toBe(true)
-    expect(can(passed, 'host', 'pause')).toBe(false)
+    expect(can(passed, 'ann', 'pause')).toBe(false)
+    expect(can(passed, 'host', 'pause')).toBe(true)
     // хост всё равно раздаёт роли
     expect(can(passed, 'host', 'leader.set')).toBe(true)
     expect(err(passed, 'host', { type: 'leader.set', username: 'nope' })).toBe('no_user')
@@ -172,5 +172,55 @@ describe('перенос и очистка очереди', () => {
     expect(empty).toEqual({ ...r, playing: false, queue: [], pos: 0, rev: r.rev + 1,
       anchor: { server_ts_ms: 1500, position_ms: 0 } })
     expect(err(empty, 'host', { type: 'queue.clear' })).toBe('noop')
+  })
+})
+
+describe('общий пульт и скорость', () => {
+  it('хост сохраняет управление, у ведущего нет прав на роли и скорость без явного DJ', () => {
+    const r = ok(applyOp(room(), 'host', { type: 'leader.set', username: 'ann' }, 1100))
+    for (const op of ['seek', 'jump', 'next', 'prev'] as const) {
+      expect(can(r, 'host', op)).toBe(true)
+      expect(can(r, 'ann', op)).toBe(true)
+      expect(can(r, 'dj', op)).toBe(false)
+    }
+    for (const op of ['leader.set', 'dj.set', 'pause', 'play', 'queue.clear'] as const) {
+      expect(can(r, 'host', op)).toBe(true)
+      expect(can(r, 'ann', op)).toBe(false)
+      expect(can(r, 'dj', op)).toBe(false)
+    }
+    expect(can(r, 'ann', 'speed.set')).toBe(false)
+    expect(can(r, 'dj', 'speed.set')).toBe(true)
+    const granted = ok(applyOp(r, 'host', {type:'dj.set', username:'ann', on:true}, 1300))
+    expect(can(granted, 'ann', 'speed.set')).toBe(true)
+    expect(can({...granted, speed: undefined}, 'host', 'speed.set')).toBe(false)
+  })
+
+  it('скорость на паузе, подхват на ходу и расчёт паузы от якоря', () => {
+    const r = room()
+    expect(r.speed).toBe(1)
+    const fast = ok(applyOp(r, 'dj', {type:'speed.set', speed:1.25}, 2000))
+    expect(fast.playing).toBe(false)
+    const live = ok(applyOp(fast, 'host', {type:'play'}, 3000))
+    expect(err(live, 'host', {type:'play', position_ms:5}, 4000)).toBe('noop')
+    expect(anchorPosition(live, 3002)).toBe(3)
+    const fast2 = ok(applyOp(live, 'host', {type:'speed.set', speed:1.75}, 13000))
+    expect(fast2.anchor).toEqual({server_ts_ms:13000, position_ms:12500})
+    const paused = ok(applyOp(fast2, 'host', {type:'pause',position_ms:2}, 15000))
+    expect(anchorPosition(paused, 18000)).toBe(16000)
+    expect(anchorPosition({...live, speed:undefined},13000)).toBe(10000)
+  })
+
+  it('передача и возврат пульта и смена скорости не ускоряют назначенный старт', () => {
+    const live = ok(applyOp(room(), 'host', {type:'play'}, 1000))
+    const ready = ok(applyOp(live, 'host', {type:'next'}, 1200))
+    const handed = ok(applyOp(ready, 'host', {type:'leader.set',username:'ann'}, 1300))
+    const fast = ok(applyOp(handed, 'dj', {type:'speed.set', speed:1.25},1400))
+    const returned = ok(applyOp(fast, 'ann', {type:'leave'},1500))
+    for (const r of [handed, fast, returned]) expect(r.anchor).toEqual(ready.anchor)
+    expect(anchorPosition(returned, 1200 + START_DELAY_MS + 1000)).toBe(1250)
+  })
+
+  it.each([0, 0.49, 2.01, NaN, Infinity, 1.234])('отклоняет %s', (speed) => {
+    expect(err(room(), 'host', {type:'speed.set', speed})).toBe('bad_speed')
   })
 })

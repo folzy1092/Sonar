@@ -55,7 +55,7 @@ export type SyncAction =
  * - на паузе — встать ровно на позицию лидера, если ушли дальше допуска;
  * - отстаём или спешим меньше 250 мс — не трогать; до 2 с — скорость 1 ± 3 %; больше — перемотка.
  */
-export function syncAction(room: Pick<Room, 'anchor' | 'playing'>, localPositionMs: number, serverNow: number): SyncAction {
+export function syncAction(room: Pick<Room, 'anchor' | 'playing' | 'speed'>, localPositionMs: number, serverNow: number): SyncAction {
   if (room.playing && room.anchor.server_ts_ms > serverNow) {
     return { kind: 'wait', start_in_ms: room.anchor.server_ts_ms - serverNow }
   }

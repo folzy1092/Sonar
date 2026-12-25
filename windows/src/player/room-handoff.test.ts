@@ -130,3 +130,56 @@ it('выход после личного запуска не откатывае�
   expect(player.context).toBe('search')
   expect(player.current?.ref).toBe('sc:98')
 })
+
+it('пульты в комнате управляют общей сессией один раз, технические операции остаются местными', async () => {
+  const cmd = vi.fn()
+  player.roomCommandHook = cmd
+  try {
+    follower.follow(room())
+    await flush()
+    const context = 'room:winter'
+    await player.command('toggle')
+    await player.command('pause')
+    await player.command('play')
+    await player.command('next')
+    await player.prev()
+    player.seek(2978.1)
+    player.pause()
+    player.seek(1100, false)
+    expect(cmd.mock.calls).toEqual([
+      [context, 'toggle'], [context, 'pause'], [context, 'play'],
+      [context, 'next'], [context, 'prev'], [context, 'seek', 2978.1],
+    ])
+    expect(player.positionMs).toBe(1100)
+    follower.stop()
+    await flush()
+    player.seek(3000)
+    expect(cmd).toHaveBeenCalledTimes(6)
+    expect(player.positionMs).toBe(3000)
+  } finally {
+    player.roomCommandHook = null
+  }
+})
+
+it('общая скорость в подписи не содержит поправку дрейфа и освобождается на выходе', async () => {
+  follower.follow(room({speed:1.25}))
+  await flush()
+  expect(player.roomSpeedLabel).toBe(1.25)
+  player.setRoomRate(1.25 * 0.97, 1.25)
+  expect(player.roomSpeedLabel).toBe(1.25)
+  expect(player.speedTarget).toBeCloseTo(1.2125)
+  follower.stop()
+  expect(player.roomSpeedLabel).toBeNull()
+})
+
+it('при переключении источника на паузе загрузка не просит автоматический старт', async () => {
+  follower.follow(room())
+  await flush()
+  player.loading = true
+  try {
+    await player.sourceChanged('sc:10')
+    expect(load.mock.calls.at(-1)?.[0]).toBe(false)
+  } finally {
+    player.loading = false
+  }
+})

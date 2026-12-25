@@ -329,6 +329,15 @@ class Tempo {
     this.save(['rate', 'pitch', 'reverbOn'], true)
   }
 
+  /** Временная очередь комнаты не считается сменой личного трека. Возвращаем общие
+   * настройки эффектов без сброса разового темпа и без записи в звук прежнего трека. */
+  enterRoom() {
+    this.trackSoundGeneration++
+    this.leaveTrack()
+    this.lastRef = null
+    this.hasTrack = false
+  }
+
   /** Новый трек: свой звук трека — звучит он; иначе общие настройки, а без «Сохранять между
    *  треками» скорость и тон возвращаются к 1×. */
   trackChanged(ref: string | null, savedSound?: TrackSound | null) {

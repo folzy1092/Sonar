@@ -28,7 +28,7 @@
   let innerWidth = $state(0)
 
   function onclick() {
-    if (action === 'pause') player.pause()
+    if (action === 'pause') void player.command('pause')
     else if (action === 'resume') void player.play()
     else onplay()
   }

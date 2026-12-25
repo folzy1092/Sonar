@@ -214,6 +214,7 @@
     } else startWorkspace()
     accessStarted = true
     return () => {
+      player.roomCommandHook = null
       disposed = true; refreshProfileScope = undefined; unwatchProfile?.(); buildGate.dispose()
       void nativeUnlisten.then(stop => stop?.())
     }
@@ -224,6 +225,7 @@
     void dmLive.listenGlobal()
     void groups.listenGlobal()
     void inbox.listenGlobal()
+    player.roomCommandHook = (context, cmd, ms) => roomLive.transport(cmd, context, ms)
     void roomLive.listenGlobal()
     downloads.init()
     player.init(profileReady)
