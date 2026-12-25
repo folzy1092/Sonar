@@ -163,7 +163,10 @@ final class RoomPlayback {
     private var queueGeneration: Int?
     private var ticker: Task<Void, Never>?
     private var startTimer: Task<Void, Never>?
-    private var busy = false
+    // При возврате оптимистической команды rev и entryID могут совпасть с прежними.
+    // Поколение различает две попытки открытия даже при A → B → A.
+    private var selection = 0
+    private var running: Int?
     private var again = false
     /// «Синхронизировать» нажата: ближайший шаг перематывает на якорь, даже если расхождение мелкое.
     private var forceSeek = false
@@ -180,9 +183,22 @@ final class RoomPlayback {
 
     /// Следовать за комнатой; новый снимок — сразу сверка.
     func follow(_ room: Room) {
+        if let known = self.room, known.id != room.id { stop() }
         if self.room?.id != room.id { queueGeneration = player.roomQueueGeneration }
         if let known = self.room, known.rev != room.rev, queueGeneration == player.roomQueueGeneration {
             player.releaseRoomHold()
+        }
+        if let known = self.room, !Self.sameEntry(known, room) {
+            selection &+= 1
+            missing = nil
+            stalled = nil
+            forceSeek = false
+            clearStart()
+            if !room.closed, !room.queue.isEmpty, queueGeneration == player.roomQueueGeneration,
+               player.local(inRoom: room.id)?.ref != nil {
+                player.clearRoomQueue(room.id)
+                queueGeneration = player.roomQueueGeneration
+            }
         }
         self.room = room
         if room.closed {
@@ -216,6 +232,17 @@ final class RoomPlayback {
         Task { await run() }
     }
 
+    private static func sameEntry(_ a: Room, _ b: Room) -> Bool {
+        guard a.queue.indices.contains(a.pos), b.queue.indices.contains(b.pos) else {
+            return a.queue.isEmpty && b.queue.isEmpty
+        }
+        let old = a.queue[a.pos], current = b.queue[b.pos]
+        guard old.ref == current.ref else { return false }
+        // У старого сервера нет entry_id. Не объединяем соседние копии одного трека.
+        if old.entryID == nil && current.entryID == nil { return a.pos == b.pos }
+        return old.entryID == current.entryID
+    }
+
     /// Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»).
     func resyncNow() {
         guard room != nil else { return }
@@ -228,6 +255,7 @@ final class RoomPlayback {
 
     /// Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату.
     func stop() {
+        selection &+= 1
         let previous = room
         room = nil
         forceSeek = false
@@ -248,16 +276,17 @@ final class RoomPlayback {
     }
 
     func run() async {
-        if busy {
+        let attempt = selection
+        if running == attempt {
             again = true
             return
         }
-        busy = true
-        defer { busy = false }
+        running = attempt
+        defer { if running == attempt { running = nil } }
         repeat {
             again = false
             await step()
-        } while again
+        } while selection == attempt && again
     }
 
     private func step() async {
@@ -312,10 +341,11 @@ final class RoomPlayback {
             forceSeek = false
             return
         }
+        let attempt = selection
         let track = await resolve(ref)
         // Во время поиска могли очистить очередь и вновь добавить тот же ref.
-        guard queueGeneration == player.roomQueueGeneration, let current = self.room,
-              current.id == room.id, current.rev == room.rev,
+        guard selection == attempt, queueGeneration == player.roomQueueGeneration, let current = self.room,
+              current.id == room.id,
               RoomPlan.currentRef(current) == ref else { return }
         guard let track else {
             missing = ref
