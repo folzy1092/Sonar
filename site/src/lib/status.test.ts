@@ -6,6 +6,7 @@ import {
   currentSample,
   formatDuration,
   formatUptime,
+  historyWindow,
   lastDays,
   minutesSince,
   parseHistory,
@@ -87,6 +88,22 @@ describe('parseHistory', () => {
   it('returns an empty list for anything else', () => {
     expect(parseHistory(undefined)).toEqual([])
     expect(parseHistory({ days: 'no' })).toEqual([])
+  })
+})
+
+describe('historyWindow', () => {
+  it('uses only the 30 visible UTC dates, preserving an incident that crosses the boundary', () => {
+    const start = Date.UTC(2026, 9, 20)
+    const now = Date.UTC(2026, 10, 18, 23, 59)
+    const incident = { id: 'api', from: start - 600_000, to: start + 300_000, minutes: 15, ongoing: false }
+    const day = { date: '2026-10-20', items: { api: 80 } }
+    const result = historyWindow({
+      days: [{ date: '2026-10-19', items: { apple: 0 } }, day, { date: '2026-11-19', items: { api: 50 } }],
+      incidents: [{ ...incident, from: start - 900_000, to: start }, incident],
+    }, now)
+    expect(result.days).toEqual([day])
+    expect(result.incidents).toEqual([incident])
+    expect(historyWindow({ days: [] }, now).incidents).toBeNull()
   })
 })
 
