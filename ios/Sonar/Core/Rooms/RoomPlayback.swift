@@ -15,6 +15,20 @@ enum RoomContext {
     static func isRoom(_ context: String?) -> Bool { context?.hasPrefix(prefix) == true }
 }
 
+/// Личная очередь принадлежит тому же аккаунту и конкретному сеансу комнаты.
+/// Пустая комната хранит этот снимок до выхода, пока пользователь не выбрал своё.
+struct RoomQueueReturn {
+    let account: String
+    let roomID: String
+    let snapshot: PlaybackSnapshot?
+
+    func personalQueue(account: String, roomID: String, context: String) -> PlaybackSnapshot? {
+        guard account == self.account, roomID == self.roomID, context == RoomContext.of(roomID),
+              !RoomContext.isRoom(snapshot?.context) else { return nil }
+        return snapshot?.restored(.queue)
+    }
+}
+
 /// Решения плеера в комнате — чистые функции (движок тяжёлый для теста, правило проверяем отдельно).
 enum RoomRules {
     /// Повтор в комнате не работает: очередь ведёт сервер.
@@ -112,6 +126,7 @@ struct RoomPlan: Equatable, Sendable {
 /// Плеер, каким его видит комната. На iPhone — `PlaybackEngine` (расширение ниже), в тестах — подделка.
 @MainActor
 protocol RoomPlayer: AnyObject {
+    var roomQueueGeneration: Int { get }
     /// Играет трек этой комнаты (контекст `room:<id>`) — его состояние; иначе nil (в плеере чужая музыка или пусто).
     func local(inRoom id: String) -> RoomLocal?
     /// Плеер ещё открывает трек — пока не трогаем.
@@ -130,7 +145,8 @@ protocol RoomPlayer: AnyObject {
     /// Трек, который плеер последним не смог открыть.
     var lastFailedRef: String? { get }
     /// Комната кончилась для плеера: если играл её трек — пауза и контекст сброшен.
-    func endRoom()
+    func clearRoomQueue(_ id: String)
+    func endRoom(_ id: String)
 }
 
 @MainActor
@@ -144,6 +160,7 @@ final class RoomPlayback {
     private let resolve: Resolve
     private let serverNow: @MainActor () -> Int
     private var room: Room?
+    private var queueGeneration: Int?
     private var ticker: Task<Void, Never>?
     private var startTimer: Task<Void, Never>?
     private var busy = false
@@ -163,7 +180,10 @@ final class RoomPlayback {
 
     /// Следовать за комнатой; новый снимок — сразу сверка.
     func follow(_ room: Room) {
-        if let known = self.room, known.rev != room.rev { player.releaseRoomHold() }
+        if self.room?.id != room.id { queueGeneration = player.roomQueueGeneration }
+        if let known = self.room, known.rev != room.rev, queueGeneration == player.roomQueueGeneration {
+            player.releaseRoomHold()
+        }
         self.room = room
         if room.closed {
             stop()
@@ -178,7 +198,10 @@ final class RoomPlayback {
             forceSeek = false
             missing = nil
             stalled = nil
-            if player.local(inRoom: room.id) != nil { player.pauseForRoom() }
+            if player.local(inRoom: room.id) != nil, queueGeneration == player.roomQueueGeneration {
+                player.clearRoomQueue(room.id)
+                queueGeneration = player.roomQueueGeneration
+            }
             return
         }
         if ticker == nil {
@@ -196,6 +219,7 @@ final class RoomPlayback {
     /// Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»).
     func resyncNow() {
         guard room != nil else { return }
+        queueGeneration = player.roomQueueGeneration
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
         player.releaseRoomHold()
         forceSeek = true
@@ -204,14 +228,18 @@ final class RoomPlayback {
 
     /// Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату.
     func stop() {
+        let previous = room
         room = nil
         forceSeek = false
+        missing = nil
         stalled = nil
         ticker?.cancel()
         ticker = nil
         clearStart()
-        player.syncRate(nil)
-        player.endRoom()
+        if let previous, queueGeneration == player.roomQueueGeneration {
+            player.endRoom(previous.id)
+        }
+        queueGeneration = nil
     }
 
     private func clearStart() {
@@ -233,7 +261,7 @@ final class RoomPlayback {
     }
 
     private func step() async {
-        guard let room, !player.isOpening else { return }
+        guard let room, !room.queue.isEmpty, !player.isOpening, queueGeneration == player.roomQueueGeneration else { return }
         let local = player.local(inRoom: room.id)
         let plan = RoomPlan.make(room, local: local ?? RoomLocal(ref: nil, positionMs: 0, durationMs: 0, playing: false),
                                  serverNow: serverNow(), force: forceSeek)
@@ -286,7 +314,8 @@ final class RoomPlayback {
         }
         let track = await resolve(ref)
         // Во время поиска могли очистить очередь и вновь добавить тот же ref.
-        guard let current = self.room, current.id == room.id, current.rev == room.rev,
+        guard queueGeneration == player.roomQueueGeneration, let current = self.room,
+              current.id == room.id, current.rev == room.rev,
               RoomPlan.currentRef(current) == ref else { return }
         guard let track else {
             missing = ref
@@ -296,6 +325,7 @@ final class RoomPlayback {
         missing = nil
         // плеер мог не взять трек (файл пропал, офлайн) — тогда не крутимся по кругу
         if player.open(track, inRoom: room.id) {
+            queueGeneration = player.roomQueueGeneration
             again = true
         } else {
             missing = ref
@@ -311,11 +341,6 @@ extension PlaybackEngine: RoomPlayer {
     }
 
     var isOpening: Bool { isLoading }
-
-    func open(_ track: Track, inRoom id: String) -> Bool {
-        play([track], at: 0, context: RoomContext.of(id))
-        return current?.ref == track.ref
-    }
 
     func syncRate(_ rate: Double?) { setRoomRate(rate.map { Float($0) }) }
 

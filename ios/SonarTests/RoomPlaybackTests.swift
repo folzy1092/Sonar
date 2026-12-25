@@ -173,6 +173,8 @@ final class RoomPlaybackTests: XCTestCase {
 
     @MainActor
     final class FakePlayer: RoomPlayer {
+        var roomQueueGeneration = 0
+        private(set) var roomRate: Double?
         var state: RoomLocal?
         var opening = false
         var accepts = true
@@ -190,11 +192,15 @@ final class RoomPlaybackTests: XCTestCase {
         func open(_ track: Track, inRoom id: String) -> Bool {
             calls.append("open:\(track.ref)")
             guard accepts else { return false }
+            roomQueueGeneration += 1
             state = RoomLocal(ref: track.ref, positionMs: openPosition, durationMs: track.durationMs, playing: false)
             return true
         }
 
-        func syncRate(_ rate: Double?) { calls.append("rate:\(rate.map { String($0) } ?? "nil")") }
+        func syncRate(_ rate: Double?) {
+            roomRate = rate
+            calls.append("rate:\(rate.map { String($0) } ?? "nil")")
+        }
         func seek(toMs ms: Int) { calls.append("seek:\(ms)") }
         func resume() {
             calls.append("resume")
@@ -212,7 +218,16 @@ final class RoomPlaybackTests: XCTestCase {
             pausedOutsideRoom = false
         }
 
-        func endRoom() { calls.append("end") }
+        func clearRoomQueue(_ id: String) {
+            calls.append("clear")
+            roomQueueGeneration += 1
+            state = nil
+        }
+
+        func endRoom(_ id: String) {
+            roomRate = nil
+            calls.append("end")
+        }
     }
 
     private final class Counter {
@@ -256,7 +271,8 @@ final class RoomPlaybackTests: XCTestCase {
         defer { playback.stop() }
         player.opening = true
         playback.follow(room(queue: [], playing: false, rev: 2))
-        XCTAssertEqual(player.state?.playing, false)
+        XCTAssertNil(player.state)
+        XCTAssertEqual(player.calls.last, "clear")
         XCTAssertFalse(player.calls.contains("end"))
         player.opening = false
         playback.follow(room(queue: ["sc:3"], rev: 3))
@@ -334,9 +350,11 @@ final class RoomPlaybackTests: XCTestCase {
     func testClosedRoomStopsPlayerAndReleasesRate() async {
         let player = FakePlayer()
         let playback = await follow(room(), player: player)
+        XCTAssertEqual(player.roomRate, 1)
         player.calls = []
         playback.follow(room(closed: true))
-        XCTAssertEqual(player.calls, ["rate:nil", "end"])
+        XCTAssertEqual(player.calls, ["end"])
+        XCTAssertNil(player.roomRate)
         playback.stop()
     }
 
@@ -344,7 +362,45 @@ final class RoomPlaybackTests: XCTestCase {
         let player = FakePlayer()
         let playback = await follow(room(queue: []), player: player)
         playback.stop()
-        XCTAssertEqual(player.calls, ["rate:nil", "end"])
+        XCTAssertEqual(player.calls, ["end"])
+    }
+
+    func testPersonalChoiceDuringRoomIsNotOverwrittenByTickOrLeave() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player)
+        player.roomQueueGeneration += 1
+        player.state = nil
+        player.calls = []
+        playback.follow(room(rev: 2))
+        await playback.run()
+        playback.follow(room(queue: [], playing: false, rev: 3))
+        playback.stop()
+        XCTAssertTrue(player.calls.isEmpty)
+    }
+
+    func testLateRoomResolutionCannotOverwritePersonalSelection() async {
+        let player = FakePlayer()
+        var requested = false
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requested = true
+            player.roomQueueGeneration += 1
+            return makeTrack(ref, "A")
+        }, serverNow: { 1000 })
+        playback.follow(room())
+        await playback.run()
+        playback.stop()
+        XCTAssertTrue(requested)
+        XCTAssertTrue(player.calls.isEmpty)
+    }
+
+    func testRoomReturnIsBoundToAccountAndContextAndPreservesDuplicate() {
+        let saved = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A"), makeTrack("sc:1", "B"), makeTrack("sc:3", "C")],
+            order: [2, 1, 0], pos: 1, position: 31, context: "Личное", shuffle: true, repeatMode: .off, autoRefs: [])
+        let before = RoomQueueReturn(account: "me", roomID: "r1", snapshot: saved)
+        XCTAssertEqual(before.personalQueue(account: "me", roomID: "r1", context: "room:r1"), saved)
+        XCTAssertNil(before.personalQueue(account: "other", roomID: "r1", context: "room:r1"))
+        XCTAssertNil(before.personalQueue(account: "me", roomID: "r2", context: "room:r2"))
+        XCTAssertNil(before.personalQueue(account: "me", roomID: "r1", context: "Личное"))
     }
 
     func testFailedTrackIsRetriedOnlyOnNewRoomState() async {

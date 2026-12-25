@@ -81,6 +81,8 @@ final class PlaybackEngine {
     var inRoom: Bool { RoomContext.isRoom(contextTitle) }
     /// Скорость, которую просит синхронизация комнаты (подтяжка 0.97–1.03×); nil — 1×. Тон не трогает.
     @ObservationIgnored private(set) var roomRate: Float?
+    @ObservationIgnored private var roomReturn: RoomQueueReturn?
+    var roomQueueGeneration: Int { queueId }
     /// Пауза не от комнаты: наушники, таймер сна, звонок, кнопка «пауза». Пока она стоит, комната плеер не возобновляет
     /// (иначе её секундный тик отменял бы системные паузы); снимает её новое состояние комнаты или «Play» самого человека.
     @ObservationIgnored private(set) var pausedOutsideRoom = false
@@ -1080,6 +1082,7 @@ final class PlaybackEngine {
         pausedOutsideRoom = false
         // пульт: играет ПК — список уходит туда, этот iPhone молчит (комната — со своими часами, играет здесь)
         if !RoomContext.isRoom(context), RemoteControl.shared.forward(list, from: index) { return }
+        if !RoomContext.isRoom(context) { roomReturn = nil; roomRate = nil }
         // новая очередь — прошлая волна (если была) закончилась, её сессии исход уже не нужен
         finishPlay(skipped: true, toWave: false)
         tempoQueueRevision &+= 1
@@ -1098,7 +1101,7 @@ final class PlaybackEngine {
         deadQueue = ""
         order = QueueMath.makeOrder(length: list.count, current: index, shuffle: shuffle)
         pos = shuffle ? 0 : index
-        load(autoplay: true, prepared: prepared, userSelection: !recap && !RoomContext.isRoom(context))
+        load(autoplay: !inRoom, prepared: prepared, userSelection: !recap && !inRoom)
     }
 
     func tempoSeedRate(_ ref: String) -> Double {
@@ -1538,13 +1541,35 @@ final class PlaybackEngine {
     /// Пришло новое состояние комнаты — снова ведёт она.
     func releaseRoomHold() { pausedOutsideRoom = false }
 
-    /// Вышли из комнаты (или она закрылась): если играл её трек — пауза и контекст сброшен, звук — по своим настройкам.
-    func endRoom() {
-        roomRate = nil
-        guard inRoom else { return }
+    func open(_ track: Track, inRoom id: String) -> Bool {
+        guard !playbackBlocked else { return false }
+        let context = RoomContext.of(id)
+        if !inRoom {
+            roomReturn = RoomQueueReturn(account: snapAccount, roomID: id,
+                snapshot: isRecapQueue ? recapBefore : currentSnapshot())
+        } else if contextTitle != context { return false }
+        play([track], at: 0, context: context)
+        return contextTitle == context && current?.ref == track.ref
+    }
+
+    /// Отзываем загрузку и снимаем оба дека. Маркер комнаты остаётся до выхода.
+    func clearRoomQueue(_ id: String) {
+        guard contextTitle == RoomContext.of(id), current != nil else { return }
         pauseForRoom()
-        contextTitle = ""
-        applyTrackSound(for: current?.ref)
+        let saved = roomReturn
+        dropQueueInMemory()
+        roomReturn = saved
+        contextTitle = RoomContext.of(id)
+    }
+
+    func endRoom(_ id: String) {
+        guard contextTitle == RoomContext.of(id) else { return }
+        let snapshot = roomReturn?.personalQueue(account: snapAccount, roomID: id, context: contextTitle)
+        pauseForRoom()
+        dropQueueInMemory()
+        // Тот же путь, что при холодном запуске. Возвращаем позицию без автозапуска.
+        if let snapshot { apply(snapshot, mode: .queue) }
+        nowPlaying.update()
     }
 
     /// `user: false` — скорость ставит сам плеер при смене трека (`applyTrackSound`), а не человек.
@@ -3471,6 +3496,10 @@ final class PlaybackEngine {
     private func snapshotToPersist() -> PlaybackSnapshot? {
         // «При запуске: ничего» — снимков не ведём
         guard provisionalItem == nil, RestoreMode.current(SettingsStore.shared) != .none else { return nil }
+        if inRoom {
+            guard let saved = roomReturn else { return nil }
+            return saved.personalQueue(account: snapAccount, roomID: saved.roomID, context: contextTitle)
+        }
         return isRecapQueue ? recapBefore : currentSnapshot()
     }
 
@@ -3521,6 +3550,8 @@ final class PlaybackEngine {
 
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
+        roomReturn = nil
+        roomRate = nil
         stopRender()
         closeStagedRetire()
         naturalEndGate.clear()
