@@ -459,7 +459,7 @@ async def _platega_callback(request: Request):
             pay_notify.payment_logged(order, "callback", "provider_unavailable")
         raise ApiError(503, "provider_unavailable", "Не удалось сверить оплату — повтори позже") from None
     if unknown_promo:
-        if not promo_settlement.bind_verified(st.con, order.id, tid, tx):
+        if not _merchant_matches(platega, tx) or not promo_settlement.bind_verified(st.con, order.id, tid, tx):
             # A terminal owner closure forbids reopening; verified later money still warrants an operator alert.
             if (isinstance(tx, dict) and tx.get("id") == tid and tx.get("payload") == order.id
                     and str(tx.get("status", "")).upper() == "CONFIRMED"):

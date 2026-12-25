@@ -12,12 +12,11 @@ from pathlib import Path
 from dotenv.parser import parse_stream
 
 from . import payments
-from .db import kv_get, kv_set, tx
+from .db import tx
 from .platega import Platega, PlategaError
 
 log = logging.getLogger(__name__)
 KEYS = ("PLATEGA_MERCHANT_ID", "PLATEGA_SECRET")
-LAST_MERCHANT = "pay:last_active_merchant"
 MAX_BYTES = 1024 * 1024
 
 
@@ -71,22 +70,23 @@ class LiveCredentials:
     def __init__(self, st, path: Path):
         self.st, self.path = st, path
         self.clients = {}
-        self.ready = True
+        self.ready = False
+        self.verified_file_pair = None
         self.seen_file_pair = False
         self.last_notice = None
         self.last_attempt = None
         self.retry_after = 0.0
         self.lock = asyncio.Lock()
+        # On first installation we cannot infer which cashier issued unquoted historical orders.
+        with tx(st.con):
+            _freeze_legacy(st.con)
         if st.platega is not None:
-            self._activate(st.platega)
+            self.clients[st.platega.merchant_id] = st.platega
 
     def _activate(self, client):
         st = self.st
         with tx(st.con):
-            previous = kv_get(st.con, LAST_MERCHANT)
-            if previous and previous != client.merchant_id:
-                _freeze_legacy(st.con)
-            kv_set(st.con, LAST_MERCHANT, client.merchant_id)
+            _freeze_legacy(st.con)
         # Keep previous merchants in RAM for callbacks/poll/refunds. Never persist their secrets.
         self.clients[client.merchant_id] = client
         st.platega = client
@@ -113,21 +113,25 @@ class LiveCredentials:
                 pair = await asyncio.to_thread(read_pair, self.path)
                 if pair is None:
                     if not self.seen_file_pair:
+                        self.ready = st.platega is not None
                         return  # panel-only credentials retain their normal startup semantics
                     raise ValueError
                 self.seen_file_pair = True
             except (OSError, ValueError, UnicodeError):
+                self.seen_file_pair = True  # a broken file must never silently fall back to stale panel keys
                 self.ready = False
                 await self._notice("invalid", "Platega: пара ключей в .env отсутствует или некорректна. Новые платежи приостановлены.")
                 return
             current = st.platega
-            if current is not None and pair == (current.merchant_id, current.secret):
+            unchanged = current is not None and pair == (current.merchant_id, current.secret)
+            if unchanged and self.verified_file_pair == pair:
                 was_blocked = not self.ready
                 self.ready = True
                 self.last_attempt = None
                 if was_blocked:
                     await self._notice("active", "Platega: действующая пара ключей восстановлена.")
                 return
+            initial = self.verified_file_pair is None and unchanged and self.last_notice is None
             self.ready = False
             if self.last_attempt == pair and time.monotonic() < self.retry_after:
                 return
@@ -144,10 +148,14 @@ class LiveCredentials:
             if code != 200:
                 await self._notice("rejected", f"Platega: новые ключи не приняты (HTTP {code}). Новые платежи приостановлены.")
                 return
-            self._activate(candidate)
+            if not unchanged:
+                self._activate(candidate)
+            self.verified_file_pair = pair
+            self.ready = True
             self.last_attempt = None
-            self.last_notice = None
-            await self._notice("active", "Platega: новая пара ключей из .env проверена и применена без перезапуска.")
+            if not initial:
+                self.last_notice = None
+                await self._notice("active", "Platega: новая пара ключей из .env проверена и применена без перезапуска.")
 
     async def run(self):
         while True:
@@ -196,4 +204,4 @@ def for_order(st, order):
     quote = payments.quote_for(st.con, order.id)
     if quote and quote["quoted_merchant_id"]:
         return live.clients.get(quote["quoted_merchant_id"])
-    return current
+    return None

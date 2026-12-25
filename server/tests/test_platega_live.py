@@ -84,7 +84,7 @@ def test_new_topup_uses_new_pair_and_old_order_keeps_old_bank(live, con):
     started = client.post(TOPUP, json={"amount": 10})
     assert started.status_code == 200, started.text
     new = app.state.platega
-    assert new is not old and Bank.probes == [("merchant-b", "secret-b")]
+    assert new is not old and Bank.probes == [("merchant-a", "secret-a"), ("merchant-b", "secret-b")]
     assert len(old.created) == len(new.created) == 1
     assert payments.quote_for(con, oid)["quoted_merchant_id"] == "merchant-a"
     old.states["merchant-a-1"]["status"] = "CONFIRMED"
@@ -213,3 +213,43 @@ def test_panel_only_does_not_require_env_file(live):
     path.unlink()
     assert client.post(TOPUP, json={"amount":10}).status_code == 200
     assert not Bank.probes
+
+
+def test_initial_wrong_pair_never_creates_payment(live, con):
+    app, client, path, uid = live
+    Bank.accepted["merchant-a"] = "different-secret"
+    assert client.post(TOPUP, json={"amount":10}).status_code == 503
+    assert Bank.probes == [("merchant-a","secret-a")]
+    assert not app.state.platega.created
+    assert not con.execute("SELECT id FROM payments").fetchone()
+
+
+def test_first_installation_holds_unknown_legacy_but_preserves_verified_merchant(con, tmp_path, monkeypatch):
+    from sonar import web
+    monkeypatch.setattr(web, "Platega", Bank)
+    uid = add_user(con, "bob")
+    unknown = payments.create(con, uid, "ping", "1m", 2, (2,))
+    bound = payments.create(con, uid, "echo", "1m", 2, (2,), sbp_fee="1")
+    assert payments.attach(con, unknown.id, "unknown-tx")
+    assert payments.attach(con, bound.id, "known-tx")
+    con.execute("UPDATE payment_sbp_quotes SET quoted_provider_id=?, quoted_merchant_id=? WHERE order_id=?",
+                ("known-tx", "merchant-b", bound.id))
+    path = tmp_path / "synthetic.env"
+    write_pair(path, "merchant-b", "secret-b")
+    app = create_app(con, Settings(data_dir=tmp_path, payments_enabled=True, platega_merchant_id="merchant-b",
+                                  platega_secret="secret-b", platega_env_path=path))
+    assert platega_live.for_order(app.state, unknown) is None
+    assert platega_live.for_order(app.state, bound) is app.state.platega
+    assert [r[0] for r in con.execute("SELECT merchant_id FROM payment_merchant_bindings WHERE order_id=?", (unknown.id,))] == [""]
+
+
+
+def test_partial_file_removed_does_not_fall_back_to_old_panel_keys(live):
+    app, client, path, _ = live
+    path.write_text("PLATEGA_SECRET=secret-b\n")
+    assert client.post(TOPUP, json={"amount":10}).status_code == 503
+    path.unlink()
+    assert client.post(TOPUP, json={"amount":10}).status_code == 503
+    assert not app.state.platega.created
+    write_pair(path, "merchant-b", "secret-b")
+    assert client.post(TOPUP, json={"amount":10}).status_code == 200
