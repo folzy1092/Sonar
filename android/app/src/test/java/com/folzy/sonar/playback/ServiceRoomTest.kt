@@ -267,6 +267,22 @@ class ServiceRoomTest {
     }
 
     @Test
+    fun fixedPersonalTempoAndPitchRemainUntouchedThroughBothDriftDirections() {
+        val personal = SoundState(rate = 0.75, pitch = -2.0, deckRate = 1.42, pitchLinked = true)
+        for (rate in listOf(1.25f, 1.2875f, 1.2125f, 0.9f)) {
+            val sound = RoomSound.effective(personal, inRoom = true, roomRate = rate)
+            assertEquals(rate.toDouble(), sound.exactRate, 1e-6)
+            assertEquals(0.0, sound.pitch)
+            assertFalse(sound.pitchLinked)
+            assertNull(sound.deckRate)
+        }
+        val own = RoomSound.effective(personal, inRoom = false, roomRate = 1.2125f)
+        assertEquals(1.42, own.exactRate)
+        assertEquals(0.75, own.rate)
+        assertEquals(-2.0, own.pitch)
+    }
+
+    @Test
     fun ownSoundIsUntouchedOutsideRoom() {
         val own = SoundState(rate = 1.5, pitch = 3.0)
         assertEquals(own, RoomSound.effective(own, inRoom = false, roomRate = 1.03f))
