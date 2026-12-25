@@ -105,6 +105,21 @@ final class SingleOutputM4AAdmissionTests: XCTestCase {
         rejects(fixture { movie(offset: $0, extraMovie: meta) }, .unsupported)
     }
 
+    func testUnsupportedDiagnosticPreservesRejectionAndReportsOnlyStageAndHexBox() {
+        let data = fixture { movie(offset: $0, extraTrack: atom("tref", Data(repeating: 0x41, count: 32))) }
+        var sites: [Admission.UnsupportedSite] = []
+        XCTAssertThrowsError(try Admission.inspect(length: UInt64(data.count), onUnsupported: {
+            sites.append($0)
+        }) { offset, count in
+            data.subdata(in: Int(offset)..<(Int(offset) + count))
+        }) { XCTAssertEqual($0 as? Admission.Failure, .unsupported) }
+        XCTAssertEqual(sites.count, 1)
+        XCTAssertEqual(sites.first?.stage, "child.trak")
+        XCTAssertEqual(sites.first?.boxTypeHex, "74726566")
+        XCTAssertNil(sites.first?.value)
+        XCTAssertEqual(sites.first?.description, "child.trak box=74726566")
+    }
+
     func testLocalByteBoundsAndMalformedTablesRejected() {
         rejects(fixture { _ in movie(offset: 0) }, .malformed)
         rejects(fixture { movie(offset: $0, secondOffset: $0 + 1) }, .malformed)

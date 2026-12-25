@@ -161,7 +161,8 @@ final class SingleOutputLocalDecoderTests: XCTestCase {
             let url = try localM4A(dir, name: "aac-\(rate)-\(channels)", rate: rate, channels: channels, frames: sourceFrames)
             let bytes = try exactBytes(url)
             // Structural admission is mandatory even for an actual native encoder output.
-            XCTAssertGreaterThan(try SingleOutputM4AAdmission.inspect(url: url, expectedBytes: bytes).sampleCount, 0)
+            XCTAssertGreaterThan(try SingleOutputM4AAdmission.inspect(url: url, expectedBytes: bytes,
+                onUnsupported: { XCTFail("native synthetic AAC structural rejection: \($0)") }).sampleCount, 0)
             let source = try await SingleOutputLocalDecoder.openAuthorizedDownload(at: url, expectedBytes: bytes)
             XCTAssertEqual(source.sourceSampleRate, rate)
             let oracle = try await Self.nativeAACFrames(at: url, rate: Int32(rate))
@@ -233,6 +234,10 @@ final class SingleOutputLocalDecoderTests: XCTestCase {
         do { _ = try await cancelled.value; XCTFail("cancelled M4A open returned a decoder") }
         catch is CancellationError { }
 
+        // Preserve the actual positive decoder oracle while exposing a precise structural
+        // rejection from this independently generated native fixture.
+        XCTAssertGreaterThan(try SingleOutputM4AAdmission.inspect(url: url, expectedBytes: bytes,
+            onUnsupported: { XCTFail("native synthetic AAC structural rejection: \($0)") }).sampleCount, 0)
         let source = try await SingleOutputLocalDecoder.openAuthorizedDownload(at: url, expectedBytes: bytes)
         let read = Task {
             withUnsafeCurrentTask { $0?.cancel() }

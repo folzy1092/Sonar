@@ -5,6 +5,17 @@ import Foundation
 /// DownloadStore authorization and AVURLAsset forbidAll + protected-content checks.
 enum SingleOutputM4AAdmission {
     enum Failure: Error, Equatable { case notLocal, sizeMismatch, malformed, unsupported, externalReference, limit }
+    /// Optional structural diagnostic for authorized synthetic-file tests. Never includes
+    /// filename, metadata values, URLs, media bytes or descriptor payloads. Runtime callers
+    /// supply no callback; public Failure categories and admission decisions are unchanged.
+    struct UnsupportedSite: Equatable, Sendable, CustomStringConvertible {
+        let stage: String
+        let boxTypeHex: String?
+        let value: UInt32?
+        var description: String {
+            stage + (boxTypeHex.map { " box=\($0)" } ?? "") + (value.map { " value=\($0)" } ?? "")
+        }
+    }
     struct Proof: Equatable, Sendable {
         let sampleCount: Int
         let chunkCount: Int
@@ -18,7 +29,8 @@ enum SingleOutputM4AAdmission {
     static let maximumSamples = 1_000_000
     static let maximumChunks = 65_536
 
-    static func inspect(url: URL, expectedBytes: Int64) throws -> Proof {
+    static func inspect(url: URL, expectedBytes: Int64,
+                        onUnsupported: ((UnsupportedSite) -> Void)? = nil) throws -> Proof {
         guard url.isFileURL, (url.host ?? "").isEmpty || url.host == "localhost",
               let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               values.isRegularFile == true, values.isSymbolicLink != true else { throw Failure.notLocal }
@@ -27,7 +39,7 @@ enum SingleOutputM4AAdmission {
         defer { try? file.close() }
         let length = try file.seekToEnd()
         guard UInt64(expectedBytes) == length else { throw Failure.sizeMismatch }
-        return try inspect(length: length) { offset, count in
+        return try inspect(length: length, onUnsupported: onUnsupported) { offset, count in
             try file.seek(toOffset: offset)
             return try file.read(upToCount: count) ?? Data()
         }
@@ -35,9 +47,14 @@ enum SingleOutputM4AAdmission {
 
     /// Test-only injection seam; a read closure never conveys authorization.
     static func inspect(length: UInt64, readAt: @escaping (UInt64, Int) throws -> Data) throws -> Proof {
+        try inspect(length: length, onUnsupported: nil, readAt: readAt)
+    }
+
+    static func inspect(length: UInt64, onUnsupported: ((UnsupportedSite) -> Void)?,
+                        readAt: @escaping (UInt64, Int) throws -> Data) throws -> Proof {
         guard length >= 8 else { throw Failure.malformed }
         guard length <= maximumFileBytes else { throw Failure.limit }
-        return try Parser(length: length, readAt: readAt).run()
+        return try Parser(length: length, readAt: readAt, onUnsupported: onUnsupported).run()
     }
 
     private struct Box {
@@ -52,8 +69,18 @@ enum SingleOutputM4AAdmission {
         let readAt: (UInt64, Int) throws -> Data
         private var bytesRead = 0
         private var boxCount = 0
-        init(length: UInt64, readAt: @escaping (UInt64, Int) throws -> Data) {
-            self.length = length; self.readAt = readAt
+        private let onUnsupported: ((UnsupportedSite) -> Void)?
+        init(length: UInt64, readAt: @escaping (UInt64, Int) throws -> Data,
+             onUnsupported: ((UnsupportedSite) -> Void)?) {
+            self.length = length; self.readAt = readAt; self.onUnsupported = onUnsupported
+        }
+        private func unsupported(_ stage: String, box: String? = nil, value: UInt32? = nil) -> Failure {
+            // Fixed stage IDs; hex avoids accidental control characters even for malformed FourCC.
+            if let onUnsupported {
+                let hex = box.map { String($0.utf8.prefix(12).map { String(format: "%02x", $0) }.joined()) }
+                onUnsupported(UnsupportedSite(stage: stage, boxTypeHex: hex, value: value))
+            }
+            return .unsupported
         }
         private func bytes(_ offset: UInt64, _ count: Int) throws -> [UInt8] {
             try Task.checkCancellation()
@@ -85,7 +112,7 @@ enum SingleOutputM4AAdmission {
                 guard limit - start >= 16 else { throw Failure.malformed }
                 size = Self.u64(try bytes(start + 8, 8)); head = 16
             } else if raw == 0 {
-                guard top && type == "mdat" else { throw Failure.unsupported }
+                guard top && type == "mdat" else { throw unsupported("box.openEnded", box: type) }
                 size = limit - start; head = 8
             } else { size = UInt64(raw); head = 8 }
             guard size >= head, size <= limit - start else { throw Failure.malformed }
@@ -103,7 +130,9 @@ enum SingleOutputM4AAdmission {
         }
         private func children(_ parent: Box, allowed: Set<String>) throws -> [Box] {
             let list = try children(from: parent.payload, to: parent.end)
-            guard list.allSatisfy({ allowed.contains($0.type) }) else { throw Failure.unsupported }
+            if let unexpected = list.first(where: { !allowed.contains($0.type) }) {
+                throw unsupported("child." + parent.type, box: unexpected.type)
+            }
             return list
         }
         private func unique(_ list: [Box], _ type: String) throws -> Box {
@@ -119,7 +148,7 @@ enum SingleOutputM4AAdmission {
         private func table(_ box: Box, stride: UInt64, maximum: Int) throws -> Int {
             guard box.count >= 8 else { throw Failure.malformed }
             let h = try bytes(box.payload, 8)
-            guard Self.u32(h) == 0 else { throw Failure.unsupported }
+            guard Self.u32(h) == 0 else { throw unsupported("table.fullBox", box: box.type, value: Self.u32(h)) }
             let n = Int(Self.u32(h, 4))
             guard n > 0 else { throw Failure.malformed }
             guard n <= maximum else { throw Failure.limit }
@@ -133,10 +162,12 @@ enum SingleOutputM4AAdmission {
                 let list = try children(box, allowed: ["meta", "free", "skip"])
                 if let meta = try optionalUnique(list, "meta") { try metadata(meta) }
             } else {
-                guard box.count >= 4, Self.u32(try bytes(box.payload, 4)) == 0 else { throw Failure.unsupported }
+                guard box.count >= 4 else { throw unsupported("metadata.size") }
+                let versionFlags = Self.u32(try bytes(box.payload, 4))
+                guard versionFlags == 0 else { throw unsupported("metadata.fullBox", value: versionFlags) }
                 let list = try children(from: box.payload + 4, to: box.end)
-                guard list.allSatisfy({ ["hdlr", "ilst", "keys", "free", "skip"].contains($0.type) }) else {
-                    throw Failure.unsupported
+                if let unexpected = list.first(where: { !["hdlr", "ilst", "keys", "free", "skip"].contains($0.type) }) {
+                    throw unsupported("metadata.child", box: unexpected.type)
                 }
                 for kind in ["hdlr", "keys", "ilst"] { _ = try optionalUnique(list, kind) }
             }
@@ -145,7 +176,7 @@ enum SingleOutputM4AAdmission {
             let dref = try unique(children(dinf, allowed: ["dref", "free", "skip"]), "dref")
             guard dref.count >= 8 else { throw Failure.malformed }
             let h = try bytes(dref.payload, 8)
-            guard Self.u32(h) == 0 else { throw Failure.unsupported }
+            guard Self.u32(h) == 0 else { throw unsupported("dref.fullBox", value: Self.u32(h)) }
             guard Self.u32(h, 4) == 1 else { throw Failure.externalReference }
             let entry = try box(dref.payload + 8, limit: dref.end)
             // version 0, flags exactly 1 and no location string (including local aliases).
@@ -155,9 +186,9 @@ enum SingleOutputM4AAdmission {
         /// ES descriptors can themselves carry an external URL even when dref
         /// is self-contained. Accept only the ordinary local MPEG-4 AAC ES shape.
         private func checkESDS(_ esds: Box) throws {
-            guard esds.count >= 8, esds.count <= UInt64(maximumReadSize) else { throw Failure.unsupported }
+            guard esds.count >= 8, esds.count <= UInt64(maximumReadSize) else { throw unsupported("esds.size") }
             let data = try bytes(esds.payload, Int(esds.count))
-            guard Self.u32(data) == 0 else { throw Failure.unsupported }
+            guard Self.u32(data) == 0 else { throw unsupported("esds.fullBox", value: Self.u32(data)) }
             func desc(_ start: Int, limit: Int) throws -> (tag: UInt8, payload: Int, end: Int) {
                 guard start < limit else { throw Failure.malformed }
                 var pos = start + 1, n = 0
@@ -174,37 +205,43 @@ enum SingleOutputM4AAdmission {
                 throw Failure.malformed
             }
             let es = try desc(4, limit: data.count)
-            guard es.tag == 3, es.end == data.count, es.end - es.payload >= 3 else { throw Failure.unsupported }
+            guard es.tag == 3, es.end == data.count, es.end - es.payload >= 3 else { throw unsupported("esds.es", value: UInt32(es.tag)) }
             let flags = data[es.payload + 2]
             guard flags & 0x40 == 0 else { throw Failure.externalReference }
-            guard flags & 0xa0 == 0 else { throw Failure.unsupported }
+            guard flags & 0xa0 == 0 else { throw unsupported("esds.flags", value: UInt32(flags)) }
             let decoder = try desc(es.payload + 3, limit: es.end)
-            guard decoder.tag == 4, decoder.end - decoder.payload >= 13,
-                  data[decoder.payload] == 0x40, data[decoder.payload + 1] >> 2 == 5,
-                  data[decoder.payload + 1] & 3 == 1 else { throw Failure.unsupported }
+            guard decoder.tag == 4, decoder.end - decoder.payload >= 13 else {
+                throw unsupported("esds.decoderShape", value: UInt32(decoder.tag))
+            }
+            guard data[decoder.payload] == 0x40, data[decoder.payload + 1] >> 2 == 5,
+                  data[decoder.payload + 1] & 3 == 1 else {
+                throw unsupported("esds.decoderType", value: UInt32(data[decoder.payload]) * 256 + UInt32(data[decoder.payload + 1]))
+            }
             let specific = try desc(decoder.payload + 13, limit: decoder.end)
             guard specific.tag == 5, specific.payload < specific.end, specific.end == decoder.end else {
-                throw Failure.unsupported
+                throw unsupported("esds.specific", value: UInt32(specific.tag))
             }
             let sl = try desc(decoder.end, limit: es.end)
-            guard sl.tag == 6, sl.end - sl.payload == 1, sl.end == es.end,
-                  data[sl.payload] == 2 else { throw Failure.unsupported }
+            guard sl.tag == 6, sl.end - sl.payload == 1, sl.end == es.end else {
+                throw unsupported("esds.slShape", value: UInt32(sl.tag))
+            }
+            guard data[sl.payload] == 2 else { throw unsupported("esds.slConfig", value: UInt32(data[sl.payload])) }
         }
 
         private func audioSampleDescription(_ stsd: Box) throws {
             guard stsd.count >= 8 else { throw Failure.malformed }
             let h = try bytes(stsd.payload, 8)
-            guard Self.u32(h) == 0, Self.u32(h, 4) == 1 else { throw Failure.unsupported }
+            guard Self.u32(h) == 0, Self.u32(h, 4) == 1 else { throw unsupported("stsd.header", value: Self.u32(h)) }
             let entry = try box(stsd.payload + 8, limit: stsd.end)
-            guard entry.type == "mp4a", entry.end == stsd.end, entry.count >= 28 else { throw Failure.unsupported }
+            guard entry.type == "mp4a", entry.end == stsd.end, entry.count >= 28 else { throw unsupported("stsd.entry", box: entry.type) }
             let fields = try bytes(entry.payload, 28)
             guard fields[0..<6].allSatisfy({ $0 == 0 }), fields[6] == 0, fields[7] == 1 else {
                 throw Failure.externalReference
             }
-            guard fields[8] == 0, fields[9] == 0 else { throw Failure.unsupported }
+            guard fields[8] == 0, fields[9] == 0 else { throw unsupported("stsd.version", value: UInt32(fields[8]) * 256 + UInt32(fields[9])) }
             let extensions = try children(from: entry.payload + 28, to: entry.end)
-            guard extensions.allSatisfy({ ["esds", "btrt", "chan", "free", "skip"].contains($0.type) }) else {
-                throw Failure.unsupported
+            if let unexpected = extensions.first(where: { !["esds", "btrt", "chan", "free", "skip"].contains($0.type) }) {
+                throw unsupported("stsd.extension", box: unexpected.type)
             }
             try checkESDS(unique(extensions, "esds"))
         }
@@ -227,7 +264,7 @@ enum SingleOutputM4AAdmission {
         private func sampleSizes(_ stsz: Box) throws -> (count: Int, fixed: UInt64) {
             guard stsz.count >= 12 else { throw Failure.malformed }
             let h = try bytes(stsz.payload, 12)
-            guard Self.u32(h) == 0 else { throw Failure.unsupported }
+            guard Self.u32(h) == 0 else { throw unsupported("stsz.fullBox", value: Self.u32(h)) }
             let fixed = UInt64(Self.u32(h, 4)), count = Int(Self.u32(h, 8))
             guard count > 0 else { throw Failure.malformed }
             guard count <= maximumSamples else { throw Failure.limit }
@@ -289,13 +326,13 @@ enum SingleOutputM4AAdmission {
         }
         func run() throws -> Proof {
             let top = try children(from: 0, to: length, top: true)
-            guard top.allSatisfy({ ["ftyp", "moov", "mdat", "free", "skip", "wide"].contains($0.type) }) else {
-                throw Failure.unsupported
+            if let unexpected = top.first(where: { !["ftyp", "moov", "mdat", "free", "skip", "wide"].contains($0.type) }) {
+                throw unsupported("top.child", box: unexpected.type)
             }
             let brand = try unique(top, "ftyp")
-            guard brand.count >= 8, brand.count <= 256, brand.count % 4 == 0 else { throw Failure.unsupported }
+            guard brand.count >= 8, brand.count <= 256, brand.count % 4 == 0 else { throw unsupported("ftyp.size") }
             let brandData = try bytes(brand.payload, Int(brand.count))
-            guard ["M4A ", "isom", "mp42", "mp41"].contains(Self.type(brandData)) else { throw Failure.unsupported }
+            guard ["M4A ", "isom", "mp42", "mp41"].contains(Self.type(brandData)) else { throw unsupported("ftyp.brand", box: Self.type(brandData)) }
             let media = top.filter { $0.type == "mdat" && $0.count > 0 }
             guard !media.isEmpty, media.count <= 16 else { throw Failure.malformed }
             let movie = try children(unique(top, "moov"), allowed: ["mvhd", "trak", "udta", "meta", "free", "skip"])
@@ -311,7 +348,7 @@ enum SingleOutputM4AAdmission {
             let handler = try unique(mdia, "hdlr")
             guard handler.count >= 24 else { throw Failure.malformed }
             let h = try bytes(handler.payload, 12)
-            guard Self.u32(h) == 0, Self.type(h, 8) == "soun" else { throw Failure.unsupported }
+            guard Self.u32(h) == 0, Self.type(h, 8) == "soun" else { throw unsupported("hdlr.type", box: Self.type(h, 8), value: Self.u32(h)) }
             let minf = try children(unique(mdia, "minf"), allowed: ["smhd", "dinf", "stbl", "free", "skip"])
             _ = try unique(minf, "smhd")
             try reference(unique(minf, "dinf"))
