@@ -195,6 +195,28 @@ class ServiceRoomTest {
     }
 
     @Test
+    fun delayedPlayCannotPassANewerPersonalChoiceOrAccountSwitch() {
+        val player = ServiceRoomPlayer(state = { PlaybackState() })
+        val delayed = mutableListOf<() -> Unit>()
+        PlaybackCommands.poster = { delayed.add(it) }
+        PlaybackCommands.onMain = { false }
+        val first = player.generation
+        player.open(a, "r1")
+        PlaybackCommands.play(listOf(a), context = "Любимые")
+        assertTrue(first.personal != player.generation.personal)
+        delayed.removeAt(0).invoke()
+        assertEquals(0, queued)
+        delayed.removeAt(0).invoke()
+        assertEquals(1, queued)
+        player.open(a, "r1")
+        PlaybackCommands.forgetQueue()
+        PlaybackCommands.adoptAccount()
+        assertTrue(first.account != player.generation.account)
+        delayed.removeAt(0).invoke()
+        assertEquals(1, queued)
+    }
+
+    @Test
     fun privateQueueReturnsOnlyOnceToSameAccountAndGeneration() {
         val room = ServiceRoom()
         val queue = RestoredQueue(List(255) { a }, (254 downTo 0).toList(), 36, 31_000,

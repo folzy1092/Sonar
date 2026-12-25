@@ -126,8 +126,13 @@ enum class RoomOpen {
     Failed,
 }
 
+/** Поколения сеанса и последнего выбора личной очереди. Смена A → B → A тоже отзывает старое открытие. */
+data class RoomGeneration(val account: Long, val personal: Long)
+
 /** Плеер, каким его видит комната. На Android — движок плеера (`ServiceRoomPlayer`), в тестах — подделка. */
 interface RoomPlayer {
+    val generation: RoomGeneration
+
     /** Играет трек этой комнаты (контекст `room:<id>`) — его состояние; иначе null (в плеере чужая музыка или пусто). */
     fun local(inRoom: String): RoomLocal?
 
@@ -179,6 +184,7 @@ class RoomPlayback(
     private var busy = false
     private var again = false
     private var selectionEpoch = 0L
+    private var owner: RoomGeneration? = null
 
     /** «Синхронизировать» нажата: ближайший шаг перематывает на якорь, даже если расхождение мелкое. */
     private var forceSeek = false
@@ -193,12 +199,13 @@ class RoomPlayback(
     override fun follow(room: Room) {
         if (this.room != null && this.room?.id != room.id) stop()
         val known = this.room
+        if (known == null) owner = player.generation
         this.room = room
         if (room.closed) {
             stop()
             return
         }
-        if (known != null && known.rev != room.rev) player.releaseRoomHold()
+        if (known != null && known.rev != room.rev && owner == player.generation) player.releaseRoomHold()
         val empty = RoomPlan.currentRef(room) == null
         if (known != null && !sameEntry(known, room)) {
             selectionEpoch++
@@ -240,6 +247,14 @@ class RoomPlayback(
     /** Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»). */
     override fun resyncNow() {
         if (room == null) return
+        val current = player.generation
+        if (owner?.account != current.account) return // новая сессия должна сначала заново войти в комнату
+        if (owner != current) {
+            selectionEpoch++
+            owner = current
+            missing = null
+            stalled = null
+        }
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
         player.releaseRoomHold()
         forceSeek = true
@@ -257,7 +272,8 @@ class RoomPlayback(
         ticker?.cancel()
         ticker = null
         clearStart()
-        player.syncRate(null)
+        if (owner == player.generation) player.syncRate(null)
+        owner = null
         player.stopRoom(id, leaving = true)
     }
 
@@ -284,6 +300,8 @@ class RoomPlayback(
 
     private suspend fun step() {
         val room = room ?: return
+        // Человек выбрал личную очередь. Ни тик, ни новое состояние комнаты не возвращают ей управление.
+        if (owner != player.generation) return
         if (RoomPlan.currentRef(room) == null) return
         if (player.isOpening) return
         val local = player.local(room.id)
@@ -342,7 +360,7 @@ class RoomPlayback(
         }
         val epoch = selectionEpoch
         val track = resolve(ref)
-        if (selectionEpoch != epoch) return // пока искали, сменились комната или строка очереди
+        if (selectionEpoch != epoch || owner != player.generation) return
         if (track == null) {
             missing = ref
             forceSeek = false

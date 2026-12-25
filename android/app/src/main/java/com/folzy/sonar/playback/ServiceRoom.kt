@@ -2,6 +2,7 @@ package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.core.rooms.RoomLocal
 import com.folzy.sonar.core.rooms.RoomOpen
 import com.folzy.sonar.core.rooms.RoomPlayer
@@ -113,6 +114,8 @@ class ServiceRoomPlayer(
     private val livePosition: () -> Long? = { PlaybackCommands.livePositionMs() },
     private val ensureService: () -> Unit = {},
 ) : RoomPlayer {
+    override val generation: RoomGeneration get() = PlaybackCommands.roomGeneration
+
     override fun local(inRoom: String): RoomLocal? {
         val now = state()
         if (now.context != RoomContext.of(inRoom)) return null

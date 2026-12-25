@@ -169,6 +169,7 @@ class RoomPlaybackTest {
     // --- ведение
 
     private class FakePlayer : RoomPlayer {
+        override var generation = RoomGeneration(0, 0)
         var state: RoomLocal? = null
         var opening = false
         var result = RoomOpen.Opened
@@ -382,6 +383,72 @@ class RoomPlaybackTest {
         assertEquals(1, player.calls.count { it == "clear" })
         assertEquals(1, player.calls.count { it == "open:sc:1" })
         assertEquals(0L, player.state?.positionMs)
+        playback.stop()
+    }
+
+    @Test
+    fun manualQueueDuringResolveBlocksOpeningAndTicksUntilExplicitResync() = runTest {
+        val player = FakePlayer()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var calls = 0
+        val playback = RoomPlayback(player, {
+            calls++
+            gate.await()
+            makeTrack(it)
+        }, { 1000L }, backgroundScope)
+        playback.follow(room())
+        runCurrent()
+        assertEquals(1, calls)
+        player.generation = RoomGeneration(0, 1)
+        gate.complete(Unit)
+        runCurrent()
+        playback.follow(room(rev = 2))
+        advanceTimeBy(3000)
+        runCurrent()
+        assertFalse("open:sc:1" in player.calls)
+        assertEquals(1, calls)
+        playback.resyncNow()
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(true, player.state?.playing)
+        playback.stop()
+    }
+
+    @Test
+    fun manualQueueAfterOpenCannotBeOverwrittenByTickOrNextRoomState() = runTest {
+        val player = FakePlayer()
+        val playback = follow(room(), player)
+        player.calls.clear()
+        player.state = null
+        player.generation = RoomGeneration(0, 1)
+        advanceTimeBy(1100)
+        playback.follow(room(pos = 1, rev = 2))
+        runCurrent()
+        assertFalse(player.calls.any { it.startsWith("open:") })
+        playback.resyncNow()
+        runCurrent()
+        assertEquals("sc:2", player.state?.ref)
+        playback.stop()
+    }
+
+    @Test
+    fun returningToSameAccountCannotReviveTheOldResolution() = runTest {
+        val player = FakePlayer()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val playback = RoomPlayback(player, { gate.await(); makeTrack(it) }, { 1000L }, backgroundScope)
+        playback.follow(room())
+        runCurrent()
+        player.generation = RoomGeneration(1, 0)
+        player.generation = RoomGeneration(2, 0)
+        gate.complete(Unit)
+        playback.resyncNow()
+        advanceTimeBy(2100)
+        runCurrent()
+        assertFalse("open:sc:1" in player.calls)
+        playback.stop()
+        playback.follow(room())
+        runCurrent()
+        assertEquals(true, player.state?.playing)
         playback.stop()
     }
 

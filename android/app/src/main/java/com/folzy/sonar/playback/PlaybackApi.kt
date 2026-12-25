@@ -8,6 +8,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.playback.wave.WaveMode
 
 // Что `PlaybackService` отдаёт приложению: состояние (`PlaybackState`) и команды (`PlaybackCommands`).
@@ -69,12 +70,20 @@ object PlaybackCommands {
     internal var onMain: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() }
 
     /** Команда, ждущая сервис. [roomKey] (комната + ref) — только у play комнаты: он в очереди один (`playRoom`). */
-    private class Waiting(val roomKey: Pair<String, String>?, val run: (PlaybackService) -> Unit)
+    private class Waiting(val roomKey: Pair<String, String>?, val run: (PlaybackService) -> Unit) {
+        val generation = if (roomKey == null) null else roomGeneration
+    }
 
     private val waiting = ArrayDeque<Waiting>()
     private var service: PlaybackService? = null
     private val accountEpoch = AtomicLong()
+    private val personalEpoch = AtomicLong()
     internal val accountGeneration: Long get() = accountEpoch.get()
+    internal val roomGeneration: RoomGeneration get() = RoomGeneration(accountGeneration, personalEpoch.get())
+
+    internal fun personalQueueChosen() {
+        personalEpoch.incrementAndGet()
+    }
 
     private fun roomMain(action: () -> Unit) {
         if (onMain()) action() else poster(action)
@@ -93,6 +102,7 @@ object PlaybackCommands {
         // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
         if (index !in tracks.indices || !SonarApp.buildPlaybackAllowed()) return
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
+        if (!RoomContext.isRoom(context)) personalQueueChosen()
         postQueueEdit { it.startQueue(tracks, index, context) }
     }
 
@@ -172,17 +182,17 @@ object PlaybackCommands {
     internal fun playRoom(track: Track, context: String) {
         if (!SonarApp.buildPlaybackAllowed()) return
         val key = context to track.ref
-        val generation = accountGeneration
+        val generation = roomGeneration
         roomMain {
-            if (!SonarApp.buildPlaybackAllowed() || generation != accountGeneration) return@roomMain
+            if (!SonarApp.buildPlaybackAllowed() || generation != roomGeneration) return@roomMain
             val target = service
             when {
                 target != null -> target.startQueue(listOf(track), 0, context)
-                waiting.any { it.roomKey == key } -> Unit
+                waiting.any { it.roomKey == key && it.generation == generation } -> Unit
                 else -> {
                     waiting.removeAll { it.roomKey != null }
                     enqueueWaiting(Waiting(key) {
-                        if (generation == accountGeneration) it.startQueue(listOf(track), 0, context)
+                        if (generation == roomGeneration) it.startQueue(listOf(track), 0, context)
                     })
                 }
             }

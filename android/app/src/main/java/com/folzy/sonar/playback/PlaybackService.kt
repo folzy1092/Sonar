@@ -463,6 +463,8 @@ class PlaybackService : MediaLibraryService() {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (index !in newTracks.indices) return
         if (!RoomContext.isRoom(newContext)) {
+            // Прямые запуски (в том числе Android Auto) могут миновать очередь команд телефона.
+            PlaybackCommands.personalQueueChosen()
             room.forget()
         } else if (!inRoom) {
             room.forget()
