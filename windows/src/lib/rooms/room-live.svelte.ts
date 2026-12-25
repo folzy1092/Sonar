@@ -29,7 +29,8 @@ import { toast } from '../toast.svelte'
 import { t } from '../i18n.svelte'
 import { api, type Track } from '../api'
 import type { DMMessage } from '../dm/dm-core'
-import { isLocalRef, isTrackRef } from '../services'
+import { sendSeed, type RoomSeed } from './room-seed'
+export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
 import { anchorPosition, applyOp, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
@@ -91,6 +92,14 @@ export function roomErrorText(code: string): string {
       return t('Себя звать не нужно')
     case 'too_many':
       return t('Столько людей сразу позвать нельзя')
+    case 'bad_queue':
+    case 'stale':
+    case 'queue_changed':
+      return t('Очередь изменилась. Проверь её перед отправкой.')
+    case 'queue_incomplete':
+      return t('Не удалось передать всю очередь. Попробуй ещё раз.')
+    case 'queue_busy':
+      return t('Есть незавершённые передачи. Попробуй через 15 минут.')
     case 'no_live':
       return t('Нет связи с сервером — комната подключится, когда она появится')
     case 'signed_out':
@@ -119,11 +128,6 @@ const roomApi = <T>(method: 'GET' | 'POST', path: string, body?: unknown): Promi
 
 const liveSend = (msg: Record<string, unknown>): Promise<void> => invoke<void>('live_send', { msg })
 
-/** Другу нужен трек из каталога, а не ссылка на файл с нашего компьютера. */
-export function shareableTrack(track?: Track | null): Track | null {
-  return track?.available && track.ref.length <= 200 && isTrackRef(track.ref) && !isLocalRef(track.ref) ? track : null
-}
-
 export function roomLabel(room: Room): string {
   const host = room.members.find(m => m.username === room.host)
   return t('Комната') + ' · ' + (host?.display_name || room.host)
@@ -136,7 +140,6 @@ class RoomLive {
   /** Кого зовём из ЛС или списка друзей. При входе друга отметка больше не нужна. */
   inviting = $state<string[]>([])
   invited = $state<string[]>([])
-  private firstTrack: Track | null = null
   private offlineEpoch = 0
   suggestions = $state<RoomSuggestion[]>([])
   limit = $state<RoomLimit>(DEFAULT_LIMIT)
@@ -165,6 +168,9 @@ class RoomLive {
   private inviteVersion = 0
   private samples: ClockSample[] = []
   private owner = ''
+  private ownerSession = -1
+  private roomEpoch = 0
+  private listRequest = 0
   private rollback: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private offs: UnlistenFn[] = []
@@ -185,8 +191,14 @@ class RoomLive {
   }
 
   private resetIfOtherAccount() {
-    if (this.owner === this.me) return
+    if (this.owner === this.me && this.ownerSession === account.sessionGeneration) return
     this.owner = this.me
+    this.ownerSession = account.sessionGeneration
+    this.busy = false
+    this.asking = new Set()
+    this.tracks = new Map()
+    this.clock = null
+    this.samples = []
     this.clear()
     this.leaving = null
     this.invites = []
@@ -198,10 +210,11 @@ class RoomLive {
 
   /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
   private clear() {
+    ++this.roomEpoch
+    this.asking = new Set()
     this.roomId = null
     this.inviting = []
     this.invited = []
-    this.firstTrack = null
     this.confirmed = null
     this.room = null
     this.suggestions = []
@@ -239,7 +252,11 @@ class RoomLive {
     // вышли из аккаунта или включили офлайн — комнаты у нас больше нет, плеер отпускаем
     this.stopWatch ??= $effect.root(() => {
       $effect(() => {
-        if (!this.usable) untrack(() => this.syncUsable())
+        const usable = this.usable, me = this.me, session = account.sessionGeneration
+        untrack(() => {
+          if (!usable) this.syncUsable()
+          else if (this.owner !== me || this.ownerSession !== session) this.resetIfOtherAccount()
+        })
       })
     })
     if (this.usable) void this.load()
@@ -263,6 +280,7 @@ class RoomLive {
   syncUsable() {
     if (this.usable) return
     this.offlineEpoch++
+    this.busy = false
     this.invites = []
     this.deferred = []
     this.loaded = false
@@ -274,8 +292,14 @@ class RoomLive {
     return () => this.usable && this.me === owner && account.sessionGeneration === session && this.offlineEpoch === epoch
   }
 
+  private currentRoom() {
+    const current = this.currentSession(), epoch = this.roomEpoch
+    return () => current() && epoch === this.roomEpoch
+  }
+
   private onConnected() {
     if (!this.usable) return
+    this.resetIfOtherAccount()
     void this.measureClock()
     void this.sendJoin()
     void this.sendLeave()
@@ -283,8 +307,10 @@ class RoomLive {
   }
 
   private async measureClock() {
+    const current = this.currentSession()
     for (let i = 0; i < CLOCK_SAMPLES; i++) {
       if (i) await new Promise((r) => setTimeout(r, PING_GAP_MS))
+      if (!current()) return
       await liveSend({ type: 'ping', t0: Date.now() }).catch(() => {})
     }
   }
@@ -302,15 +328,6 @@ class RoomLive {
         return this.onPong(ev)
       case 'room.state':
         this.onState(ev.room)
-        // Подтверждение room.join может прийти с той же rev, что и POST /rooms.
-        if (this.firstTrack && isRoom(ev.room) && ev.room.id === this.roomId && this.room?.host === this.me) {
-          const track = this.firstTrack
-          this.firstTrack = null
-          if (!this.room.queue.length) {
-            this.remember([track])
-            this.op({ type: 'queue.add', ref: track.ref })
-          }
-        }
         return
       case 'room.error':
         return this.onError(ev.room, ev.code)
@@ -367,7 +384,7 @@ class RoomLive {
     if (room.closed) {
       this.inviting = []
       this.invited = []
-      this.firstTrack = null
+      this.roomEpoch++
       this.roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
       this.pending = []
       this.cancelAdvance()
@@ -423,11 +440,14 @@ class RoomLive {
     if (typeof ev.room_id !== 'string' || typeof ev.from !== 'string') return
     const id = ev.room_id
     const from = ev.from
+    const current = this.currentSession()
     this.forgetInvite(id)
     this.invites = [...this.invites, { room_id: id, from }]
     toast.show(t('{name} зовёт тебя в комнату', { name: from }), 8000, {
       label: t('Войти'),
       run: () => {
+        if (!current() || !this.invites.some(i => i.room_id === id && i.from === from)) return
+        if (this.roomId && this.roomId !== id) return void toast.show(roomErrorText('already_open'))
         router.go('social')
         void this.accept(id)
       },
@@ -440,14 +460,15 @@ class RoomLive {
   async load() {
     if (!this.usable) return
     this.resetIfOtherAccount()
-    const current = this.currentSession()
+    const current = this.currentRoom()
+    const request = ++this.listRequest
     const version = ++this.inviteVersion
     let issue = SONAR_REQUEST_FAILED
     const [mine] = await Promise.all([
       roomApi<{ rooms: Room[]; invites: RoomInvite[] }>('GET', 'rooms').catch((e) => { issue = sonarFailureKey(e); return null }),
       this.loadLimit(),
     ])
-    if (!current()) return
+    if (!current() || request !== this.listRequest) return
     if (!mine) {
       this.loadIssue = issue
       this.loadFailed = true
@@ -478,18 +499,18 @@ class RoomLive {
 
   private async loadLimit() {
     if (this.limitLoaded) return
+    const current = this.currentSession()
     const cfg = await roomApi<{ room_limit?: Partial<RoomLimit> }>('GET', 'config').catch(() => null)
-    if (!cfg) return
+    if (!current() || !cfg) return
     this.limitLoaded = true
     const { free, deep } = cfg.room_limit ?? {}
     if (Number.isInteger(free) && Number.isInteger(deep)) this.limit = { free: free as number, deep: deep as number }
   }
 
   /** Принять комнату с сервера как свою и подписаться на неё по сокету. */
-  private open(room: Room, first?: Track | null) {
+  private open(room: Room) {
     this.clear()
     this.forgetInvite(room.id)
-    this.firstTrack = shareableTrack(first)
     this.roomId = room.id
     this.confirmed = room
     this.adopt(room)
@@ -497,21 +518,31 @@ class RoomLive {
   }
 
   /** Новая комната (я — хост). `invite` — ники друзей: все проверяются до создания. → удалось ли. */
-  async create(invite: string[] = [], first?: Track | null): Promise<boolean> {
+  async create(invite: string[] = [], seed?: RoomSeed): Promise<boolean> {
     if (!this.usable || this.busy || this.roomId) return false
-    const current = this.currentSession()
+    const session = this.currentSession(), current = this.currentRoom()
     this.busy = true
     try {
-      const room = await roomApi<Room>('POST', 'rooms', { invite })
-      if (!current() || !isRoom(room) || room.closed || room.host !== this.me) return false
-      this.open(room, first)
+      const room = seed
+        ? await sendSeed(seed, invite, (path, body) => roomApi('POST', path, body), current)
+        : await roomApi<Room>('POST', 'rooms', { invite })
+      if (!current() || !isRoom(room) || room.host !== this.me) return false
+      if (room.closed) {
+        seed?.expired?.()
+        toast.show(roomErrorText('closed'))
+        return false
+      }
+      if (seed && room.rev === 1 && (room.queue.length !== seed.tracks.length || room.pos !== seed.pos ||
+          room.queue.some((entry, i) => entry.ref !== seed.tracks[i].ref))) throw new Error('room:queue_incomplete')
+      if (seed) this.remember(seed.tracks)
+      this.open(room)
       this.invited = [...invite]
       return true
     } catch (e) {
       if (current()) toast.show(failText(e))
       return false
     } finally {
-      this.busy = false
+      if (session()) this.busy = false
     }
   }
 
@@ -519,7 +550,7 @@ class RoomLive {
   async invite(username: string, name = username): Promise<boolean> {
     const id = this.roomId
     if (!id || !this.usable || this.inviting.includes(username)) return false
-    const current = this.currentSession()
+    const current = this.currentRoom()
     this.inviting = [...this.inviting, username]
     try {
       const r = await roomApi<{ sent: boolean }>('POST', `rooms/${encodeURIComponent(id)}/invite`, { username })
@@ -533,20 +564,20 @@ class RoomLive {
       if (current() && this.roomId === id) toast.show(failText(e))
       return false
     } finally {
-      if (this.roomId === id) this.inviting = this.inviting.filter((u) => u !== username)
+      if (current() && this.roomId === id) this.inviting = this.inviting.filter((u) => u !== username)
     }
   }
 
   /** Карточка уходит в исходный диалог только после серверного приглашения, отдельно от черновика. */
   async inviteFromChat(
-    threadId: string, peer: string, name: string, first: Track | null,
+    threadId: string, peer: string, name: string, seed: RoomSeed | undefined,
     send: (m: DMMessage) => void | boolean | Promise<boolean | void>,
   ): Promise<boolean> {
     if (!this.usable || this.busy || !peer || !threadId || peer === this.me || threadId.startsWith('g:')) return false
     const current = this.currentSession()
     const open = this.room && !this.room.closed ? this.room : null
     if (open && (this.invited.includes(peer) || open.members.some((m) => m.username === peer))) return false
-    const sent = open ? await this.invite(peer, name) : await this.create([peer], first)
+    const sent = open ? await this.invite(peer, name) : await this.create([peer], seed)
     const room = this.room
     if (!sent || !current() || !room || room.closed || (open && room.id !== open.id)) return false
     const host = room.host
@@ -599,6 +630,8 @@ class RoomLive {
     this.cancelRollback()
     this.cancelJoinTimer()
     this.pending = []
+    ++this.roomEpoch
+    const current = this.currentRoom()
     this.roomId = roomId
     this.confirmed = null
     this.room = null
@@ -606,6 +639,7 @@ class RoomLive {
     try {
       await liveSend({ type: 'room.join', room: roomId })
     } catch (e) {
+      if (!current() || this.confirmed) return
       this.cancelJoinTimer()
       this.roomId = null
       toast.show(failText(e))
@@ -616,6 +650,7 @@ class RoomLive {
   private joinExpired(roomId: string) {
     this.joinTimer = null
     if (this.roomId !== roomId || this.confirmed) return
+    this.roomEpoch++
     this.roomId = null
     this.room = null
     toast.show(roomErrorText('timeout'))
@@ -648,7 +683,10 @@ class RoomLive {
   private async sendLeave() {
     const id = this.leaving
     if (!id) return
-    await liveSend({ type: 'room.leave', room: id }).catch((e) => toast.show(failText(e)))
+    const current = this.currentSession()
+    await liveSend({ type: 'room.leave', room: id }).catch((e) => {
+      if (current() && this.leaving === id) toast.show(failText(e))
+    })
   }
 
   /** Убрать закрытую комнату с экрана. */
@@ -663,6 +701,9 @@ class RoomLive {
     if (!cur || !id) return
     if (op.type === 'suggest') return void this.suggest(op.ref)
     if (op.type === 'leave') return this.leave()
+    if (op.type === 'queue.clear' && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
+      return void toast.show(roomErrorText('stale'))
+    }
     const res = applyOp(cur, this.me, op, this.now(), Number.MAX_SAFE_INTEGER)
     if (!res.ok) {
       if (res.error !== 'noop') toast.show(roomErrorText(res.error))
@@ -674,7 +715,9 @@ class RoomLive {
     this.scheduleAdvance()
     this.cancelRollback()
     this.rollback = setTimeout(() => this.revert(), PREDICT_TTL_MS)
+    const current = this.currentRoom()
     liveSend({ type: 'room.op', room: id, op, client_rev: this.confirmed?.rev ?? cur.rev }).catch((e) => {
+      if (!current() || !this.pending.includes(op)) return
       toast.show(failText(e))
       this.revert()
     })
@@ -733,16 +776,19 @@ class RoomLive {
 
   /** Карточка трека: кэш, потом сервис. */
   async track(ref: string): Promise<Track | null> {
+    const current = this.currentRoom()
     const known = this.tracks.get(ref)
     if (known) return known
     const cached = await api.cachedTracks([ref]).catch(() => [] as Track[])
+    if (!current()) return null
     let found = cached.find((x) => x.ref === ref && x.title)
     if (!found) found = (await api.fillTracks([ref]).catch(() => ({ tracks: [] as Track[] }))).tracks.find((x) => x.ref === ref && x.title)
+    if (!current()) return null
     if (found) this.remember([found])
     return found ?? null
   }
 
-  private remember(list: Track[]) {
+  private remember(list: readonly Track[]) {
     const next = new Map(this.tracks)
     for (const tr of list) next.set(tr.ref, tr)
     this.tracks = next
@@ -753,18 +799,24 @@ class RoomLive {
   private async fillTracks(refs: string[]) {
     const need = [...new Set(refs)].filter((r) => !this.tracks.has(r) && !this.asking.has(r))
     if (!need.length) return
-    need.forEach((r) => this.asking.add(r))
+    const asking = this.asking, current = this.currentRoom()
+    need.forEach((r) => asking.add(r))
     try {
       for (let i = 0; i < need.length; i += FILL_CHUNK) {
         const chunk = need.slice(i, i + FILL_CHUNK)
         const cached = await api.cachedTracks(chunk).catch(() => [] as Track[])
+        if (!current()) return
         const have = cached.filter((x) => x.title)
         this.remember(have)
         const left = chunk.filter((r) => !have.some((x) => x.ref === r))
-        if (left.length) this.remember((await api.fillTracks(left).catch(() => ({ tracks: [] as Track[] }))).tracks.filter((x) => x.title))
+        if (left.length) {
+          const result = await api.fillTracks(left).catch(() => ({ tracks: [] as Track[] }))
+          if (!current()) return
+          this.remember(result.tracks.filter((x) => x.title))
+        }
       }
     } finally {
-      need.forEach((r) => this.asking.delete(r))
+      need.forEach((r) => asking.delete(r))
     }
   }
 }

@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   resyncNow: vi.fn(),
   /** Карточки треков, которые «знает» кэш (ref → длительность). */
   cards: {} as Record<string, number>,
-  session: { signedIn: true, user: { username: 'me' } },
+  session: { signedIn: true, sessionGeneration: 0, user: { username: 'me' } },
   offline: { on: false },
 }))
 
@@ -43,6 +43,7 @@ vi.mock('./room-playback.svelte', () => ({
 
 import { failText, JOIN_TTL_MS, POLL_MS, PREDICT_TTL_MS, roomCapacity, roomErrorText, roomLive } from './room-live.svelte'
 import type { Room } from './room-core'
+import { prepareSeed } from './room-seed'
 
 const room = (over: Partial<Room> = {}): Room => ({
   id: 'r1',
@@ -155,17 +156,24 @@ describe('приглашение из личного чата', () => {
   const first = { ref: 'sc:722', title: 'A', artist: 'B', artists: [], duration_ms: 123000, cover_url: null,
     album: null, url: null, explicit: false, available: true }
   const empty = room({ id: 'new', queue: [] })
+  const seed = prepareSeed({ tracks: [first], order: [0], entryIds: [1], pos: 0, positionMs: 31000, playing: false, context: 'favorites' })
 
-  it('один POST и одна карточка в исходном чате. Первый трек ждёт room.join и остаётся на паузе', async () => {
-    h.invoke.mockResolvedValueOnce(empty)
+  it('одна карточка после атомарной публикации. Повтор room.join не добавляет трек второй раз', async () => {
+    const created = { ...empty, queue: [{ ref: first.ref, entry_id: 'q0', added_by: 'me' }], anchor: { server_ts_ms: 1000, position_ms: 31000 } }
+    h.invoke.mockResolvedValueOnce({ part: 0, total: 1 }).mockResolvedValueOnce(created)
     const send = vi.fn()
-    const invite = () => roomLive.inviteFromChat('d1', 'mira', 'Мира', first, send)
+    const invite = () => roomLive.inviteFromChat('d1', 'mira', 'Мира', seed, send)
     const result = invite()
     expect(await invite()).toBe(false)
     expect(await result).toBe(true)
     expect(await invite()).toBe(false)
     expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'room_api')).toEqual([
-      ['room_api', { method: 'POST', path: 'rooms', body: { invite: ['mira'] } }],
+      ['room_api', { method: 'POST', path: 'rooms/queue/part', body: {
+        request_id: seed.requestId, total: 1, part: 0, refs: [first.ref],
+      } }],
+      ['room_api', { method: 'POST', path: 'rooms/queue/create', body: {
+        request_id: seed.requestId, total: 1, pos: 0, position_ms: 31000, playing: false, invite: ['mira'],
+      } }],
     ])
     expect(roomLive.invited).toEqual(['mira'])
     expect(send).toHaveBeenCalledTimes(1)
@@ -174,18 +182,20 @@ describe('приглашение из личного чата', () => {
       attachments: [{ kind: 'room', room_id: 'new', host: 'me', title: 'Комната · Я' }],
     }))
     expect(sent()).toEqual([{ type: 'room.join', room: 'new' }])
-    live({ type: 'room.state', room: empty })
-    live({ type: 'room.state', room: empty })
-    expect(sent().slice(1)).toEqual([{ type: 'room.op', room: 'new', op: { type: 'queue.add', ref: first.ref }, client_rev: 1 }])
+    live({ type: 'room.state', room: created })
+    live({ type: 'room.state', room: created })
+    expect(sent().slice(1)).toEqual([])
+    expect(roomLive.room?.queue).toEqual(created.queue)
+    expect(roomLive.room?.anchor.position_ms).toBe(31000)
     expect(roomLive.room?.playing).toBe(false)
   })
 
   it.each([{ ...first, ref: 'local:1234' }, { ...first, ref: 'sc:' + 'a'.repeat(198) }, { ...first, available: false }, null])(
     'не добавляет локальный, недоступный или отсутствующий трек', async (track) => {
-      h.invoke.mockResolvedValueOnce(empty)
-      await roomLive.create(['mira'], track)
-      live({ type: 'room.state', room: empty })
-      expect(sent()).toEqual([{ type: 'room.join', room: 'new' }])
+      const invalid = prepareSeed({ tracks: track ? [track] : [], order: [0], entryIds: [1], pos: 0, positionMs: 0, playing: false, context: null })
+      expect(await roomLive.create(['mira'], invalid)).toBe(false)
+      expect(sent()).toEqual([])
+      expect(h.invoke).not.toHaveBeenCalled()
     },
   )
 
@@ -194,7 +204,7 @@ describe('приглашение из личного чата', () => {
     live({ type: 'room.state', room: room() })
     h.invoke.mockClear().mockRejectedValueOnce('room:not_allowed').mockResolvedValueOnce({ sent: false }).mockResolvedValueOnce({ sent: true })
     const send = vi.fn().mockResolvedValue(false)
-    const invite = () => roomLive.inviteFromChat('d2', 'mira', 'Мира', first, send)
+    const invite = () => roomLive.inviteFromChat('d2', 'mira', 'Мира', seed, send)
     expect(await invite()).toBe(false)
     expect(await invite()).toBe(false)
     expect(send).not.toHaveBeenCalled()
@@ -214,8 +224,8 @@ describe('приглашение из личного чата', () => {
   it('смена аккаунта или офлайн во время POST отменяет продолжение операции', async () => {
     const send = vi.fn()
     for (const state of ['other', 'offline']) {
-      h.invoke.mockResolvedValueOnce(empty)
-      const result = roomLive.inviteFromChat('d3', 'mira', 'Мира', first, send)
+      h.invoke.mockResolvedValueOnce({ part: 0, total: 1 })
+      const result = roomLive.inviteFromChat('d3', 'mira', 'Мира', seed, send)
       if (state === 'other') h.session.user.username = 'other'
       else {
         h.offline.on = true
@@ -717,5 +727,89 @@ describe('список комнат не загрузился при живом 
       roomLive.stop()
       h.session.user.username = 'me'
     }
+  })
+})
+
+describe('срок действия ответа комнаты', () => {
+  it('список до выхода не открывает комнату снова даже после подтверждения выхода', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    let finish!: (result: unknown) => void
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const loading = roomLive.load()
+    roomLive.leave()
+    live({ type: 'room.state', room: room({ members: [] }) })
+    finish({ rooms: [room()], invites: [] })
+    await loading
+    expect(roomLive.room).toBeNull()
+    expect(sent().at(-1)).toEqual({ type: 'room.leave', room: 'r1' })
+  })
+
+  it('ранний GET не побеждает более новый пустой список', async () => {
+    let finish!: (result: unknown) => void
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const loading = roomLive.load()
+    await roomLive.load()
+    finish({ rooms: [room()], invites: [] })
+    await loading
+    expect(roomLive.room).toBeNull()
+  })
+
+  it.each(['вход заново', 'отклонение'])('прежняя кнопка приглашения недействительна — %s', async change => {
+    live({ type: 'room.invite', room_id: 'r1', from: 'mira' })
+    const action = h.toast.mock.calls.at(-1)?.[2]
+    if (change === 'вход заново') h.session.sessionGeneration += 2
+    else roomLive.decline('r1')
+    action.run()
+    await flush()
+    expect(h.go).not.toHaveBeenCalled()
+    expect(sent()).toEqual([])
+  })
+
+  it('после повторного входа с тем же именем старый снимок не возвращается', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    h.session.sessionGeneration += 2
+    await roomLive.load()
+    expect(roomLive.room).toBeNull()
+    expect(roomLive.tracks.size).toBe(0)
+  })
+
+  it('ошибка старой отправки не откатывает прогноз следующей комнаты', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    let fail!: (reason: Error) => void
+    h.invoke.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    roomLive.op({ type: 'queue.add', ref: 'sc:90' })
+    roomLive.leave()
+    await roomLive.accept('new')
+    live({ type: 'room.state', room: room({ id: 'new' }) })
+    roomLive.op({ type: 'queue.add', ref: 'sc:91' })
+    fail(new Error('old'))
+    await flush()
+    expect(roomLive.room?.queue.at(-1)?.ref).toBe('sc:91')
+  })
+
+  it('нельзя очистить неподтверждённую очередь', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    roomLive.op({ type: 'queue.add', ref: 'sc:3' })
+    roomLive.op({ type: 'queue.clear' })
+    expect(roomLive.room?.queue.length).toBe(3)
+    expect(sent().at(-1)?.op).toEqual({ type: 'queue.add', ref: 'sc:3' })
+    live({ type: 'room.state', room: room({ rev: 2, queue: roomLive.room!.queue }) })
+    roomLive.op({ type: 'queue.clear' })
+    expect(sent().at(-1)).toMatchObject({ op: { type: 'queue.clear' }, client_rev: 2 })
+  })
+
+  it('закрытый ответ завершает повтор, но не открывает комнату', async () => {
+    const seed = prepareSeed({ tracks: [], order: [], entryIds: [], pos: 0, positionMs: 0, playing: false, context: null }, 'empty')
+    const expired = vi.fn()
+    h.invoke.mockResolvedValueOnce(room({ id: 'new', closed: true }))
+    expect(await roomLive.create([], { ...seed, expired })).toBe(false)
+    expect(expired).toHaveBeenCalledOnce()
+    expect(h.toast).toHaveBeenCalledWith('Комната закрыта')
+    expect(roomLive.room).toBeNull()
+    expect(sent()).toEqual([])
   })
 })

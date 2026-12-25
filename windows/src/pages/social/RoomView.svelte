@@ -7,10 +7,13 @@
   import Icon from '../../components/Icon.svelte'
   import { cascade } from '../../lib/cascade'
   import { t } from '../../lib/i18n.svelte'
+  import { confirm } from '../../lib/confirm.svelte'
+  import { tracksText } from '../../lib/format'
   import { player } from '../../player/player.svelte'
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
+  import { roomContext } from '../../lib/rooms/room-context'
   import { canResync } from '../../lib/rooms/room-playback'
   import { shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
   import { windowsRoomText } from '../../lib/rooms/windows-copy'
@@ -42,16 +45,18 @@
   let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
+  let mounted = false
   onMount(() => {
+    mounted = true
     const id = setInterval(() => (now = serverNow()), 500)
-    return () => clearInterval(id)
+    return () => { mounted = false; clearInterval(id) }
   })
 
   const current = $derived(byRef.get(room.queue[room.pos]?.ref ?? ''))
   const duration = $derived(current?.duration_ms ?? 0)
   const position = $derived(Math.min(duration, anchorPosition(room, now)))
   const control = $derived(canControl(room, viewer))
-  const resync = $derived(canResync(room, viewer))
+  const resync = $derived(canResync(room, viewer, player.context !== roomContext(room.id)))
   const editQueue = $derived(canEditQueue(room, viewer))
   const manage = $derived(canManageRoles(room, viewer))
   const nameOf = (u: string) => names.get(u) ?? u
@@ -66,6 +71,17 @@
   // Паузу ставим на позиции по часам сервера в момент нажатия, а не на последней отрисованной.
   const pauseAt = () => Math.min(duration || Number.MAX_SAFE_INTEGER, anchorPosition(room, serverNow()))
   // Конец трека у лидера и переход на следующий — в `room-live` (по часам сервера), не здесь.
+
+  async function clearQueue() {
+    const id = room.id, revision = room.rev, count = room.queue.length
+    if (!count || room.host !== viewer) return
+    const yes = await confirm.ask({
+      title: t('Очистить очередь комнаты?'),
+      text: t('Остановить музыку и убрать {count} у всех?', { count: tracksText(count) }),
+      yes: t('Очистить'), no: t('Отмена'), danger: true,
+    })
+    if (yes && mounted && room.id === id && room.rev === revision && !room.closed && room.host === viewer) onop({ type: 'queue.clear' })
+  }
 
   function addCurrent() {
     const tr = shareableTrack(player.current)
@@ -188,6 +204,9 @@
     <section class="queue card">
       <div class="qhead">
         <h3>{t('Очередь комнаты')}</h3>
+        {#if viewer === room.host && room.queue.length}
+          <button class="pill press" onclick={clearQueue}>{t('Очистить очередь')}</button>
+        {/if}
         <button class="pill press" disabled={!shareableTrack(player.current)} onclick={addCurrent}>
           <Icon name="plus" size={14} />{editQueue ? t('Добавить, что играет у меня') : t('Предложить, что играет у меня')}
         </button>
@@ -210,7 +229,7 @@
         </ul>
       {/if}
       <ol use:cascade>
-        {#each room.queue as item, i (item.ref + ':' + i)}
+        {#each room.queue as item, i (item.entry_id ?? item.ref + ':' + i)}
           {@const tr = byRef.get(item.ref)}
           <li class:playing={i === room.pos} class:past={i < room.pos}>
             <button class="pick" disabled={!control || i === room.pos} onclick={() => onop({ type: 'jump', index: i })}>

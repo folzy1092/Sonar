@@ -1,0 +1,62 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<main id="screen" style="height:100vh;overflow:auto;padding:0 16px 40px"></main>
+<script type="module">
+import { mount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { api } from '/src/lib/api.ts'
+import { friends } from '/src/lib/friends.svelte.ts'
+import { offline } from '/src/lib/offline.svelte.ts'
+import { roomLive } from '/src/lib/rooms/room-live.svelte.ts'
+import { sendSeed } from '/src/lib/rooms/room-seed.ts'
+import { dmLive } from '/src/lib/dm/dm-live.svelte.ts'
+import { player } from '/src/player/player.svelte.ts'
+import { theme } from '/src/theme/theme.svelte.ts'
+import SocialPage from '/src/pages/SocialPage.svelte'
+import '@fontsource-variable/inter/opsz.css'
+import '@fontsource-variable/roboto-flex/full.css'
+import '/src/theme/fonts.css'
+import '/src/app.css'
+const q = new URLSearchParams(location.search)
+const base = { 'general.language': q.get('lang') || 'ru', 'appearance.mode':'dark',
+  'appearance.surface': q.get('style') || 'classic', 'appearance.classic_switched':true,
+  'tabs.sonar_switched':true, 'tabs.titlebar_switched':true }
+mockIPC(() => null)
+api.favorites = async () => []
+api.allSettings = async () => base
+friends.refresh = async () => {}
+Object.defineProperty(dmLive, 'usable', {get: () => false})
+Object.defineProperty(roomLive, 'usable', {get: () => !offline.on})
+roomLive.start = roomLive.stop = () => {}
+roomLive.loaded = true
+const posts = []
+roomLive.create = async (invite, seed) => {
+  roomLive.busy = true
+  try {
+    await sendSeed(seed, invite, async (path, body) => {
+      posts.push([path, body])
+      if (path.endsWith('/part')) return {part:body.part, total:body.total}
+      throw new Error('fixture: lost reply')
+    }, () => true)
+  } catch (e) { if (e.message !== 'fixture: lost reply') throw e }
+  finally { roomLive.busy = false }
+  return false
+}
+await settings.reload()
+theme.init()
+function setRows(n) {
+  player.tracks = Array.from({length:n},(_,i) => ({
+    ref:i === 1 ? 'local:private' : 'sc:'+(i%36),title:'Обратный путь '+(i+1),
+    artist:'Eine sehr lange Künstlerbezeichnung für längere Übersetzungen',
+    artists:[],duration_ms:98000,available:true,cover_url:null
+  }))
+  player.order=player.tracks.map((_,i)=>i)
+  player.entryIds=player.tracks.map((_,i)=>i+1)
+  player.pos=n>37 ? 37 : 0
+  player.positionMs=31000
+  player.playing=true
+}
+setRows(256)
+mount(SocialPage,{target:document.querySelector('#screen')})
+window.fixture = {posts, player, setRows, offline, roomLive}
+</script>

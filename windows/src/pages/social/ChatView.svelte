@@ -11,7 +11,9 @@
   import { trackMenu } from '../../lib/menu.svelte'
   import { attachmentAction } from '../../lib/attachment-action'
   import { windowsRoomText } from '../../lib/rooms/windows-copy'
-  import { roomLabel, roomLive, shareableTrack } from '../../lib/rooms/room-live.svelte'
+  import { roomLabel, roomLive } from '../../lib/rooms/room-live.svelte'
+  import type { RoomSeed } from '../../lib/rooms/room-seed'
+  import RoomStart from './RoomStart.svelte'
   import type { ListTrack, Track } from '../../lib/api'
   import {
     canDelete, canEdit, checkDraft, deleteMessage, editMessage, groupRuns, parseSonarLinks, replyPreview, seenByPeer, timeline,
@@ -70,7 +72,7 @@
   const invited = $derived(!!room && !!peer && roomLive.invited.includes(peer))
   const together = $derived(!!peer && room?.members.some(m => m.username === peer))
   const disabled = $derived(!roomLive.usable || roomLive.me !== me || roomLive.busy || (!!peer && roomLive.inviting.includes(peer)))
-  let confirm = $state.raw<{ thread: string; peer: string; me: string; roomId?: string; first: Track | null } | null>(null)
+  let confirm = $state.raw<{ thread: string; peer: string; me: string; roomId?: string } | null>(null)
   let opener = $state<HTMLButtonElement>()
   let submitInvite = $state<HTMLButtonElement>()
 
@@ -92,21 +94,21 @@
       return
     }
     if (confirm) return closeInvite()
-    confirm = { thread: active, peer, me, roomId: room?.id, first: room ? null : shareableTrack(player.current) }
+    confirm = { thread: active, peer, me, roomId: room?.id }
     void tick().then(() => submitInvite?.focus({ preventScroll: true }))
   }
 
-  async function sendInvitation() {
+  async function sendInvitation(seed?: RoomSeed) {
     const req = confirm
     if (!req || disabled || req.thread !== active || req.peer !== peer || req.me !== me || req.roomId !== room?.id) return
-    const sent = await roomLive.inviteFromChat(req.thread, req.peer, nameOf(req.peer), req.first, onsend)
+    const sent = await roomLive.inviteFromChat(req.thread, req.peer, nameOf(req.peer), seed, onsend)
     if (active !== req.thread || me !== req.me || document.activeElement !== document.body) return
     if (sent && !confirm) opener?.focus({ preventScroll: true })
     else if (confirm === req) submitInvite?.focus({ preventScroll: true })
   }
 
   function escapeInvite(e: KeyboardEvent) {
-    if (!confirm || e.key !== 'Escape') return
+    if (!confirm || roomLive.busy || e.key !== 'Escape') return
     e.preventDefault()
     e.stopImmediatePropagation()
     closeInvite()
@@ -315,20 +317,27 @@
           {together || invited ? windowsRoomText('Открыть комнату') : incoming ? t('Войти') : room ? t('Пригласить') : windowsRoomText('Слушать вместе')}
         </button>
       </header>
-      {#if confirm}
-        {@const first = confirm.first}
+      {#if confirm && room}
         <div class="room-confirm" role="group" aria-label={t('Приглашение в комнату')}>
-          {#if first}<Cover url={first.cover_url} size={40} source={first.ref} />
-          {:else}<span class="ava"><Icon name="headphones" size={18} /></span>{/if}
+          <span class="ava"><Icon name="headphones" size={18} /></span>
           <span class="tt">
             <small>{t('Приглашение в комнату')}</small>
-            <b>{first ? [first.artist, first.title].filter(Boolean).join(' — ') : room ? roomLabel(room) : t('Моя комната')}</b>
+            <b>{roomLabel(room)}</b>
           </span>
-          <button class="join press" bind:this={submitInvite} {disabled} onclick={sendInvitation}>
-            {disabled ? t('Загружаю…') : room ? t('Пригласить') : windowsRoomText('Создать и пригласить')}
+          <button class="join press" bind:this={submitInvite} {disabled} onclick={() => sendInvitation()}>
+            {disabled ? t('Загружаю…') : t('Пригласить')}
           </button>
           <button class="mini" aria-label={t('Закрыть')} onclick={closeInvite}><Icon name="x" size={16} /></button>
         </div>
+      {:else if confirm}
+        <RoomStart busy={disabled} send={sendInvitation} cancel={closeInvite}>
+          {#snippet actions(submit, blocked)}
+            <button class="listen press" {disabled} onclick={closeInvite}>{t('Отмена')}</button>
+            <button class="join press" bind:this={submitInvite} disabled={blocked} onclick={submit}>
+              {disabled ? t('Загружаю…') : windowsRoomText('Создать и пригласить')}
+            </button>
+          {/snippet}
+        </RoomStart>
       {/if}
     {/if}
     <div class="scroll" bind:this={feed} style:overflow-anchor="none">

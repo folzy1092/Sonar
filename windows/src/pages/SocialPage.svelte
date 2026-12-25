@@ -1,12 +1,14 @@
 <script lang="ts">
   import { shownSonarFailure } from '../lib/sonar-route.svelte'
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   // «Сообщество» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
   // Комната живая: состояние и права — на сервере (`lib/rooms/room-live`), плеер идёт под якорь комнаты
   // (`room-sync` / `room-playback`); сообщения — `dm-live` и `groups-live`. Без входа и в офлайне — только подсказка.
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import RoomView from './social/RoomView.svelte'
+  import RoomStart from './social/RoomStart.svelte'
+  import type { RoomSeed } from '../lib/rooms/room-seed'
   import ChatView from './social/ChatView.svelte'
   import { api, type ListTrack } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
@@ -49,10 +51,30 @@
     return () => roomLive.stop()
   })
 
-  async function createRoom() {
+  let draftOpen = $state(false)
+  let opener = $state<HTMLButtonElement>()
+  function createRoom() {
     roomLive.dismissClosed()
-    await roomLive.create()
+    draftOpen = true
   }
+  function cancelRoom() {
+    if (roomLive.busy) return
+    draftOpen = false
+    void tick().then(() => opener?.focus({ preventScroll: true }))
+  }
+  function escapeRoom(e: KeyboardEvent) {
+    if (draftOpen && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      cancelRoom()
+    }
+  }
+  async function submitRoom(seed: RoomSeed) {
+    if (await roomLive.create([], seed)) draftOpen = false
+  }
+  $effect(() => {
+    if (tab !== 'room' || !roomLive.usable || room) draftOpen = false
+  })
 
   $effect(() => {
     if (!dmLive.usable) return
@@ -114,6 +136,8 @@
   const unreadOf = (id: string) => (isGroupThread(id) ? groups.unreadOf(chatOf(id) as GroupId, dmLive.me) : dmLive.unreadOf(id))
 </script>
 
+<svelte:window onkeydowncapture={escapeRoom} />
+
 <div class="social">
   <div class="head">
     <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
@@ -169,7 +193,18 @@
       <p class="loading">{roomLive.loadFailed ? t(shownSonarFailure(roomLive.loadIssue)) : t('Загружаю…')}</p>
     {:else}
       <EmptyState icon="group" title={t('Своей комнаты пока нет')} text={t('Создай комнату и позови друзей: очередь общая, играет у всех в одно время.')} />
-      <button class="primary press create" disabled={roomLive.busy} onclick={createRoom}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
+      {#if draftOpen}
+        <RoomStart busy={roomLive.busy} send={submitRoom} cancel={cancelRoom}>
+          {#snippet actions(submit, blocked)}
+            <button class="ghost" disabled={roomLive.busy} onclick={cancelRoom}>{t('Отмена')}</button>
+            <button class="primary press" disabled={blocked} onclick={submit}>
+              <Icon name="plus" size={16} />{roomLive.busy ? t('Загружаю…') : t('Создать комнату')}
+            </button>
+          {/snippet}
+        </RoomStart>
+      {:else}
+        <button class="primary press create" bind:this={opener} disabled={roomLive.busy} onclick={createRoom}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
+      {/if}
     {/if}
   {:else if !dmLive.loaded}
     <p class="loading">{dmLive.loadFailed ? t(shownSonarFailure(dmLive.loadIssue)) : t('Загружаю…')}</p>
