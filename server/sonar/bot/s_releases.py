@@ -26,8 +26,8 @@ ALERT_NOTES_SHOWN = 3800  # то же в алерте (заголовок и в�
 
 
 def download_url(s: Settings, platform: str) -> str:
-    """Общая ссылка «Скачать» платформы: Windows и iPhone — из настроек, остальные (Android) — файл выпущенной сборки на сайте."""
-    own = {"windows": s.download_url, "ios": s.download_url_ios}.get(platform)
+    """Общая ссылка «Скачать»: из настроек или файл выпущенной сборки на указанном сайте."""
+    own = {"windows": s.download_url, "ios": s.download_url_ios, "android": s.download_url_android}.get(platform)
     return own or f"{s.site_url.rstrip('/')}/downloads/release/{BUILD_FILES[platform]}"
 
 

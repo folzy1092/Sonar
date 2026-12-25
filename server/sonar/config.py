@@ -38,6 +38,7 @@ class Settings:
     # канал новостей и обновлений — посты с кнопками от имени бота (бот — админ канала)
     channel: str = "@SonarUpdates"
     download_url_ios: str = "https://try-sonar.ru/downloads/release/Sonar.ipa"
+    download_url_android: str = ""  # пусто — адрес выпущенного APK на site_url
     # ссылка на группу «Sonar Chat»: кнопка «+ Чат» и подвал постов канала (BOT.md §2.6д); пусто — их нет
     chat_url: str | None = None
     support_group_id: int | None = None

@@ -734,7 +734,9 @@ async def settings_page(request: Request):
     s = _guard(request, staff.OWNER)
     if not isinstance(s, Session):
         return s
-    return _page(request, "settings.html", s, sections=prefs.SECTIONS, values=prefs.values(_state(request).con),
+    values = prefs.values(_state(request).con)
+    return _page(request, "settings.html", s, sections=prefs.SECTIONS, values=values,
+                 android_download_default=prefs.android_download_default(values["site_url"]),
                  pay_state=kassa.state(_state(request)), FEE_SECTION=prefs.FEE_SECTION, bad=request.query_params.get("k"),
                  nav="settings")
 

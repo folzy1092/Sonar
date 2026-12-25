@@ -1350,7 +1350,7 @@ JSON, который читают selfbot и внешние виджеты:
 {"discord_app_id": "1571615944449466510", "site_url": "https://try-sonar.ru", "telegram_url": "https://t.me/SonarUpdates",
  "registration_open": true, "maintenance": {"on": false, "text": "Sonar обновляется, вернёмся через несколько минут"},
  "services": {"yandex": true},
- "links": {"site": "https://try-sonar.ru", "channel": "@SonarUpdates", "windows": "https://…", "ios": "https://…"},
+ "links": {"site": "https://try-sonar.ru", "channel": "@SonarUpdates", "windows": "https://…", "ios": "https://…", "android": "https://…"},
  "legal": {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp", "refund_contact": "@SonarMusicApp", "updated": ""},
  "payments": {"enabled": true, "methods": [{"id": 2, "key": "sbp"}, {"id": 13, "key": "crypto"}], "any": false},
  "room_limit": {"free": 4, "deep": 8},
@@ -1361,6 +1361,7 @@ JSON, который читают selfbot и внешние виджеты:
 // способов Platega (PLATEGA_METHODS) без отключённых в админке и ключ для подписи на сайте: sbp · card · intl_card · sberpay · erip · crypto.
 // any — всегда false (с 2026-12-15 «выбрать на форме кассы» убрано), оставлен для старых клиентов. По умолчанию способы — sbp и crypto (PLATEGA_METHODS=2,13).
 // maintenance.on — клиент показывает text вместо ошибок; services.yandex = false — «Яндекс временно недоступен».
+// links.android — заданная в админке ссылка или /downloads/release/Sonar.apk на site_url; наличие ссылки не означает выпуск сборки.
 // legal — продавец и контакты для юр-страниц сайта (админка «Настройки → Юр-данные сайта», 2026-12-02): contact и
 // refund_contact — «@ник», почта или https://; пустой refund_contact = contact. Сайт (`lib/legal-live.ts`) подменяет
 // текст по умолчанию только при заполненном продавце или контакте, отличном от бота; подстановки — только текстом.

@@ -387,6 +387,64 @@ def test_settings_legal_block_in_config(client, app):
     assert client.get("/config").json()["legal"]["contact"] == "help@try-sonar.ru"
 
 
+
+def test_settings_android_download_url_override_and_automatic_default(client, app, con):
+    from sonar.bot import screens as S
+
+    logged_in(client)
+    page = client.get("/admin/settings").text
+    assert 'name="download_url_android"' in page
+    form = {"csrf": csrf_of(page), "registration_open": "1", "yandex_enabled": "1",
+            "site_url": "https://sonar.example.test/", "download_url_android": ""}
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    st = app.state.settings
+    assert st.download_url_android == ""
+    expected = "https://sonar.example.test/downloads/release/Sonar.apk"
+    assert S.download_url(st, "android") == expected
+    page = client.get("/admin/settings").text
+    assert f'name="download_url_android" type="text" value="" maxlength="300" placeholder="{expected}"' in page
+    assert f"Автоматическая ссылка: {expected}" in page
+    assert client.get("/api/config").json()["links"]["android"] == expected
+    custom = "https://downloads.example.test/Sonar.apk"
+    form["download_url_android"] = custom
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    assert prefs.get(con, "download_url_android") == custom
+    assert S.download_url(st, "android") == custom
+    page = client.get("/admin/settings").text
+    assert f'name="download_url_android" type="text" value="{custom}" maxlength="300" placeholder="{expected}"' in page
+    assert client.get("/config").json()["links"]["android"] == custom
+    invalid = client.post("/admin/settings", data={**form, "download_url_android": "http://example.test/a.apk"},
+                          follow_redirects=False)
+    assert "e=not_https" in invalid.headers["location"]
+    assert prefs.get(con, "download_url_android") == custom
+    assert "m=saved" in client.post("/admin/settings", data={**form, "download_url_android": ""},
+                                    follow_redirects=False).headers["location"]
+    assert client.get("/config").json()["links"]["android"] == expected
+
+
+def test_seller_details_collapsed_but_saved_inputs_and_api_preserved(client, con):
+    from html import unescape
+
+    seller = {"legal_seller": "Test Seller", "legal_country": "Test Country", "legal_reg_id": "TESTREG"}
+    prefs.save(con, {**seller, "legal_contact": "help@example.test", "legal_refund_contact": "refund@example.test"})
+    logged_in(client)
+    page = client.get("/admin/settings").text
+    section = re.search(r'<details id="legal-seller-details"([^>]*)>(.*?)</details>', page, re.S)
+    assert section is not None and "open" not in section.group(1)
+    collapsed = section.group(2)
+    for key, value in seller.items():
+        match = re.search(r'name="' + key + r'"[^>]*value="([^"]*)"', collapsed)
+        assert match is not None and unescape(match.group(1)) == value
+        assert "disabled" not in match.group(0)
+    assert 'name="legal_contact"' in page and 'name="legal_contact"' not in collapsed
+    assert 'name="legal_refund_contact"' in page and 'name="legal_refund_contact"' not in collapsed
+    cfg = client.get("/config").json()["legal"]
+    form = {"csrf": csrf_of(page), "registration_open": "1", "yandex_enabled": "1", **seller,
+            "legal_contact": cfg["contact"], "legal_refund_contact": cfg["refund_contact"], "bot_notice": "Other setting"}
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    assert client.get("/config").json()["legal"] == cfg
+
+
 # ---- приём событий ----
 
 def test_events_endpoint(client, con):
