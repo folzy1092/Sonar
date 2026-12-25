@@ -30,6 +30,12 @@ methods.append('func emitControl(_ status: Control, slot index:Int=0) { let hand
 for fn in ['    private func rememberPrimaryAtHandoff()', '    private func newLoadIntent(', '    private func finishOfflineStop()', '    private func parkLateNaturalEnd()', '    private func resumeParkedNaturalEnd()']:
     if fn in s:
        start=s.index(fn); end=s.index('\n    }',start)+6; methods.append(s[start:end])
+has_serial = 'private func adoptSerialPlaybackIfIdle()' in s
+if has_serial:
+    for fn in ['    private func sampleSerialPlayback()', '    private func adoptSerialPlaybackIfIdle()']:
+        start=s.index(fn); end=s.index('\n    }',start)+6; methods.append(s[start:end])
+    start=s.index('    private var effectiveGapless:')
+    methods.append(s[start:s.index('\n',start)])
 for name in ['    @ObservationIgnored private var offlineStop:', '    private var holdsOfflineStop:']:
     if name in s:
        start=s.index(name)
@@ -62,20 +68,22 @@ enum CrashLog {static func warn(_ s:String){}}
 struct CMTime {let seconds:Double}
 struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
 struct Track {let ref:String;var durationMs=1000}
-enum Phase {case idle,prerolling}
+enum Phase {case idle,planned,prerolling,running,promoting,fallback}
 enum Status {case readyToPlay, failed}
 @MainActor final class Item {var status=Status.readyToPlay;var error:Error?}
-@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+@MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func items()->[Item]{currentItem.map{[$0]} ?? []};func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 @MainActor final class Blend {
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
     func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
     func abort(){isActive=false;phase = .idle}
+    var cancellations=0
+    func cancel(reason:String){cancellations+=1;abort()}
 }
 @MainActor struct Pre {var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
 enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
 enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
-struct Lease {var isActive=false}
+struct Lease {var isActive=false,invalidates=0;mutating func invalidate(){isActive=false;invalidates+=1}}
 struct RateReturn {func settle(){};func cancel(){}}
 enum AVAudioSession {enum InterruptionType {case began,ended}}
 @MainActor enum InterruptionMode {case pause,duck,none;static var selected=Self.none;static func current(_ settings:SettingsStore)->Self{selected}}
@@ -89,6 +97,11 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var isLoading=false,isPlaying=true,loadIntent=PlaybackLoadIntent.play,loopMode=RepeatMode.off,sleep:Sleep?,queueEnded=false
  static let preloadLead=30.0
  var position=0.0,duration=1.0,overlapSec=0.0,effectiveRate:Float=1,outgoing:Int?,fadeIn:Int?,gapless=true,blendOn=false,inRoom=false
+ var serialPlaybackActive=false,serialRequestedForSession=false
+ let standby=Deck();var stagedPair:Int?,stagedRetire=(hasOwner:false,unused:1)
+ var serialSnapshots:[String]=[]
+ func outputSnapshot(_ stage:StaticString){serialSnapshots.append("\(stage)")}
+
  var preloadLease=Lease(),preloadFailure:(ref:String,reason:String)?,preloaded:Pre?,preloadStatus:Int?,topUpRetryAt=Date.distantFuture
  var startPushPending=false,autoplayLoading=false,waveMoreLoading=false
  var pendingStart:(String,Double)?,itemStatus:Int?
@@ -105,15 +118,15 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func beginInterruption(){interrupted(.began,resume:false)};func endInterruption(allow:Bool){interrupted(.ended,resume:allow)}
  func callEndedInterruption(){beginInterruption();endInterruption(allow:true)}
  var loaded:[String]=[], paused:[String]=[],preloads=0,considers=0,seeks=0
- init(){currentItem=player.currentItem}
+ init(){currentItem=player.currentItem;standby.currentItem=nil;standby.rate=0;standby.timeControlStatus = .paused}
  static func isLocal(_ ref:String)->Bool {ref != "A"}
  func applyVolumes(){player.volume=1}
  func saveSnapshot(force:Bool=false){snapshotCount+=1}
  func dropPreload(){preloaded=nil}
  func pause(){paused.append(current!.ref);loadIntent = .paused;isPlaying=false}
  func finishPlay(skipped:Bool){}
- func load(autoplay:Bool,fresh:Bool=false,userSelection:Bool=false){loadToken+=1;loaded.append(current!.ref);BEGIN_LOAD;isPlaying=false;player.currentItem=Item();currentItem=player.currentItem}
- func handoffToRollingB(){loadToken+=1;player.currentItem=Item();currentItem=player.currentItem;player.timeControlStatus = .playing;HANDOFF_SAMPLE;isPlaying=true}
+ func load(autoplay:Bool,fresh:Bool=false,userSelection:Bool=false){SERIAL_BOUNDARY;loadToken+=1;loaded.append(current!.ref);BEGIN_LOAD;isPlaying=false;player.currentItem=Item();currentItem=player.currentItem}
+ func handoffToRollingB(){SERIAL_BOUNDARY;loadToken+=1;player.currentItem=Item();currentItem=player.currentItem;player.timeControlStatus = .playing;HANDOFF_SAMPLE;isPlaying=true}
  func seek(to:Double){seeks+=1}
  func needsSingleDeckFallback(to:String)->Bool{false}
  func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
@@ -242,10 +255,26 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("late primary tick during a call cannot prime the standby slot",e.considers==0 && e.preloads==0)
      e.endInterruption(allow:true);e.finalTick()
      test("authorized resumption enables planning again",e.considers==1 && e.preloads==1) }
+   SERIAL_TESTS
    exit(failures > 0 ? 1:0)
  }
 }
 '''
-(o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
-subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),'-o',str(o/'sim')],check=True)
+serial_tests = r'''
+   do { let e=stream();e.serialRequestedForSession=true;e.finalTick()
+     test("offline stop remains authoritative over serial adoption",!e.serialPlaybackActive && e.serialSnapshots.isEmpty && e.preloadLease.invalidates==0) }
+   do { let e=Engine(),a=e.currentItem!;e.serialRequestedForSession=true;e.preloadLease.isActive=true;e.blend.phase = .planned;e.finalTick()
+     test("idle serial adoption cancels planning and invalidates lease without native writes",e.serialPlaybackActive && e.currentItem===a && e.player.starts==0 && e.player.pauses==0 && e.blend.cancellations==1 && e.preloadLease.invalidates==1 && e.serialSnapshots==["output.serial_enabled"]) }
+   do { let e=Engine(),b=Item();e.serialRequestedForSession=true;e.preloaded=Pre(item:b);e.finalTick()
+     test("serial request leaves already-enqueued native successor to its own boundary",!e.serialPlaybackActive && e.preloaded?.item===b && e.serialSnapshots.isEmpty) }
+   do { let e=Engine();e.serialRequestedForSession=true;e.blend.phase = .prerolling;e.finalTick()
+     test("serial request never cancels admitted preroll",!e.serialPlaybackActive && e.blend.cancellations==0) }
+   do { let e=Engine(),a=e.currentItem!;e.serialRequestedForSession=true;e.preloaded=Pre(onStandby:true,item:Item());e.emitEnded(a)
+     test("pending serial request drops existing standby at natural end, loads B serially",e.serialPlaybackActive && e.pos==1 && e.loaded==["B"] && e.player.starts==0 && e.preloaded==nil) }
+''' if has_serial else ''
+(o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)
+    .replace('SERIAL_BOUNDARY','sampleSerialPlayback()' if has_serial else '()').replace('SERIAL_TESTS',serial_tests)+'\n'+q)
+command=[swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift')]
+if has_serial: command.append(str(r/'ios/Sonar/Playback/PlaybackSerialPolicy.swift'))
+subprocess.run(command+['-o',str(o/'sim')],check=True)
 sys.exit(subprocess.run([str(o/'sim')]).returncode)

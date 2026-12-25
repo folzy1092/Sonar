@@ -65,6 +65,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var currentItem:AVPlayerItem?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?
  var preloaded:Preload?, preloadStatus:Int?=nil, flightOldHLS=false,isHLS=false,inRoom=false,flightOldOp=0
  var loadIntent=(autoplay:true,id:1),currentTrace:Attempt?=Attempt(id:1,generation:1),blendPromoted=false
+ var serialPlaybackActive=false // controlled latched admission; this host isolates retire behavior
  var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=(done:nil as Int?,traceActive:false)
  var traceDeckA=0, traceReleased=[false,false],jobs=[Job]()
  var blendDecks=[ObjectIdentifier:BlendPlayerDeck]()
@@ -137,9 +138,16 @@ swift+=r"""
  let j=Host(),(ja,jb)=j.seed();transfer(j,jb);ja.player.currentItem=nil;j.release(ja)
  ok(j.jobs.isEmpty && ja.player.removes==0 && jb.player.pauses==0,"natural EOF before eligibility never schedules stale operation")
  ok(Journal.shared.events.contains("retire.legacy") && Journal.shared.events.contains("retire.armed") && Journal.shared.events.contains("retire.park") && Journal.shared.events.contains("retire.ineligible"),"exportable measured phase labels")
+ // This fixture also exercises the new promotion guard, without touching the old-slot retire path.
+ SERIAL_REJECTION_CHECK
  print("\(n)/\(n) real promote/release + virtual AVQueuePlayer cases")
  }}
 """
+swift=swift.replace("SERIAL_REJECTION_CHECK", r"""
+ let guarded=Host(),(ga0,gb0)=guarded.seed();guarded.serialPlaybackActive=true
+ var serialAccepted=false;guarded.promote(gb0,listenedMs:1){serialAccepted=true}
+ ok(!serialAccepted && guarded.currentItem===ga0.item && guarded.preloaded?.item===gb0.item && guarded.jobs.isEmpty,"serial owner rejects unexpected promotion without teardown")
+""" if "guard !serialPlaybackActive, let next = preloaded" in src else "")
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(swift)
     command=[os.environ.get("SWIFTC","swiftc"),"-swift-version","6","-parse-as-library",str(p)]

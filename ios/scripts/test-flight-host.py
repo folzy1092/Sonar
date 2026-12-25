@@ -22,15 +22,18 @@ enum BlendClock { static func now()->Double {100}; static func seconds(ticks:UIn
 class AVPlayerItem {var audioMix:Int?=1;func currentTime()->Clock{.init()}}
 struct Clock{var seconds=12.0}
 typealias AVQueuePlayer = P
-class P {var currentItem:AVPlayerItem?; var timeControlStatus=Raw();var rate:Float=1;var volume:Float=1;var isMuted=false}
-struct Raw { var rawValue=2 }
+class P {var currentItem:AVPlayerItem?; var timeControlStatus=Raw();var rate:Float=1;var volume:Float=1;var isMuted=false
+ func items()->[AVPlayerItem]{currentItem.map{[$0]} ?? []}}
+struct Raw: Equatable, Sendable { var rawValue=2; static let paused=Raw(rawValue:0) }
+@MainActor class UserDefaults {static let standard=UserDefaults();var serialRequested=false
+ func bool(forKey k:String)->Bool {k==PlaybackSerialPolicy.requestKey && serialRequested}}
 struct Port {var portType=1};struct Route {var outputs=[Port()]}
 @MainActor enum UIAccessibility {static var isMonoAudioEnabled = false}
-class AVAudioSession { static func sharedInstance()->AVAudioSession{AVAudioSession()}; var outputVolume:Float=0.3;var currentRoute=Route();var outputNumberOfChannels=2; var sampleRate=48000.0; var ioBufferDuration=0.01; var outputLatency=0.2 }
+class AVAudioSession { static func sharedInstance()->AVAudioSession{AVAudioSession()}; var outputVolume:Float=0.3;var currentRoute=Route();var outputNumberOfChannels=2; var sampleRate=48000.0; var ioBufferDuration=0.01; var outputLatency=0.2;var isOtherAudioPlaying=false }
 class DSP {var report:BlendPCMFlightReport!;var pcmObservation=(began:UInt64(40),extra:0)
  func pcmFlight(since:Double)->BlendPCMFlightReport {report} }
 class BlendPlayerDeck {let player=P(),item=AVPlayerItem(),dsp=DSP(); var traceSerial=7, hls=false}
-class Blend{var traceActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer(of current:BlendPlayerDeck)->BlendPlayerDeck?{peer}}
+class Blend{var traceActive=false,isActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer(of current:BlendPlayerDeck)->BlendPlayerDeck?{peer}}
 @MainActor class Journal {static let shared=Journal(); var exact=PlaybackTrace.CompactFlights();var history:[(Int,Int,[[PlaybackTrace.Field]])]=[]
  func flight(_ trace:PlaybackTrace.Attempt,phase:Int,marker:Int,rows:[[PlaybackTrace.Field]],compact:(@Sendable ()->String?)?=nil,details:(@Sendable () -> [[PlaybackTrace.Field]])?=nil){exact.save(phase:phase,marker:marker,text:compact?());history.append((phase,marker,rows+(details?() ?? [])))}
  func trace(_ t:PlaybackTrace.Attempt,_ e:StaticString,_ f:[PlaybackTrace.Field]){} }
@@ -41,11 +44,12 @@ class Blend{var traceActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer
  var outputEpoch=3,outputWindow:Double=75,outputSeekPending:Int?,isHLS=false
  var flightStarted:(op:Int,at:Double,flags:Int)?,loadIntent=(autoplay:true,unused:1),sessionActivation=(interrupted:false,unused:1)
  var blendHold=false,rateReturn=(isDucked:false,unused:1),fadeIn:Int?,rampStart:Int?
+ var serialPlaybackActive=false,preloaded:(item:AVPlayerItem,unused:Int)?,stagedPair:Int?,stagedRetire=(hasOwner:false,unused:1)
  static func traceItem(_ i:AVPlayerItem)->[PlaybackTrace.Field]{[]}
  static func traceRouteFamily(_ p:[Int])->StaticString{"a2dp"}
  func outputSnapshot(_ s:StaticString,_ f:[PlaybackTrace.Field]){}
  func noteOutput(_ t:PlaybackTrace.Attempt,item:AVPlayerItem,now:Double,explicit:StaticString,extra:[PlaybackTrace.Field]){}
-''' + '\n'.join(method(x) for x in ('    private func recordFlight(', '    private func currentFlight(', '    private func progressFlight(', '    var currentOutputMarker:', '    func markMissingSound()', '    func reportMarkedOutput(')) + '''
+''' + '\n'.join(method(x) for x in ('    private func recordFlight(', '    private func serialOwnerFacts(', '    private func currentFlight(', '    private func progressFlight(', '    var currentOutputMarker:', '    func markMissingSound()', '    func reportMarkedOutput(')) + '''
  func export(){currentFlight(.export)}
  func promoted(){currentFlight(.attached);flightStarted=(currentTrace!.id,70,0)}
  func poll(_ now:Double){progressFlight(currentTrace!,now:now)}
@@ -75,6 +79,13 @@ UIAccessibility.isMonoAudioEnabled = true
 e.export()
 test("mono setting captured even when route has two channels",strings(Journal.shared.history.last!.2)[0].contains("systemMono=1") && strings(Journal.shared.history.last!.2)[0].contains("routeChannels=2"))
 UIAccessibility.isMonoAudioEnabled = false
+// Run the actual serialOwnerFacts in the retained flight, not an always-success fixture value.
+UserDefaults.standard.serialRequested=true;e.serialPlaybackActive=true;e.standby.rate=0;e.standby.timeControlStatus = .paused
+e.export();test("exclusive serial native ownership in retained export",strings(Journal.shared.history.last!.2)[0].contains("serialExclusive=1") && strings(Journal.shared.history.last!.2)[0].contains("serialRequested=1"))
+e.stagedRetire.hasOwner=true;e.export();test("retiring owner disqualifies serial exclusivity even with empty peer",strings(Journal.shared.history.last!.2)[0].contains("serialExclusive=0"))
+e.stagedRetire.hasOwner=false;e.player.currentItem=AVPlayerItem();e.export()
+test("different native current item disqualifies serial exclusivity",strings(Journal.shared.history.last!.2)[0].contains("serialExclusive=0"))
+e.player.currentItem=deck.item;e.serialPlaybackActive=false;UserDefaults.standard.serialRequested=false;e.standby.rate=1;e.standby.timeControlStatus=Raw()
 test("inflight source/pending retained without claiming sound",exp[0].contains("livePhase=1") && exp[0].contains("liveAgeMs=900"))
 test("independent measured maxima in regular and anomaly bins",exp.contains{$0.contains("inputMaxDb=-12") && $0.contains("outputMaxDb=-18") && $0.contains("detail=1")} && exp.contains{$0.contains("bins=") && $0.contains("inputMaxDb=-12")})
 test("separate near-by callback holes kept",exp.filter{$0.contains("detail=1")}.count==2)
@@ -175,7 +186,7 @@ final class ExportFixture {
 """
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(types+'\n'+swift)
-    args=['swiftc','-swift-version','6','-module-cache-path',d+'/cache',str(r/'ios/Sonar/Core/Diagnostics/PlaybackTrace.swift'),str(r/'ios/Sonar/Playback/PlaybackFlight.swift'),str(p),'-o',d+'/test']
+    args=['swiftc','-swift-version','6','-module-cache-path',d+'/cache',str(r/'ios/Sonar/Core/Diagnostics/PlaybackTrace.swift'),str(r/'ios/Sonar/Playback/PlaybackFlight.swift'),str(r/'ios/Sonar/Playback/PlaybackSerialPolicy.swift'),str(p),'-o',d+'/test']
     subprocess.run(args,check=True)
     out=subprocess.check_output([d+'/test'],text=True)
     before, sample = out.split('CSVROUNDTRIP\n'); sample, after = sample.split('\nCSVEND\n')

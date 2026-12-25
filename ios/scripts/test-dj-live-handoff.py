@@ -72,6 +72,8 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  var currentTrace:Trace?;var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,flightOldHLS=false,isHLS=false
  var loadIntent=Intent.play,blend=Blend(),rateReturn=BlendRateReturn(),nowPlaying=NowPlaying()
  var blendHold=true,userRateInHold=false,blendPromoted=false,isPlaying=true, listenedMs=0.0
+ // Controlled effective device-local request. The shipping boundary sampler is extracted below.
+ var serialPlaybackActive=false,serialRequestedForSession=false
  var stagedPair:(Item,Item,Int)?;func closeStagedRetire(){} // optional developer experiment stays off
  func rememberPrimaryAtHandoff(){} // interruption ownership has a separate offline-end harness
  var pos=0,loadToken=0,retried=true,safeRetried=true,brokenTried=true,position=99.0,quality=""
@@ -100,7 +102,11 @@ rate_src = (root / "ios/Sonar/Playback/BlendRateReturn.swift").read_text()
 start = rate_src.index("    nonisolated static let epsRel")
 end = rate_src.index("\n    }", rate_src.index("    nonisolated static func holdEnd", start)) + len("\n    }")
 swift = swift.replace(" // INSERT_HOLD_POLICY", rate_src[start:end])
-swift += "\n".join(method(m) for m in ("promote","advance","hold","applyTempo","updateFades","applyVolumes"))
+has_serial = "private func sampleSerialPlayback(" in src
+members = ["promote","advance","hold","applyTempo","updateFades","applyVolumes"]
+if has_serial:
+    members.append("sampleSerialPlayback")
+swift += "\n".join(method(m) for m in members)
 swift += r"""
 }
 var failures=0,total=0
@@ -130,6 +136,17 @@ let invalid=Engine();invalid.b.item.t = .nan;invalid.handoff()
 check("invalid native position not persisted",invalid.snapshots==[0])
 let negative=Engine();negative.b.item.t = -2;negative.handoff()
 check("negative native position not persisted",negative.snapshots==[0])
+"""
+if has_serial:
+    swift += r"""
+let serial=Engine();serial.serialPlaybackActive=true
+serial.promote(serial.b,listenedMs:100){serial.handed+=1}
+check("active serial guard rejects an accidental DJ promotion",serial.handed==0 && serial.currentItem === serial.a.item && serial.active==0 && serial.snapshots.isEmpty)
+let pending=Engine();pending.serialRequestedForSession=true
+pending.handoff()
+check("accepted pre-existing transition samples requested serial mode only at boundary",pending.handed==1 && pending.currentItem === pending.b.item && pending.serialPlaybackActive && pending.b.player.writes==0 && pending.a.item.writes==0)
+"""
+swift += r"""
 print("\(total-failures)/\(total) checks; \(failures) failures")
 exit(failures == 0 ? 0 : 1)
 """
