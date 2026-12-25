@@ -182,6 +182,8 @@
           suggestions={roomLive.suggestions}
           serverNow={() => roomLive.now()}
           onop={(op) => roomLive.op(op)}
+          localPaused={roomLive.localPaused}
+          ontoggle={() => roomLive.transport('toggle')}
           onleave={() => roomLive.leave()}
           onresync={() => roomLive.resyncNow()}
           oninvite={(u, name) => roomLive.invite(u, name)}

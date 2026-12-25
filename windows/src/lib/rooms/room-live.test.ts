@@ -908,6 +908,8 @@ it('ответ stale на паузу не запускает плеер до п�
   roomLive.transport('pause')
   h.follow.mockClear()
   live({type: 'room.error', room: 'r1', code: 'stale'})
+  live({type: 'room.state', room: room({rev: 1, playing: true})})
+  expect(roomLive.room?.playing).toBe(false)
   live({type: 'room.state', room: room({rev: 2, playing: false})})
   expect(h.follow.mock.calls.every(([r]) => !r.playing)).toBe(true)
   expect(roomLive.room?.rev).toBe(2)
@@ -927,4 +929,44 @@ it('до подтверждения перехода к концу трека в
   live({type:'room.state',room:room({rev:2,playing:true,anchor:{...anchor,position_ms:30000}})})
   await vi.advanceTimersByTimeAsync(5)
   expect(sent().filter(m => (m.op as { type:string })?.type === 'next')).toHaveLength(1)
+})
+
+it('чужая правка перед stale не подтверждает паузу хоста', async () => {
+  await roomLive.accept('r1')
+  const liveRoom = room({playing:true, rev:7})
+  live({type:'room.state', room:liveRoom})
+  roomLive.transport('pause')
+  h.follow.mockClear()
+  const foreign = {...liveRoom, rev:8, queue:[...liveRoom.queue,{ref:'sc:4',added_by:'mira'}]}
+  live({type:'room.state',room:foreign})
+  expect(roomLive.room?.queue).toHaveLength(3)
+  expect(roomLive.room?.playing).toBe(false)
+  live({type:'room.error',room:'r1',code:'stale'})
+  expect(h.follow.mock.calls.every(([r]) => !r.playing)).toBe(true)
+  live({type:'room.state',room:foreign})
+  expect(roomLive.room?.playing).toBe(true)
+  expect(roomLive.room?.rev).toBe(8)
+})
+
+it('после потери pause учитывает равную ревизию только для свежей сверки', async () => {
+  vi.useFakeTimers()
+  await roomLive.accept('r1')
+  const state = {type:'room.state',room:room({playing:true,rev:5})}
+  live(state)
+  roomLive.transport('pause')
+  await vi.advanceTimersByTimeAsync(PREDICT_TTL_MS + 1)
+  const first = sent().at(-1)?.pause_check
+  expect(first).toMatch(/^[a-zA-Z0-9-]{1,64}$/)
+  h.handlers['live-state']({payload:true})
+  const check = sent().filter(m => m.type === 'room.join').at(-1)?.pause_check
+  expect(check).not.toEqual(first)
+  live(state)
+  live({...state,pause_check:first})
+  expect(roomLive.room?.playing).toBe(false)
+  live({...state,pause_check:check})
+  expect(roomLive.room?.playing).toBe(true)
+  expect(h.toast).toHaveBeenCalledWith('Не удалось поставить комнату на паузу. Попробуй ещё раз.')
+  roomLive.transport('pause')
+  live({...state,pause_check:check})
+  expect(roomLive.room?.playing).toBe(false)
 })

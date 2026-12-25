@@ -163,7 +163,7 @@ class RoomLive {
 
   private roomId: string | null = null
   private confirmed: Room | null = null
-  private awaitingPauseState = false
+  private pendingPause: { baseRev: number; rejected: boolean; check?: string } | null = null
   /** Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`). */
   private pending: RoomOp[] = []
   /** Комната, из которой вышли, но сервер ещё не подтвердил выход: `room.leave` повторяем после переподключения. */
@@ -228,7 +228,7 @@ class RoomLive {
     this.inviting = []
     this.invited = []
     this.confirmed = null
-    this.awaitingPauseState = false
+    this.pendingPause = null
     this.room = null
     this.suggestions = []
     this.pending = []
@@ -330,7 +330,9 @@ class RoomLive {
 
   private async sendJoin() {
     if (!this.roomId) return
-    await liveSend({ type: 'room.join', transport_version: 2, room: this.roomId }).catch(() => {}) // связи нет — уйдёт по `live-state`
+    const check = this.pendingPause ? crypto.randomUUID() : undefined
+    if (this.pendingPause) this.pendingPause.check = check
+    await liveSend({ type: 'room.join', transport_version: 2, room: this.roomId, ...(check && { pause_check: check }) }).catch(() => {}) // связи нет — уйдёт по `live-state`
   }
 
   private onLive(ev: Record<string, unknown>) {
@@ -340,7 +342,7 @@ class RoomLive {
       case 'pong':
         return this.onPong(ev)
       case 'room.state':
-        this.onState(ev.room)
+        this.onState(ev.room, ev.pause_check)
         return
       case 'room.error':
         return this.onError(ev.room, ev.code)
@@ -359,21 +361,35 @@ class RoomLive {
     this.clock = clockOffset(this.samples)
   }
 
-  private onState(snapshot: unknown) {
+  private onState(snapshot: unknown, check?: unknown) {
     if (!isRoom(snapshot)) return
     if (snapshot.id === this.leaving) return this.onLeaveState(snapshot)
     if (snapshot.id !== this.roomId) return
+    const pause = this.pendingPause
+    if (check !== undefined && check !== pause?.check) return
     this.cancelJoinTimer()
     const base = this.confirmed
-    // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
-    if (base && base.id === snapshot.id && (snapshot.rev < base.rev || (snapshot.rev === base.rev && !this.awaitingPauseState))) return
-    this.awaitingPauseState = false
-    // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
-    const taken = base ? snapshot.rev - base.rev : 0
+    // После stale может прийти уже знакомая чужая ревизия. Повтор исходного снимка
+    // принимаем только в ответ на нашу последнюю явную сверку.
+    const checked = check !== undefined || (pause?.rejected && snapshot.rev > pause.baseRev)
+    if (base && (snapshot.rev < base.rev || (snapshot.rev === base.rev && !checked))) return
     this.confirmed = snapshot
-    this.pending = this.pending.slice(taken)
+    const index = this.pending.findLastIndex(op => op.type === 'pause')
+    if (checked) {
+      if (check !== undefined && !pause?.rejected && snapshot.playing && !snapshot.closed) {
+        toast.show(t('Не удалось поставить комнату на паузу. Попробуй ещё раз.'))
+      }
+      this.pending = []
+    } else if (pause && index >= 0 && snapshot.playing && !snapshot.closed) {
+      // Чужое действие увеличивает rev, но не подтверждает паузу хоста.
+      this.pending = this.pending.slice(index)
+    } else {
+      this.pending = this.pending.slice(base ? snapshot.rev - base.rev : 0)
+    }
+    const next = this.predicted()
+    if (next.playing || next.closed || !this.pending.some(op => op.type === 'pause')) this.pendingPause = null
     if (!this.pending.length) this.cancelRollback()
-    this.adopt(this.predicted())
+    this.adopt(next)
   }
 
   /** Снимок сервера с нашими неподтверждёнными операциями поверх; операция, которая больше не проходит, и всё после неё — отброшены. */
@@ -417,10 +433,15 @@ class RoomLive {
       return
     }
     if (roomId !== this.roomId) return
-    toast.show(roomErrorText(code))
-    const waitForState = code === 'stale' && this.pending.some(op => op.type === 'pause') && !this.room?.playing
+    toast.show(code === 'stale' && !this.pending.some(op => op.type === 'queue.clear')
+      ? t('Состояние комнаты изменилось. Попробуй ещё раз.') : roomErrorText(code))
+    if (code === 'stale' && this.pendingPause) {
+      this.pendingPause.rejected = true
+      return
+    }
     this.cancelRollback()
     this.cancelJoinTimer()
+    this.pendingPause = null
     this.pending = []
     const known = this.confirmed
     if (!known) {
@@ -434,11 +455,6 @@ class RoomLive {
       if (!known.members.some((m) => m.username === this.me)) return this.clear()
       this.confirmed = { ...known, closed: true, playing: false }
       return this.adopt(this.confirmed)
-    }
-    // За stale сервер следом отправляет актуальный снимок. Не запускать старый трек даже на этот промежуток.
-    if (waitForState) {
-      this.awaitingPauseState = true
-      return
     }
     this.adopt(known) // откат предсказания
   }
@@ -655,7 +671,7 @@ class RoomLive {
     const current = this.currentRoom()
     this.roomId = roomId
     this.confirmed = null
-    this.awaitingPauseState = false
+    this.pendingPause = null
     this.room = null
     this.joinTimer = setTimeout(() => this.joinExpired(roomId), JOIN_TTL_MS)
     try {
@@ -746,7 +762,7 @@ class RoomLive {
   op(op: RoomOp) {
     const cur = this.room
     const id = this.roomId
-    if (!cur || !id) return
+    if (!cur || !id || !this.usable || this.owner !== this.me || this.ownerSession !== account.sessionGeneration) return
     if (op.type === 'suggest') return void this.suggest(op.ref)
     if (op.type === 'leave') return this.leave()
     if ((op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
@@ -757,6 +773,8 @@ class RoomLive {
       if (res.error !== 'noop') toast.show(roomErrorText(res.error))
       return
     }
+    if (op.type === 'pause') this.pendingPause = { baseRev: this.confirmed?.rev ?? cur.rev, rejected: false }
+    if (op.type === 'play' || op.type === 'queue.clear' || op.type === 'close') this.pendingPause = null
     this.pending = [...this.pending, op]
     this.room = res.room
     this.follow(res.room)
@@ -764,7 +782,7 @@ class RoomLive {
     this.cancelRollback()
     this.rollback = setTimeout(() => {
       // Не запускаем звук по старому снимку, пока ждём ответ на общую паузу.
-      if (!this.room?.playing && this.pending.some(p => p.type === 'pause')) void this.sendJoin()
+      if (this.pendingPause) void this.sendJoin()
       else this.revert()
     }, PREDICT_TTL_MS)
     const current = this.currentRoom()
@@ -777,6 +795,7 @@ class RoomLive {
 
   private revert() {
     this.cancelRollback()
+    this.pendingPause = null
     this.pending = []
     if (this.confirmed) this.adopt(this.confirmed)
   }
