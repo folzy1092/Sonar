@@ -3,7 +3,7 @@ import Foundation
 // Что делать плееру под состояние комнаты (docs/ROOMS.md §2) — порт ПК `windows/src/lib/rooms/room-playback.ts`,
 // `room-playback.svelte.ts` и `room-context.ts`: чистый план без плеера и сети (его гоняют тесты) и «ведение» —
 // раз в секунду и на каждое новое состояние сверяем плеер с якорем и делаем то, что скажет план.
-// Менять в обоих местах. Звук, эквалайзер и эффекты у каждого свои; скорость в комнате — 1× (или ±3 % на подстройку).
+// Менять в обоих местах. Общая скорость задаётся комнатой. Поправка дрейфа остаётся в движке.
 
 /// Контекст плеера в комнате: `room:<id>`. По нему плеер не дописывает «похожие» к очереди из одного трека, не включает
 /// Волну и повтор, а слушатель понимает, что играет под комнату.
@@ -37,7 +37,7 @@ enum RoomRules {
     /// Контекст из снимка очереди: комнаты там не бывает (комната живёт только пока мы в ней) — срезаем.
     static func restoredContext(_ context: String) -> String { RoomContext.isRoom(context) ? "" : context }
 
-    /// Скорость, с которой играет плеер: в комнате всегда комнатная (1× или подстройка), своя не действует.
+    /// В комнате используется общая скорость с поправкой дрейфа.
     static func rate(own: Float, inRoom: Bool, roomRate: Float?) -> Float { inRoom ? (roomRate ?? 1) : own }
 
     /// Скорость, которую пишем в звук трека: в комнате `current` — комнатная, пишем сохранённую скорость трека (или 1×).
@@ -62,7 +62,7 @@ struct RoomPlan: Equatable, Sendable {
     var play: Bool
     /// Куда перемотать; nil — не трогать.
     var seekMs: Int?
-    /// Скорость: в комнате 1×, подстройка — 1 ± 3 %.
+    /// Общая скорость с поправкой до 3 %.
     var rate: Double
     /// Трек ещё не стартовал: через сколько мс включить; nil — не ждём.
     var startInMs: Int?
@@ -79,21 +79,21 @@ struct RoomPlan: Equatable, Sendable {
     }
 
     /// - Parameter force: «Синхронизировать» — слушатель просит встать на якорь прямо сейчас, даже если расхождение
-    ///   мелкое (подстройка скоростью и «всё хорошо» заменяются перемоткой на позицию лидера, скорость 1×). Загрузка
+    ///   мелкое (вместо подстройки сразу переходим к позиции лидера и общей скорости). Загрузка
     ///   трека, будущий якорь и конец трека остаются как есть. Зеркало ПК и Android (менять везде сразу).
     nonisolated static func make(_ room: Room, local: RoomLocal, serverNow: Int, force: Bool = false) -> RoomPlan {
         guard let ref = currentRef(room) else { return .idle }
+        var plan = RoomPlan.idle
+        plan.rate = room.sharedSpeed
         if local.ref != ref {
-            var plan = RoomPlan.idle
             plan.load = ref
             return plan
         }
         // трек у лидера доиграл (а следующего ещё нет или лидер не успел нажать): стоим на конце, трек не перезагружаем
         if room.playing, local.durationMs > 0,
            RoomCore.anchorPosition(room, serverNow: serverNow) >= local.durationMs - endEpsilonMs {
-            return .idle
+            return plan
         }
-        var plan = RoomPlan.idle
         switch RoomSync.action(room, localPosition: local.positionMs, serverNow: serverNow) {
         case let .wait(startIn):
             // якорь в будущем: встаём в начало и включаем ровно к старту
@@ -119,7 +119,7 @@ struct RoomPlan: Equatable, Sendable {
     /// «Синхронизировать» видна слушателю: он в комнате, пульт не у него (у ведущего якорь — он сам) и есть что играть.
     /// Зеркало ПК `canResync` и Android `RoomsLogic.canResync` (менять везде сразу).
     nonisolated static func canResync(_ room: Room, me: String) -> Bool {
-        room.isMember(me) && !RoomCore.canControl(room, me) && currentRef(room) != nil
+        room.isMember(me) && room.host != me && currentRef(room) != nil
     }
 }
 
@@ -161,6 +161,7 @@ final class RoomPlayback {
     private let serverNow: @MainActor () -> Int
     private var room: Room?
     private var queueGeneration: Int?
+    private var localPaused = false
     private var ticker: Task<Void, Never>?
     private var startTimer: Task<Void, Never>?
     // При возврате оптимистической команды rev и entryID могут совпасть с прежними.
@@ -184,8 +185,9 @@ final class RoomPlayback {
     /// Следовать за комнатой; новый снимок — сразу сверка.
     func follow(_ room: Room) {
         if let known = self.room, known.id != room.id { stop() }
+        let wasPlaying = self.room?.playing == true
         if self.room?.id != room.id { queueGeneration = player.roomQueueGeneration }
-        if let known = self.room, known.rev != room.rev, queueGeneration == player.roomQueueGeneration {
+        if let known = self.room, known.rev != room.rev, !localPaused, queueGeneration == player.roomQueueGeneration {
             player.releaseRoomHold()
         }
         if let known = self.room, !Self.sameEntry(known, room) {
@@ -204,6 +206,13 @@ final class RoomPlayback {
         if room.closed {
             stop()
             return
+        }
+        if !room.playing {
+            clearStart()
+            if !room.queue.isEmpty, queueGeneration == player.roomQueueGeneration,
+               let local = player.local(inRoom: room.id), wasPlaying || local.playing || player.isOpening {
+                player.pauseForRoom()
+            }
         }
         if room.queue.isEmpty {
             // Даже незавершённое открытие должно потерять право на автозапуск.
@@ -243,9 +252,19 @@ final class RoomPlayback {
         return old.entryID == current.entryID
     }
 
+    func pauseLocally() {
+        guard let room else { return }
+        localPaused = true
+        clearStart()
+        if queueGeneration == player.roomQueueGeneration, player.local(inRoom: room.id) != nil {
+            player.pauseForRoom()
+        }
+    }
+
     /// Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»).
     func resyncNow() {
         guard room != nil else { return }
+        localPaused = false
         queueGeneration = player.roomQueueGeneration
         // Явный запрос повторяет поиск недоступного трека один раз. Тик его не повторяет.
         missing = nil
@@ -258,6 +277,7 @@ final class RoomPlayback {
     /// Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату.
     func stop() {
         selection &+= 1
+        localPaused = false
         let previous = room
         room = nil
         forceSeek = false
@@ -305,6 +325,11 @@ final class RoomPlayback {
             return
         }
         clearStart()
+        if localPaused {
+            if local?.playing == true { player.pauseForRoom() }
+            player.syncRate(room.sharedSpeed)
+            return
+        }
         player.syncRate(plan.rate)
         if let seek = plan.seekMs { player.seek(toMs: seek) }
         if let startIn = plan.startInMs {

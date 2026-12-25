@@ -58,10 +58,47 @@ final class RoomCoreTests: XCTestCase {
         let passed = ok(RoomCore.apply(r, by: "host", .leaderSet(username: "ann"), serverNow: 5000))
         XCTAssertEqual(passed.leader, "ann")
         XCTAssertEqual(RoomCore.anchorPosition(passed, serverNow: 5000), 13_000)
-        XCTAssertTrue(RoomCore.can(passed, "ann", .pause(position: 0)))
-        XCTAssertFalse(RoomCore.can(passed, "host", .pause(position: 0)))
+        XCTAssertFalse(RoomCore.can(passed, "ann", .pause(position: 0)))
+        XCTAssertTrue(RoomCore.can(passed, "host", .pause(position: 0)))
+        XCTAssertTrue(RoomCore.can(passed, "ann", .seek(position: 0)))
+        XCTAssertFalse(RoomCore.can(passed, "ann", .speedSet(1.25)))
+        XCTAssertFalse(RoomCore.can(passed, "ann", .djSet(username: "ann", on: true)))
         XCTAssertTrue(RoomCore.can(passed, "host", .leaderSet(username: "dj")))
         XCTAssertEqual(err(passed, "host", .leaderSet(username: "nope")), .noUser)
+    }
+
+    func testLeaderTransferAndLeaveKeepFutureStartOnlyWhenPlaying() {
+        for playing in [true, false] {
+            var source = room()
+            source.playing = playing
+            let next = ok(RoomCore.apply(source, by: "host", .next, serverNow: 2000))
+            let passed = ok(RoomCore.apply(next, by: "host", .leaderSet(username: "ann"), serverNow: 2001))
+            let left = ok(RoomCore.apply(passed, by: "ann", .leave, serverNow: 2002))
+            XCTAssertEqual(passed.anchor.serverTs, playing ? next.anchor.serverTs : 2001)
+            XCTAssertEqual(left.anchor.serverTs, playing ? next.anchor.serverTs : 2002)
+            XCTAssertEqual(RoomCore.anchorPosition(left, serverNow: 2003), 0)
+            XCTAssertEqual(left.playing, playing)
+        }
+    }
+
+    func testSharedSpeedReanchorsAtOldPositionAndPauseIgnoresClientClock() throws {
+        var r = room()
+        r.playing = true
+        let fast = ok(RoomCore.apply(r, by: "dj", .speedSet(1.25), serverNow: 2000))
+        XCTAssertEqual(fast.anchor.position, 1000)
+        XCTAssertEqual(RoomCore.anchorPosition(fast, serverNow: 12_000), 13_500)
+        XCTAssertEqual(RoomCore.anchorPosition(fast, serverNow: 2002), 1003)
+        let slow = ok(RoomCore.apply(fast, by: "host", .speedSet(0.9), serverNow: 12_000))
+        let paused = ok(RoomCore.apply(slow, by: "host", .pause(position: 42), serverNow: 13_000))
+        XCTAssertEqual(paused.anchor.position, 14_400)
+        let changed = ok(RoomCore.apply(paused, by: "host", .speedSet(2), serverNow: 18_000))
+        XCTAssertEqual(RoomCore.anchorPosition(changed, serverNow: 21_000), 14_400)
+        XCTAssertFalse(changed.playing)
+        for value in [0.49, 2.01, 1.234, .nan, .infinity] { XCTAssertEqual(err(r, "host", .speedSet(value)), .badSpeed) }
+        r.speed = nil
+        let old = try JSONDecoder().decode(Room.self, from: JSONEncoder().encode(r))
+        XCTAssertEqual(old.sharedSpeed, 1)
+        XCTAssertEqual(err(old, "host", .speedSet(1.25)), .incompatible)
     }
 
     func testLeaderLeavesThenHostLeaves() {
