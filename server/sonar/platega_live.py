@@ -145,8 +145,13 @@ class LiveCredentials:
             except (PlategaError, OSError, ValueError, UnicodeError):
                 await self._notice("unavailable", "Platega: не удалось проверить новые ключи. Новые платежи приостановлены.")
                 return
+            if code == 401:
+                await self._notice("rejected", "Platega не приняла пару ключей (HTTP 401). Проверь оба значения "
+                                   "в .env. Новые платежи приостановлены.")
+                return
             if code != 200:
-                await self._notice("rejected", f"Platega: новые ключи не приняты (HTTP {code}). Новые платежи приостановлены.")
+                await self._notice("unavailable", f"Не удалось проверить ключи Platega (HTTP {code}). "
+                                   "Новые платежи приостановлены до повторной проверки.")
                 return
             if not unchanged:
                 self._activate(candidate)

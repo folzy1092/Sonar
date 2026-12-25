@@ -243,8 +243,6 @@ def _inspect() -> tuple[Finding, ...]:
 
     toggle("PAYMENTS_ENABLED", "Прием новых платежей Sonar Deep и тестовое пополнение выключены")
     toggle("SONAR_PROMOTIONS_ENABLED", "Покупка с промокодом выключена")
-    check("PLATEGA_SBP_BUYER_FEE_PERCENT", "СБП не сможет выдать проверенную ссылку на оплату",
-          lambda value: value in ("0", "1"), required=False)
     toggle("SONAR_TEST_TOPUP_ENABLED", "Тестовое пополнение выключено")
     toggle("SONAR_LAUNCH_TELEMETRY_ENABLED", "Наблюдения за запусками не будут приниматься")
     toggle("SONAR_MONITOR_ENABLED", "Используется режим мониторинга по умолчанию")
@@ -254,6 +252,10 @@ def _inspect() -> tuple[Finding, ...]:
                   lambda value: not any(ch.isspace() for ch in value))
         check("PLATEGA_BASE_URL", "Запросы к кассе могут не работать", _https, required=False)
         check("PLATEGA_METHODS", "Выбор способа оплаты может не работать", _methods, required=False)
+        methods = _value("PLATEGA_METHODS")
+        if not methods or "2" in {part.strip() for part in methods.split(",")}:
+            check("PLATEGA_SBP_BUYER_FEE_PERCENT", "СБП не сможет выдать проверенную ссылку на оплату",
+                  lambda value: value in ("0", "1"), required=False)
     if _value("SONAR_TEST_TOPUP_ENABLED") == "1":
         if _value("PAYMENTS_ENABLED") in ("", "0"):
             issues.append(Finding("PAYMENTS_ENABLED", "не включено", "Тестовое пополнение недоступно"))

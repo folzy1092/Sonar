@@ -494,3 +494,13 @@ def test_bad_local_configuration_not_hidden(monkeypatch):
     issues = findings()
     assert "SONAR_BACKUP_ENCRYPTION" in issues
     assert "SONAR_BACKUP_RECIPIENTS" in issues
+
+
+@pytest.mark.parametrize("enabled,methods,expect_warning", [
+    ("0", "2", False), ("1", "13", False), ("1", "2,13", True), ("1", "", True),
+])
+def test_sbp_fee_warning_only_for_enabled_sbp(monkeypatch, enabled, methods, expect_warning):
+    monkeypatch.setenv("PAYMENTS_ENABLED", enabled)
+    monkeypatch.setenv("PLATEGA_METHODS", methods)
+    monkeypatch.setenv("PLATEGA_SBP_BUYER_FEE_PERCENT", "invalid-fee")
+    assert ("PLATEGA_SBP_BUYER_FEE_PERCENT" in findings()) == expect_warning
