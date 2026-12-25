@@ -35,6 +35,8 @@ class Blend{var traceActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer
  func flight(_ trace:PlaybackTrace.Attempt,phase:Int,marker:Int,rows:[[PlaybackTrace.Field]],compact:(@Sendable ()->String?)?=nil,details:(@Sendable () -> [[PlaybackTrace.Field]])?=nil){exact.save(phase:phase,marker:marker,text:compact?());history.append((phase,marker,rows+(details?() ?? [])))}
  func trace(_ t:PlaybackTrace.Attempt,_ e:StaticString,_ f:[PlaybackTrace.Field]){} }
 @MainActor class Engine {
+ var renderMarkerCurrent:Bool { false }
+ func markRender()->Bool?{nil};func reportRender(_ heard:Bool?)->Bool{false}
  var currentTrace:PlaybackTrace.Attempt?,loadToken=1,active=0,soundMarker:Int?,markerSequence=0
  var markedItem:AVPlayerItem?,markerAttempt:PlaybackTrace.Attempt?,currentItem:AVPlayerItem?,decks=[P](),blendDecks=[ObjectIdentifier:BlendPlayerDeck]();var player:P{decks[0]}
  var standby=P(),blend=Blend(),outgoing:(deck:P,unused:Int)?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?,flightOldOp=1,flightOldHLS=false

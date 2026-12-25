@@ -110,7 +110,7 @@ final class PlaybackEngine {
     fileprivate var effectiveRate: Float { currentTempoRate.map(Float.init) ?? rate }
     /// Скорость, которая реально звучит: после сведения, пока идёт возврат, — коэффициент перехода, иначе цель.
     /// Её показывают экран блокировки и часы текста.
-    var heardRate: Float { BlendRateReturn.heard(heldDeck: heldDeckRate, temporary: blendRate, effective: effectiveRate) }
+    var heardRate: Float { renderedRate ?? BlendRateReturn.heard(heldDeck: heldDeckRate, temporary: blendRate, effective: effectiveRate) }
 
     /// Отдельный снимок для индикатора и часов, а не для планирования/хранения. Ни одной записи в AVPlayer.
     private var heldDeckRate: Float?
@@ -194,8 +194,20 @@ final class PlaybackEngine {
         order.indices.contains(pos) ? order[..<pos].map { tracks[$0] } : []
     }
 
-    /// Две деки, как на ПК: играет `player`, во второй ждёт следующий трек для кроссфейда (или затихает
-    /// ушедший). Без кроссфейда вторая не используется — следующий стоит в очереди той же деки (бесшовно).
+    /// Локальный транспорт работает только при пустых обеих очередях AVQueuePlayer.
+    @ObservationIgnored private var output: RenderOutput?
+    @ObservationIgnored private var rendered: RenderDeck?
+    @ObservationIgnored private var renderTick: Task<Void, Never>?
+    @ObservationIgnored private var renderPreload: Task<Void, Never>?
+    @ObservationIgnored private var renderRequest = 0
+    @ObservationIgnored private var renderRevision = 0
+    @ObservationIgnored private var plainNext: RenderDeck?
+    @ObservationIgnored private var renderTail: RenderDeck?
+    @ObservationIgnored private var privateRoute = false
+    @ObservationIgnored private weak var markedDeck: RenderDeck?
+    private var renderedRate: Float?
+    @ObservationIgnored private var renderAdvancing = false
+
     @ObservationIgnored private let decks = [AVQueuePlayer(), AVQueuePlayer()]
     @ObservationIgnored private var active = 0
     private var player: AVQueuePlayer { decks[active] }
@@ -206,6 +218,22 @@ final class PlaybackEngine {
         return standby
     }
     fileprivate var audibleIsCurrent: Bool { audibleDeck === player }
+
+    /// Оба транспорта публикуют время фактической деки.
+    fileprivate var playbackPresentation: PlaybackPresentationSnapshot {
+        if let deck = rendered {
+            return .init(transport: !isPlaying ? .paused : deck.fresh ? .playing : .buffering,
+                         hasOwner: output?.slots[deck.slot] === deck, failed: deck.stream.failed.load(ordering: .acquiring),
+                         elapsed: deck.currentTime, heardRate: deck.actualRate, targetRate: effectiveRate)
+        }
+        let deck = audibleDeck
+        let deckTime = deck.currentTime().seconds
+        let item = deck.currentItem
+        return .init(transport: LockScreenClock.transport(deck.timeControlStatus),
+                     hasOwner: item != nil, failed: item.map { $0.status == .failed } ?? true,
+                     elapsed: audibleIsCurrent || !deckTime.isFinite ? position : deckTime,
+                     heardRate: heardRate, targetRate: effectiveRate)
+    }
     @ObservationIgnored private var currentItem: AVPlayerItem?
     /// Настоящая длина YouTube-трека, когда AVPlayer насчитал вдвое больше (`GVideo.trusted`); дальше неё — тишина.
     @ObservationIgnored private var endCap: Double?
@@ -368,6 +396,7 @@ final class PlaybackEngine {
     }
 
     var currentOutputMarker: Int? {
+        if renderMarkerCurrent { return soundMarker }
         guard let marker = soundMarker, let markedItem, let attempt = markerAttempt, attempt.id == currentTrace?.id,
               attempt.generation == loadToken, markedItem === currentItem, markedItem === player.currentItem else { return nil }
         return marker
@@ -517,6 +546,7 @@ final class PlaybackEngine {
 
     @discardableResult
     func markMissingSound() -> Bool {
+        if let marker = markRender() { return marker }
         guard let trace = currentTrace, trace.generation == loadToken, let item = currentItem, player.currentItem === item else { return false }
         markerSequence &+= 1
         markerAttempt = trace
@@ -534,6 +564,7 @@ final class PlaybackEngine {
     }
 
     var canRetryMarkedOutput: Bool {
+        if renderMarkerCurrent { return isPlaying && !playbackBlocked && !sessionActivation.interrupted }
         guard currentOutputMarker != nil, let item = currentItem, let trace = markerAttempt else { return false }
         return trace.id == currentTrace?.id && trace.generation == loadToken && player.currentItem === item &&
                item.status == .readyToPlay && loadIntent.autoplay && !sessionActivation.interrupted && !inRoom &&
@@ -541,6 +572,7 @@ final class PlaybackEngine {
     }
 
     func reportMarkedOutput(heard: Bool?) {
+        if reportRender(heard) { return }
         guard let trace = markerAttempt, let mark = soundMarker else { return }
         // The sheet can outlive the track. Never attach a different item's output to this answer.
         let nowOp = currentTrace?.generation == loadToken ? (currentTrace?.id ?? 0) : 0
@@ -825,7 +857,7 @@ final class PlaybackEngine {
                     MainActor.assumeIsolated {
                         // receive(on:) can deliver an old pause/play after this slot's state changed.
                         // Reject it before updating the UI, end-of-queue latch or persisted snapshot.
-                        guard let self, index == self.active, status == self.player.timeControlStatus else { return }
+                        guard let self, self.rendered == nil, index == self.active, status == self.player.timeControlStatus else { return }
                         if let trace = self.currentTrace, trace.generation == self.loadToken {
                             let waiting: StaticString
                             switch self.player.reasonForWaitingToPlay {
@@ -873,6 +905,7 @@ final class PlaybackEngine {
                     guard let self else { return }
                     self.stagedPair = nil
                     self.stagedRetire.suspendTimers()
+                    self.resetRenderSession()
                     guard let trace = self.currentTrace, trace.generation == self.loadToken else { return }
                     Journal.shared.trace(trace, "session.media_lost")
                 }
@@ -910,8 +943,16 @@ final class PlaybackEngine {
                 self.sessionActivation.endedInterruption()
                 self.playingBeforeInterruption = false
                 self.pause() // reset is not permission to play, even if a pending resolve later finishes
+                self.resetRenderSession()
                 self.isPlaying = false
                 if let trace = self.currentTrace, trace.generation == self.loadToken { Journal.shared.trace(trace, "session.media_reset") }
+            }
+        })
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
+            let identity = note.object.map { ObjectIdentifier($0 as AnyObject) }
+            MainActor.assumeIsolated {
+                guard let self, let graph = self.output, identity == ObjectIdentifier(graph.engine) else { return }
+                self.renderRouteChanged(nil)
             }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
@@ -921,6 +962,7 @@ final class PlaybackEngine {
             MainActor.assumeIsolated {
                 self?.closeStagedRetire()
                 self?.blend.invalidateHandoff("смена_выхода")
+                self?.renderRouteChanged(reason)
                 self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)", routeReason: reason,
                                       previous: previous)
                 // наушники вынули — пауза, как у всех плееров
@@ -1050,7 +1092,7 @@ final class PlaybackEngine {
 
     func tempoSeedRate(_ ref: String) -> Double {
         // цель, а не скорость дека: после сведения дек до возврата идёт на коэффициенте перехода
-        current?.ref == ref && currentItem != nil && !queueEnded
+        current?.ref == ref && (currentItem != nil || rendered != nil) && !queueEnded
             ? Double(effectiveRate)
             : LibraryStore.shared.sound(for: ref)?.rate ?? 1
     }
@@ -1212,6 +1254,12 @@ final class PlaybackEngine {
         sessionActivation.endedInterruption() // explicit Play can retry even if iOS omitted .ended
         pausedOutsideRoom = false
         if resumeParkedNaturalEnd() { return }
+        if rendered != nil {
+            if let sleep, sleep.isDue(now: Date()) { self.sleep = nil }
+            loadIntent = .play
+            resumeRender()
+            return
+        }
         switch loadIntent.requestPlay(hasItem: currentItem != nil, isLoading: isLoading) {
         case .waitForLoad:
             return // запустит уже идущая загрузка, если к тому времени не нажали паузу
@@ -1242,6 +1290,7 @@ final class PlaybackEngine {
         stopOutgoing()
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
         if blend.phase == .promoting { blend.abort() } else { blend.pause() }
+        pauseRender()
         player.pause()
         // возврат скорости после сведения — сейчас и тихо: дек уже стоит, «Играть» поедет на цели; паузу не снимает
         rateReturn.settle()
@@ -1325,7 +1374,7 @@ final class PlaybackEngine {
         touch()
         position = max(0, min(seconds, duration))
         // восстановленный трек ещё не загружен — начнётся с этой секунды
-        if currentItem == nil, let track = current { pendingStart = (track.ref, position) }
+        if currentItem == nil, rendered == nil, let track = current { pendingStart = (track.ref, position) }
         stopOutgoing()
         blend.cancel()
         // перемотка и так перестраивает рендер: запись скорости к цели тонет в ней, отдельного шага не будет
@@ -1334,7 +1383,17 @@ final class PlaybackEngine {
         if blendOn, !inRoom, let item = currentItem, player.currentItem === item, let ref = current?.ref {
             CrashLog.note("Аудио: перемотка slot=\(active) ref=\(ref) from=\(String(format: "%.2f", currentSeconds())) to=\(String(format: "%.2f", position))")
         }
-        seekWatchingOutput(to: CMTime(seconds: position, preferredTimescale: 600))
+        if let deck = rendered {
+            cancelPlain()
+            lastTick = nil
+            deck.position(position) { [weak self, weak deck] _ in
+                guard let self, let deck, self.rendered === deck, !deck.seeking else { return }
+                self.position = deck.currentTime
+                self.nowPlaying.update()
+            }
+        } else {
+            seekWatchingOutput(to: CMTime(seconds: position, preferredTimescale: 600))
+        }
         nowPlaying.update()
         updateFades()
         // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1);
@@ -1422,6 +1481,11 @@ final class PlaybackEngine {
         // скорость пишет сам плеер (человек, новый трек, комната, «В темпе трека») — недоигранный возврат после сведения не нужен
         rateReturn.cancel()
         let heard = effectiveRate
+        if let rendered {
+            rendered.rate = Double(heard)
+            nowPlaying.update()
+            return
+        }
         if abs(player.defaultRate - heard) > 1e-5 { player.defaultRate = heard }
         // монитор рендера ждёт блоки тапа реже на замедленном деке
         currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }?.dsp.setSpeed(Double(heard))
@@ -1625,6 +1689,7 @@ final class PlaybackEngine {
                                       reverb: SpaceParams.reverb(SonarDeep.gatedReverb(reverb, sub), space: heard), space: heard)
         guard !blendHold else { return }
         let algorithm = pitchAlgorithm
+        if let rendered { rendered.preservesPitch = algorithm != .varispeed; return }
         // A retired item can still render its final buffers, especially an echo tail. Its pitch
         // belongs to A. Apply B's settings only to the active queue and the explicitly owned preload,
         // never to whatever still occupies the other physical slot, even on a later settings update.
@@ -1775,6 +1840,7 @@ final class PlaybackEngine {
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
     /// затихает и встаёт на паузу (следующий сам не стартует).
     func offlineChanged() {
+        checkRenderInventory()
         closeStagedRetire()
         if !OfflineFlag.isOn, holdsOfflineStop, let item = currentItem,
            item.status == .failed || (!loadIntent.autoplay && player.currentItem !== item) {
@@ -1851,6 +1917,7 @@ final class PlaybackEngine {
 
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
     private func load(autoplay: Bool, fresh: Bool = false, prepared: SharedItem? = nil, userSelection: Bool = false) {
+        let environment = renderRevision
         closeStagedRetire()
         naturalEndGate.clear()
         if autoplay { restoredUntouched = false }
@@ -1879,6 +1946,7 @@ final class PlaybackEngine {
         let start = fresh ? position : (pendingStart?.ref == track.ref ? pendingStart?.seconds ?? 0 : 0)
         pendingStart = nil
         blend.abort()
+        stopRender()
         rateReturn.cancel()
         dropPreload()
         stopOutgoing()
@@ -1925,6 +1993,9 @@ final class PlaybackEngine {
                 let source = playable.source
                 Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
                 self.announce(playable.via, ref: track.ref)
+                if incoming == nil, !fresh, !safe, !broken, playable.via == nil,
+                   await self.openRender(track, source: source, start: start, token: token, revision: environment) { return }
+                guard token == self.loadToken else { return }
                 let item = incoming?.item ?? self.makeItem(source)
                 self.quality = Self.label(source)
                 self.isHLS = Self.streamsHLS(source)
@@ -2134,6 +2205,8 @@ final class PlaybackEngine {
     }
 
     private func dropPreload() {
+        if rendered != nil, blend.phase != .idle { blend.cancel() }
+        cancelPlain()
         closeStagedRetire()
         preloadLease.invalidate()
         if let preloaded {
@@ -2896,6 +2969,7 @@ final class PlaybackEngine {
                     (ownsNative && lastPlayingGeneration == loadToken))
             }
             sessionActivation.beganInterruption()
+            pauseRender()
             stopOutputWatch()
             blend.invalidateHandoff("прерывание_аудио")
             // Отложенная команда возврата не должна вызвать playImmediately во время звонка.
@@ -2929,6 +3003,7 @@ final class PlaybackEngine {
                 rampStart = nil
             }
             if resumeParkedNaturalEnd() { return }
+            if rendered != nil { resumeRender(); return }
             // The queue can natively advance before didPlayToEnd is delivered. Only our owned item
             // or its known queued successor is entitled to this resume, never an unrelated occupant.
             guard let item = currentItem, let native = player.currentItem,
@@ -3041,6 +3116,7 @@ final class PlaybackEngine {
         let now = Date()
         let sleepFactor = sleep?.factor(now: now, position: currentSeconds(), duration: duration) ?? 1
         let volume = fadeFactor(now: now) * sleepFactor * recapGain
+        if let rendered { rendered.voice.gain.store(Float(volume), ordering: .releasing); return }
         // HLS в сведении: громкость кривых — у плеера, поверх обычной (`BlendPlayerDeck`)
         let deck = currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }
         deck?.baseGain = volume
@@ -3067,6 +3143,7 @@ final class PlaybackEngine {
     var exactPosition: Double { currentSeconds() }
 
     private func currentSeconds() -> Double {
+        if let rendered { return rendered.currentTime }
         let time = player.currentTime().seconds
         return time.isFinite ? time : position
     }
@@ -3330,6 +3407,7 @@ final class PlaybackEngine {
 
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
+        stopRender()
         closeStagedRetire()
         naturalEndGate.clear()
         stopOutputWatch()
@@ -3461,7 +3539,11 @@ extension PlaybackEngine: BlendHost {
 
     /// Тик текущего трека → контроллер. true — переход ведёт сведение.
     fileprivate func considerBlend(seconds: Double) -> Bool {
-        guard let track = current, let currentItem, loopMode != .one else { return false }
+        guard let track = current, loopMode != .one else { return false }
+        let primary: any BlendDeckControl
+        if let rendered { primary = rendered }
+        else if let currentItem { primary = blendDeck(for: currentItem, on: player, hls: isHLS) }
+        else { return false }
         BlendPartyStore.shared.step()
         let next = upNext.first?.ref
         let on = blendOn
@@ -3475,7 +3557,7 @@ extension PlaybackEngine: BlendHost {
         }
         return blend.consider(BlendConsider(
             a: track.ref, b: next,
-            deckA: blendDeck(for: currentItem, on: player, hls: isHLS),
+            deckA: primary,
             posMs: seconds * 1000, durMs: duration * 1000,
             enabled: on && sleep?.isEndOfTrack != true && outgoing == nil,
             rateA: Double(effectiveRate), linkedA: currentTempoRate == nil && pitchLinked,
@@ -3586,6 +3668,16 @@ extension PlaybackEngine: BlendHost {
             via = next.via?.service
         }
         if let via, via != ServiceRegistry.service(of: ref) { s.via = via }
+        if let deck = output?.slots[index], deck.file.ref == ref {
+            s.pos = deck.currentTime
+            s.dur = deck.duration
+            s.rate = Double(deck.actualRate)
+            s.vol = Double(deck.voice.gain.load(ordering: .relaxed))
+            s.playing = deck.fresh
+            s.state = deck.isPaused ? "paused" : deck.fresh ? "playing" : "waiting"
+            s.render = deck.voice.dsp.pcmObservation.trace(now: BlendClock.now())
+            return s
+        }
         guard let item = p.currentItem else {
             s.state = traceReleased[index] ? "released" : "none"
             return s
@@ -3651,6 +3743,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
+        if rendered != nil { return loadRenderPeer(ref, start: startSec, done: done) }
         guard let currentItem, player.currentItem === currentItem, sleep?.isEndOfTrack != true,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: ref) else {
@@ -3762,6 +3855,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
+        if promoteRender(deck, listened: listenedMs, accepted: accepted) { return }
         guard let next = preloaded, next.forBlend, next.onStandby,
               let incoming = deck as? BlendPlayerDeck, incoming.item === next.item,
               blendDecks[ObjectIdentifier(next.item)] === incoming,
@@ -3808,6 +3902,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func preparePlainNext(_ candidate: any BlendDeckControl) {
+        if releaseRender(candidate) { return }
         guard let deck = candidate as? BlendPlayerDeck else { return }
         guard deck.item !== currentItem else {
             if preloaded?.item === deck.item { preloaded = nil; preloadStatus = nil }
@@ -3888,6 +3983,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func release(_ deck: any BlendDeckControl) {
+        if releaseRender(deck) { return }
         guard let deck = deck as? BlendPlayerDeck, deck.item !== currentItem else { return }
         // Владение проверяется до сброса preload, даже если item остался в том же слоте.
         let key = ObjectIdentifier(deck.item)
@@ -3941,6 +4037,7 @@ extension PlaybackEngine: BlendHost {
         let chosen = userRateInHold
         userRateInHold = false
         // решение — `BlendRateReturn.holdEnd` (его же проверяет тест): скорость дека после сведения целью не бывает
+        if settleRender() { return }
         switch BlendRateReturn.holdEnd(promoted: blendPromoted, userChose: chosen, deckRate: player.defaultRate,
                                        target: effectiveRate) {
         case .returnToTarget:
@@ -4041,15 +4138,9 @@ final class NowPlaying {
         }
         // скорость — по тому, идёт ли звук у слышимого дека, а не по нажатой кнопке: иначе iOS двигает полосу,
         // пока трек ещё грузится (FIXES Э5б §4)
-        let deck = engine.audibleDeck
-        let clock = LockScreenClock.state(
-            status: deck.timeControlStatus,
-            failed: deck.currentItem.map { $0.status == .failed } ?? true,
-            // скорость, которая звучит: после сведения до возврата — коэффициент перехода, потом цель
-            rate: engine.heardRate
-        )
-        let deckTime = deck.currentTime().seconds
-        let elapsed = engine.audibleIsCurrent || !deckTime.isFinite ? engine.position : deckTime
+        let observation = engine.playbackPresentation
+        let clock = LockScreenClock.state(observation: observation)
+        let elapsed = observation.displayPosition(fallback: engine.position)
         MPNowPlayingInfoCenter.default().playbackState = clock.playbackState
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
@@ -4058,7 +4149,7 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
             // «по умолчанию» — цель трека, а не временный коэффициент сведения: после возврата скорость там же
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.effectiveRate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(observation.targetRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
         // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)
@@ -4092,5 +4183,393 @@ final class NowPlaying {
     /// на проверке изоляции.
     nonisolated private static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+}
+
+// MARK: - Локальная очередь с одним аппаратным выходом
+
+private extension PlaybackEngine {
+    static func renderFile(_ ref: String) -> RenderStream.File? {
+        if DownloadStore.shared.localURL(ref) != nil { return DownloadStore.shared.singleOutputAuthorization(ref: ref) }
+        if WaveCache.shared.localURL(ref) != nil { return WaveCache.shared.renderFile(ref) }
+        if TrackCache.shared.localURL(ref) != nil { return nil }
+        return RecentCache.shared.renderFile(ref)
+    }
+
+    var localRenderQueue: Bool {
+        let refs = Set(order.map { tracks[$0].ref })
+        var rest = refs.subtracting(DownloadStore.shared.downloaded.map(\.ref))
+        if !rest.isEmpty { rest.subtract(WaveCache.shared.renderRefs) }
+        if !rest.isEmpty { rest.subtract(RecentCache.shared.renderRefs) }
+        return rest.isEmpty
+    }
+
+    func openRender(_ track: Track, source: StreamSource, start: Double, token: Int, revision: Int) async -> Bool {
+        // До акустической проверки — штатная очередь владельца. Комната, HLS,
+        // неподтверждённые файлы и смешанные пары сохраняют прежний транспорт.
+        guard SonarDeep.amDev, !inRoom, !isRecapQueue, overlapSec > 0,
+              case let .file(url, label) = source, url.isFileURL,
+              let file = Self.renderFile(track.ref), file.url == url,
+              let next = upNext.first, Self.renderFile(next.ref) != nil, localRenderQueue,
+              let stream = try? await RenderStream.prepare(file, seconds: start) else { return false }
+        guard token == loadToken, current?.ref == track.ref else { return true }
+        guard revision == renderRevision, file.isCurrent(), Self.renderFile(track.ref)?.url == file.url,
+              !inRoom, !playbackBlocked, !sessionActivation.interrupted, loadIntent.autoplay,
+              activateSession(), loadIntent.autoplay else { return false }
+        for p in decks { p.pause(); p.removeAllItems() }
+        guard decks.allSatisfy({ $0.currentItem == nil && $0.rate == 0 }) else { return false }
+        blendDecks.removeAll()
+        let graph = RenderOutput()
+        let deck = RenderDeck(output: graph, slot: active, file: file, stream: stream,
+                              quality: label, leveler: track.loudness == nil)
+        deck.preservesPitch = pitchAlgorithm != .varispeed
+        deck.rate = Double(effectiveRate)
+        graph.install(deck)
+        output = graph
+        rememberRoute()
+        rendered = deck
+        isHLS = false
+        duration = deck.duration
+        position = deck.currentTime
+        applyVolumes()
+        deck.play()
+        do { try graph.start() } catch {
+            stopRender()
+            return false
+        }
+        quality = label
+        failStreak = 0
+        isLoading = false
+        isPlaying = true
+        startPushPending = true
+        lastPlayingGeneration = token
+        BackgroundHold.shared.end(&loadHold)
+        RemovedTracks.shared.mark(track.ref, false)
+        updateFades()
+        saveSnapshot(force: true)
+        nowPlaying.update(artworkFor: track)
+        backfillCurrent(track)
+        topUpAutoplay()
+        refreshWaveCache()
+        renderSnapshot("render.start")
+        renderTick = Task { [weak self, weak graph] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard let self, self.output === graph else { return }
+                self.pollRender()
+            }
+        }
+        return true
+    }
+
+    func pollRender() {
+        guard let deck = rendered, let output else { return }
+        output.bus.collect()
+        guard !playbackBlocked else { if isPlaying { suspendForBuildAccess() }; return }
+        guard isPlaying, loadIntent.autoplay, !sessionActivation.interrupted, !deck.seeking else { return }
+        if deck.stream.failed.load(ordering: .acquiring) {
+            renderSnapshot("render.decode_failed")
+            pause()
+            stopRender()
+            if let current { pendingStart = (current.ref, position) }
+            message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError))
+            return
+        }
+        let seconds = deck.currentTime
+        if let tail = renderTail {
+            if tail.stream.unavailable { cancelPlain() }
+            else if tail.voice.faded.load(ordering: .acquiring) || tail.ended {
+                output.release(tail)
+                renderTail = nil
+            }
+        }
+        listened(at: seconds)
+        position = seconds
+        if renderedRate != deck.actualRate || deck.fresh != renderAdvancing {
+            renderedRate = deck.actualRate
+            renderAdvancing = deck.fresh
+            nowPlaying.update()
+        }
+        if startPushPending, seconds > 0.2 {
+            startPushPending = false
+            saveSnapshot(force: true)
+        } else { saveSnapshot() }
+        if deck.ended {
+            if sleep?.isEndOfTrack != true, blend.isActive || blend.phase == .prerolling,
+               blend.finishNow(naturalEnd: true) { return }
+            if sleep?.isEndOfTrack != true, startPlain(deck, atEnd: true) { return }
+            finishPlay(skipped: false)
+            switch QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode,
+                                        sleepAtEnd: sleep?.isEndOfTrack == true) {
+            case .pause(let target):
+                sleep = nil
+                pause()
+                if let target, target != pos { pos = target; load(autoplay: false) }
+                else { seek(to: 0); queueEnded = target == nil }
+            case .replay: seek(to: 0)
+            case .advance:
+                if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) {
+                    pos = target
+                    load(autoplay: true)
+                } else { pause(); seek(to: 0); queueEnded = true }
+            }
+            return
+        }
+        topUpFixedTempo()
+        if Autoplay.needsLastCall(left: order.count - pos - 1, remaining: duration - seconds), Date() >= topUpRetryAt {
+            topUpRetryAt = Date().addingTimeInterval(Autoplay.retrySec)
+            topUpAutoplay()
+        }
+        guard renderTail == nil, !considerBlend(seconds: seconds), sleep?.isEndOfTrack != true,
+              loopMode != .one, duration - seconds < max(Self.preloadLead, overlapSec + 10) else { return }
+        if plainNext != nil { _ = startPlain(deck, atEnd: false); return }
+        guard renderPreload == nil, Date() >= preloadRetryAt, let next = upNext.first,
+              Self.renderFile(next.ref) != nil else { return }
+        _ = loadRenderPeer(next.ref, start: 0) { [weak self] peer in
+            self?.plainNext = peer as? RenderDeck
+            if peer == nil { self?.preloadRetryAt = Date().addingTimeInterval(5) }
+        }
+    }
+
+    func loadRenderPeer(_ ref: String, start: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void)
+        -> (@MainActor () -> Void)? {
+        cancelPlain()
+        guard let graph = output, let owner = rendered, let file = Self.renderFile(ref),
+              let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
+              preloadTargetMatches(target, ref: ref) else { done(nil); return nil }
+        let track = tracks[order[target]]
+        let request = renderRequest, token = loadToken, revision = renderRevision
+        renderPreload = Task { [weak self, weak graph, weak owner] in
+            let playable = try? await Self.source(for: track, fresh: false, blend: self?.blendOn == true)
+            guard let self, request == self.renderRequest else { return }
+            guard let playable, case let .file(url, label) = playable.source, url == file.url,
+                  let stream = try? await RenderStream.prepare(file, seconds: start) else {
+                if request == self.renderRequest { self.renderPreload = nil; done(nil) }
+                return
+            }
+            guard request == self.renderRequest else { return }
+            self.renderPreload = nil
+            guard let owner, let graph, self.output === graph, self.rendered === owner, token == self.loadToken,
+                  self.renderRevision == revision, !self.sessionActivation.interrupted, !self.playbackBlocked,
+                  self.preloadTargetMatches(target, ref: ref), self.sleep?.isEndOfTrack != true,
+                  file.isCurrent(), Self.renderFile(ref)?.url == file.url else { done(nil); return }
+            let deck = RenderDeck(output: graph, slot: 1 - owner.slot, file: file, stream: stream,
+                                  quality: label, leveler: track.loudness == nil)
+            deck.voice.gain.store(Float(Loudness.gain(lufs: track.loudness, enabled: self.normalize)), ordering: .releasing)
+            graph.install(deck)
+            done(deck)
+        }
+        return { [weak self] in
+            if self?.renderRequest == request { self?.cancelPlain() }
+        }
+    }
+
+    func cancelPlain() {
+        renderRequest &+= 1
+        renderPreload?.cancel()
+        renderPreload = nil
+        if let plainNext { output?.release(plainNext); self.plainNext = nil }
+        if let renderTail {
+            rendered?.voice.finishFadeIn()
+            output?.release(renderTail)
+            self.renderTail = nil
+        }
+    }
+
+    func startPlain(_ a: RenderDeck, atEnd: Bool) -> Bool {
+        guard let b = plainNext, let graph = output, graph.slots[b.slot] === b,
+              let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
+              preloadTargetMatches(target, ref: b.file.ref), b.file.isCurrent(), !b.stream.failed.load(ordering: .acquiring)
+        else { cancelPlain(); return false }
+        let left = (a.duration - a.currentTime) / Double(max(a.actualRate, 0.5))
+        let span = Fades.overlapSpan(seconds: overlapSec, outgoing: duration, incoming: b.duration)
+        guard atEnd || (span > 0 && left <= span) else { return false }
+        plainNext = nil
+        let settings = sound(b.file.ref)
+        let fixed = BlendAnalysisHub.shared.peek(b.file.ref).flatMap { scopedTempoTarget?.rate(for: $0) }
+        b.preservesPitch = fixed != nil || !settings.linked
+        b.rate = fixed ?? settings.rate
+        if !atEnd {
+            b.voice.fadeIn(frames: Int(left * 48_000))
+            renderTail = a
+        } else { graph.release(a) }
+        b.play()
+        if !atEnd { a.voice.fadeOut(frames: Int(left * 48_000)) }
+        advanceRender(b, to: target, listened: 0)
+        return true
+    }
+
+    func promoteRender(_ candidate: any BlendDeckControl, listened: Double, accepted: () -> Void) -> Bool {
+        guard let b = candidate as? RenderDeck else { return false }
+        guard let graph = output, graph.slots[b.slot] === b, b.slot != active, b.outputConfirmed(),
+              let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
+              preloadTargetMatches(target, ref: b.file.ref), loadIntent.autoplay, !sessionActivation.interrupted,
+              !playbackBlocked, sleep?.isEndOfTrack != true else { return true }
+        accepted()
+        advanceRender(b, to: target, listened: listened)
+        blendPromoted = true
+        if let done = blend.done {
+            BlendRatings.shared.open(done)
+            TelemetryLive.shared.blendDone(done)
+        }
+        return true
+    }
+
+    func advanceRender(_ b: RenderDeck, to target: Int, listened: Double) {
+        finishPlay(skipped: false)
+        pos = target
+        loadToken += 1
+        active = b.slot
+        rendered = b
+        lastPlayingGeneration = loadToken
+        naturalEndGate.clear()
+        beginClockTrace(traceAttempt(.promoted, ref: b.file.ref))
+        retried = false
+        safeRetried = false
+        brokenTried = false
+        resetListening()
+        listenedMs = listened
+        position = b.currentTime
+        duration = b.duration
+        quality = b.quality
+        renderedRate = b.actualRate
+        applyTrackSound(for: b.file.ref)
+        if let current { nowPlaying.update(artworkFor: current) }
+        updateFades()
+        saveSnapshot(force: true)
+        topUpAutoplay()
+        refreshWaveCache()
+        renderSnapshot("render.handoff")
+    }
+
+    func releaseRender(_ deck: any BlendDeckControl) -> Bool {
+        guard let deck = deck as? RenderDeck else { return false }
+        if deck !== rendered { output?.release(deck) }
+        return true
+    }
+
+    func settleRender() -> Bool {
+        guard let rendered else { return false }
+        rendered.rate = Double(effectiveRate)
+        blendPromoted = false
+        applyTempo()
+        nowPlaying.update()
+        return true
+    }
+
+    func pauseRender() {
+        guard let rendered else { return }
+        output?.pause()
+        rendered.pause()
+        isPlaying = false
+        nowPlaying.update()
+        saveSnapshot(force: true)
+    }
+
+    func resumeRender() {
+        guard let output, let rendered, loadIntent.autoplay, !playbackBlocked,
+              !sessionActivation.interrupted, activateSession(), loadIntent.autoplay else { return }
+        guard rendered.file.isCurrent(), Self.renderFile(rendered.file.ref)?.url == rendered.file.url else {
+            stopRender()
+            if let current { pendingStart = (current.ref, position) }
+            load(autoplay: true)
+            return
+        }
+        pausedOutsideRoom = false
+        rememberRoute()
+        rendered.play()
+        do { try output.start() } catch { pause(); return }
+        queueEnded = false
+        lastPlayingGeneration = loadToken
+        isPlaying = true
+        blend.resume()
+        nowPlaying.update()
+        updateFades()
+    }
+
+    func rememberRoute() {
+        privateRoute = AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+        }
+    }
+
+    func renderRouteChanged(_ reason: AVAudioSession.RouteChangeReason?) {
+        renderRevision &+= 1
+        guard let output else { return }
+        blend.invalidateHandoff("смена_конфигурации")
+        cancelPlain()
+        let ports = AVAudioSession.sharedInstance().currentRoute.outputs
+        let speaker = ports.isEmpty || ports.contains { $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver }
+        let action = RenderOutput.routeAction(removed: reason == .oldDeviceUnavailable, wasPrivate: privateRoute,
+            speaker: speaker, interrupted: sessionActivation.interrupted, allowed: loadIntent.autoplay && !playbackBlocked,
+            playing: isPlaying, running: output.engine.isRunning)
+        switch action {
+        case .pause:
+            if sessionActivation.interrupted { pauseRender() } else { pause() }
+        case .restart: resumeRender()
+        case .keep: rememberRoute()
+        }
+    }
+
+    func checkRenderInventory() {
+        if let rendered, !rendered.file.isCurrent() { pause(); stopRender() }
+    }
+
+    func resetRenderSession() {
+        renderRevision &+= 1
+        guard let rendered else { return }
+        let at = rendered.currentTime
+        pause()
+        blend.abort()
+        stopRender()
+        if let current { pendingStart = (current.ref, at) }
+    }
+
+    func stopRender() {
+        cancelPlain()
+        renderTick?.cancel()
+        renderTick = nil
+        output?.stop()
+        output = nil
+        rendered = nil
+        renderedRate = nil
+        renderAdvancing = false
+    }
+
+    var renderMarkerCurrent: Bool {
+        markedDeck != nil && markedDeck === rendered && markerAttempt?.generation == loadToken
+    }
+
+    func markRender() -> Bool? {
+        guard let rendered else { return nil }
+        markerSequence &+= 1
+        markerAttempt = currentTrace
+        markedItem = nil
+        markedDeck = rendered
+        soundMarker = markerSequence
+        renderSnapshot("output.marker")
+        return true
+    }
+
+    func reportRender(_ heard: Bool?) -> Bool {
+        guard renderMarkerCurrent else { return false }
+        renderSnapshot("output.outcome", heard: heard)
+        markedDeck = nil
+        markerAttempt = nil
+        soundMarker = nil
+        return true
+    }
+
+    func renderSnapshot(_ stage: StaticString, heard: Bool? = nil) {
+        guard let output, let rendered, let trace = currentTrace else { return }
+        let bus = output.bus
+        Journal.shared.trace(trace, stage, [
+            .init("mixerFrames", bus.frames.load(ordering: .acquiring)),
+            .init("peakLeftMilli", Int(bus.peakLeft.load(ordering: .relaxed) * 1000)),
+            .init("peakRightMilli", Int(bus.peakRight.load(ordering: .relaxed) * 1000)),
+            .init("slot", rendered.slot), .init("epoch", rendered.epoch), .init("seeking", rendered.seeking),
+            .init("underruns", rendered.stream.underruns.load(ordering: .relaxed)),
+            .init("marker", soundMarker ?? 0), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)
+        ])
     }
 }

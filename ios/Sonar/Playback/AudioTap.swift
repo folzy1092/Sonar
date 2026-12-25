@@ -79,11 +79,18 @@ enum AudioTap {
                 }
             }
         )
+        // SDK 27 импортирует retained out-параметр непосредственно под ARC.
+        #if compiler(>=6.4)
+        var result: MTAudioProcessingTap?
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
+                                                MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PostEffects), &result)
+        #else
         var unmanaged: Unmanaged<MTAudioProcessingTap>?
         let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                                 MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PostEffects), &unmanaged)
-        // Create отдаёт +1 (правило Create) — забираем владение
-        guard status == noErr, let tap = unmanaged?.takeRetainedValue() else {
+        let result = unmanaged?.takeRetainedValue()
+        #endif
+        guard status == noErr, let tap = result else {
             // init не позвали — удержание снимаем сами
             Unmanaged<TapContext>.fromOpaque(info).release()
             return nil

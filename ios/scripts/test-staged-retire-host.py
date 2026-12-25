@@ -60,6 +60,8 @@ typealias BlendRatings=Ratings;typealias TelemetryLive=Ratings
 struct RateReturn{func promoted(_ d:PlayerRateDeck,heard:Float){}}
 struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem}
 @MainActor final class Host {
+ func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
+ func releaseRender(_ d:any BlendDeckControl)->Bool{false}
  let decks=[AVQueuePlayer(),AVQueuePlayer()]
  var active=0, loadToken=1; var player:AVQueuePlayer{decks[active]};var standby:AVQueuePlayer{decks[1-active]}
  var currentItem:AVPlayerItem?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?

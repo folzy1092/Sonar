@@ -68,6 +68,12 @@ final class WaveCache {
 
     var isOnline: Bool { network.isOnline }
 
+    var renderRefs: Set<String> { Set(store.downloaded.map(\.ref)) }
+
+    func renderFile(_ ref: String) -> DownloadStore.SingleOutputAuthorization? {
+        store.singleOutputAuthorization(ref: ref)
+    }
+
     func localURL(_ ref: String) -> URL? {
         store.localURL(ref)
     }

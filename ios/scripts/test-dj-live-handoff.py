@@ -64,6 +64,11 @@ enum AudioTap {struct Params{func updateEffects(pitchRatio:Double,reverb:Double,
 struct Sleep {func factor(now:Date,position:Double,duration:Double)->Double{0.25};var isEndOfTrack=false}
 struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
 @MainActor final class Engine {
+ func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
+ func settleRender()->Bool{false}
+ final class Gain {func store(_ v:Float,ordering:Order){};enum Order{case releasing}}
+ final class Render {var preservesPitch=true;let gain=Gain();var voice:Render{self}}
+ var rendered:Render?
  let decks=[Player(),Player()];var active:Int
  var player:Player {decks[active]};var standby:Player {decks[1-active]}
  let a:BlendPlayerDeck,b:BlendPlayerDeck;var currentItem:Item?, preloaded:Preloaded?;var preloadStatus:Int?
