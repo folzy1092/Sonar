@@ -101,7 +101,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var position=0.0,duration=1.0,overlapSec=0.0,effectiveRate:Float=1,outgoing:Int?,fadeIn:Int?,gapless=true,blendOn=false,inRoom=false
  var preloadLease=Lease(),preloadFailure:(ref:String,reason:String)?,preloaded:Pre?,preloadStatus:Int?,topUpRetryAt=Date.distantFuture
  var startPushPending=false,autoplayLoading=false,waveMoreLoading=false
- var pendingStart:(String,Double)?,itemStatus:Int?
+ var pendingStart:PlaybackLegacyOwnership.PendingSeek?,itemStatus:Int?
  var playbackBlocked=false,pausedOutsideRoom=false,blendHold=false,playingBeforeInterruption=false,rampStart:Date?,rateReturn=RateReturn()
  var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
  let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
@@ -165,8 +165,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    do {let e=stream();e.emitFailure(e.currentItem!);test("stream failure cannot start a fresh load or skip to B",!e.retried && e.loaded.isEmpty && !e.loadIntent.autoplay)}
    do {let e=stream();OfflineFlag.isOn=false;e.offlineChanged();e.resume();test("mode off allows Play",e.player.starts==1 && e.loadIntent.autoplay)}
    do {let e=stream();e.next();e.pause();e.resume();test("local B permits Play while offline",e.pos==1 && e.player.starts==1 && e.loadIntent.autoplay)}
-   do {let e=stream(),a=e.currentItem!;e.position=0.8;a.status = .failed;e.emitFailure(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after failed source mode off waits for Play, then reloads A", noStart && e.loaded==["A"] && e.pendingStart?.1==0.8)}
-   do {let e=stream(),a=e.currentItem!;e.player.currentItem=nil;e.emitEnded(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after natural end mode off waits for Play, then reloads A from start", noStart && e.loaded==["A"] && e.pendingStart?.1==0)}
+   do {let e=stream(),a=e.currentItem!;e.position=0.8;a.status = .failed;e.emitFailure(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after failed source mode off waits for Play, then reloads A", noStart && e.loaded==["A"] && e.pendingStart?.seconds==0.8)}
+   do {let e=stream(),a=e.currentItem!;e.player.currentItem=nil;e.emitEnded(a);OfflineFlag.isOn=false;e.offlineChanged();let noStart=e.loaded.isEmpty;e.resume();test("after natural end mode off waits for Play, then reloads A from start", noStart && e.loaded==["A"] && e.pendingStart?.seconds==0)}
    do {
      let e=Engine();e.isPlaying=false;e.queueEnded=true;e.player.timeControlStatus = .paused
      e.emitControl(.playing)

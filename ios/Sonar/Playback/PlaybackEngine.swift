@@ -755,8 +755,8 @@ final class PlaybackEngine {
     @ObservationIgnored private var interruptionOwner: Int?
     /// До звонка играло — после звонка можно вернуть.
     @ObservationIgnored private var playingBeforeInterruption = false
-    /// Восстановленный трек (ref) начнётся с этой секунды; другой трек — с начала.
-    @ObservationIgnored private var pendingStart: (ref: String, seconds: Double)?
+    /// Позиция снимка или повтора привязана к записи очереди до следующей загрузки.
+    @ObservationIgnored private var pendingStart: PlaybackLegacyOwnership.PendingSeek?
     /// User seek while no logical item is attached. Exact selection, not merely ref (duplicates exist).
     @ObservationIgnored private var pendingLegacySeek: PlaybackLegacyOwnership.PendingSeek?
     private var legacySelection: PlaybackLegacyOwnership.Selection? {
@@ -1057,7 +1057,7 @@ final class PlaybackEngine {
             shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoRefs = Set(snapshot.autoRefs)
             isWave = oldWave; isMix = oldMix; waveSeed = oldSeed; waveReasons = oldReasons
             queueId += 1; deadQueue = ""; lastFailedRef = nil
-            if let current { pendingStart = (current.ref, snapshot.position) }
+            if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: snapshot.position) }
             load(autoplay: wasPlaying)
         } else { dropQueueInMemory() }
         return false
@@ -1470,7 +1470,7 @@ final class PlaybackEngine {
                 position = target
                 pendingLegacySeek = .init(selection: intended, seconds: target)
                 // A stale generic restored start must not override a newer explicit selection-pinned seek.
-                if pendingStart?.ref == intended.ref { pendingStart = nil }
+                pendingStart = nil
             case .discard: return
             }
         } else { return }
@@ -1663,7 +1663,7 @@ final class PlaybackEngine {
     func sourceChanged(_ ref: String) {
         Journal.shared.action(.source)
         guard let track = current, track.ref == ref else { return }
-        pendingStart = (track.ref, position)
+        pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
@@ -1926,7 +1926,7 @@ final class PlaybackEngine {
            item.status == .failed || (!loadIntent.autoplay && player.currentItem !== item) {
             // Отмененный поток и выбывший после ended элемент нельзя запустить playImmediately.
             // Только явный следующий Play загрузит A заново; сам выход в онлайн музыку не включает.
-            if let current { pendingStart = (current.ref, item.status == .failed ? position : 0) }
+            if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: item.status == .failed ? position : 0) }
             itemStatus = nil
             currentItem = nil
         }
@@ -2010,6 +2010,7 @@ final class PlaybackEngine {
         }
         guard let track = current else { return }
         // A user seek of the still-unloaded restored row belongs to this exact previous selection.
+        let restoredBeforeLoad = pendingStart?.target(for: legacySelection)
         let deferredBeforeLoad = pendingLegacySeek?.target(for: legacySelection)
         pendingLegacySeek = nil
         loadToken += 1
@@ -2027,7 +2028,7 @@ final class PlaybackEngine {
         let broken = brokenNext
         brokenNext = false
         // откуда начать: свежая ссылка — с того же места, восстановленный трек — с запомненной секунды
-        let start = deferredBeforeLoad ?? (fresh ? position : (pendingStart?.ref == track.ref ? pendingStart?.seconds ?? 0 : 0))
+        let start = deferredBeforeLoad ?? (fresh ? position : (restoredBeforeLoad ?? 0))
         pendingStart = nil
         blend.abort()
         stopRender()
@@ -2250,7 +2251,7 @@ final class PlaybackEngine {
         guard let track = current, track.ref == returnRef else { return }
         returnRef = nil
         fallbackShown = nil
-        pendingStart = (track.ref, position)
+        pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
@@ -2271,7 +2272,7 @@ final class PlaybackEngine {
             isLoading = false
             isPlaying = false
             position = seconds
-            pendingStart = (track.ref, seconds)
+            pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: seconds)
             failStreak = 0
             if !ServiceErrorText.isCancellation(error) && !isRecapQueue { message = ServiceErrorText.text(error) }
             nowPlaying.update()
@@ -2586,7 +2587,7 @@ final class PlaybackEngine {
         isPlaying = false
         isLoading = false
         position = savedPosition
-        if let track = current { pendingStart = (track.ref, savedPosition) }
+        if let track = current { pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: savedPosition) }
         if sleep?.isEndOfTrack == true { sleep = nil; loadIntent = .paused }
         if let trace = currentTrace { Journal.shared.trace(trace, "end.parked") }
         nowPlaying.update()
@@ -3397,7 +3398,7 @@ final class PlaybackEngine {
         autoRefs = Set(snapshot.autoRefs)
         queueId += 1
         deadQueue = ""
-        if let track = current { pendingStart = (track.ref, snapshot.position) }
+        if let track = current { pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: snapshot.position) }
         if let wave {
             isWave = true
             isMix = false
@@ -3461,7 +3462,7 @@ final class PlaybackEngine {
         if let track = current {
             duration = Double(track.durationMs) / 1000
             position = max(0, min(snapshot.position, duration - 1))
-            pendingStart = (track.ref, position)
+            pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
             applyTrackSound(for: track.ref)
         }
     }
@@ -4453,7 +4454,7 @@ private extension PlaybackEngine {
             stopRender()
             if !Self.renderAuthorizationCurrent(file) {
                 loadIntent = .paused; isPlaying = false; isLoading = false
-                pendingStart = (track.ref, start)
+                pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: start)
                 BackgroundHold.shared.end(&loadHold)
                 message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError))
                 nowPlaying.update(); saveSnapshot(force: true)
@@ -4505,7 +4506,7 @@ private extension PlaybackEngine {
             renderSnapshot("render.decode_failed")
             pause()
             stopRender()
-            if let current { pendingStart = (current.ref, position) }
+            if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: position) }
             message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError))
             return
         }
@@ -4714,7 +4715,7 @@ private extension PlaybackEngine {
               !sessionActivation.interrupted, activateSession(), loadIntent.autoplay else { return }
         guard rendered.validateAuthorization() else {
             stopRender()
-            if let current { pendingStart = (current.ref, position) }
+            if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: position) }
             load(autoplay: true)
             return
         }
@@ -4767,7 +4768,7 @@ private extension PlaybackEngine {
         pause()
         blend.abort()
         stopRender()
-        if let current { pendingStart = (current.ref, at) }
+        if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: at) }
     }
 
     func stopRender() {

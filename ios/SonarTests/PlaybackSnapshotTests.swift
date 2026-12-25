@@ -42,6 +42,27 @@ final class PlaybackSnapshotTests: XCTestCase {
 
     // MARK: - Формат v2
 
+    func testRestoredStartBelongsToOneOccurrenceUntilLoad() throws {
+        var snap = snapshot(count: 2, pos: 0, position: 42)
+        snap.tracks[1] = track("sc:0")
+        let back = try XCTUnwrap(SnapshotCodec.parse(try encoded(snap), account: account))
+        let ref = try XCTUnwrap(back.current?.ref)
+        func row(_ index: Int, queue: Int = 1, generation: Int = 7) -> PlaybackLegacyOwnership.Selection {
+            .init(generation: generation, slot: 0, queue: queue, trackIndex: index, ref: back.tracks[index].ref)
+        }
+        let owner = row(back.order[back.pos])
+        let saved = try XCTUnwrap(owner.savedStart(ref: ref, seconds: back.position))
+        let shuffled = Array(back.order.reversed())
+        XCTAssertEqual(saved.target(for: row(shuffled[1])), 42)
+        XCTAssertNil(saved.target(for: row(back.order[1])))
+        XCTAssertNil(saved.target(for: row(owner.trackIndex, queue: 2)))
+        XCTAssertNil(saved.target(for: row(owner.trackIndex, generation: 8)))
+        XCTAssertNil(owner.savedStart(ref: "sc:other", seconds: 42))
+        XCTAssertNil(owner.savedStart(ref: ref, seconds: .nan))
+        XCTAssertNil(owner.savedStart(ref: ref, seconds: -1))
+        XCTAssertEqual(owner.savedStart(ref: ref, seconds: 0)?.target(for: owner), 0)
+    }
+
     func testRoundTripKeepsOrderRepeatsAndSource() throws {
         var snap = snapshot()
         // один и тот же трек дважды: два разных места в списке

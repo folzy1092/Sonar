@@ -9,6 +9,11 @@ enum PlaybackLegacyOwnership {
     struct Selection: Equatable {
         let generation, slot, queue, trackIndex: Int
         let ref: String
+
+        func savedStart(ref: String, seconds: Double) -> PendingSeek? {
+            guard ref == self.ref, seconds.isFinite, seconds >= 0 else { return nil }
+            return .init(selection: self, seconds: seconds)
+        }
     }
 
     struct PendingSeek: Equatable {
