@@ -160,7 +160,28 @@ CREATE TABLE IF NOT EXISTS room_queue (
   idx           INTEGER NOT NULL,
   ref           TEXT NOT NULL,
   added_by      TEXT REFERENCES users(id) ON DELETE SET NULL,
+  entry_id      TEXT,
   PRIMARY KEY (room_id, idx)
+) WITHOUT ROWID;
+-- Части очереди скрыты от участников до успешного создания комнаты.
+CREATE TABLE IF NOT EXISTS room_seeds (
+  host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id    TEXT NOT NULL,
+  total         INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL,
+  room_id       TEXT UNIQUE REFERENCES rooms(id) ON DELETE CASCADE,
+  manifest      TEXT,
+  PRIMARY KEY (host_id, request_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_seeds_pending ON room_seeds(created_at) WHERE room_id IS NULL;
+CREATE TABLE IF NOT EXISTS room_seed_parts (
+  host_id       TEXT NOT NULL,
+  request_id    TEXT NOT NULL,
+  part          INTEGER NOT NULL,
+  payload       TEXT,
+  digest        TEXT NOT NULL,
+  PRIMARY KEY (host_id, request_id, part),
+  FOREIGN KEY (host_id, request_id) REFERENCES room_seeds(host_id, request_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 -- кого позвали и ещё не вошёл: войти в комнату можно только по приглашению
 CREATE TABLE IF NOT EXISTS room_invites (
@@ -842,6 +863,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.
 COLUMNS = [
+    ("room_queue", "entry_id", "TEXT"),
     ("payment_sbp_quotes", "quoted_merchant_id", "TEXT"),
     ("onboarding_artists", "generations_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("telemetry_launch_events", "observation_started_at", "INTEGER NOT NULL DEFAULT 0"),

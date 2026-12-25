@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 
 from .. import friends as F
-from .. import rooms
+from .. import room_seeds, rooms
 from ..sessions import Session
 from .auth import body as small_body
 from .deps import _keep, session
@@ -41,6 +41,30 @@ async def create_room(request: Request, s: Session = Depends(session)):
         raise _err(e) from None
     rooms.watch(con, request.app.state.hub, room["id"])   # хост не пришёл по сокету за 2 минуты — комната закроется
     _invite_event(request, room["id"], s.user_id, peers)
+    return room
+
+
+@router.post("/rooms/queue/part")
+async def stage_queue(request: Request, s: Session = Depends(session)):
+    """До последней части новая комната недоступна даже хосту."""
+    try:
+        return room_seeds.put_part(request.app.state.con, s.user_id, await small_body(request))
+    except rooms.RoomError as e:
+        raise _err(e) from None
+
+
+@router.post("/rooms/queue/create", status_code=201)
+async def create_with_queue(request: Request, s: Session = Depends(session)):
+    """Завершение переноса отдельным запросом. Старый сервер не создаст пустую комнату."""
+    con = request.app.state.con
+    try:
+        room, peers = room_seeds.finish(con, s.user_id, await small_body(request))
+    except rooms.RoomError as e:
+        raise _err(e) from None
+    if not room["closed"]:
+        rooms.watch(con, request.app.state.hub, room["id"])
+    if peers:
+        _invite_event(request, room["id"], s.user_id, peers)
     return room
 
 

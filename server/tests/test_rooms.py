@@ -138,7 +138,7 @@ def test_prev_on_first_track_restarts():
 def test_queue_edit_rights_and_playing_track_cannot_be_removed():
     room = fresh()
     added = ok(op(room, "kostya", "queue.add", ref="sc:4"))
-    assert added["queue"][-1] == {"ref": "sc:4", "added_by": "kostya"}
+    assert added["queue"][-1] == {"ref": "sc:4", "added_by": "kostya", "entry_id": f'r{added["rev"]}'}
     assert err(op(room, "lev", "queue.add", ref="sc:4")) == "forbidden"
     assert err(op(room, "lev", "queue.remove", index=1)) == "forbidden"
     assert err(op(room, "mira", "queue.remove", index=0)) == "bad_index"      # играет
@@ -465,7 +465,7 @@ def test_op_broadcasts_state_with_next_rev(client, tok, con):
     wm.receive_json()
     send_op(wm, room["id"], type="queue.add", ref="sc:1")
     a, b = wm.receive_json(), wk.receive_json()
-    assert a == b and a["room"]["rev"] == 3 and a["room"]["queue"] == [{"ref": "sc:1", "added_by": "mira"}]
+    assert a == b and a["room"]["rev"] == 3 and a["room"]["queue"] == [{"ref": "sc:1", "added_by": "mira", "entry_id": "r3"}]
     send_op(wm, room["id"], type="play")
     st = wm.receive_json()["room"]
     wk.receive_json()

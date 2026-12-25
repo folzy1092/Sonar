@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import secrets
 import sqlite3
 import time
@@ -40,7 +41,8 @@ ROOM_MAX_MEMBERS = 4
 ROOM_MAX_MEMBERS_DEEP = 8
 START_DELAY_MS = 1500          # новый трек стартует у всех через столько: поток успевает прогреться
 PREV_RESTART_MS = 3000         # «назад» дальше 3 с — в начало трека, иначе предыдущий
-QUEUE_MAX = 500
+QUEUE_MAX = 1000
+SEED_TTL_MS = 15 * 60_000
 REF_MAX = 200
 MAX_POSITION_MS = 24 * 3600_000
 HOST_GRACE_S = 120             # хост без соединения в комнате дольше этого — комната закрывается
@@ -52,7 +54,7 @@ OPS_WINDOW_S = 1.0             # лишнее — молча (иначе оди�
 HITS_PRUNE_AT = 1000           # столько ключей учёта частоты — вычистить давно молчавших
 _last_prune = 0.0
 
-OPS = ("play", "pause", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move",
+OPS = ("play", "pause", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move", "queue.clear",
        "leader.set", "dj.set", "close", "leave", "suggest")
 
 Room = dict
@@ -111,7 +113,7 @@ def can(room: Room, username: str, op: str) -> bool:
         return can_edit_queue(room, username)
     if op in ("leader.set", "dj.set"):
         return can_manage_roles(room, username)
-    return op == "close" and room["host"] == username
+    return op in ("close", "queue.clear") and room["host"] == username
 
 
 def anchor_position(room: Room, server_now: int) -> int:
@@ -189,7 +191,13 @@ def _op_jump(room: Room, by: str, op: dict, now: int) -> Result:
 def _op_queue_add(room: Room, by: str, op: dict, now: int) -> Result:
     if len(room["queue"]) >= QUEUE_MAX:
         return _fail("full")
-    return _ok(room, queue=[*room["queue"], {"ref": op["ref"], "added_by": by}])
+    return _ok(room, queue=[*room["queue"], {"ref": op["ref"], "added_by": by, "entry_id": f'r{room["rev"] + 1}'}])
+
+
+def _op_queue_clear(room: Room, by: str, op: dict, now: int) -> Result:
+    if not room["queue"] and not room["playing"]:
+        return _fail("noop")
+    return _ok(room, queue=[], pos=0, **_at(room, now, 0, False))
 
 
 def _op_queue_remove(room: Room, by: str, op: dict, now: int) -> Result:
@@ -251,7 +259,7 @@ def _op_leave(room: Room, by: str, op: dict, now: int) -> Result:
 
 _OP_HANDLERS: dict[str, Callable[[Room, str, dict, int], Result]] = {
     "play": _op_play, "pause": _op_pause, "seek": _op_seek, "next": _op_next, "prev": _op_prev, "jump": _op_jump,
-    "queue.add": _op_queue_add, "queue.remove": _op_queue_remove, "queue.move": _op_queue_move,
+    "queue.clear": _op_queue_clear, "queue.add": _op_queue_add, "queue.remove": _op_queue_remove, "queue.move": _op_queue_move,
     "leader.set": _op_leader_set, "dj.set": _op_dj_set, "close": _op_close, "leave": _op_leave, "suggest": _op_suggest,
 }
 
@@ -300,8 +308,15 @@ def _position(v) -> int | None:
     return n if n is not None and 0 <= n <= MAX_POSITION_MS else None
 
 
+_CATALOG_REF = re.compile(r"(?:sc|ym):[0-9]{1,24}|yt:[a-zA-Z0-9_-]{1,32}|sp:[a-zA-Z0-9]{1,32}|vk:-?[0-9]{1,20}_[0-9]{1,20}")
+
+
+def catalog_ref(v) -> bool:
+    return isinstance(v, str) and len(v) <= REF_MAX and _CATALOG_REF.fullmatch(v) is not None
+
+
 def _ref(v) -> str | None:
-    return v.strip() if isinstance(v, str) and 0 < len(v.strip()) <= REF_MAX else None
+    return v.strip() if isinstance(v, str) and catalog_ref(v.strip()) else None
 
 
 def _name(v) -> str | None:
@@ -355,10 +370,12 @@ def load(con: sqlite3.Connection, room_id: str) -> Room | None:
             return None
         rows = con.execute("SELECT u.id, u.username, u.display_name, m.dj FROM room_members m JOIN users u ON u.id = m.user_id"
                            " WHERE m.room_id = ? ORDER BY m.joined_at, u.username", (room_id,)).fetchall()
-        queue = con.execute("SELECT q.ref, COALESCE(u.username, '') AS added_by FROM room_queue q"
+        queue = con.execute("SELECT q.ref, q.entry_id, q.idx, COALESCE(u.username, '') AS added_by FROM room_queue q"
                             " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
         return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
-                "members": [F.member(con, m) for m in rows], "queue": [{"ref": q["ref"], "added_by": q["added_by"]} for q in queue],
+                "members": [F.member(con, m) for m in rows],
+                "queue": [{"ref": q["ref"], "added_by": q["added_by"],
+                           "entry_id": q["entry_id"] or f'l{q["idx"]}'} for q in queue],
                 "pos": r["pos"], "playing": bool(r["playing"]),
                 "anchor": {"server_ts_ms": r["anchor_ts"], "position_ms": r["anchor_pos"]},
                 "rev": r["rev"], "closed": r["closed_at"] is not None}
@@ -395,8 +412,8 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
                             (int(name in new["djs"]), new["id"], ids[name]))
         if old["queue"] != new["queue"]:
             con.execute("DELETE FROM room_queue WHERE room_id = ?", (new["id"],))
-            con.executemany("INSERT INTO room_queue (room_id, idx, ref, added_by) VALUES (?,?,?,?)",
-                            [(new["id"], i, q["ref"], ids.get(q["added_by"])) for i, q in enumerate(new["queue"])])
+            con.executemany("INSERT INTO room_queue (room_id, idx, ref, added_by, entry_id) VALUES (?,?,?,?,?)",
+                            [(new["id"], i, q["ref"], ids.get(q["added_by"]), q["entry_id"]) for i, q in enumerate(new["queue"])])
 
 
 def _host_id(con: sqlite3.Connection, room_id: str) -> str | None:
@@ -541,6 +558,7 @@ def prune(con: sqlite3.Connection, now: int | None = None) -> int:
     now = now or now_ms()
     cutoff = now - CLOSED_KEEP_MS
     with tx(con):
+        con.execute("DELETE FROM room_seeds WHERE room_id IS NULL AND created_at <= ?", (now - SEED_TTL_MS,))
         con.execute("DELETE FROM room_invites WHERE created_at <= ?", (now - INVITE_TTL_MS,))
         return con.execute("DELETE FROM rooms WHERE closed_at IS NOT NULL AND closed_at < ?", (cutoff,)).rowcount
 
