@@ -213,8 +213,10 @@ class RoomPlaybackTest {
             pausedOutsideRoom = false
         }
 
-        override fun endRoom() {
-            calls += "end"
+        override fun stopRoom(inRoom: String, leaving: Boolean) {
+            calls += if (leaving) "end" else "clear"
+            state = null
+            opening = false
         }
     }
 
@@ -362,6 +364,81 @@ class RoomPlaybackTest {
         playback.run()
         assertEquals(before, player.calls.count { it == "open:sc:1" })
         playback.stop()
+    }
+
+    @Test
+    fun movingCurrentEntryPreservesPlaybackButTheNextCopyIsOpenedAgain() = runTest {
+        val player = FakePlayer()
+        val initial = room(queue = listOf("sc:1", "sc:1"), position = 31_000)
+        val playback = follow(initial, player)
+        player.calls.clear()
+        val moved = initial.copy(pos = 1, queue = initial.queue.reversed(), rev = 2)
+        playback.follow(moved)
+        runCurrent()
+        assertFalse("clear" in player.calls)
+        assertFalse("open:sc:1" in player.calls)
+        playback.follow(moved.copy(pos = 0, rev = 3, anchor = RoomAnchor(1000, 0)))
+        runCurrent()
+        assertEquals(1, player.calls.count { it == "clear" })
+        assertEquals(1, player.calls.count { it == "open:sc:1" })
+        assertEquals(0L, player.state?.positionMs)
+        playback.stop()
+    }
+
+    @Test
+    fun firstEmptySnapshotAlsoStopsAnOldRoomTrackStillOpeningInService() = runTest {
+        val player = FakePlayer()
+        player.opening = true
+        player.state = local(playing = true)
+        val playback = follow(room(queue = emptyList(), playing = false), player)
+        assertEquals(listOf("clear"), player.calls)
+        assertNull(player.state)
+        playback.stop()
+    }
+
+    @Test
+    fun legacySnapshotDistinguishesRepeatedRefsByIndex() = runTest {
+        val player = FakePlayer()
+        val initial = room().copy(queue = List(2) { RoomItem("sc:1", "host") })
+        val playback = follow(initial, player)
+        player.calls.clear()
+        playback.follow(initial.copy(pos = 1, rev = 2))
+        runCurrent()
+        assertEquals(1, player.calls.count { it == "open:sc:1" })
+        playback.stop()
+    }
+
+    @Test
+    fun clearStopsAnOpeningTrackImmediatelyAndNextAdditionStaysPaused() = runTest {
+        val player = FakePlayer()
+        val playback = follow(room(), player)
+        player.opening = true
+        player.calls.clear()
+        playback.follow(room(queue = emptyList(), playing = false, rev = 2))
+        assertNull(player.state)
+        assertTrue("clear" in player.calls)
+        playback.follow(room(queue = listOf("sc:1"), playing = false, rev = 3))
+        runCurrent()
+        assertEquals(false, player.state?.playing)
+        assertFalse("resume" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun lateResolutionCannotOpenAfterClearOrClose() = runTest {
+        for (closed in listOf(false, true)) {
+            val player = FakePlayer()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val playback = RoomPlayback(player, { gate.await(); makeTrack(it) }, { 1000L }, backgroundScope)
+            playback.follow(room())
+            runCurrent()
+            playback.follow(room(queue = emptyList(), playing = false, closed = closed, rev = 2))
+            gate.complete(Unit)
+            runCurrent()
+            assertFalse("open:sc:1" in player.calls)
+            assertNull(player.state)
+            playback.stop()
+        }
     }
 
     @Test

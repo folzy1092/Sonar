@@ -461,9 +461,20 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null) {
         if (!SonarApp.buildPlaybackAllowed()) return
+        if (index !in newTracks.indices) return
+        if (!RoomContext.isRoom(newContext)) {
+            room.forget()
+        } else if (!inRoom) {
+            room.forget()
+            if (snapshotHost.snapshotAllowed && currentTrack != null) {
+                room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
+                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context,
+                ))
+                snapshots.flush()
+            }
+        }
         if (prepared == null) touched() else fromSnapshot = false
         Actions.note(Action.PLAY)
-        if (index !in newTracks.indices) return
         recap.takenOver()
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
@@ -474,7 +485,8 @@ class PlaybackService : MediaLibraryService() {
         room.release()
         beginUserLoad()
         rebuildQueueView()
-        loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
+        // Даже при мгновенном открытии файла старт комнаты определяет только её якорь.
+        loadCurrent(autoplay = !inRoom, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
     }
 
     /** Скорость, с которой играет сид «В темпе трека». Во время возврата после сведения — его цель: временный коэффициент
@@ -644,17 +656,14 @@ class PlaybackService : MediaLibraryService() {
         publish()
     }
 
-    /** Вышли из комнаты (или она закрылась): играл её трек — пауза и контекст сброшен, звук снова свой, повтор — свой. */
-    internal fun endRoom() {
+    /** Очистка останавливает обе деки, но оставляет контекст. Только выход возвращает личную очередь на паузе. */
+    internal fun stopRoom(expectedContext: String, leaving: Boolean) {
+        if (!inRoom || context != expectedContext) return
         room.end()
-        if (!inRoom) {
-            applySound()
-            return
-        }
-        pauseForRoom()
-        context = null
+        val previous = if (leaving) room.takePersonal(accountKey(), PlaybackCommands.accountGeneration) else null
+        clearActiveQueue(if (leaving) null else expectedContext)
+        if (previous != null) restoreQueue(previous)
         applySound()
-        resyncPreloaded()
     }
 
     internal fun next() {
@@ -1442,6 +1451,11 @@ class PlaybackService : MediaLibraryService() {
 
     /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
     private fun clearQueueForSignOut() {
+        room.forget()
+        clearActiveQueue(null)
+    }
+
+    private fun clearActiveQueue(nextContext: String?) {
         shared?.result?.complete(false)
         shared = null
         recap.takenOver()
@@ -1452,6 +1466,7 @@ class PlaybackService : MediaLibraryService() {
         resolveJob?.cancel()
         invalidatePreload()
         decks.onLoadCurrent()
+        exo.playWhenReady = false
         exo.stop()
         exo.clearMediaItems()
         loading = false
@@ -1462,7 +1477,7 @@ class PlaybackService : MediaLibraryService() {
         tracks = emptyList()
         order = emptyList()
         pos = 0
-        context = null
+        context = nextContext
         room.release()
         beginUserLoad()
         rebuildQueueView()

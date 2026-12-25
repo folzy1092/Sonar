@@ -18,16 +18,22 @@ import org.junit.Test
 class ServiceRoomTest {
     private val a = Track(ref = "a", title = "A", artist = "X", durationMs = 1000)
     private var waitingBefore = 0
+    private val originalOnMain = PlaybackCommands.onMain
+    private val originalPoster = PlaybackCommands.poster
 
     @Before
     fun setUp() {
         PlaybackCommands.poster = { it() }
+        PlaybackCommands.onMain = { true }
         PlaybackCommands.clearWaiting()
         waitingBefore = PlaybackCommands.waitingCount
     }
 
     @After
     fun tearDown() {
+        PlaybackCommands.clearWaiting()
+        PlaybackCommands.poster = originalPoster
+        PlaybackCommands.onMain = originalOnMain
         PlaybackCommands.forwarder = null
     }
 
@@ -108,10 +114,10 @@ class ServiceRoomTest {
         val player = ServiceRoomPlayer(state = { PlaybackState() })
 
         player.open(a, "r1")
-        player.syncRate(1.03) // чужая команда между ними остаётся
+        PlaybackCommands.seek(550) // чужая команда между ними остаётся
         player.open(b, "r1")
 
-        assertEquals(2, queued) // syncRate + play(b); play(a) вытеснен
+        assertEquals(2, queued) // seek + play(b); play(a) вытеснен
         player.open(b, "r1")
         assertEquals(2, queued)
     }
@@ -120,7 +126,7 @@ class ServiceRoomTest {
     fun waitingRoomPlayIsRequeuedAfterOverflowEvictedIt() {
         val player = ServiceRoomPlayer(state = { PlaybackState() })
         player.open(a, "r1")
-        repeat(8) { player.seek(it.toLong()) } // MAX_WAITING = 8: самая старая (play) выброшена
+        repeat(8) { PlaybackCommands.seek(it.toLong()) } // MAX_WAITING = 8: самая старая (play) выброшена
         assertEquals(8, queued)
 
         player.open(a, "r1") // следующий шаг комнаты — play снова в очереди, а не потерян
@@ -161,15 +167,51 @@ class ServiceRoomTest {
     }
 
     @Test
-    fun commandsWaitForService() {
-        val player = ServiceRoomPlayer(state = { PlaybackState() })
+    fun oldRoomControlsDoNotWaitForAServiceThatMayStartWithPersonalMusic() {
+        val player = ServiceRoomPlayer(state = { roomState() })
         player.syncRate(1.03)
         player.seek(1000)
         player.resume()
         player.pauseForRoom()
         player.releaseRoomHold()
-        player.endRoom()
-        assertEquals(6, queued)
+        player.stopRoom("r1", leaving = true)
+        assertEquals(0, queued)
+    }
+
+    @Test
+    fun clearAndCloseCancelOnlyTheirOwnWaitingPlay() {
+        val player = ServiceRoomPlayer(state = { PlaybackState() })
+        PlaybackCommands.seek(300)
+        for (leaving in listOf(false, true)) {
+            player.open(a, "r1")
+            player.stopRoom("other", leaving)
+            assertEquals(2, queued)
+            player.stopRoom("r1", leaving)
+            assertEquals(1, queued)
+        }
+        player.open(a, "r1")
+        PlaybackCommands.forgetQueue()
+        assertEquals(1, queued)
+    }
+
+    @Test
+    fun privateQueueReturnsOnlyOnceToSameAccountAndGeneration() {
+        val room = ServiceRoom()
+        val queue = RestoredQueue(List(255) { a }, (254 downTo 0).toList(), 36, 31_000,
+            shuffle = true, repeat = RepeatMode.Off, context = "Любимые")
+        room.remember("a", 1, queue)
+        room.end() // очистка сбрасывает подстройку, но оставляет личную очередь до выхода
+        assertEquals(queue, room.takePersonal("a", 1))
+        assertNull(room.takePersonal("a", 1))
+        room.remember("a", 1, queue)
+        assertNull(room.takePersonal("b", 1))
+        room.remember("a", 1, queue)
+        assertNull(room.takePersonal("a", 2))
+        room.remember("a", 1, queue)
+        room.forget()
+        assertNull(room.takePersonal("a", 1))
+        room.remember("a", 1, queue.copy(context = RoomContext.of("r1")))
+        assertNull(room.takePersonal("a", 1))
     }
 
     // --- правила «в комнате»

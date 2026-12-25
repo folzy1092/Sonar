@@ -158,8 +158,8 @@ interface RoomPlayer {
     /** Трек, который плеер последним не смог открыть. */
     val lastFailedRef: String?
 
-    /** Комната кончилась для плеера: если играл её трек — пауза и контекст сброшен. */
-    fun endRoom()
+    /** Снять текущий трек и ожидающий запуск этой комнаты. Личная очередь возвращается только при выходе. */
+    fun stopRoom(inRoom: String, leaving: Boolean)
 }
 
 /**
@@ -178,6 +178,7 @@ class RoomPlayback(
     private var startTimer: Job? = null
     private var busy = false
     private var again = false
+    private var selectionEpoch = 0L
 
     /** «Синхронизировать» нажата: ближайший шаг перематывает на якорь, даже если расхождение мелкое. */
     private var forceSeek = false
@@ -190,11 +191,30 @@ class RoomPlayback(
 
     /** Следовать за комнатой; новый снимок — сразу сверка. */
     override fun follow(room: Room) {
+        if (this.room != null && this.room?.id != room.id) stop()
         val known = this.room
-        if (known != null && known.rev != room.rev) player.releaseRoomHold()
         this.room = room
         if (room.closed) {
             stop()
+            return
+        }
+        if (known != null && known.rev != room.rev) player.releaseRoomHold()
+        val empty = RoomPlan.currentRef(room) == null
+        if (known != null && !sameEntry(known, room)) {
+            selectionEpoch++
+            clearStart()
+            missing = null
+            stalled = null
+            forceSeek = false
+            // Не ждём очередного тика или открытия старого потока. Даже у соседних копий ref может совпадать.
+            if (RoomPlan.currentRef(known) != null) player.stopRoom(room.id, leaving = false)
+        } else if (empty && player.local(room.id)?.ref != null) {
+            // После переподключения первый снимок уже может быть пустым, пока сервис открывает прежний поток.
+            player.stopRoom(room.id, leaving = false)
+        }
+        if (empty) {
+            ticker?.cancel()
+            ticker = null
             return
         }
         if (ticker == null) {
@@ -208,6 +228,15 @@ class RoomPlayback(
         scope.launch { run() }
     }
 
+    private fun sameEntry(before: Room, after: Room): Boolean {
+        val old = before.queue.getOrNull(before.pos)
+        val next = after.queue.getOrNull(after.pos)
+        if (old == null || next == null) return old == next
+        if (old.ref != next.ref) return false
+        return if (old.entryId != null && next.entryId != null) old.entryId == next.entryId
+        else before.pos == after.pos // старый снимок без entry_id
+    }
+
     /** Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»). */
     override fun resyncNow() {
         if (room == null) return
@@ -219,14 +248,17 @@ class RoomPlayback(
 
     /** Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату. */
     override fun stop() {
+        val id = room?.id ?: return
         room = null
+        selectionEpoch++
+        missing = null
         forceSeek = false
         stalled = null
         ticker?.cancel()
         ticker = null
         clearStart()
         player.syncRate(null)
-        player.endRoom()
+        player.stopRoom(id, leaving = true)
     }
 
     private fun clearStart() {
@@ -252,6 +284,7 @@ class RoomPlayback(
 
     private suspend fun step() {
         val room = room ?: return
+        if (RoomPlan.currentRef(room) == null) return
         if (player.isOpening) return
         val local = player.local(room.id)
         val plan = RoomPlan.make(
@@ -307,8 +340,9 @@ class RoomPlayback(
             forceSeek = false
             return
         }
+        val epoch = selectionEpoch
         val track = resolve(ref)
-        if (this.room?.id != room.id) return // пока искали, комната сменилась
+        if (selectionEpoch != epoch) return // пока искали, сменились комната или строка очереди
         if (track == null) {
             missing = ref
             forceSeek = false
