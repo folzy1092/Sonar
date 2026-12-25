@@ -205,7 +205,7 @@ describe('плеер под комнату: не трогаем чужое', () 
     follower.follow(room())
     await flush()
     expect(h.player.playList).toHaveBeenCalledWith([expect.objectContaining({ ref: 'sc:1' })], 0, 'room:r1', null, 2000)
-    expect(h.player.setRoomRate).toHaveBeenCalledWith(1)
+    expect(h.player.setRoomRate).toHaveBeenCalledWith(1, 1)
   })
 
   it('stop: плеер на паузу, скорость пользователя возвращается, контекст комнаты снят', async () => {
@@ -226,7 +226,7 @@ describe('плеер под комнату: не трогаем чужое', () 
     await flush()
     expect(h.player.seek).toHaveBeenCalledTimes(1)
     expect(h.player.seek).toHaveBeenCalledWith(2000, false)
-    expect(h.player.setRoomRate).toHaveBeenLastCalledWith(1)
+    expect(h.player.setRoomRate).toHaveBeenLastCalledWith(1, 1)
     follower.follow(room({ rev: 2 })) // следующий шаг — обычный: перемотки по кругу нет
     await flush()
     expect(h.player.seek).toHaveBeenCalledTimes(1)
@@ -273,4 +273,15 @@ describe('плеер под комнату: не трогаем чужое', () 
     expect(h.player.pause).not.toHaveBeenCalled()
     expect(h.player.context).toBe('favorites')
   })
+})
+
+it('поправка дрейфа умножает общую скорость, перепривязка возвращает её без поправки', () => {
+  const local = { ref:'sc:1', positionMs:1500, durationMs:32000, playing:true }
+  const fast = room({speed:1.25})
+  expect(planPlayback(fast, local, 12000).rate).toBeCloseTo(1.25 * 1.03)
+  expect(planPlayback(fast, {...local, positionMs:3500}, 12000).rate).toBeCloseTo(1.25 * 0.97)
+  expect(planPlayback(fast, local, 12000, true)).toMatchObject({rate:1.25, seekMs:2500})
+  expect(planPlayback(fast, local, 14000)).toMatchObject({rate:1.25, seekMs:5000})
+  expect(planPlayback(fast, {...local, positionMs:2500}, 12000).rate).toBe(1.25)
+  expect(planPlayback({...fast, playing:false}, local, 12000).rate).toBe(1.25)
 })

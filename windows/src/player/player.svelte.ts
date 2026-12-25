@@ -322,11 +322,16 @@ class Player {
   /** Сведение (DJ-переходы, docs/BLEND.md): ведёт переход вместо кроссфейда, когда есть анализ обоих треков. */
   readonly blend = new BlendController<Track, PlayerDeck>(this.blendHost)
 
-  /** Скорость комнаты (`lib/rooms/room-playback.svelte.ts`): 1× или 1 ± 3 % на подстройку, тон не трогаем. null — обычная
-   *  скорость из меню. Действует только пока играет контекст `room:`. */
+  /** Движок подстраивается к общей скорости. В меню при этом остаётся значение с сервера. */
   private roomRate = $state<number | null>(null)
+  private roomBaseRate = $state<number | null>(null)
 
-  setRoomRate(rate: number | null) {
+  get roomSpeedLabel(): number | null {
+    return isRoomContext(this.context) ? this.roomBaseRate ?? 1 : null
+  }
+
+  setRoomRate(rate: number | null, base = rate) {
+    this.roomBaseRate = base
     if (this.roomRate === rate) return
     this.roomRate = rate
     this.applySpeed()
@@ -842,6 +847,7 @@ class Player {
   }
 
   async next(manual = true) {
+    if (manual && this.routeRoomCommand('next')) return
     action('next')
     this.touch(manual)
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
@@ -862,6 +868,7 @@ class Player {
   }
 
   async prev() {
+    if (this.routeRoomCommand('prev')) return
     this.touch()
     if (this.positionMs > 3000) return this.seek(0)
     // на первой позиции — только в начало трека: без перезагрузки, «пропуска» и разворота на конец
@@ -896,11 +903,11 @@ class Player {
   async sourceChanged(ref: string) {
     action('source')
     if (this.current?.ref !== ref) return
-    await this.load(this.playing || this.loading, this.positionMs)
+    await this.load(!isRoomContext(this.context) && (this.playing || this.loading), this.positionMs)
   }
 
   async play(user = true) {
-    if (this.installedBuildBlocked) return
+    if (this.installedBuildBlocked || (user && this.routeRoomCommand('play'))) return
     action('play')
     if (!this.audio || !this.current) return
     if (user) this.touch()
@@ -958,6 +965,7 @@ class Player {
   }
 
   toggle() {
+    if (this.routeRoomCommand('toggle')) return
     if (this.playing) this.pause()
     else void this.play()
   }
@@ -965,6 +973,17 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
+  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek', ms?: number) => void) | null = null
+
+  /** Служебные паузы, автопереходы и подстройка к якорю не меняют общий транспорт. */
+  private routeRoomCommand(cmd: PlayerCommand | 'seek', ms?: number): boolean {
+    const context = this.context
+    if (!context || !isRoomContext(context)) return false
+    if (ms === undefined) this.roomCommandHook?.(context, cmd)
+    else this.roomCommandHook?.(context, cmd, ms)
+    return true
+  }
+
   /** Пока источник — видео, «играет» для медиапанели Windows — состояние видео (музыка там на паузе); null — своё. */
   mediaPlayingHook: (() => boolean | null) | null = null
 
@@ -977,7 +996,9 @@ class Player {
     if (this.commandHook?.(cmd)) return
     switch (cmd) {
       case 'play': return this.play()
-      case 'pause': return this.pause()
+      case 'pause':
+        if (!this.routeRoomCommand('pause')) this.pause()
+        return
       case 'toggle': return this.toggle()
       case 'next': return this.next()
       case 'prev': return this.prev()
@@ -985,7 +1006,7 @@ class Player {
   }
 
   seek(ms: number, user = true) {
-    if (!this.audio) return
+    if ((user && this.routeRoomCommand('seek', ms)) || !this.audio) return
     this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
@@ -1113,7 +1134,7 @@ class Player {
     this.effects?.setReverb(withSpaceReverb(gatedReverb(tempo.reverbOn, sub) ? tempo.reverb : 0, space))
     this.effects?.setSpace(space)
     if (this.blendHeld) return
-    // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
+    // В комнате общая скорость и поправка дрейфа, без личной смены тона.
     const { room, fixed: currentTempo, rate } = this.speedPlan
     const inRoom = room !== null
     const el = this.audio
@@ -1183,7 +1204,8 @@ class Player {
     }
     this.leveler?.trackChanged()
     this.endGlide(false)
-    tempo.trackChanged(this.current?.ref ?? null)
+    if (isRoomContext(this.context)) tempo.enterRoom()
+    else tempo.trackChanged(this.current?.ref ?? null)
     const a = this.audio
     const track = this.current
     if (!a || !track) return
@@ -1306,7 +1328,7 @@ class Player {
   private returnOwn(ref: string) {
     if (this.current?.ref !== ref) return
     this.fallbackShown = null
-    void this.load(this.playing || this.loading, this.positionMs)
+    void this.load(!isRoomContext(this.context) && (this.playing || this.loading), this.positionMs)
   }
 
   /** Загрузка, для которой уже звали `stream_fallback`, и сколько раз: первый сбой ядро чинит свежей ссылкой своего
@@ -1331,7 +1353,7 @@ class Player {
     this.fallbackTried = token
     this.fallbackCount = tries + 1
     // на конце потока <audio> уже на паузе (`playing` false), но слушали до этого — продолжаем играть
-    const resume = this.pendingLoad?.autoplay ?? (orNext || this.playing || this.loading)
+    const resume = !isRoomContext(this.context) && (this.pendingLoad?.autoplay ?? (orNext || this.playing || this.loading))
     ++this.playEpoch
     const intent = this.pendingLoad = loadIntent(resume, this.positionMs)
     this.loading = resume

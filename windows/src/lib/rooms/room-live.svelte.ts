@@ -32,7 +32,9 @@ import type { DMMessage } from '../dm/dm-core'
 import { sendSeed, type RoomSeed } from './room-seed'
 export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
-import { anchorPosition, applyOp, type Room, type RoomOp } from './room-core'
+import type { PlayerCommand } from '../../player/player.svelte'
+import { roomContext } from './room-context'
+import { anchorPosition, applyOp, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
 import { RoomPlayback } from './room-playback.svelte'
 
@@ -72,6 +74,10 @@ export function roomErrorText(code: string): string {
   switch (code) {
     case 'forbidden':
       return t('У этой роли нет на это прав')
+    case 'bad_speed':
+      return t('Выбери скорость от 0,5× до 2×')
+    case 'incompatible':
+      return t('Чтобы изменить скорость, всем в комнате нужно обновить Sonar')
     case 'full':
       return t('В комнате нет мест')
     case 'already_open':
@@ -118,7 +124,8 @@ export function failText(e: unknown): string {
 }
 
 const isRoom = (v: unknown): v is Room =>
-  !!v && typeof v === 'object' && typeof (v as Room).id === 'string' && Array.isArray((v as Room).members) && Array.isArray((v as Room).queue) && typeof (v as Room).rev === 'number'
+  !!v && typeof v === 'object' && typeof (v as Room).id === 'string' && Array.isArray((v as Room).members) && Array.isArray((v as Room).queue) && Number.isSafeInteger((v as Room).rev) &&
+  ((v as Room).speed === undefined || validSpeed((v as Room).speed))
 
 const isInvite = (v: unknown): v is RoomInvite =>
   !!v && typeof v === 'object' && typeof (v as RoomInvite).room_id === 'string' && typeof (v as RoomInvite).from === 'string'
@@ -136,6 +143,8 @@ export function roomLabel(room: Room): string {
 class RoomLive {
   /** Что показываем: снимок сервера или наше предсказание поверх него. */
   room = $state<Room | null>(null)
+  /** Действует только на этом устройстве и до выхода из этой комнаты. */
+  localPaused = $state(false)
   invites = $state<RoomInvite[]>([])
   /** Кого зовём из ЛС или списка друзей. При входе друга отметка больше не нужна. */
   inviting = $state<string[]>([])
@@ -154,6 +163,7 @@ class RoomLive {
 
   private roomId: string | null = null
   private confirmed: Room | null = null
+  private awaitingPauseState = false
   /** Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`). */
   private pending: RoomOp[] = []
   /** Комната, из которой вышли, но сервер ещё не подтвердил выход: `room.leave` повторяем после переподключения. */
@@ -213,9 +223,12 @@ class RoomLive {
     ++this.roomEpoch
     this.asking = new Set()
     this.roomId = null
+    this.localPaused = false
+    this.advancedKey = ''
     this.inviting = []
     this.invited = []
     this.confirmed = null
+    this.awaitingPauseState = false
     this.room = null
     this.suggestions = []
     this.pending = []
@@ -317,7 +330,7 @@ class RoomLive {
 
   private async sendJoin() {
     if (!this.roomId) return
-    await liveSend({ type: 'room.join', room: this.roomId }).catch(() => {}) // связи нет — уйдёт по `live-state`
+    await liveSend({ type: 'room.join', transport_version: 2, room: this.roomId }).catch(() => {}) // связи нет — уйдёт по `live-state`
   }
 
   private onLive(ev: Record<string, unknown>) {
@@ -353,7 +366,8 @@ class RoomLive {
     this.cancelJoinTimer()
     const base = this.confirmed
     // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
-    if (base && base.id === snapshot.id && snapshot.rev <= base.rev) return
+    if (base && base.id === snapshot.id && (snapshot.rev < base.rev || (snapshot.rev === base.rev && !this.awaitingPauseState))) return
+    this.awaitingPauseState = false
     // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
     const taken = base ? snapshot.rev - base.rev : 0
     this.confirmed = snapshot
@@ -385,12 +399,13 @@ class RoomLive {
       this.inviting = []
       this.invited = []
       this.roomEpoch++
+      this.localPaused = false
       this.roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
       this.pending = []
       this.cancelAdvance()
       this.playback.stop()
     } else {
-      this.playback.follow(room)
+      this.follow(room)
       this.scheduleAdvance()
     }
   }
@@ -403,6 +418,7 @@ class RoomLive {
     }
     if (roomId !== this.roomId) return
     toast.show(roomErrorText(code))
+    const waitForState = code === 'stale' && this.pending.some(op => op.type === 'pause') && !this.room?.playing
     this.cancelRollback()
     this.cancelJoinTimer()
     this.pending = []
@@ -418,6 +434,11 @@ class RoomLive {
       if (!known.members.some((m) => m.username === this.me)) return this.clear()
       this.confirmed = { ...known, closed: true, playing: false }
       return this.adopt(this.confirmed)
+    }
+    // За stale сервер следом отправляет актуальный снимок. Не запускать старый трек даже на этот промежуток.
+    if (waitForState) {
+      this.awaitingPauseState = true
+      return
     }
     this.adopt(known) // откат предсказания
   }
@@ -634,10 +655,11 @@ class RoomLive {
     const current = this.currentRoom()
     this.roomId = roomId
     this.confirmed = null
+    this.awaitingPauseState = false
     this.room = null
     this.joinTimer = setTimeout(() => this.joinExpired(roomId), JOIN_TTL_MS)
     try {
-      await liveSend({ type: 'room.join', room: roomId })
+      await liveSend({ type: 'room.join', transport_version: 2, room: roomId })
     } catch (e) {
       if (!current() || this.confirmed) return
       this.cancelJoinTimer()
@@ -662,6 +684,32 @@ class RoomLive {
     if (!invite) return
     this.forgetInvite(roomId)
     this.deferred = [...this.deferred, invite]
+  }
+
+  private follow(room: Room) {
+    // Личная пауза не меняет серверный снимок и не останавливает таймер ведущего.
+    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false } : room)
+  }
+
+  /** Кнопки комнаты и пользовательские команды плеера, включая медиаклавиши. */
+  transport(cmd: PlayerCommand | 'seek', context?: string, ms?: number) {
+    const room = this.room
+    if (!room || room.closed || room.id !== this.roomId || !this.usable ||
+        this.owner !== this.me || this.ownerSession !== account.sessionGeneration ||
+        (context !== undefined && context !== roomContext(room.id))) return
+    if (cmd === 'seek') {
+      if (ms !== undefined && Number.isFinite(ms)) this.op({ type: 'seek', position_ms: Math.max(0, Math.round(ms)) })
+      return
+    }
+    if (cmd === 'next' || cmd === 'prev') return this.op({ type: cmd })
+    const pause = cmd === 'pause' || (cmd === 'toggle' && room.playing && !this.localPaused)
+    if (room.host === this.me) {
+      this.op(pause ? { type: 'pause', position_ms: anchorPosition(room, this.now()) } : { type: 'play' })
+    } else if (pause !== this.localPaused) {
+      this.localPaused = pause
+      this.follow(room)
+      if (!pause) this.playback.resyncNow()
+    }
   }
 
   /** «Синхронизировать» у слушателя: плеер встаёт на якорь комнаты сразу (`RoomPlayback.resyncNow`); вне комнаты — ничего. */
@@ -701,7 +749,7 @@ class RoomLive {
     if (!cur || !id) return
     if (op.type === 'suggest') return void this.suggest(op.ref)
     if (op.type === 'leave') return this.leave()
-    if (op.type === 'queue.clear' && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
+    if ((op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
       return void toast.show(roomErrorText('stale'))
     }
     const res = applyOp(cur, this.me, op, this.now(), Number.MAX_SAFE_INTEGER)
@@ -711,12 +759,16 @@ class RoomLive {
     }
     this.pending = [...this.pending, op]
     this.room = res.room
-    this.playback.follow(res.room)
+    this.follow(res.room)
     this.scheduleAdvance()
     this.cancelRollback()
-    this.rollback = setTimeout(() => this.revert(), PREDICT_TTL_MS)
+    this.rollback = setTimeout(() => {
+      // Не запускаем звук по старому снимку, пока ждём ответ на общую паузу.
+      if (!this.room?.playing && this.pending.some(p => p.type === 'pause')) void this.sendJoin()
+      else this.revert()
+    }, PREDICT_TTL_MS)
     const current = this.currentRoom()
-    liveSend({ type: 'room.op', room: id, op, client_rev: this.confirmed?.rev ?? cur.rev }).catch((e) => {
+    liveSend({ type: 'room.op', room: id, op, client_rev: cur.rev }).catch((e) => {
       if (!current() || !this.pending.includes(op)) return
       toast.show(failText(e))
       this.revert()
@@ -733,19 +785,22 @@ class RoomLive {
   private scheduleAdvance() {
     this.cancelAdvance()
     const room = this.room
-    if (!room || room.closed || !room.playing || room.leader !== this.me || room.pos + 1 >= room.queue.length) return
+    if (!room || room.closed || !room.playing || room.leader !== this.me || room.pos + 1 >= room.queue.length ||
+        this.pending.length || this.confirmed?.rev !== room.rev) return
     const duration = this.tracks.get(room.queue[room.pos].ref)?.duration_ms ?? 0
     const key = `${room.id}:${room.rev}:${room.pos}`
     if (!duration || key === this.advancedKey) return
     const now = this.now()
-    const wait = Math.max(0, room.anchor.server_ts_ms - now) + Math.max(0, duration - anchorPosition(room, now))
-    this.advanceTimer = setTimeout(() => this.advance(key), wait)
+    const remaining = Math.max(0, duration - anchorPosition(room, now))
+    const wait = Math.max(0, room.anchor.server_ts_ms - now) + Math.ceil(remaining * 100 / Math.round(roomSpeed(room) * 100))
+    const current = this.currentRoom()
+    this.advanceTimer = setTimeout(() => { if (current()) this.advance(key) }, wait)
   }
 
   private advance(key: string) {
     this.advanceTimer = null
     const room = this.room
-    if (!room || `${room.id}:${room.rev}:${room.pos}` !== key) return
+    if (!room || room.closed || !room.playing || room.leader !== this.me || this.pending.length || this.confirmed?.rev !== room.rev || `${room.id}:${room.rev}:${room.pos}` !== key) return
     this.advancedKey = key
     this.op({ type: 'next' })
   }

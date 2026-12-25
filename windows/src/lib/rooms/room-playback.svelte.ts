@@ -3,7 +3,7 @@
 import { player } from '../../player/player.svelte'
 import { account } from '../account.svelte'
 import type { Track } from '../api'
-import { anchorPosition, type Room } from './room-core'
+import { anchorPosition, roomSpeed, type Room } from './room-core'
 import { currentRef, planPlayback } from './room-playback'
 import { roomContext, isRoomContext } from './room-context'
 
@@ -138,6 +138,7 @@ export class RoomPlayback {
       // За время поиска сервер мог прислать другой якорь того же вхождения.
       const loading = player.playList([track], 0, context, null, anchorPosition(this.room, this.deps.serverNow()))
       this.claimed = player.context === context
+      if (this.claimed) player.setRoomRate(roomSpeed(this.room), roomSpeed(this.room))
       await loading
       if (!this.owns(generation)) return
       if (player.context === context && player.current?.ref === plan.load && !player.error) this.again = true
@@ -148,7 +149,7 @@ export class RoomPlayback {
       return
     }
     this.clearStart()
-    player.setRoomRate(plan.rate)
+    player.setRoomRate(plan.rate, roomSpeed(room))
     if (plan.seekMs !== null) player.seek(plan.seekMs, false)
     if (plan.startInMs !== null) {
       player.pause()

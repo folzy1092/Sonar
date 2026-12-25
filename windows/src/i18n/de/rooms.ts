@@ -51,4 +51,6 @@ export default {
   'Остановить музыку и убрать {count} у всех?': 'Wiedergabe stoppen und {count} für alle entfernen?',
   'Доступ по приглашению': 'Nur auf Einladung',
   'Очередь комнаты заполнена': 'Die Warteschlange ist voll',
+  'Выбери скорость от 0,5× до 2×': 'Wähle eine Geschwindigkeit zwischen 0,5× und 2×',
+  'Чтобы изменить скорость, всем в комнате нужно обновить Sonar': 'Um das Tempo zu ändern, müssen alle im Raum Sonar aktualisieren',
 } satisfies Record<string, string>
