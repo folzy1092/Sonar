@@ -3,6 +3,7 @@
 
 extension I18n {
     static let communityEN: [String: String] = [
+        "Сервер не подтвердил паузу. Комната продолжает играть.": "The server didn’t confirm the pause. The room is still playing.",
         "Выбери скорость от 0,5× до 2× с шагом 0,01.": "Choose a speed from 0.5× to 2× in steps of 0.01.",
         "Для общей скорости нужна новая версия Sonar у всех участников.": "Everyone needs a newer version of Sonar to share the playback speed.",
         "Общую скорость меняют хост и диджей.": "Only the host and DJs can change the room speed.",
@@ -56,6 +57,7 @@ extension I18n {
         "Открыть «Сообщество»": "Open Community",
     ]
     static let communityUK: [String: String] = [
+        "Сервер не подтвердил паузу. Комната продолжает играть.": "Сервер не підтвердив паузу. У кімнаті далі грає музика.",
         "Выбери скорость от 0,5× до 2× с шагом 0,01.": "Вибери швидкість від 0,5× до 2× із кроком 0,01.",
         "Для общей скорости нужна новая версия Sonar у всех участников.": "Для спільної швидкості всім учасникам потрібна нова версія Sonar.",
         "Общую скорость меняют хост и диджей.": "Спільну швидкість змінюють хост і диджей.",
@@ -109,6 +111,7 @@ extension I18n {
         "Открыть «Сообщество»": "Відкрити «Спільнота»",
     ]
     static let communityES: [String: String] = [
+        "Сервер не подтвердил паузу. Комната продолжает играть.": "El servidor no confirmó la pausa. La sala sigue reproduciendo música.",
         "Выбери скорость от 0,5× до 2× с шагом 0,01.": "Elige una velocidad de 0,5× a 2× en pasos de 0,01.",
         "Для общей скорости нужна новая версия Sonar у всех участников.": "Para compartir la velocidad, todos necesitan una nueva versión de Sonar.",
         "Общую скорость меняют хост и диджей.": "Solo el anfitrión y los DJ pueden cambiar la velocidad de la sala.",
@@ -162,6 +165,7 @@ extension I18n {
         "Открыть «Сообщество»": "Abrir Comunidad",
     ]
     static let communityDE: [String: String] = [
+        "Сервер не подтвердил паузу. Комната продолжает играть.": "Der Server hat die Pause nicht bestätigt. Im Raum läuft die Musik weiter.",
         "Выбери скорость от 0,5× до 2× с шагом 0,01.": "Wähle ein Tempo von 0,5× bis 2× in Schritten von 0,01.",
         "Для общей скорости нужна новая версия Sonar у всех участников.": "Für ein gemeinsames Tempo brauchen alle eine neuere Version von Sonar.",
         "Общую скорость меняют хост и диджей.": "Nur der Host und DJs können das Tempo im Raum ändern.",
@@ -215,6 +219,7 @@ extension I18n {
         "Открыть «Сообщество»": "„Community“ öffnen",
     ]
     static let communityPL: [String: String] = [
+        "Сервер не подтвердил паузу. Комната продолжает играть.": "Serwer nie potwierdził pauzy. W pokoju nadal gra muzyka.",
         "Выбери скорость от 0,5× до 2× с шагом 0,01.": "Wybierz prędkość od 0,5× do 2× co 0,01.",
         "Для общей скорости нужна новая версия Sonar у всех участников.": "Do wspólnej prędkości wszyscy potrzebują nowszej wersji Sonar.",
         "Общую скорость меняют хост и диджей.": "Tylko gospodarz i DJ mogą zmieniać prędkość w pokoju.",

@@ -152,8 +152,10 @@ final class RoomLiveTests: XCTestCase {
         return r
     }
 
-    private func state(_ room: Room) -> Data {
-        var out = Data(#"{"type":"room.state","room":"#.utf8)
+    private func state(_ room: Room, pauseCheck: String? = nil) -> Data {
+        var out = Data(#"{"type":"room.state","#.utf8)
+        if let pauseCheck { out.append(Data(#""pause_check":"\#(pauseCheck)","#.utf8)) }
+        out.append(Data(#""room":"#.utf8))
         out.append((try? JSONEncoder().encode(room)) ?? Data())
         out.append(Data("}".utf8))
         return out
@@ -214,6 +216,92 @@ final class RoomLiveTests: XCTestCase {
         rig.live.receive(state(newer))
         XCTAssertEqual(rig.live.room, newer)
         XCTAssertTrue(rig.live.queueConfirmed)
+    }
+
+    func testForeignRevisionCannotAcknowledgePauseBeforeOrAfterStale() async {
+        for foreignFirst in [true, false] {
+            let initial = room(playing: true, rev: 7)
+            let rig = await joined(initial)
+            let first = rig.follower.followed.count
+            rig.live.transport(.pause)
+            await settle()
+            var foreign = initial
+            foreign.rev = 8
+            foreign.members.append(RoomMember(username: "ann"))
+            if foreignFirst {
+                rig.live.receive(state(foreign))
+                XCTAssertTrue(rig.live.room?.isMember("ann") == true)
+                XCTAssertFalse(rig.live.queueConfirmed)
+            }
+            rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"stale"}"#))
+            rig.live.receive(state(initial))
+            XCTAssertFalse(rig.follower.followed.dropFirst(first).contains(where: \.playing))
+            rig.live.receive(state(foreign))
+            XCTAssertTrue(rig.live.queueConfirmed)
+            XCTAssertTrue(rig.live.effectivePlaying)
+            XCTAssertEqual(rig.sentOps, ["pause"])
+        }
+    }
+
+    func testForeignQueueEditKeepsHostPausedUntilActualPauseConfirmation() async {
+        let rig = await joined(room(playing: true, rev: 7))
+        rig.live.transport(.pause)
+        var changed = room(queue: ["sc:1", "sc:2", "sc:3"], playing: true, rev: 8)
+        rig.live.receive(state(changed))
+        XCTAssertEqual(rig.live.room?.queue.count, 3)
+        XCTAssertFalse(rig.live.effectivePlaying)
+        changed.playing = false
+        changed.rev = 9
+        rig.live.receive(state(changed))
+        XCTAssertTrue(rig.live.queueConfirmed)
+        XCTAssertFalse(rig.live.effectivePlaying)
+        rig.live.onConnected()
+        await settle()
+        XCTAssertTrue(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.isEmpty)
+    }
+
+    func testOnlyLatestPauseCheckCanReconcileAnEqualRevision() async throws {
+        let initial = room(playing: true, rev: 7)
+        let rig = await joined(initial)
+        rig.live.transport(.pause)
+        rig.fire(RoomLive.predictTTLMs)
+        await settle()
+        let first = try XCTUnwrap(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.last)
+        XCTAssertNotNil(UUID(uuidString: first))
+        rig.live.onConnected()
+        await settle()
+        let second = try XCTUnwrap(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.last)
+        XCTAssertNotEqual(first, second)
+        rig.live.receive(state(initial))
+        rig.live.receive(state(initial, pauseCheck: first))
+        rig.live.receive(state(room(playing: true, rev: 6), pauseCheck: second))
+        XCTAssertFalse(rig.live.effectivePlaying)
+        XCTAssertFalse(rig.live.queueConfirmed)
+        rig.live.receive(state(initial, pauseCheck: second))
+        XCTAssertTrue(rig.live.effectivePlaying)
+        XCTAssertTrue(rig.live.queueConfirmed)
+        XCTAssertEqual(rig.said.last, t("Сервер не подтвердил паузу. Комната продолжает играть."))
+        rig.live.transport(.pause)
+        rig.live.receive(state(initial, pauseCheck: second))
+        XCTAssertFalse(rig.live.effectivePlaying)
+    }
+
+    func testLatePauseCheckCannotUndoManualPlayOrNewRoomSession() async throws {
+        for leave in [true, false] {
+            let initial = room(playing: true, rev: 7)
+            let rig = await joined(initial)
+            rig.live.transport(.pause)
+            rig.fire(RoomLive.predictTTLMs)
+            await settle()
+            let check = try XCTUnwrap(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.last)
+            if leave {
+                rig.live.leave()
+                rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"not_member"}"#))
+                await rig.live.load()
+            } else { rig.live.transport(.play) }
+            rig.live.receive(state(room(playing: false, rev: 10), pauseCheck: check))
+            XCTAssertTrue(rig.live.effectivePlaying)
+        }
     }
 
     func testTimeoutAndStaleNeverResumeFromBeforeTheHostPause() async {

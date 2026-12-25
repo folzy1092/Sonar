@@ -6,9 +6,9 @@ import Observation
 // открытую комнату; игра — тот же сокет `WS /api/live`, что у личных сообщений (`DMStore`): `room.*` приходят в
 // `receive`, отправка — `DMStore.sendRaw`. Сервер — источник истины. Своё действие показываем сразу как предсказание
 // (`RoomCore.apply`) и держим в очереди неподтверждённых (`pending`); настоящее состояние принимаем только по
-// `room.state` с бо́льшим `rev` — не новее последнего снимка, он ничего не трогает. `rev` растёт на 1 за принятую
-// операцию, поэтому новый снимок «съедает» столько наших операций, на сколько вырос `rev`, остальные накатываются
-// поверх заново. По таймауту паузы запрашиваем свежий снимок, другие предсказания откатываем. Оборвалась
+// `room.state` с бо́льшим `rev`. Чужая ревизия не подтверждает паузу. После отказа или прямой сверки паузы
+// с совпадающим `pause_check` принимаем и равную ревизию. По таймауту паузы запрашиваем свежий снимок,
+// другие предсказания откатываем. Оборвалась
 // связь — при каждом открытии сокета шлём `room.join` заново (участник из комнаты не выходил, сервер отдаёт свежий
 // снимок) и `room.leave`, если выход ещё не подтверждён. Часы сервера — по `pong` на пинги (`RoomSync`).
 //
@@ -56,7 +56,7 @@ struct RoomToastAction: Sendable {
 /// То, что приходит по сокету.
 enum RoomEvent: Equatable, Sendable {
     case pong(t0: Int, serverTs: Int)
-    case state(Room)
+    case state(Room, pauseCheck: String? = nil)
     case error(room: String, code: String)
     case suggested(room: String, by: String, ref: String)
     case invite(roomId: String, from: String)
@@ -93,13 +93,24 @@ enum RoomWire {
         json(["type": "room.op", "room": room, "op": op(operation), "client_rev": clientRev])
     }
 
-    static func join(_ room: String) -> String { json(["type": "room.join", "room": room, "transport_version": 2]) }
+    static func join(_ room: String, pauseCheck: String? = nil) -> String {
+        var body: [String: Any] = ["type": "room.join", "room": room, "transport_version": 2]
+        if let pauseCheck { body["pause_check"] = pauseCheck }
+        return json(body)
+    }
     static func leave(_ room: String) -> String { json(["type": "room.leave", "room": room]) }
     static func suggest(_ room: String, ref: String) -> String { json(["type": "room.suggest", "room": room, "ref": ref]) }
     static func ping(_ t0: Int) -> String { json(["type": "ping", "t0": t0]) }
 
     private struct Head: Decodable { var type: String }
-    private struct StateBody: Decodable { var room: Room }
+    private struct StateBody: Decodable {
+        let room: Room
+        let pauseCheck: String?
+        enum CodingKeys: String, CodingKey {
+            case room
+            case pauseCheck = "pause_check"
+        }
+    }
     private struct ErrorBody: Decodable { var room: String; var code: String }
     private struct SuggestedBody: Decodable { var room: String; var by: String; var ref: String }
     private struct InviteBody: Decodable {
@@ -129,7 +140,7 @@ enum RoomWire {
                   let t0 = Int(exactly: b.t0.rounded()), let serverTs = Int(exactly: b.serverTs.rounded()) else { return nil }
             return .pong(t0: t0, serverTs: serverTs)
         case "room.state":
-            return (try? decoder.decode(StateBody.self, from: data)).map { .state($0.room) }
+            return (try? decoder.decode(StateBody.self, from: data)).map { .state($0.room, pauseCheck: $0.pauseCheck) }
         case "room.error":
             return (try? decoder.decode(ErrorBody.self, from: data)).map { .error(room: $0.room, code: $0.code) }
         case "room.suggested":
@@ -227,6 +238,14 @@ final class RoomLive {
     @ObservationIgnored private var confirmed: Room?
     /// Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`).
     private var pending: [RoomOp] = []
+    /// Чужое вступление или правка очереди тоже увеличивает ревизию. До подтверждения паузы
+    /// возобновить звук может только явная команда, снимок после отказа или ответ на нашу сверку.
+    private struct PendingPause {
+        let baseRev: Int
+        var rejected = false
+        var check: String?
+    }
+    @ObservationIgnored private var pendingPause: PendingPause?
     var queueConfirmed: Bool {
         pending.isEmpty && confirmed != nil && confirmed?.rev == room?.rev
     }
@@ -296,6 +315,7 @@ final class RoomLive {
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
     private func clear() {
         roomEpoch &+= 1
+        pendingPause = nil
         localPaused = false
         outgoingOp?.cancel()
         outgoingOp = nil
@@ -374,8 +394,9 @@ final class RoomLive {
     /// Сокет открылся (в том числе после обрыва): часы, повторный вход и выход, свежее состояние.
     func onConnected() {
         guard usable else { return }
+        resetIfOtherAccount()
         Task { await measureClock() }
-        Task { await sendJoin() }
+        requestJoin()
         Task { await sendLeave() }
         Task { await load() }
     }
@@ -387,9 +408,16 @@ final class RoomLive {
         }
     }
 
-    private func sendJoin() async {
+    private func requestJoin() {
         guard let id = roomId else { return }
-        try? await deps.send(RoomWire.join(id)) // связи нет — уйдёт при следующем открытии сокета
+        let epoch = roomEpoch
+        let check = awaitingPause ? UUID().uuidString : nil
+        pendingPause?.check = check
+        Task {
+            guard self.roomEpoch == epoch, self.roomId == id, self.owner == self.me,
+                  check == nil || self.pendingPause?.check == check else { return }
+            try? await self.deps.send(RoomWire.join(id, pauseCheck: check))
+        }
     }
 
     func receive(_ data: Data) {
@@ -398,7 +426,7 @@ final class RoomLive {
         guard let event = RoomWire.parse(data) else { return }
         switch event {
         case let .pong(t0, serverTs): onPong(sent: t0, server: serverTs)
-        case let .state(snapshot): onState(snapshot)
+        case let .state(snapshot, check): onState(snapshot, pauseCheck: check)
         case let .error(room, code): onError(room, code)
         case let .suggested(room, by, ref): onSuggested(room: room, by: by, ref: ref)
         case let .invite(roomId, from): onInvite(roomId: roomId, from: from)
@@ -414,19 +442,34 @@ final class RoomLive {
         if clock?.offset != oldOffset { scheduleAdvance() }
     }
 
-    func onState(_ snapshot: Room) {
+    func onState(_ snapshot: Room, pauseCheck: String? = nil) {
+        if let pauseCheck, pauseCheck != pendingPause?.check { return }
         if snapshot.id == leaving { return onLeaveState(snapshot) }
         guard snapshot.id == roomId else { return }
         cancelJoinTimer()
         let base = confirmed
-        // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
-        if let base, base.id == snapshot.id, snapshot.rev <= base.rev { return }
-        // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
+        // После stale сервер присылает актуальный снимок. Ту же ревизию могли уже видеть
+        // до отказа, если вместо нашей паузы приняли чужую операцию.
+        let afterRejection = pendingPause.map { $0.rejected && snapshot.rev > $0.baseRev } ?? false
+        let checked = pauseCheck != nil || afterRejection
+        if let base, snapshot.rev < base.rev || (snapshot.rev == base.rev && !checked) { return }
         let taken = base.map { max(0, snapshot.rev - $0.rev) } ?? 0
         confirmed = snapshot
-        pending = Array(pending.dropFirst(taken))
+        if checked {
+            if pauseCheck != nil, !afterRejection, snapshot.playing, !snapshot.closed {
+                say(t("Сервер не подтвердил паузу. Комната продолжает играть."))
+            }
+            pending = []
+        } else if awaitingPause, snapshot.playing, !snapshot.closed, let index = pending.lastIndex(where: Self.isPause) {
+            // Изменения комнаты показываем, но не передаём плееру даже один тик с playing=true.
+            pending = Array(pending[index...])
+        } else {
+            pending = Array(pending.dropFirst(taken))
+        }
+        let next = predicted(from: snapshot)
+        if next.playing || next.closed || !pending.contains(where: Self.isPause) { pendingPause = nil }
         if pending.isEmpty { cancelRollback() }
-        adopt(predicted(from: snapshot))
+        adopt(next)
     }
 
     /// Снимок сервера с нашими неподтверждёнными операциями поверх; операция, которая больше не проходит, и всё после неё — отброшены.
@@ -469,7 +512,12 @@ final class RoomLive {
         guard errorRoom == roomId else { return }
         say(Self.roomErrorText(code))
         // «stale» сопровождается свежим снимком. Не запускаем старый трек между ответами.
-        if code == "stale", pending.contains(.queueClear) || awaitingPause { return }
+        if code == "stale", awaitingPause {
+            pendingPause?.rejected = true
+            return
+        }
+        if code == "stale", pending.contains(.queueClear) { return }
+        pendingPause = nil
         cancelRollback()
         cancelJoinTimer()
         pending = []
@@ -568,8 +616,7 @@ final class RoomLive {
         roomId = room.id
         confirmed = room
         adopt(room)
-        let epoch = roomEpoch
-        Task { if self.roomEpoch == epoch && self.roomId == room.id { await sendJoin() } }
+        requestJoin()
     }
 
     /// Новая комната (я — хост). `invite` — ники друзей: все проверяются до создания. → удалось ли.
@@ -637,6 +684,7 @@ final class RoomLive {
         cancelRollback()
         cancelJoinTimer()
         pending = []
+        pendingPause = nil
         self.roomId = roomId
         confirmed = nil
         room = nil
@@ -749,6 +797,11 @@ final class RoomLive {
         case let .failure(error):
             if error != .noop { say(Self.roomErrorText(error.rawValue)) }
         case let .success(next):
+            switch operation {
+            case .pause: pendingPause = .init(baseRev: confirmed?.rev ?? cur.rev)
+            case .play, .queueClear, .close: pendingPause = nil
+            default: break
+            }
             pending.append(operation)
             room = next
             follower?.follow(next)
@@ -760,10 +813,7 @@ final class RoomLive {
                 guard let self, self.rollbackGeneration == timeout else { return }
                 if self.awaitingPause {
                     // Задержка ответа не даёт права снова запустить трек с устаревшего снимка.
-                    Task {
-                        guard self.roomEpoch == epoch, self.awaitingPause else { return }
-                        await self.sendJoin()
-                    }
+                    self.requestJoin()
                 } else { self.revert() }
             }
             let message = RoomWire.opMessage(room: id, op: operation, clientRev: cur.rev)
@@ -781,12 +831,16 @@ final class RoomLive {
         }
     }
 
-    private var awaitingPause: Bool {
-        room?.playing == false && pending.contains { if case .pause = $0 { return true }; return false }
+    private var awaitingPause: Bool { pendingPause != nil && room?.playing == false }
+
+    private nonisolated static func isPause(_ op: RoomOp) -> Bool {
+        if case .pause = op { return true }
+        return false
     }
 
     private func revert() {
         cancelRollback()
+        pendingPause = nil
         pending = []
         if let confirmed { adopt(confirmed) }
     }
