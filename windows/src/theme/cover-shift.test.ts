@@ -219,10 +219,15 @@ describe('theme follows the cover', () => {
     }
   })
 
-  it('a pair the shift does not touch does not switch the shift off', () => {
-    // зелёная обложка, светлая «Грань»: акцент / ink ниже 4.5 и без сдвига — поверхности всё равно идут за обложкой
-    const base = themeFrom([40, 180, 90], 'edge', true, { strength: 'medium', lightness: PIVOT_L })
-    expect(readable(base)).toBe(false)
-    expect(themeFrom([40, 180, 90], 'edge', true, { strength: 'medium', lightness: DARK_COVER }).shift).toBeLessThan(0)
+  it('на светлой теме текст на зелёном акценте читается и сдвиг поверхностей сохраняется', () => {
+    for (const surface of SURFACE_LIST) {
+      for (const color of [[40, 180, 90], [0, 255, 0], [0, 200, 120]] as RGB[]) {
+        for (const lightness of [PIVOT_L, DARK_COVER]) {
+          const t = themeFrom(color, surface, true, { strength: 'medium', lightness })
+          expect(contrast(t.accent, t.ink)).toBeGreaterThanOrEqual(4.5)
+          if (surface === 'edge' && lightness === DARK_COVER) expect(t.shift).toBeLessThan(0)
+        }
+      }
+    }
   })
 })

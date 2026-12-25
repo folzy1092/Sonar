@@ -579,6 +579,14 @@ function build(src: RGB | null, surface: Surface, light: boolean, shade: Shade, 
     // дорожка прогресса: у Сигнала своя, насыщенная; у остальных — поверхность 3
     track: surface === 'signal' ? okS(sh(light ? 0.82 : 0.42), ccS(0.4, 0.06)) : surf(k.sL[2], k.sC, k.sMax),
   }
+  // Сдвиг поверхностей не меняет акцент. На светлой теме зелёный фон кнопки
+  // иногда слишком светлый для надписи. Оставляем запас на округление CSS.
+  if (light && !mono) {
+    const ink = oklchToRgb(lch.ink)
+    for (let step = 1; step <= 4 && contrast(oklchToRgb(lch.accent), ink) < 4.60; step++) {
+      lch.accent = ok(k.accL - step * 0.005, Math.min(c, k.accMax))
+    }
+  }
   const s = (x: Lch, a = 1) => oklch(x, a)
   const vars: Record<string, string> = {
     '--bg': s(lch.bg),
