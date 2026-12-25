@@ -701,6 +701,40 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertGreaterThan(withoutSocket, 1)
     }
 
+    func testOldInviteToastCannotAbandonNewGuestRoomOrReviveDismissedInvite() async {
+        for change in ["guest", "dismissed", "differentUser", "sameUserAgain", "offline", "failedJoin"] {
+            let rig = Rig()
+            rig.me = "ann"
+            var opened = 0
+            RoomLive.openHook = { opened += 1 }
+            defer { RoomLive.openHook = nil }
+            rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+            let action = rig.saidActions.last?.first
+            XCTAssertNotNil(action)
+            switch change {
+            case "guest":
+                await rig.live.accept("r1")
+                rig.live.receive(state(room(members: ["ann"])))
+            case "dismissed": rig.live.decline("r7")
+            case "differentUser": rig.me = "bob"
+            case "sameUserAgain":
+                rig.me = "bob"
+                rig.live.syncUsable()
+                rig.me = "ann"
+                rig.live.syncUsable()
+                rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+            case "failedJoin": rig.sendError = URLError(.notConnectedToInternet)
+            default: rig.usable = false
+            }
+            let before = rig.sent
+            action?.run()
+            await settle()
+            if change != "failedJoin" { XCTAssertEqual(rig.sent, before, change) }
+            XCTAssertEqual(opened, 0, change)
+            if change == "guest" { XCTAssertEqual(rig.live.room?.id, "r1") }
+        }
+    }
+
     func testInviteToastEnterAcceptsAndOpensRoomsScreen() async {
         let rig = Rig()
         rig.me = "ann"

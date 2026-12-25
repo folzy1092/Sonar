@@ -482,15 +482,23 @@ final class RoomLive {
 
     private func onInvite(roomId id: String, from: String) {
         dismissed.remove(id)
-        if !invites.contains(where: { $0.roomId == id }) { invites.append(RoomInvite(roomId: id, from: from)) }
-        say(t("{name} зовёт тебя в комнату", ["name": from]),
-            actions: [RoomToastAction(label: t("Войти")) { [weak self] in
-                Task {
-                    guard let self else { return }
-                    await self.accept(id)
-                    if !self.screenIsOpen { Self.openHook?() }
-                }
-            }])
+        let invitation = RoomInvite(roomId: id, from: from)
+        if let index = invites.firstIndex(where: { $0.roomId == id }) { invites[index] = invitation }
+        else { invites.append(invitation) }
+        let text = t("{name} зовёт тебя в комнату", ["name": from])
+        // Карточка остаётся в списке. Действие уведомления не должно выводить из другой комнаты.
+        guard roomId == nil, !busy else { return say(text) }
+        let account = owner, epoch = roomEpoch
+        say(text, actions: [RoomToastAction(label: t("Войти")) { [weak self] in
+            Task {
+                guard let self, self.usable, self.me == account, self.roomEpoch == epoch,
+                      self.roomId == nil, !self.busy, self.invites.contains(invitation) else { return }
+                await self.accept(id)
+                guard self.usable, self.me == account, self.roomEpoch == epoch &+ 1, self.roomId == id,
+                      !self.screenIsOpen else { return }
+                Self.openHook?()
+            }
+        }])
     }
 
     // MARK: REST
