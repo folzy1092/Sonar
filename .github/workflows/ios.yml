@@ -99,8 +99,11 @@ jobs:
           python3 scripts/test-track-haptics.py
           python3 scripts/test-player-surfaces.py
           python3 scripts/test-output-rewrite-wiring.py
+          python3 scripts/test-single-output-coordinator.py
           swiftc -swift-version 6 Sonar/Playback/SingleOutputPairPlan.swift scripts/test-output-rewrite-plan.swift -o "$RUNNER_TEMP/sonar-output-plan"
           "$RUNNER_TEMP/sonar-output-plan"
+          swiftc -swift-version 6 -parse-as-library Sonar/Playback/SingleOutputPairPlan.swift Sonar/Playback/SingleOutputQueueTimeline.swift scripts/test-single-output-timeline.swift -o "$RUNNER_TEMP/sonar-output-timeline"
+          "$RUNNER_TEMP/sonar-output-timeline"
           swiftc -swift-version 6 Sonar/App/SingleOutputLabLaunch.swift scripts/test-output-rewrite-launch.swift -o "$RUNNER_TEMP/sonar-output-launch"
           for a in 0 1; do for b in 0 1; do for c in 0 1; do for d in 0 1; do "$RUNNER_TEMP/sonar-output-launch" "$a" "$b" "$c" "$d"; done; done; done; done
 
