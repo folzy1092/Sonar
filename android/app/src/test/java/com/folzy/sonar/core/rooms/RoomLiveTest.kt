@@ -608,6 +608,9 @@ class RoomLiveTest {
         var parts = 0
         rig.onPart = { rig.failAfterPart = ++parts == 2 }
         assertFalse(rig.live.createFromQueue(preview.prepare(RoomSeedChoice.All, 31_000, true)) { origin })
+        assertEquals(31_000L, rig.live.retryFor(preview, RoomSeedChoice.All, emptyList())?.positionMs)
+        assertNull(rig.live.retryFor(preview, RoomSeedChoice.Current, emptyList()))
+        assertNull(rig.live.retryFor(preview, RoomSeedChoice.All, listOf("another")))
         assertNull(rig.live.room.value)
         assertTrue(rig.follower.followed.isEmpty())
         assertTrue(rig.live.createFromQueue(preview.prepare(RoomSeedChoice.All, 44_000, true)) { origin })

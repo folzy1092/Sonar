@@ -22,6 +22,7 @@ import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.features.settings.SettingsSection
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.ui.theme.Sp
@@ -42,7 +43,6 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
     val invites by live.invites.collectAsState()
     val loaded by live.loaded.collectAsState()
     val loadFailed by live.loadFailed.collectAsState()
-    val busy by live.busy.collectAsState()
     val tracks by live.tracks.collectAsState()
     val suggestions by live.suggestions.collectAsState()
     val limit by live.limit.collectAsState()
@@ -57,6 +57,8 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
     var friendsAttempt by remember(usable, sessionId) { mutableIntStateOf(0) }
     val playingRef by remember { PlaybackService.state.map { it.current?.ref }.distinctUntilChanged() }
         .collectAsState(PlaybackService.state.value.current?.ref)
+    val personal by remember { PlaybackService.state.map { !RoomContext.isRoom(it.context) }.distinctUntilChanged() }
+        .collectAsState(!RoomContext.isRoom(PlaybackService.state.value.context))
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
@@ -93,7 +95,7 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
         when (content) {
             RoomsLogic.Content.Room -> if (current != null) {
                 val capacity = RoomsLogic.capacity(limit, current, live.me, SonarDeep.mine(SonarApp.account.user).deep)
-                item("now") { NowPlayingCard(current, RoomsLogic.currentTrack(current, tracks), live) }
+                item("now") { NowPlayingCard(current, RoomsLogic.currentTrack(current, tracks), live, personal) }
                 item("members") { MembersCard(current, capacity, live) }
                 item("invite") {
                     InviteFriendsCard(
@@ -109,9 +111,9 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
                 }
                 item("queue") { QueueCard(current, suggestions, tracks, playingRef, live) }
             }
-            RoomsLogic.Content.Closed -> item("closed") { ClosedRoomCard(live, busy) }
+            RoomsLogic.Content.Closed -> item("closed") { ClosedRoomCard(live) }
             RoomsLogic.Content.Loading -> item("loading") { LoadingNote(failed = loadFailed) }
-            RoomsLogic.Content.NoRoom -> item("none") { NoRoomCard(live, busy) }
+            RoomsLogic.Content.NoRoom -> item("none") { NoRoomCard(live) }
             RoomsLogic.Content.Unavailable -> Unit
         }
     }

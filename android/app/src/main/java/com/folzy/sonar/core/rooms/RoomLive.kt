@@ -453,8 +453,13 @@ class RoomLive(
         }
     }
 
+    /** После поворота экрана показываем ту же позицию, что уйдёт при повторе. */
+    fun retryFor(view: RoomSeedPreview, choice: RoomSeedChoice, invite: List<String>): RoomSeed? =
+        retrySeed?.takeIf { it.origin == view.origin && it.choice == choice && it.invite == invite &&
+            it.sameSelection(view.prepare(choice, it.positionMs, it.playing, invite)) }
+
     /** При обрыве повторяем и части, и финал с тем же ключом и якорем. В плеер попадает только ответ на финал. */
-    suspend fun createFromQueue(proposed: RoomSeed, origin: () -> RoomSeedOrigin): Boolean {
+    suspend fun createFromQueue(proposed: RoomSeed, origin: () -> RoomSeedOrigin?): Boolean {
         if (!usable || _busy.value || roomId != null || _room.value?.closed == false) return false
         resetIfOtherAccount()
         val host = me

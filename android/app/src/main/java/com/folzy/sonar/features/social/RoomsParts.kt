@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,8 +48,10 @@ import com.folzy.sonar.features.friends.FriendAvatar
 import com.folzy.sonar.features.settings.RowDivider
 import com.folzy.sonar.features.settings.SettingsSection
 import com.folzy.sonar.ui.components.CircleButton
+import com.folzy.sonar.ui.components.ConfirmDialog
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.format.tracksCount
 import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.IconSize
 import com.folzy.sonar.ui.theme.Line
@@ -176,21 +179,21 @@ internal fun InviteCard(invite: RoomInvite, live: RoomLive) {
 // --- нет комнаты / закрыта / грузится
 
 @Composable
-internal fun NoRoomCard(live: RoomLive, busy: Boolean) {
+internal fun NoRoomCard(live: RoomLive) {
     SettingsSection(
         title = t("Своей комнаты пока нет"),
         footer = t("Создай комнату и позови друзей: очередь общая, играет у всех в одно время."),
     ) {
-        RoomActionRow(R.drawable.ic_plus, t("Создать комнату"), enabled = !busy, onClick = { live.createRoom() })
+        RoomSeedAction(live)
     }
 }
 
 @Composable
-internal fun ClosedRoomCard(live: RoomLive, busy: Boolean) {
+internal fun ClosedRoomCard(live: RoomLive) {
     SettingsSection(title = null) {
         RoomInfoRow(t("Комната закрыта"), icon = R.drawable.ic_close)
         RowDivider()
-        RoomActionRow(R.drawable.ic_plus, t("Создать комнату"), enabled = !busy, onClick = { live.createRoom() })
+        RoomSeedAction(live)
     }
 }
 
@@ -208,7 +211,7 @@ internal fun LoadingNote(failed: Boolean = false) {
 // --- «Сейчас играет»
 
 @Composable
-internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive) {
+internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive, personal: Boolean) {
     val control = RoomCore.canControl(room, live.me)
     SettingsSection(
         title = RoomsLogic.roomTitle(room, live::nameOf),
@@ -235,7 +238,7 @@ internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive) {
                 }
             }
             NowPlayingProgress(room, track, control, live)
-            if (RoomsLogic.canResync(room, live.me)) {
+            if (RoomsLogic.canResync(room, live.me, personal)) {
                 // слушатель уехал от ведущего (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки
                 RoomChip(t("Синхронизировать"), on = false, onClick = { live.resyncNow() })
             }
@@ -416,13 +419,30 @@ internal fun QueueCard(
     live: RoomLive,
 ) {
     val edit = RoomCore.canEditQueue(room, live.me)
+    var confirmClear by remember(room.id, room.rev) { mutableStateOf(false) }
+    val full = room.queue.size >= RoomCore.MAX_QUEUE
     SettingsSection(title = t("Очередь комнаты")) {
         RoomActionRow(
             icon = R.drawable.ic_plus,
-            title = RoomsLogic.queueAddTitle(edit),
-            enabled = playingRef != null,
+            title = if (edit && full) t("Очередь комнаты заполнена") else RoomsLogic.queueAddTitle(edit),
+            enabled = playingRef != null && (!edit || !full),
             onClick = { playingRef?.let { live.op(RoomsLogic.queueAddOp(edit, it)) } },
         )
+        if (room.host == live.me && room.queue.isNotEmpty()) {
+            RowDivider()
+            RoomActionRow(R.drawable.ic_trash, t("Очистить очередь"), onClick = { confirmClear = true }, tint = Theme.danger)
+            if (confirmClear) ConfirmDialog(
+                title = t("Очистить очередь комнаты?"),
+                message = t("Остановить музыку и убрать {count} у всех?", mapOf("count" to tracksCount(room.queue.size))),
+                confirmLabel = t("Очистить"),
+                destructive = true,
+                onConfirm = {
+                    confirmClear = false
+                    if (RoomsLogic.mayConfirmClear(room, live.room.value, live.me)) live.op(RoomOp.QueueClear)
+                },
+                onDismiss = { confirmClear = false },
+            )
+        }
         suggestions.forEach { suggestion ->
             RowDivider()
             SuggestionRow(suggestion, tracks[suggestion.ref], edit, live)

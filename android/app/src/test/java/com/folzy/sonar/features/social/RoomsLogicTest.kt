@@ -40,8 +40,21 @@ class RoomsLogicTest {
         assertTrue(RoomsLogic.canResync(room(), "bob")) // ведёт ann
         assertTrue(RoomsLogic.canResync(room(leader = "bob"), "cat"))
         assertFalse(RoomsLogic.canResync(room(), "ann")) // я ведущий
+        assertTrue(RoomsLogic.canResync(room(), "ann", personal = true))
         assertFalse(RoomsLogic.canResync(room(leader = "bob"), "bob"))
         assertFalse(RoomsLogic.canResync(room(), "zed")) // не участник
+    }
+
+    @Test
+    fun clearRequiresTheSameOpenQueueAndHostAsInConfirmation() {
+        val shown = room()
+        assertTrue(RoomsLogic.mayConfirmClear(shown, shown, shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown, "zed"))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(id = "other"), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(rev = shown.rev + 1), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(queue = emptyList()), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(closed = true), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, null, shown.host))
     }
 
     @Test

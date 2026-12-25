@@ -77,12 +77,13 @@ object RoomsLogic {
             t("Пультом управляет {name}", mapOf("name" to nameOf(room.leader)))
         }
 
-    /**
-     * «Синхронизировать» — только у слушателя (пульт не у меня) и пока в комнате есть что играть: у ведущего якорь —
-     * он сам, подстраиваться не к чему.
-     */
-    fun canResync(room: Room, me: String): Boolean =
-        room.isMember(me) && !RoomCore.canControl(room, me) && RoomPlan.currentRef(room) != null
+    /** Даже ведущий возвращается из личной очереди в комнату явным действием. */
+    fun canResync(room: Room, me: String, personal: Boolean = false): Boolean =
+        room.isMember(me) && (personal || !RoomCore.canControl(room, me)) && RoomPlan.currentRef(room) != null
+
+    fun mayConfirmClear(shown: Room, current: Room?, me: String): Boolean =
+        current != null && !current.closed && current.host == me && current.queue.isNotEmpty() &&
+            shown.id == current.id && shown.rev == current.rev && shown.queue == current.queue
 
     private fun durationOf(track: Track?): Long = (track?.durationMs ?: 0).toLong()
 
