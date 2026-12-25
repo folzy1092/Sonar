@@ -77,12 +77,15 @@ final class RenderVoice: @unchecked Sendable {
                     elapsed += 1
                 } else { lastGain = length > 0 ? 1 : 0 }
             }
-            var sample = SIMD2(planes[0][i], planes[1][i]) * (volume * lastGain)
+            // Сглаживаем смену источника до применения текущей громкости. Иначе
+            // после mute начало нового потока воспроизводит старый отсчёт ещё 5 мс.
+            var sample = SIMD2(planes[0][i], planes[1][i])
             if boundaryFrames > 0 {
                 sample += (boundary - sample) * (Float(boundaryFrames) / 240)
                 boundaryFrames -= 1
             }
             previousSample = sample
+            sample *= volume * lastGain
             l[i] += sample.x
             r[i] += sample.y
         }

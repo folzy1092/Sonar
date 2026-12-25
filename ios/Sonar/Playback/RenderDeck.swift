@@ -10,11 +10,11 @@ final class RenderDeck: BlendDeckControl {
     private weak var output: RenderOutput?
     private let isAuthorizationCurrent: @MainActor () -> Bool
     private var gate = BlendRenderGate()
-    private var positioning: Task<Void, Never>?
+    private var positioning: (rolling: Bool, task: Task<Void, Never>)?
     private var revision = 0
     private var rateRevision = 0
     private(set) var epoch = 0
-    private(set) var seeking = false
+    var seeking: Bool { positioning != nil }
     private(set) var isPaused = true
     var duration: Double { Double(stream.end) / 48_000 }
     var ended: Bool { !seeking && stream.position.load(ordering: .acquiring) >= Double(stream.end) }
@@ -83,12 +83,20 @@ final class RenderDeck: BlendDeckControl {
         isPaused = true
         voice.playing.store(false, ordering: .releasing)
         gate.reset()
+        // Пауза отзывает только коррекцию фазы. Продолжение сразу вернёт исходный
+        // поток, даже если старый декодер ещё не ответил. Явная перемотка остаётся.
+        if positioning?.rolling == true { cancelPositioning() }
+    }
+
+    private func cancelPositioning() {
+        revision &+= 1
+        positioning?.task.cancel()
+        positioning = nil
     }
 
     func invalidate() {
         pause()
-        revision &+= 1
-        positioning?.cancel()
+        cancelPositioning()
         stream.cancelled.store(true, ordering: .releasing)
         output = nil
     }
@@ -132,21 +140,21 @@ final class RenderDeck: BlendDeckControl {
                   rollingPermit: (@MainActor @Sendable () -> Bool)? = nil,
                   done: @escaping @MainActor @Sendable (Double?) -> Void) {
         guard output?.slots[slot] === self, validateAuthorization() else { done(nil); return }
-        positioning?.cancel()
-        revision &+= 1
+        guard !rolling || (!seeking && !isPaused) else { done(nil); return }
+        cancelPositioning()
         let ticket = revision
         let requestedRateRevision = rateRevision
         let started = BlendClock.now()
-        seeking = true
         if !rolling { voice.playing.store(false, ordering: .releasing) }
         gate.reset()
-        positioning = Task { [weak self, file] in
+        let task = Task { [weak self, file] in
+            guard !Task.isCancelled else { done(nil); return }
             let next = try? await RenderStream.prepare(file, seconds: seconds)
             guard !Task.isCancelled, let self, self.revision == ticket, let output = self.output,
                   output.slots[self.slot] === self else {
                 next?.cancelled.store(true, ordering: .releasing); done(nil); return
             }
-            self.seeking = false
+            self.positioning = nil
             guard self.validateAuthorization() else {
                 next?.cancelled.store(true, ordering: .releasing); done(nil); return
             }
@@ -173,5 +181,6 @@ final class RenderDeck: BlendDeckControl {
             self.voice.playing.store(!self.isPaused, ordering: .releasing)
             done(installed ? BlendClock.now() - started : nil)
         }
+        positioning = (rolling, task)
     }
 }

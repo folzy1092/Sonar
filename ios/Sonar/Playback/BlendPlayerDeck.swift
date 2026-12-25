@@ -129,10 +129,16 @@ final class BlendPlayerDeck: BlendDeckControl {
     /// Провал — не рампа кривых: у файла отдельный множитель в `BlendDeckDSP`, у HLS — флаг поверх `player.volume`.
     /// `done` зовётся всегда (если дек жив): задержка от запроса до конца перемотки, с; nil — не вышла или отменена.
     func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        blendSeek(toSec: sec, ifStillQuiet: { true }, done: done)
+    }
+
+    func blendSeek(toSec sec: Double, ifStillQuiet: @escaping @MainActor @Sendable () -> Bool,
+                   done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        // Контроллер мог отозвать допуск к коррекции ещё до начала провала громкости.
+        guard ownsCurrentItem, ifStillQuiet() else { done(nil); return }
         seekToken &+= 1
         let token = seekToken
         renderGate.reset()
-        guard ownsCurrentItem else { done(nil); return }
         setDip(true)
         let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
         let asked = ProcessInfo.processInfo.systemUptime
@@ -143,8 +149,8 @@ final class BlendPlayerDeck: BlendDeckControl {
                 done(nil)
                 return
             }
-            // seek у элемента не в `.readyToPlay` бросает NSException — тогда просто возвращаем громкость
-            guard self.item.status == .readyToPlay else {
+            // За время провала могли смениться фаза или состояние паузы.
+            guard ifStillQuiet(), self.item.status == .readyToPlay else {
                 self.endDip(token)
                 done(nil)
                 return

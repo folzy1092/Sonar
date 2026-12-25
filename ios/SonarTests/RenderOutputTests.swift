@@ -90,6 +90,40 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertGreaterThan(peaks.y, 0.17)
     }
 
+    func testMutedSeekDoesNotLeakPreviousStereoBoundary() throws {
+        try start()
+        defer { output.stop() }
+        let original = make(0)
+        _ = try pull(480)
+        // Как при перемотке, меняем кольцо, оставляя голос и его DSP на месте.
+        original.voice.gain.store(0, ordering: .releasing)
+        let replacement = RenderStream(origin: 0, end: 60_000)
+        tone(replacement, start: 0, n: 60_000)
+        output.bus.install(.init(original.voice, replacement), at: 0)
+        let muted = try pull(480)
+        XCTAssertEqual(replacement.position.load(ordering: .acquiring), 480)
+        XCTAssertTrue(muted.allSatisfy { $0 == .zero })
+        XCTAssertEqual(output.bus.peakLeft.load(ordering: .acquiring), 0)
+        XCTAssertEqual(output.bus.peakRight.load(ordering: .acquiring), 0)
+        XCTAssertEqual(original.stream.position.load(ordering: .acquiring), 480)
+
+        original.voice.gain.store(1, ordering: .releasing)
+        let block = try pull(480)
+        let stereo = BlendPCMFlightBucket.Stereo.measure(frames: block.count) { (block[$0].x, block[$0].y) }
+        XCTAssertLessThan(abs(try XCTUnwrap(stereo.correlationMilli)), 5)
+        XCTAssertEqual(output.bus.peakLeft.load(ordering: .acquiring), 0.34, accuracy: 0.001)
+        XCTAssertEqual(output.bus.peakRight.load(ordering: .acquiring), 0.19, accuracy: 0.001)
+        // В 10 мс помещаются ровно четыре периода левого канала и шесть правого.
+        func periods(channel: Int) -> Int {
+            block.indices.filter { i in
+                let previous = i == 0 ? block.count - 1 : i - 1
+                return block[previous][channel] < 0 && block[i][channel] >= 0
+            }.count
+        }
+        XCTAssertEqual(periods(channel: 0), 4)
+        XCTAssertEqual(periods(channel: 1), 6)
+    }
+
     func testContinuousTimeStretchThroughNativeMixer() throws {
         for initial in [0.935, 0.962, 1.083] {
             if clock == 0 { try start() }
@@ -324,6 +358,92 @@ final class RenderOutputTests: XCTestCase {
         let user: Double? = await withCheckedContinuation { c in deck.position(1) { c.resume(returning: $0) } }
         XCTAssertNotNil(user)
         XCTAssertEqual(deck.currentTime, 1, accuracy: 1 / 48_000)
+    }
+
+    func testResumeDuringRollingCorrectionKeepsOriginalStreamAndRateRamp() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 48_000)
+        try start()
+        defer { output.stop() }
+        for initial in [0.962, 1.035, 1.083, 1.0] {
+            let stream = try await RenderStream.prepare(file, seconds: 0)
+            let deck = RenderDeck(output: output, slot: 1, file: file, stream: stream, quality: "PCM", leveler: false)
+            output.install(deck)
+            deck.rate = initial
+            deck.play()
+            _ = try pull(480)
+            deck.rate = 1
+            _ = try pull(480)
+            let before = deck.currentTime
+            let cancelled: Double? = await withCheckedContinuation { continuation in
+                // BlendController.pause отзывает допуск к коррекции до возвращения декодера.
+                deck.blendSeek(toSec: 0.5, ifStillQuiet: { false }) { continuation.resume(returning: $0) }
+                deck.pause()
+                deck.play()
+            }
+            XCTAssertNil(cancelled)
+            XCTAssertTrue(deck.stream === stream)
+            XCTAssertFalse(deck.isPaused)
+            XCTAssertFalse(deck.seeking)
+            let block = try pull(480)
+            XCTAssertGreaterThan(deck.currentTime, before)
+            XCTAssertEqual(stream.actualRate.load(ordering: .acquiring),
+                           initial + (1 - initial) * 960 / 96_000, accuracy: 1e-8)
+            XCTAssertGreaterThan(block.map { abs($0.x) }.max() ?? 0, 0.1)
+            XCTAssertGreaterThan(block.map { abs($0.y) }.max() ?? 0, 0.05)
+            output.release(deck)
+        }
+    }
+
+    func testRollingCorrectionCannotCancelExplicitSeek() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 48_000)
+        try start()
+        defer { output.stop() }
+        let stream = try await RenderStream.prepare(file, seconds: 0)
+        let deck = RenderDeck(output: output, slot: 1, file: file, stream: stream, quality: "PCM", leveler: false)
+        output.install(deck)
+        deck.play()
+        let explicit: Double? = await withCheckedContinuation { continuation in
+            deck.position(0.25) { continuation.resume(returning: $0) }
+            deck.blendSeek(toSec: 0.75, ifStillQuiet: { true }) { XCTAssertNil($0) }
+        }
+        XCTAssertNotNil(explicit)
+        XCTAssertEqual(deck.currentTime, 0.25, accuracy: 1 / 48_000)
+        XCTAssertEqual(deck.epoch, 1)
+        _ = try pull(480)
+        XCTAssertGreaterThan(deck.currentTime, 0.25)
+    }
+
+    func testLegacyCorrectionChecksQuietWindowBeforeDipAndAgainBeforeSeek() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 48_000)
+        let player = AVQueuePlayer()
+        let item = AVPlayerItem(url: file.url)
+        player.insert(item, after: nil)
+        let deck = BlendPlayerDeck(player: player, item: item, hls: false)
+        deck.dsp.prepare(sampleRate: 48_000, channels: 2, maxFrames: 480)
+        defer { deck.stop(); deck.dsp.unprepare(); player.removeAllItems() }
+
+        let refused: Double? = await withCheckedContinuation { continuation in
+            deck.blendSeek(toSec: 0.25, ifStillQuiet: { false }) { continuation.resume(returning: $0) }
+            XCTAssertFalse(deck.dsp.begin(startMs: 0, durationMs: 10, frames: 480))
+        }
+        XCTAssertNil(refused)
+        var checks = 0
+        let revoked: Double? = await withCheckedContinuation { continuation in
+            deck.blendSeek(toSec: 0.5, ifStillQuiet: {
+                checks += 1
+                return checks == 1
+            }) { continuation.resume(returning: $0) }
+        }
+        XCTAssertNil(revoked)
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(deck.currentTime, 0, accuracy: 1 / 48_000)
+        XCTAssertFalse(deck.dsp.begin(startMs: 0, durationMs: 10, frames: 480))
     }
 
     func testPrivateRouteLossDuringInterruptionCancelsAutomaticResume() {
