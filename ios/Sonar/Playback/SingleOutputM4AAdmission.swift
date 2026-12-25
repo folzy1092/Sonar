@@ -213,9 +213,13 @@ enum SingleOutputM4AAdmission {
             guard decoder.tag == 4, decoder.end - decoder.payload >= 13 else {
                 throw unsupported("esds.decoderShape", value: UInt32(decoder.tag))
             }
-            guard data[decoder.payload] == 0x40, data[decoder.payload + 1] >> 2 == 5,
-                  data[decoder.payload + 1] & 3 == 1 else {
-                throw unsupported("esds.decoderType", value: UInt32(data[decoder.payload]) * 256 + UInt32(data[decoder.payload + 1]))
+            let objectType = data[decoder.payload], streamFlags = data[decoder.payload + 1]
+            // MPEG-4 audio OTI 0x40, AudioStream 0x05, upstream=0. Permit only the
+            // reserved bit to vary: native Apple AAC writer emits 0x14 (verified on
+            // simulator), conventional encoder 0x15. Neither changes local dref/ES
+            // URL restrictions, and AVFoundation independently checks actual AAC.
+            guard objectType == 0x40, streamFlags == 0x14 || streamFlags == 0x15 else {
+                throw unsupported("esds.decoderType", value: UInt32(objectType) * 256 + UInt32(streamFlags))
             }
             let specific = try desc(decoder.payload + 13, limit: decoder.end)
             guard specific.tag == 5, specific.payload < specific.end, specific.end == decoder.end else {

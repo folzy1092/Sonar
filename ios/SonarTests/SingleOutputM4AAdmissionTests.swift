@@ -27,6 +27,7 @@ final class SingleOutputM4AAdmissionTests: XCTestCase {
                        extraLocation: Data = Data(), refCount: UInt32 = 1,
                        descriptionIndex: UInt8 = 1, mapIndex: UInt32 = 1,
                        entryType: String = "mp4a", esFlags: UInt8 = 0,
+                       objectType: UInt8 = 0x40, streamFlags: UInt8 = 0x15,
                        fixedSizes: Bool = false, co64: Bool = false,
                        sampleCount: UInt32 = 4, extraMovie: Data = Data(),
                        extraTrack: Data = Data()) -> Data {
@@ -34,7 +35,7 @@ final class SingleOutputM4AAdmissionTests: XCTestCase {
         let dref = atom("dref", u32(0) + u32(refCount) + local)
         let dinf = atom("dinf", dref)
         let config = desc(5, Data([0x12, 0x10]))
-        let decoder = desc(4, Data([0x40, 0x15]) + Data(repeating: 0, count: 11) + config)
+        let decoder = desc(4, Data([objectType, streamFlags]) + Data(repeating: 0, count: 11) + config)
         let es = desc(3, Data([0, 1, esFlags]) + decoder + desc(6, Data([2])))
         let esds = atom("esds", u32(0) + es)
         var sampleFields = Data(repeating: 0, count: 28)
@@ -78,6 +79,27 @@ final class SingleOutputM4AAdmissionTests: XCTestCase {
                 XCTAssertEqual(proof.mediaBytes, fixed ? 16 : 22)
                 XCTAssertLessThan(proof.bytesInspected, 4096)
             }
+        }
+    }
+
+    func testAACAcceptsOnlyAppleAndConventionalLocalAudioStreamFlags() throws {
+        // Both actual native Apple 0x4014 and conventional 0x4015 keep local
+        // AudioStream type 5 and upstream bit zero. All other octets fail closed.
+        for raw in UInt8.min...UInt8.max {
+            let data = fixture { movie(offset: $0, streamFlags: raw) }
+            if raw == 0x14 || raw == 0x15 {
+                XCTAssertEqual(try inspect(data).sampleCount, 4)
+                XCTAssertEqual(try inspect(data).mediaBytes, 22)
+            } else {
+                rejects(data, .unsupported)
+            }
+        }
+        for streamFlags in [UInt8(0x14), UInt8(0x15)] {
+            for objectType in UInt8.min...UInt8.max where objectType != 0x40 {
+                rejects(fixture { movie(offset: $0, objectType: objectType, streamFlags: streamFlags) }, .unsupported)
+            }
+            rejects(fixture { movie(offset: $0, refFlag: 0, streamFlags: streamFlags) }, .externalReference)
+            rejects(fixture { movie(offset: $0, esFlags: 0x40, streamFlags: streamFlags) }, .externalReference)
         }
     }
 
