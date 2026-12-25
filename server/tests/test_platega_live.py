@@ -253,3 +253,57 @@ def test_partial_file_removed_does_not_fall_back_to_old_panel_keys(live):
     assert not app.state.platega.created
     write_pair(path, "merchant-b", "secret-b")
     assert client.post(TOPUP, json={"amount":10}).status_code == 200
+
+
+def test_rejected_rotation_distinguishes_temporary_failure_from_invalid_pair(live, monkeypatch, caplog):
+    app, client, path, _ = live
+    events = []
+    codes = iter([503, 401, 200])
+
+    async def notice(code, message):
+        events.append((code, message))
+
+    async def probe(self):
+        return next(codes)
+
+    app.state.on_platega_reload = notice
+    monkeypatch.setattr(Bank, "balance_probe", probe)
+    old = app.state.platega
+    write_pair(path, "merchant-b", "secret-a")
+    assert client.post(TOPUP, json={"amount": 10}).status_code == 503
+    write_pair(path, "merchant-a", "secret-b")
+    assert client.post(TOPUP, json={"amount": 10}).status_code == 503
+    assert app.state.platega is old and not old.created
+    assert [code for code, _ in events] == ["unavailable", "rejected"]
+    assert "503" in events[0][1] and "401" in events[1][1]
+    assert all(value not in caplog.text + str(events) for value in ("merchant-", "secret-"))
+    write_pair(path, "merchant-b", "secret-b")
+    assert client.post(TOPUP, json={"amount": 10}).status_code == 200
+    assert events[-1][0] == "active"
+    assert app.state.platega.merchant_id == "merchant-b" and not old.created
+
+
+def test_synthetic_process_and_file_pair_used_at_distinct_stages(live, con, monkeypatch, tmp_path, caplog):
+    import os
+    from sonar import config
+
+    _, _, path, _ = live
+    panel = "p" * 10
+    saved = "f" * 64
+    write_pair(path, "merchant-b", saved)
+    monkeypatch.setattr(os, "environ", {
+        "PAYMENTS_ENABLED": "1", "PLATEGA_MERCHANT_ID": "merchant-a", "PLATEGA_SECRET": panel,
+        "SONAR_DATA_DIR": str(tmp_path / "data"), "PLATEGA_SBP_BUYER_FEE_PERCENT": "1",
+    })
+    Bank.accepted["merchant-b"] = saved
+    settings = config.load(path, startup_report=True)
+    app = create_app(con, settings)
+    initial = app.state.platega
+    assert initial.merchant_id == "merchant-a" and initial.secret == panel
+    assert normal(TestClient(app), "bob").status_code == 201
+    assert Bank.probes == [("merchant-b", saved)]
+    assert not initial.created and app.state.platega.merchant_id == "merchant-b"
+    assert os.environ["PLATEGA_SECRET"] == panel
+    assert panel not in caplog.text and saved not in caplog.text
+    oid = app.state.platega.created[0]["order_id"]
+    assert platega_live.for_order(app.state, payments.get(con, oid)) is app.state.platega
