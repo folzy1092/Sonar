@@ -18,14 +18,30 @@ enum RoomContext {
 /// Личная очередь принадлежит тому же аккаунту и конкретному сеансу комнаты.
 /// Пустая комната хранит этот снимок до выхода, пока пользователь не выбрал своё.
 struct RoomQueueReturn {
+    /// Только в памяти. В комнату и в синхронизацию эти значения не попадают.
+    struct Tempo {
+        let fixed: BlendFixedTempoTarget?
+        let manual: Float?
+
+        /// Сохранённый звук берём из библиотеки заново. Разовая скорость остаётся у того же вхождения.
+        func rate(moved: Bool, hasTrackSound: Bool) -> Float? {
+            moved || hasTrackSound ? nil : manual
+        }
+    }
+
     let account: String
     let roomID: String
     let snapshot: PlaybackSnapshot?
+    var tempo: Tempo?
 
     func personalQueue(account: String, roomID: String, context: String) -> PlaybackSnapshot? {
+        personalPlayback(account: account, roomID: roomID, context: context)?.snapshot
+    }
+
+    func personalPlayback(account: String, roomID: String, context: String) -> (snapshot: PlaybackSnapshot, tempo: Tempo?)? {
         guard account == self.account, roomID == self.roomID, context == RoomContext.of(roomID),
-              !RoomContext.isRoom(snapshot?.context) else { return nil }
-        return snapshot?.restored(.queue)
+              !RoomContext.isRoom(snapshot?.context), let queue = snapshot?.restored(.queue) else { return nil }
+        return (queue, tempo)
     }
 }
 
@@ -43,6 +59,16 @@ enum RoomRules {
     /// Скорость, которую пишем в звук трека: в комнате `current` — комнатная, пишем сохранённую скорость трека (или 1×).
     static func soundRate(current: Float, inRoom: Bool, saved: Double?) -> Double {
         inRoom ? (saved ?? 1) : Double(current)
+    }
+
+    /// Личный тон и скорость сейчас не звучат, хотя сохраняются в настройках трека.
+    static func ownSoundParts(_ sound: TrackSound, inRoom: Bool) -> [String]? {
+        guard inRoom else { return sound.ownParts }
+        var active = sound
+        active.pitch = 0
+        active.rate = 1
+        let parts = active.ownParts
+        return parts.isEmpty ? nil : parts
     }
 }
 

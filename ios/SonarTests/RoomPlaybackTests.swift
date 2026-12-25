@@ -523,10 +523,31 @@ final class RoomPlaybackTests: XCTestCase {
         XCTAssertEqual(player.calls.last, "clear")
     }
 
+    func testPersonalTempoIsScopedToRestoredRowAndSoundChipOmitsInactiveSettings() throws {
+        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 0.9))
+        let tempo = RoomQueueReturn.Tempo(fixed: target, manual: 0.9)
+        XCTAssertEqual(tempo.fixed?.bpm, 108)
+        XCTAssertEqual(tempo.rate(moved: false, hasTrackSound: false), 0.9)
+        XCTAssertNil(tempo.rate(moved: true, hasTrackSound: false))
+        XCTAssertNil(tempo.rate(moved: false, hasTrackSound: true))
+        let personal = TrackSound(rate: 0.85, pitch: -2, reverb: 0.5)
+        XCTAssertEqual(RoomRules.ownSoundParts(personal, inRoom: true), ["Reverb"])
+        XCTAssertNil(RoomRules.ownSoundParts(TrackSound(rate: 0.85, pitch: -2), inRoom: true))
+        XCTAssertEqual(RoomRules.ownSoundParts(personal, inRoom: false), personal.ownParts)
+    }
+
     func testRoomReturnIsBoundToAccountAndContextAndPreservesDuplicate() {
         let saved = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A"), makeTrack("sc:1", "B"), makeTrack("sc:3", "C")],
             order: [2, 1, 0], pos: 1, position: 31, context: "Личное", shuffle: true, repeatMode: .off, autoRefs: [])
-        let before = RoomQueueReturn(account: "me", roomID: "r1", snapshot: saved)
+        let fixed = BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 1.25)
+        let before = RoomQueueReturn(account: "me", roomID: "r1", snapshot: saved, tempo: .init(fixed: fixed, manual: 0.9))
+        let playback = before.personalPlayback(account: "me", roomID: "r1", context: "room:r1")
+        XCTAssertEqual(playback?.snapshot.current?.artist, "B")
+        XCTAssertEqual(playback?.tempo?.fixed?.bpm, 150)
+        XCTAssertEqual(playback?.tempo?.manual, 0.9)
+        XCTAssertNil(before.personalPlayback(account: "other", roomID: "r1", context: "room:r1"))
+        XCTAssertNil(before.personalPlayback(account: "me", roomID: "r2", context: "room:r2"))
+        XCTAssertNil(before.personalPlayback(account: "me", roomID: "r1", context: "Личное"))
         XCTAssertEqual(before.personalQueue(account: "me", roomID: "r1", context: "room:r1"), saved)
         XCTAssertNil(before.personalQueue(account: "other", roomID: "r1", context: "room:r1"))
         XCTAssertNil(before.personalQueue(account: "me", roomID: "r2", context: "room:r2"))

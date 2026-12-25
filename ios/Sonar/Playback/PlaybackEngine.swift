@@ -82,6 +82,7 @@ final class PlaybackEngine {
     /// Скорость, которую просит синхронизация комнаты (подтяжка 0.97–1.03×); nil — 1×. Тон не трогает.
     @ObservationIgnored private(set) var roomRate: Float?
     @ObservationIgnored private var roomReturn: RoomQueueReturn?
+    @ObservationIgnored private var resumedRoomSelection: PlaybackLegacyOwnership.Selection?
     var roomQueueGeneration: Int { queueId }
     // Выбор A → B → A внутри одной очереди тоже отзывает прежний запрос на вход.
     var roomSelectionGeneration: Int { loadToken }
@@ -1542,10 +1543,8 @@ final class PlaybackEngine {
 
     /// В комнате скорость всегда комнатная (`roomRate`): своя не действует и в звук трека не пишется.
     func setRate(_ value: Float) {
-        guard !inRoom else {
-            currentRoom?.transport(.speed((Double(value) * 100).rounded() / 100))
-            return
-        }
+        // Завершение жеста из личного листа после входа не меняет скорость для всей комнаты.
+        guard !inRoom else { return }
         applyRate(value)
         persistTempo()
     }
@@ -1579,7 +1578,8 @@ final class PlaybackEngine {
         let context = RoomContext.of(id)
         if !inRoom {
             roomReturn = RoomQueueReturn(account: snapAccount, roomID: id,
-                snapshot: isRecapQueue ? recapBefore : currentSnapshot())
+                snapshot: isRecapQueue ? recapBefore : currentSnapshot(),
+                tempo: isRecapQueue ? nil : .init(fixed: scopedTempoTarget, manual: hasTrackSound ? nil : rate))
         } else if contextTitle != context { return false }
         play([track], at: 0, context: context)
         return contextTitle == context && current?.ref == track.ref
@@ -1597,11 +1597,11 @@ final class PlaybackEngine {
 
     func endRoom(_ id: String) {
         guard contextTitle == RoomContext.of(id) else { return }
-        let snapshot = roomReturn?.personalQueue(account: snapAccount, roomID: id, context: contextTitle)
+        let saved = roomReturn?.personalPlayback(account: snapAccount, roomID: id, context: contextTitle)
         pauseForRoom()
         dropQueueInMemory()
         // Тот же путь, что при холодном запуске. Возвращаем позицию без автозапуска.
-        if let snapshot { apply(snapshot, mode: .queue) }
+        if let saved { apply(saved.snapshot, mode: .queue, roomTempo: saved.tempo) }
         nowPlaying.update()
     }
 
@@ -1790,7 +1790,7 @@ final class PlaybackEngine {
         var heard = currentSound
         heard.space = SonarDeep.gatedSpace(heard.space, sub)
         heard.reverb = SonarDeep.gatedReverb(heard.reverb, sub)
-        return heard.ownParts
+        return RoomRules.ownSoundParts(heard, inRoom: inRoom)
     }
 
     /// Звук, который сейчас звучит, — для записи в трек.
@@ -2071,6 +2071,8 @@ final class PlaybackEngine {
         guard let track = current else { return }
         // A user seek of the still-unloaded restored row belongs to this exact previous selection.
         let restoredBeforeLoad = pendingStart?.target(for: legacySelection)
+        let personalRate = resumedRoomSelection != nil && resumedRoomSelection == legacySelection ? rate : nil
+        resumedRoomSelection = nil
         let deferredBeforeLoad = pendingLegacySeek?.target(for: legacySelection)
         pendingLegacySeek = nil
         loadToken += 1
@@ -2115,6 +2117,7 @@ final class PlaybackEngine {
         isLoading = true
         // свой звук трека («Для этого трека»), иначе общий тон и реверб и 1× (SPEC §4.3)
         if !fresh { applyTrackSound(for: track.ref) }
+        if let personalRate, !hasTrackSound, !inRoom { applyRate(personalRate, user: false) }
         nowPlaying.update()
         let operation = Journal.shared.action(.load)
         let trace = traceAttempt(.current, ref: track.ref)
@@ -3499,7 +3502,7 @@ final class PlaybackEngine {
 
     /// Поднять очередь из снимка на паузе. Недоступный текущий — ближайший доступный (остальная очередь цела); в офлайне
     /// остаётся только то, что есть на телефоне.
-    private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode) {
+    private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode, roomTempo: RoomQueueReturn.Tempo? = nil) {
         let offline = OfflineFlag.isOn
         guard let queue = SnapshotRestore.queue(tracks: saved.tracks, order: saved.order, pos: saved.pos, offline: offline,
                                                 isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
@@ -3518,12 +3521,17 @@ final class PlaybackEngine {
         // волна без новой сессии не продолжается (`SnapshotSource`): поднимается обычной очередью с тем же названием
         isMix = snapshot.source == .mix
         queueId += 1
+        if let target = roomTempo?.fixed { fixedTempo = (queueId, target) }
         restoredUntouched = true
         if let track = current {
             duration = Double(track.durationMs) / 1000
             position = max(0, min(snapshot.position, duration - 1))
             pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
             applyTrackSound(for: track.ref)
+            if let manual = roomTempo?.rate(moved: queue.moved, hasTrackSound: hasTrackSound) {
+                applyRate(manual, user: false)
+                resumedRoomSelection = legacySelection
+            }
         }
     }
 
@@ -3586,6 +3594,7 @@ final class PlaybackEngine {
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
         roomReturn = nil
+        resumedRoomSelection = nil
         roomRate = nil
         stopRender()
         closeStagedRetire()
@@ -4330,7 +4339,7 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
             // «по умолчанию» — цель трека, а не временный коэффициент сведения: после возврата скорость там же
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(observation.targetRate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.inRoom ? engine.displayRate : observation.targetRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
         // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)
