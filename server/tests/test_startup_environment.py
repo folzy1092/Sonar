@@ -106,6 +106,20 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"db:\n"))
     assert startup.inspect() == ()
     assert startup.configured_log_group() == -10012345
+    with monkeypatch.context() as local:
+        local.setenv("SONAR_BACKUP_REMOTE", "local")
+        local.setenv("SONAR_BACKUP_ENCRYPTION", "0")
+        local.delenv("SONAR_BACKUP_RECIPIENTS")
+        local.setattr(shutil, "which", lambda name: pytest.fail("local ZIP requires no external programs"))
+        issues = startup.inspect()
+        assert issues == ()
+        bot = SimpleNamespace(send_message=AsyncMock())
+        assert asyncio.run(startup.group(bot, startup.configured_log_group(), issues,
+                                         layout=startup.env_sort.Result("sorted", 28, 7)))
+        message = bot.send_message.await_args.kwargs["text"]
+        assert message.startswith("✅ Настройки запуска Sonar")
+        assert "Проверка окружения: проблем не найдено." in message
+        assert "⚠️" not in message and "Резервные копии" not in message
     monkeypatch.delenv("SONAR_LOG_CHAT_ID")
     assert startup.inspect() == ()
     assert startup.configured_log_group() == config.LOG_CHAT_ID
@@ -456,4 +470,27 @@ def test_local_backup_does_not_require_rclone_or_age(monkeypatch):
     issues = findings()
     assert "rclone" not in issues and "age" not in issues
     assert "SONAR_BACKUP_RCLONE_CONFIG" not in issues
-    assert "локальные копии" in issues["SONAR_BACKUP_REMOTE"].line()
+    assert "SONAR_BACKUP_REMOTE" not in issues
+    assert "SONAR_BACKUP_ENCRYPTION" not in issues
+    assert "SONAR_BACKUP_RECIPIENTS" not in issues
+
+
+def test_local_encrypted_backup_still_warns_when_age_missing(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "local")
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", "1")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "age" else
+                        pytest.fail("local storage does not require rclone"))
+    issues = findings()
+    assert "age" in issues
+    assert "rclone" not in issues
+    assert "SONAR_BACKUP_REMOTE" not in issues
+    assert "SONAR_BACKUP_ENCRYPTION" not in issues
+
+
+def test_bad_local_configuration_not_hidden(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "local")
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", "typo")
+    issues = findings()
+    assert "SONAR_BACKUP_ENCRYPTION" in issues
+    assert "SONAR_BACKUP_RECIPIENTS" in issues

@@ -287,18 +287,19 @@ def _inspect() -> tuple[Finding, ...]:
 
     backup_impact = "Автоматические резервные копии не будут отправляться"
     check("SONAR_BACKUP_REMOTE", "Нужен local или remote:path. " + backup_impact, _remote)
+    local_backup = _value("SONAR_BACKUP_REMOTE") == "local"
     mode = _value("SONAR_BACKUP_ENCRYPTION")
     if mode == "0":
-        issues.append(Finding("SONAR_BACKUP_ENCRYPTION", "шифрование отключено",
-                              "ZIP содержит личные данные; хранилище должно быть закрытым."))
+        # Explicit local plain-ZIP mode is an intentional operator choice, not
+        # a startup failure. External unencrypted storage still warrants a warning.
+        if not local_backup:
+            issues.append(Finding("SONAR_BACKUP_ENCRYPTION", "шифрование отключено",
+                                  "ZIP содержит личные данные; хранилище должно быть закрытым."))
     else:
         check("SONAR_BACKUP_ENCRYPTION", "Допустимы 1 и 0; используется шифрование.",
               lambda text: text in ("0", "1"), required=False)
         check("SONAR_BACKUP_RECIPIENTS", "Нужен открытый ключ X25519 формата age1. " + backup_impact, _recipients)
-    if _value("SONAR_BACKUP_REMOTE") == "local":
-        issues.append(Finding("SONAR_BACKUP_REMOTE", "локальные копии, без rclone",
-                              "Копии на диске сервера; скачивай их отдельно на случай потери сервера."))
-    else:
+    if not local_backup:
         check("SONAR_BACKUP_RCLONE_CONFIG", backup_impact, _file, required=False)
     issues.extend(_backup_prerequisites(backup_impact))
 
