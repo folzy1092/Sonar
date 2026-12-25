@@ -35,6 +35,18 @@ enum PlaybackLoadIntent {
     }
 }
 
+/// Точное вхождение в секции «Ранее»: одинаковые ref могут встретиться несколько раз.
+struct QueueHistorySelection {
+    let queue: Int
+    let trackIndex: Int
+
+    func target(queue currentQueue: Int, order: [Int], pos: Int) -> Int? {
+        guard queue == currentQueue, order.indices.contains(pos),
+              let target = order[..<pos].firstIndex(of: trackIndex) else { return nil }
+        return target
+    }
+}
+
 /// Очередь без побочных эффектов — порт `windows/src/player/queue.ts` (с теми же тестами).
 /// Менять во всех местах: Windows (`queue.ts`), iOS (этот файл), Android (`playback/Queue.kt`).
 enum QueueMath {

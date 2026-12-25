@@ -119,6 +119,7 @@ class PlaybackService : MediaLibraryService() {
         }
     internal var order: List<Int> = emptyList()
     private var queueView: List<Track> = emptyList()
+    private val queueLayoutEpoch = PlaybackTimelineEpoch()
     internal var pos = 0
     /** Повтор, который выбрал человек (его видит экран); в комнате не действует — [repeat]. */
     internal var ownRepeat = RepeatMode.Off
@@ -679,6 +680,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Тап по треку в очереди: позиция [target] в `PlaybackState.queue`. На текущем — ничего. */
+    internal fun jumpToQueueRow(target: Int, epoch: Long) {
+        if (!QueueRowSelection.accepts(target, epoch, queueLayoutEpoch.current, order.size)) return
+        jumpTo(target)
+    }
+
     internal fun jumpTo(target: Int) {
         touched()
         if (target !in order.indices || target == pos) return
@@ -861,6 +867,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun rebuildQueueView() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
+        queueLayoutEpoch.replace()
     }
 
     internal fun isWantingToPlay(): Boolean =
@@ -1368,6 +1375,7 @@ class PlaybackService : MediaLibraryService() {
             fixedTempoBpm = fixedTempoTarget?.bpm,
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
+            queueLayoutEpoch = queueLayoutEpoch.current,
             audioQuality = actualAudioQuality(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
                 ?.let(queueView::getOrNull),

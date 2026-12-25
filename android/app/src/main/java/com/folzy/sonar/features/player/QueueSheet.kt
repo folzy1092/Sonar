@@ -59,7 +59,7 @@ private val SwipeIconSide = 22.dp
 @Composable
 fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     // состав очереди читаем один раз на открытие позиции, дальше — живое состояние (убрали трек — строка исчезла)
-    val state by player.state.collectAsState()
+    val state = player.state.collectAsState().value
     val history = state.queue.take(state.pos.coerceAtLeast(0))
     val upcoming = state.upcoming
     val current = state.current
@@ -86,7 +86,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 if (history.isNotEmpty()) {
                     item(key = "header-history") { SectionTitle(t("Ранее")) }
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
-                        TrackRow(track, onClick = { player.jumpTo(index) }, modifier = Modifier.alpha(HISTORY_ALPHA))
+                        TrackRow(track, onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) }, modifier = Modifier.alpha(HISTORY_ALPHA))
                     }
                 }
                 if (current != null) {
@@ -102,6 +102,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                             count = upcoming.size,
                             player = player,
                             pos = state.pos,
+                            queueLayoutEpoch = state.queueLayoutEpoch,
                             openTrackMenu = realMenu,
                         )
                     }
@@ -130,6 +131,7 @@ private fun UpcomingRow(
     count: Int,
     player: PlayerController,
     pos: Int,
+    queueLayoutEpoch: Long,
     openTrackMenu: TrackMenuOpener?,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -155,7 +157,7 @@ private fun UpcomingRow(
     ) {
         Box(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape)) {
             CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
-                TrackRow(track, onClick = { player.jumpTo(QueueLogic.upcomingPos(pos, offset)) })
+                TrackRow(track, onClick = { player.jumpToQueueRow(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch) })
             }
             PopupMenu(
                 expanded = menuOpen,

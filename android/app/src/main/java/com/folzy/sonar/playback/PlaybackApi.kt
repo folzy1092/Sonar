@@ -43,6 +43,8 @@ data class PlaybackState(
     val timelineEpoch: Long = 0,
     val audioQuality: String? = null,
     val nextTrackPreview: Track? = null,
+    /** Identity of the ordered queue, independent of automatic playback advancement. */
+    val queueLayoutEpoch: Long = 0,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -233,6 +235,14 @@ object PlaybackCommands {
 
     /** Тап по треку в очереди: перейти на позицию [pos] в `PlaybackState.queue` (дальше или уже сыгранную). */
     fun jumpTo(pos: Int) = post { it.jumpTo(pos) }
+
+    /** A list-row tap owns the exact visible occurrence, never a later queue or service. */
+    internal fun jumpToQueueRow(pos: Int, epoch: Long) {
+        if (!SonarApp.buildPlaybackAllowed()) return
+        poster {
+            if (SonarApp.buildPlaybackAllowed()) service?.jumpToQueueRow(pos, epoch)
+        }
+    }
 
     /** «Следующим»: сразу после текущего. В пустую очередь — начать играть. */
     fun playNext(track: Track) = enqueue(track, next = true)

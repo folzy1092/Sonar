@@ -261,6 +261,8 @@ class PlayerController internal constructor(
     /** Тап по треку в очереди: позиция в `state.queue`. */
     fun jumpTo(pos: Int) = PlaybackService.commands.jumpTo(pos)
 
+    internal fun jumpToQueueRow(pos: Int, epoch: Long) = PlaybackService.commands.jumpToQueueRow(pos, epoch)
+
     /** «Следующим». В пустую очередь — начать играть. */
     fun playNext(track: Track) = enqueue { it.playNext(track) }
 

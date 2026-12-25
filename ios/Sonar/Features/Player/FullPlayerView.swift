@@ -1718,7 +1718,13 @@ struct QueueSheet: View {
                         Section {
                             ForEach(Array(history.enumerated()), id: \.offset) { index, track in
                                 if index == boundary { autoLine }
-                                row(track).opacity(0.55)
+                                if let selection = engine.historySelection(at: index), !engine.inRoom {
+                                    Button { engine.jump(toHistory: selection) } label: { row(track).opacity(0.8) }
+                                        .buttonStyle(.plain)
+                                        .disabled(engine.playbackBlocked)
+                                } else {
+                                    row(track).opacity(0.55)
+                                }
                             }
                         } header: {
                             Text(t("Ранее"))

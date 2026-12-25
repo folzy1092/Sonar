@@ -1389,6 +1389,31 @@ final class PlaybackEngine {
         }
     }
 
+    /// Тап по конкретному сыгранному вхождению, а не новый запуск плейлиста или поиска.
+    func historySelection(at offset: Int) -> QueueHistorySelection? {
+        guard order.indices.contains(pos), order.indices.contains(offset), offset < pos else { return nil }
+        return .init(queue: queueId, trackIndex: order[offset])
+    }
+
+    func jump(toHistory selection: QueueHistorySelection) {
+        // В комнате очередь ведёт сервер. Не перепрыгиваем его локальной командой.
+        guard !playbackBlocked, !inRoom,
+              let target = selection.target(queue: queueId, order: order, pos: pos) else { return }
+        closeStagedRetire()
+        cancelWaveStart()
+        cancelFixedTempo()
+        tempoQueueRevision &+= 1
+        tapFeedback()
+        touch()
+        // Это явный выбор из уже составленного порядка, а не сигнал пересобрать хвост волны.
+        finishPlay(skipped: true, toWave: false)
+        // При повторяющихся ref нельзя наследовать секунду другого вхождения из снимка/парковки.
+        pendingStart = nil
+        pendingLegacySeek = nil
+        pos = target
+        load(autoplay: true, userSelection: true)
+    }
+
     func jump(toUpcoming offset: Int) {
         let target = pos + 1 + offset
         guard order.indices.contains(target) else { return }
