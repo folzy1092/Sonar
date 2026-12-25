@@ -43,6 +43,7 @@ class FakePlatega:
         self.created.append(kw)
         tid = f"tx-{len(self.created)}"
         self.states[tid] = {"id": tid, "status": "PENDING", "payload": kw["order_id"],
+                            "paymentMethod": kw["method"],
                             "paymentDetails": {"amount": kw["amount"], "currency": "RUB"}}
         return Created(tid, f"https://pay.example/{tid}")
 

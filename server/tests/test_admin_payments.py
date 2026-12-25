@@ -210,7 +210,7 @@ def test_action_needs_csrf_and_known_order(site, con):
 def test_reconcile_applies_platega_status_once(site, con):
     bob = add_user(con, "bob")
     oid = add_order(con, bob, "pending", provider="tx-77")
-    site.platega.states["tx-77"] = {"id": "tx-77", "status": "CONFIRMED", "payload": oid,
+    site.platega.states["tx-77"] = {"id": "tx-77", "status": "CONFIRMED", "payload": oid, "paymentMethod": 2,
                                     "paymentDetails": {"amount": 765, "currency": "RUB"}}
     r = act(site.owner, oid, "check")
     assert r.headers["location"] == f"/admin/payments/{oid}?m=pay_out_paid"
@@ -227,7 +227,7 @@ def test_reconcile_applies_platega_status_once(site, con):
 def test_reconcile_amount_mismatch_is_marked_not_paid(site, con):
     bob = add_user(con, "bob")
     oid = add_order(con, bob, "pending", provider="tx-77")
-    site.platega.states["tx-77"] = {"id": "tx-77", "status": "CONFIRMED", "payload": oid,
+    site.platega.states["tx-77"] = {"id": "tx-77", "status": "CONFIRMED", "payload": oid, "paymentMethod": 2,
                                     "paymentDetails": {"amount": 10, "currency": "RUB"}}
     assert act(site.owner, oid, "check").headers["location"].endswith("?m=pay_out_mismatch")
     assert payments.get(con, oid).status == "mismatch" and sub_count(con, bob) == 0
@@ -303,7 +303,7 @@ def test_credit_then_reconcile_does_not_double(site, con):
     bob = add_user(con, "bob")
     oid = add_order(con, bob, "pending", provider="tx-9")
     act(site.owner, oid, "credit", reason="выписка")
-    site.platega.states["tx-9"] = {"id": "tx-9", "status": "CONFIRMED", "payload": oid,
+    site.platega.states["tx-9"] = {"id": "tx-9", "status": "CONFIRMED", "payload": oid, "paymentMethod": 2,
                                    "paymentDetails": {"amount": 765, "currency": "RUB"}}
     act(site.owner, oid, "check")
     assert sub_count(con, bob) == 1 and payments.get(con, oid).status == "paid"
@@ -322,7 +322,7 @@ def test_close_as_failed(site, con):
     assert act(site.owner, oid, "close").headers["location"].endswith("e=pay_not_closable")
     assert len(audit_rows(con, "pay_close")) == 1
     # деньги всё же пришли — касса подтвердила: заказ зачтётся, платёж не теряется
-    site.platega.states["tx-5"] = {"id": "tx-5", "status": "CONFIRMED", "payload": oid,
+    site.platega.states["tx-5"] = {"id": "tx-5", "status": "CONFIRMED", "payload": oid, "paymentMethod": 2,
                                    "paymentDetails": {"amount": 765, "currency": "RUB"}}
     act(site.owner, oid, "check")
     assert payments.get(con, oid).status == "paid" and sub_count(con, bob) == 1
@@ -412,6 +412,7 @@ def test_check_order_and_callback_write_marks(site, con):
     assert kv_get(con, pay.LAST_CALLBACK_KEY).endswith(":503")
     assert kv_get(con, pay.LAST_CHECK_KEY) is None
     site.platega.states["tx-1"]["status"] = "CONFIRMED"
+    site.platega.states["tx-1"]["paymentMethod"] = 2
     site.platega.states["tx-1"]["paymentDetails"] = {"amount": 765, "currency": "RUB"}
     assert client.post("/api/pay/platega/callback", json=hook).status_code == 200
     assert kv_get(con, pay.LAST_CALLBACK_KEY).endswith(":200") and payments.get(con, oid).status == "paid"
@@ -874,3 +875,33 @@ def test_receipt_decimal_parser_is_bounded_and_precise():
     from decimal import Decimal
     observed = loads_receipt('{"amount":10.000000000000000001,"commission":1e999999999999999999999999,"unused":1e' + '9'*200 + '}')
     assert observed == {"amount": Decimal("10.000000000000000001"), "commission": None, "unused": None}
+
+
+@pytest.mark.parametrize("amount", [10, 37])
+def test_reconcile_requires_get_method_for_legacy_and_variable_topups(site, con, amount):
+    uid = add_user(con, "bob")
+    order = payments.create_test_topup(con, uid, amount)
+    assert payments.attach(con, order.id, "tx-method")
+    assert (payments.quote_for(con, order.id) is None) == (amount == 10)
+    site.platega.states["tx-method"] = {
+        "id": "tx-method", "status": "CONFIRMED", "payload": order.id, "paymentMethod": "CARD",
+        "paymentDetails": {"amount": amount, "currency": "RUB"},
+    }
+    response = act(site.owner, order.id, "check")
+    assert response.headers["location"].endswith("?m=pay_out_method_unverified")
+    assert "Касса не подтвердила способ оплаты заказа" in site.owner.get(response.headers["location"]).text
+    assert payments.get(con, order.id).status == "pending" and payments.balance(con, uid) == 0
+    site.platega.states["tx-method"]["paymentMethod"] = "SBPQR"
+    assert act(site.owner, order.id, "check").headers["location"].endswith("?m=pay_out_topup_paid")
+    assert payments.balance(con, uid) == amount
+
+
+def test_reconcile_does_not_assign_a_method_to_legacy_order(site, con):
+    uid = add_user(con, "bob")
+    oid = add_order(con, uid, "canceled", provider="tx-old", method=None)
+    site.platega.states["tx-old"] = {
+        "id": "tx-old", "status": "CONFIRMED", "payload": oid, "paymentMethod": "SBPQR",
+        "paymentDetails": {"amount": 765, "currency": "RUB"},
+    }
+    assert act(site.owner, oid, "check").headers["location"].endswith("?m=pay_out_method_unverified")
+    assert payments.get(con, oid).status == "canceled" and sub_count(con, uid) == 0

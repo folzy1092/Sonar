@@ -182,7 +182,10 @@ def test_lost_create_response_reconnect_and_closed_review(fx,con,monkeypatch):
     assert payments.get(con,oid).provider_id is None
     assert c.post(ORDERS,json=f).status_code==409 and len(b.created)==1
     assert asyncio.run(ps.reconcile_unknown(a.state,oid,'other-id'))=='noop'
-    b.states['tx-1']['status']='CONFIRMED'
+    b.states['tx-1'].update(status='CONFIRMED', paymentMethod=11)
+    assert asyncio.run(ps.reconcile_unknown(a.state,oid,'tx-1'))=='noop'
+    assert payments.get(con,oid).provider_id is None
+    b.states['tx-1']['paymentMethod'] = 2
     assert asyncio.run(ps.reconcile_unknown(a.state,oid,'tx-1'))=='paid'
     assert asyncio.run(ps.reconcile_unknown(a.state,oid,'tx-1'))=='noop'
     assert subs.effective(con,'u_boris')
@@ -303,3 +306,21 @@ def test_checkout_response_at_reservation_expiry_keeps_reference_but_not_link(fx
     assert notify(fx).is_success
     assert promotions.reservation(con, oid)["state"] == "review"
     assert not subs.effective(con, "u_boris")
+
+
+@pytest.mark.parametrize("bad", [None, "CARD", 11])
+def test_discounted_order_only_consumes_reservation_with_verified_method(fx, con, bad):
+    _, bank, _, app = fx
+    oid = start(fx)
+    receipt = bank.states["tx-1"]
+    receipt.update(status="CONFIRMED", paymentMethod=bad)
+    assert notify(fx, fields={"paymentMethod": 2}, authenticated=True).status_code == 503
+    asyncio.run(pay.check_order(app.state, payments.get(con, oid)))
+    assert payments.get(con, oid).status == "pending"
+    assert promotions.reservation(con, oid)["state"] == "reserved"
+    assert not subs.effective(con, "u_boris") and payments.balance(con, "u_anna") == 0
+    receipt["paymentMethod"] = "SBPQR"
+    assert notify(fx).status_code == 200
+    assert payments.get(con, oid).status == "paid"
+    assert promotions.reservation(con, oid)["state"] == "used"
+    assert payments.balance(con, "u_anna") == 27

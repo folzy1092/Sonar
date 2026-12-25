@@ -244,9 +244,24 @@ def exact_amount(amount, currency, expected_minor: int) -> bool:
         return False
 
 
+def receipt_method_matches(order, receipt):
+    """Сверяем способ из ответа кассы с заказом. Поля уведомления для сверки не нужны."""
+    if not isinstance(receipt, dict) or order.method not in METHODS:
+        return False
+    actual = receipt.get("paymentMethod")
+    if type(actual) is int:
+        return actual == order.method
+    if order.method == TEST_TOPUP_METHOD:
+        return actual == "SBPQR"
+    # Для других способов касса не документирует строковые названия. Не принимаем явное
+    # противоречие с СБП или неясный способ для повторного открытия отменённого заказа.
+    return (order.status != "canceled" and isinstance(actual, str) and bool(actual.strip())
+            and actual.strip().upper() != "SBPQR" and not actual.strip().isdigit())
+
+
 def sbp_receipt(order, receipt, provider_id):
     return (isinstance(receipt, dict) and bool(provider_id) and receipt.get("id") == provider_id
-            and receipt.get("payload") == order.id and receipt.get("paymentMethod") in ("SBPQR", 2)
+            and receipt.get("payload") == order.id and receipt_method_matches(order, receipt)
             and order.currency == "RUB" and order.method == TEST_TOPUP_METHOD)
 
 
@@ -365,11 +380,14 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency,
                                                                       quote["charge_minor"])
                     # Verified gross is the evidence; only the agreed principal is grantable.
                     amount, currency = (o.amount, "RUB") if good else (None, None)
-            # A reversal can arrive before the first confirmation. Do not grant on a delayed CONFIRMED.
-            if (o.plan != TEST_TOPUP_PLAN and o.status in ("pending", "canceled") and
-                    status.upper() in ("PARTIALLY_REFUNDED", "REFUNDED", "CHARGEBACKED", "DISPUTED")):
-                _set(con, o.id, "mismatch", now or now_ms())
-                return "mismatch"
+        elif (verified_provider and isinstance(promo_receipt, dict) and (status or "").upper() == "CONFIRMED"
+              and str(promo_receipt.get("refundStatus", "")).lower() == "succeeded"):
+            # Переданный кассой результат возврата может появиться раньше отдельного уведомления.
+            status = "PARTIALLY_REFUNDED"
+        elif verified_provider and (status or "").upper() == "CONFIRMED":
+            o = get(con, order_id)
+            if o and o.plan != TEST_TOPUP_PLAN and not receipt_method_matches(o, promo_receipt):
+                return "method_unverified"
         return _apply_regular(con, order_id, status, amount, currency, now, from_callback,
                               verified_provider=verified_provider)
 
@@ -393,6 +411,11 @@ def _apply_regular(con: sqlite3.Connection, order_id: str, status: str, amount: 
             if not verified_provider or not order.provider_id:
                 return "noop"
             return _apply_topup(con, order, status, amount, currency, now)
+        if (verified_provider and order.status in ("pending", "canceled")
+                and status in ("PARTIALLY_REFUNDED", "REFUNDED", "CHARGEBACKED", "DISPUTED")):
+            # Возврат или спор раньше первого подтверждения. Поздний повтор не должен выдать подписку.
+            _set(con, order.id, "mismatch", now)
+            return "mismatch"
         if status == "CONFIRMED":
             return _on_confirmed(con, order, amount, currency, now, from_callback)
         if status == "CANCELED":

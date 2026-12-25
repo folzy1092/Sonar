@@ -49,6 +49,8 @@ def apply(con, o, r, requested, receipt, now, authentic_event, apply_regular):
             return 'noop'
         if o.status != 'pending' or not o.user_id or r['state'] != 'reserved' or r['expires_at'] <= now:
             return review()
+        if not payments.receipt_method_matches(o, receipt):
+            return 'method_unverified'
         details = receipt.get('paymentDetails')
         # Incomplete receipt is retryable, and must not consume the reservation.
         if not isinstance(details, dict) or details.get('amount') is None or not details.get('currency'):
@@ -99,7 +101,8 @@ def bind_verified(con, order_id, provider_id, receipt):
         if o.provider_id is not None:
             return o.provider_id == provider_id
         details = receipt.get('paymentDetails')
-        if (o.status != 'created' or not isinstance(details, dict) or _money(details.get('amount')) != o.amount
+        if (o.status != 'created' or not payments.receipt_method_matches(o, receipt)
+                or not isinstance(details, dict) or _money(details.get('amount')) != o.amount
                 or details.get('currency') != o.currency or payments.by_provider(con, provider_id) is not None):
             return False
         now = now_ms()

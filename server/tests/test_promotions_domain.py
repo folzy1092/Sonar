@@ -147,7 +147,7 @@ def test_expiry_and_concurrent_last_slot(tmp_path):
     assert payments.attach(con, other, "bank-" + other, now=expiry)
 
     def settle(oid, status, now):
-        receipt = {"id": "bank-" + oid, "payload": oid, "status": status,
+        receipt = {"id": "bank-" + oid, "payload": oid, "status": status, "paymentMethod": 2,
                    "paymentDetails": {"currency": "RUB", "amount": q["amount"]}}
         return payments.apply(con, oid, status, None, None, now=now,
                               verified_provider=True, promo_receipt=receipt)

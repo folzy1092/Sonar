@@ -271,3 +271,78 @@ def test_seller_fee_does_not_reduce_topup(app, client, con, monkeypatch, nominal
     asyncio.run(check_order(app.state, payments.get(con, oid)))
     rows = con.execute("SELECT delta FROM balance_ledger WHERE payment_id=?", (oid,))
     assert [r[0] for r in rows] == [nominal]
+
+
+@pytest.mark.parametrize("first", ["callback", "poll"])
+@pytest.mark.parametrize("event", ["CHARGEBACKED", "REFUNDED", "PARTIALLY_REFUNDED", "DISPUTED", "CONFIRMED"])
+def test_subscription_reversal_before_first_confirmation_is_not_lost(app, client, con, first, event):
+    from test_payments import HOOK as auth
+
+    referrer = add_user(con, "alice")
+    uid = add_user(con, "bob", referred_by=referrer)
+    oid = order(client, plan="ping", period="1m").json()["order_id"]
+    assert payments.quote_for(con, oid) is None
+    receipt = app.state.platega.states["tx-1"]
+    receipt.update(status=event, paymentMethod="SBPQR")
+    if event == "CONFIRMED":
+        receipt["refundStatus"] = "Succeeded"
+    body = {"id": "tx-1", "payload": oid, "status": event}
+    if first == "callback":
+        assert client.post(HOOK, headers=auth, json=body).status_code == 200
+    else:
+        asyncio.run(check_order(app.state, payments.get(con, oid)))
+
+    receipt.update(status="CONFIRMED")
+    receipt.pop("refundStatus", None)
+    body["status"] = "CONFIRMED"
+    for _ in range(2):
+        assert client.post(HOOK, headers=auth, json=body).status_code == 200
+        asyncio.run(check_order(app.state, payments.get(con, oid)))
+    assert payments.get(con, oid).status == "mismatch"
+    assert subs.effective(con, uid) is None
+    assert payments.balance(con, referrer) == 0
+    assert not con.execute("SELECT id FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
+
+
+def test_subscription_poll_observes_completed_refund_exactly_once(app, client, con):
+    referrer = add_user(con, "alice")
+    uid = add_user(con, "bob", referred_by=referrer)
+    oid = order(client, plan="ping", period="1m").json()["order_id"]
+    receipt = app.state.platega.states["tx-1"]
+    receipt.update(status="CONFIRMED", paymentMethod=2)
+
+    def poll():
+        return asyncio.run(check_order(app.state, payments.get(con, oid)))
+
+    assert poll() == "paid" and payments.balance(con, referrer) == 30
+    receipt["refundStatus"] = "Succeeded"
+    assert poll() == "refunded"
+    assert poll() == "noop"
+    receipt.pop("refundStatus")
+    assert poll() == "noop"
+    assert payments.get(con, oid).status == "refunded"
+    assert subs.effective(con, uid) is None and payments.balance(con, referrer) == 0
+    assert [r[0] for r in con.execute("SELECT delta FROM balance_ledger WHERE payment_id=? ORDER BY id", (oid,))] == [30, -30]
+
+
+@pytest.mark.parametrize("method,bad", [(2, None), (2, "CARD"), (2, 11), (11, 2), (11, "SBPQR"), (11, "unknown")])
+def test_late_paid_subscription_requires_order_method_from_get(app, client, con, method, bad):
+    from test_payments import HOOK as auth
+
+    uid = add_user(con, "bob")
+    oid = order(client, plan="ping", period="1m", method=method).json()["order_id"]
+    receipt = app.state.platega.states["tx-1"]
+    receipt.update(status="CANCELED")
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "canceled"
+    receipt.update(status="CONFIRMED", paymentMethod=bad)
+    body = {"id": "tx-1", "payload": oid, "status": "CONFIRMED", "paymentMethod": method}
+    for _ in range(2):
+        assert client.post(HOOK, headers=auth, json=body).status_code == 503
+        asyncio.run(check_order(app.state, payments.get(con, oid)))
+    assert payments.get(con, oid).status == "canceled"
+    assert subs.effective(con, uid) is None
+    receipt["paymentMethod"] = method
+    assert client.post(HOOK, headers=auth, json=body).status_code == 200
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "noop"
+    assert payments.get(con, oid).status == "paid"
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id=?", (uid,)).fetchone()[0] == 1

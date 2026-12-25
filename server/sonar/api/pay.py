@@ -264,7 +264,7 @@ async def check_order(st, order: payments.Order) -> str:
         status = _topup_status(status, tx)
         if status == "UNVERIFIED_METHOD":
             await pay_notify.payment_event(st, order, "poll", "method_unverified", data=tx)
-            return "noop"
+            return "method_unverified"
     outcome = payments.apply(st.con, order.id, status, details.get("amount"), details.get("currency"),
                              verified_provider=True, promo_receipt=tx)
     await pay_notify.payment_event(st, order, "poll", _report_outcome(st.con, outcome, status, order), data=tx)
@@ -531,6 +531,8 @@ async def _platega_callback(request: Request):
         await pay_notify.payment_event(st, order, "callback", report, data=tx)
     else:
         pay_notify.payment_logged(order, "callback", report, data=tx)
+    if outcome == "method_unverified":
+        raise ApiError(503, "provider_unavailable", "Способ оплаты пока не подтвержден кассой")
     await _notify(st, order.id, outcome, str(data.get("refundId") or f"{tid}:{status}"))
     return {"ok": True}
 
