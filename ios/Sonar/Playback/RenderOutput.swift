@@ -179,10 +179,12 @@ final class RenderBus: @unchecked Sendable {
 
 @MainActor
 final class RenderOutput {
-    enum Action { case pause, restart, keep }
+    enum Action { case pause, suspend, restart, keep }
     static func routeAction(removed: Bool, wasPrivate: Bool, speaker: Bool, interrupted: Bool,
                             allowed: Bool, playing: Bool, running: Bool) -> Action {
-        if removed || (wasPrivate && speaker) || interrupted || !allowed { return .pause }
+        // Даже во время звонка потеря наушников отменяет автозапуск после shouldResume.
+        if removed || (wasPrivate && speaker) || !allowed { return .pause }
+        if interrupted { return .suspend }
         return playing && !running ? .restart : .keep
     }
 

@@ -4749,8 +4749,8 @@ private extension PlaybackEngine {
             speaker: speaker, interrupted: sessionActivation.interrupted, allowed: loadIntent.autoplay && !playbackBlocked,
             playing: isPlaying, running: output.engine.isRunning)
         switch action {
-        case .pause:
-            if sessionActivation.interrupted { pauseRender() } else { pause() }
+        case .pause: pause()
+        case .suspend: pauseRender()
         case .restart: resumeRender()
         case .keep: rememberRoute()
         }

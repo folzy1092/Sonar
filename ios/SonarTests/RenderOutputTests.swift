@@ -326,6 +326,19 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertEqual(deck.currentTime, 1, accuracy: 1 / 48_000)
     }
 
+    func testPrivateRouteLossDuringInterruptionCancelsAutomaticResume() {
+        // Смена конфигурации движка может прийти без отдельного oldDeviceUnavailable.
+        let headphones = RenderOutput.routeAction(removed: false, wasPrivate: true, speaker: false,
+            interrupted: true, allowed: true, playing: false, running: false)
+        let speaker = RenderOutput.routeAction(removed: false, wasPrivate: true, speaker: true,
+            interrupted: true, allowed: true, playing: false, running: false)
+        let unplugged = RenderOutput.routeAction(removed: true, wasPrivate: true, speaker: false,
+            interrupted: true, allowed: true, playing: false, running: false)
+        XCTAssertEqual(speaker, .pause)
+        XCTAssertEqual(unplugged, .pause)
+        XCTAssertNotEqual(headphones, speaker)
+    }
+
     func testInterruptedRouteAndCancelledFade() throws {
         try start()
         defer { output.stop() }
@@ -338,7 +351,7 @@ final class RenderOutputTests: XCTestCase {
         let action = RenderOutput.routeAction
         XCTAssertEqual(action(false, true, true, false, true, true, false), .pause)
         XCTAssertEqual(action(true, false, false, false, true, true, true), .pause)
-        XCTAssertEqual(action(false, true, false, true, true, true, true), .pause)
+        XCTAssertEqual(action(false, true, false, true, true, true, true), .suspend)
         let before = b.stream.position.load(ordering: .relaxed)
         output.pause()
         XCTAssertFalse(output.engine.isRunning)
