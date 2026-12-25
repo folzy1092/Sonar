@@ -14,6 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -51,7 +52,7 @@ internal fun transportButtonSizes(available: Float): TransportButtonSizes {
 }
 
 @Composable
-fun PlayerControls(
+internal fun PlayerControls(
     shuffle: Boolean,
     repeat: RepeatMode,
     isPlaying: Boolean,
@@ -61,6 +62,7 @@ fun PlayerControls(
     onNext: () -> Unit,
     onRepeat: () -> Unit,
     modifier: Modifier = Modifier,
+    room: RoomControls? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().height(RowHeight)) {
         val sizes = transportButtonSizes(maxWidth.value)
@@ -78,12 +80,15 @@ fun PlayerControls(
                 tint = if (shuffle) Theme.accent else Theme.textSecondary,
                 description = t("Перемешивание"),
                 onClick = onShuffle,
+                enabled = room == null,
                 active = shuffle,
                 state = if (shuffle) t("Включено") else t("Выключено"),
             )
-            ControlButton(R.drawable.ic_prev_fill, middleSide, MidIcon, Theme.text, t("Предыдущий трек"), onPrevious)
-            PlayButton(isPlaying, playSide, onToggle)
-            ControlButton(R.drawable.ic_next_fill, middleSide, MidIcon, Theme.text, t("Следующий трек"), onNext)
+            ControlButton(R.drawable.ic_prev_fill, middleSide, MidIcon, Theme.text, t("Предыдущий трек"), onPrevious,
+                enabled = room?.canPrevious ?: true)
+            PlayButton(room?.playing ?: isPlaying, playSide, onToggle, room)
+            ControlButton(R.drawable.ic_next_fill, middleSide, MidIcon, Theme.text, t("Следующий трек"), onNext,
+                enabled = room?.canNext ?: true)
             ControlButton(
                 icon = when (repeat) {
                     RepeatMode.Off -> R.drawable.ic_repeat_all
@@ -95,6 +100,7 @@ fun PlayerControls(
                 tint = if (repeat == RepeatMode.Off) Theme.textSecondary else Theme.accent,
                 description = t("Повтор"),
                 onClick = onRepeat,
+                enabled = room == null,
                 active = repeat != RepeatMode.Off,
                 state = t(when (repeat) {
                     RepeatMode.Off -> "Повтор: выкл"
@@ -116,12 +122,14 @@ private fun ControlButton(
     onClick: () -> Unit,
     active: Boolean? = null,
     state: String? = null,
+    enabled: Boolean = true,
 ) {
     Box(
         Modifier
             .size(side)
             .clip(CircleShape)
-            .pressable(scale = 0.88f, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.4f)
+            .pressable(scale = 0.88f, enabled = enabled, onClick = onClick)
             .semantics {
                 contentDescription = description
                 if (active != null) selected = active
@@ -135,13 +143,15 @@ private fun ControlButton(
 
 /** ⏯: белый круг 72 с чёрным значком (на светлой теме — серая подложка и тёмный значок), как на iPhone. */
 @Composable
-private fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit) {
+private fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit, room: RoomControls?) {
     val light = Theme.tokens.light
-    val description = if (isPlaying) t("Пауза") else t("Играть")
+    val description = room?.toggleLabel ?: if (isPlaying) t("Пауза") else t("Играть")
+    val enabled = room?.canToggle ?: true
     Box(
         Modifier
             .size(side)
-            .pressable(scale = 0.92f, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.4f)
+            .pressable(scale = 0.92f, enabled = enabled, onClick = onClick)
             .semantics { contentDescription = description }
             .background(if (light) Color.Black.copy(alpha = LIGHT_PLATE_ALPHA) else Color.White, CircleShape),
         contentAlignment = Alignment.Center,

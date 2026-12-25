@@ -46,6 +46,7 @@ import androidx.compose.ui.res.painterResource
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.features.player.RoomControls
 import com.folzy.sonar.features.player.PlayerSurfaceRole
 import com.folzy.sonar.features.player.PlayerMatteSecondary
 import com.folzy.sonar.features.player.playerSurface
@@ -70,7 +71,16 @@ data class MiniPlayerState(
     val coverUrl: String? = null,
     /** Играет ПК (пульт): под названием «Играет на {имя}» акцентом вместо исполнителя, ♥ нет (на iPhone — `RemoteMiniPlayer`). */
     val remoteName: String? = null,
-)
+    val toggleLabel: String? = null,
+    val canToggle: Boolean = true,
+) {
+    internal fun withRoom(controls: RoomControls) = copy(
+        artist = controls.pauseNote ?: artist,
+        isPlaying = controls.playing,
+        toggleLabel = controls.toggleLabel,
+        canToggle = controls.canToggle,
+    )
+}
 
 /** Доля трека 0..1; при неизвестной длине (0) — 0. */
 fun playbackProgress(playback: PlaybackState): Float {
@@ -194,8 +204,9 @@ fun MiniPlayer(
                 Spacer(Modifier.width(gap))
                 MiniButton(
                     icon = if (state.isPlaying) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
-                    tint = Theme.text,
-                    description = if (state.isPlaying) t("Пауза") else t("Играть"),
+                    tint = if (state.canToggle) Theme.text else Theme.textTertiary,
+                    description = state.toggleLabel ?: if (state.isPlaying) t("Пауза") else t("Играть"),
+                    enabled = state.canToggle,
                     onClick = onTogglePlay,
                 )
             }
@@ -210,9 +221,9 @@ fun MiniPlayer(
 }
 
 @Composable
-private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () -> Unit) {
+private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () -> Unit, enabled: Boolean = true) {
     Box(
-        Modifier.size(ButtonSide).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(ButtonSide).clip(CircleShape).clickable(role = Role.Button, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = description, tint = tint, modifier = Modifier.size(IconSide))

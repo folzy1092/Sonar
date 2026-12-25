@@ -521,5 +521,14 @@
  "Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.": "You choose tracks and seek for everyone. Pause only affects you.",
  "Для общей скорости всем участникам нужно обновить Sonar": "Everyone needs to update Sonar to use a shared speed.",
  "Допустимая скорость от 0,50× до 2,00× с шагом 0,01×": "Choose a speed from 0.50× to 2.00× in steps of 0.01×.",
- "Добавляй треки на экране комнаты": "Add tracks from the room screen"
+ "Добавляй треки на экране комнаты": "Add tracks from the room screen",
+ "Пауза у тебя": "Paused for you",
+ "Хост поставил на паузу": "Paused by the host",
+ "Вернуться в эфир": "Rejoin live playback",
+ "Скорость меняет хост или диджей": "Only the host or a DJ can change the speed",
+ "Эта комната не поддерживает смену скорости": "This room doesn’t support speed changes",
+ "В комнате {speed}": "Room speed {speed}",
+ "Ждём подтверждения": "Waiting for confirmation",
+ "В комнате личная скорость и тон отключены.": "Your personal speed and pitch settings are off in the room.",
+ "Эквалайзер и эффекты остаются на твоём устройстве.": "Equalizer and effects stay on your device."
 }

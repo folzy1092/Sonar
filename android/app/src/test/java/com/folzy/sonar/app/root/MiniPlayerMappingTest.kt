@@ -1,6 +1,9 @@
 package com.folzy.sonar.app.root
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomCore
+import com.folzy.sonar.core.rooms.RoomMember
+import com.folzy.sonar.features.player.RoomControls
 import com.folzy.sonar.playback.PlaybackState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -23,6 +26,24 @@ class MiniPlayerMappingTest {
         assertEquals("Исполнитель", mini.artist)
         assertEquals("https://x/c.jpg", mini.coverUrl)
         assertTrue(mini.isPlaying)
+    }
+
+    @Test
+    fun roomPauseAndPersonalPauseHaveDifferentActionsAndNeverChangeThePersonalCard() {
+        val base = miniPlayerState(PlaybackState(current = track, isPlaying = true), emptySet())!!
+        val room = RoomCore.newRoom("r", RoomMember("a"), listOf(track.ref), 500)
+            .copy(members = listOf(RoomMember("a"), RoomMember("b")))
+        val halted = base.withRoom(RoomControls(room, "b", false))
+        assertFalse(halted.canToggle)
+        assertFalse(halted.isPlaying)
+        assertEquals("Хост поставил на паузу", halted.artist)
+        val held = base.withRoom(RoomControls(room.copy(playing = true), "b", true))
+        assertTrue(held.canToggle)
+        assertFalse(held.isPlaying)
+        assertEquals("Пауза у тебя", held.artist)
+        assertEquals("Вернуться в эфир", held.toggleLabel)
+        assertTrue(base.isPlaying)
+        assertEquals(track.artist, base.artist)
     }
 
     @Test

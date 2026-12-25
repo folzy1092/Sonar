@@ -521,5 +521,14 @@
  "Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.": "Du wählst Titel und spulst für alle. Die Pause gilt nur für dich.",
  "Для общей скорости всем участникам нужно обновить Sonar": "Für die gemeinsame Geschwindigkeit müssen alle Sonar aktualisieren.",
  "Допустимая скорость от 0,50× до 2,00× с шагом 0,01×": "Geschwindigkeit von 0,50× bis 2,00× in Schritten von 0,01×.",
- "Добавляй треки на экране комнаты": "Füge Titel im Raum hinzu"
+ "Добавляй треки на экране комнаты": "Füge Titel im Raum hinzu",
+ "Пауза у тебя": "Bei dir pausiert",
+ "Хост поставил на паузу": "Vom Host pausiert",
+ "Вернуться в эфир": "Wieder live hören",
+ "Скорость меняет хост или диджей": "Nur der Host oder ein DJ kann das Tempo ändern",
+ "Эта комната не поддерживает смену скорости": "In diesem Raum lässt sich das Tempo nicht ändern",
+ "В комнате {speed}": "Im Raum {speed}",
+ "Ждём подтверждения": "Warte auf Bestätigung",
+ "В комнате личная скорость и тон отключены.": "Deine Einstellungen für Tempo und Tonhöhe sind im Raum deaktiviert.",
+ "Эквалайзер и эффекты остаются на твоём устройстве.": "Equalizer und Effekte bleiben auf deinem Gerät."
 }

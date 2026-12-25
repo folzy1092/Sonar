@@ -9,7 +9,7 @@ sealed interface RoomCommand {
     data object Next : RoomCommand
 }
 
-enum class RoomControl { Room, Player, Cover, Widget, MediaSession }
+enum class RoomControl { Room, Player, MiniPlayer, Cover, Widget, MediaSession }
 enum class CommandResult { Waiting, Confirmed, Rejected, LocalPause, Resync, Unchanged }
 
 /** Последнее намерение, без имён, названий и ссылок. Живёт только в памяти текущего посещения комнаты. */

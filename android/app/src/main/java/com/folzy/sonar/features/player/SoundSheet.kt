@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.SoundMath
@@ -44,6 +45,8 @@ import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 // Лист «Звук» — порт `SpeedSheet` iPhone (`ios/Sonar/Features/Player/FullPlayerView.swift`): крупная скорость, пресеты
 // 0.75 · 1 · 1.25 · 1.5 · 2, линейка скорости, тон ± (полтона, двойной тап по числу — 0), «Связать тон со скоростью»,
@@ -62,52 +65,65 @@ private const val CARD_ALPHA = 0.06f
 
 @Composable
 fun SoundSheet(player: PlayerController, onOpenEqualizer: () -> Unit, onDismiss: () -> Unit) {
-    val sound by player.sound.collectAsState()
-    val heard by player.heardRate.collectAsState()
-    // значение под пальцем на линейке, пока тянут (звук при этом не трогаем — применится при отпускании)
-    var rateDrag by remember { mutableStateOf<Double?>(null) }
-    val shownRate = SoundSheetLogic.shownRate(sound, rateDrag, heard)
+    val context by remember(player) { player.state.map { it.context }.distinctUntilChanged() }
+        .collectAsState(player.state.value.context)
+    val controls = roomControls(context)
 
     PlayerAudioSheet(onDismiss) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = Sp.s4, end = Sp.s4, bottom = Sp.s5),
             verticalArrangement = Arrangement.spacedBy(Sp.s4),
         ) {
-            Text(
-                text = SoundSheetLogic.rateLabel(shownRate),
-                style = TypeScale.display.style(FontWeight.ExtraBold, mono = true).copy(fontSize = RateFontSp),
-                color = Theme.text,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.fillMaxWidth().padding(top = Sp.s2),
-            )
-            Presets(selected = SoundSheetLogic.selectedPreset(sound.rate), onPick = player::setRate)
-            DrumRuler(
-                value = sound.rate,
-                range = SoundMath.RATE_MIN..SoundMath.RATE_MAX,
-                step = SoundSheetLogic.RATE_STEP,
-                description = t("Скорость"),
-                medium = SoundSheetLogic.RATE_MEDIUM,
-                major = SoundSheetLogic.RATE_MAJOR,
-                label = SoundSheetLogic::presetLabel,
-                reset = 1.0,
-                onPreview = { rateDrag = it },
-                onChange = player::setRate,
-            )
-            Column(Modifier.fillMaxWidth().background(Theme.text.copy(alpha = CARD_ALPHA), RoundedCornerShape(CardRadius)).padding(horizontal = Sp.s3)) {
-                PitchRow(
-                    shownSemitones = SoundSheetLogic.shownSemitones(sound, rateDrag),
-                    onStep = { player.setPitch(SoundSheetLogic.steppedPitch(sound, it)) },
-                    onReset = { player.setPitch(0.0) },
-                )
-                HorizontalDivider(color = Theme.line)
-                LinkRow(checked = sound.pitchLinked, onChange = player::setPitchLinked)
-                HorizontalDivider(color = Theme.line)
+            if (controls == null) {
+                PersonalTempo(player, onOpenEqualizer)
+            } else {
+                RoomSpeedControl(controls, SonarApp.rooms)
+                Text(t("В комнате личная скорость и тон отключены."), style = TypeScale.small.style(), color = Theme.textSecondary)
                 EqualizerRow(onClick = onOpenEqualizer)
             }
             // таймер сна — только с настройкой `player.sleep_button` (выключили — запущенный отменяется)
             if (SleepButtonSetting.rememberIsOn()) SleepTimerSection(Modifier.padding(top = Sp.s1))
         }
+    }
+}
+
+@Composable
+private fun PersonalTempo(player: PlayerController, onOpenEqualizer: () -> Unit) {
+    val sound by player.sound.collectAsState()
+    val heard by player.heardRate.collectAsState()
+    var rateDrag by remember { mutableStateOf<Double?>(null) }
+    val shownRate = SoundSheetLogic.shownRate(sound, rateDrag, heard)
+    Text(
+        text = SoundSheetLogic.rateLabel(shownRate),
+        style = TypeScale.display.style(FontWeight.ExtraBold, mono = true).copy(fontSize = RateFontSp),
+        color = Theme.text,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        modifier = Modifier.fillMaxWidth().padding(top = Sp.s2),
+    )
+    Presets(selected = SoundSheetLogic.selectedPreset(sound.rate), onPick = player::setRate)
+    DrumRuler(
+        value = sound.rate,
+        range = SoundMath.RATE_MIN..SoundMath.RATE_MAX,
+        step = SoundSheetLogic.RATE_STEP,
+        description = t("Скорость"),
+        medium = SoundSheetLogic.RATE_MEDIUM,
+        major = SoundSheetLogic.RATE_MAJOR,
+        label = SoundSheetLogic::presetLabel,
+        reset = 1.0,
+        onPreview = { rateDrag = it },
+        onChange = player::setRate,
+    )
+    Column(Modifier.fillMaxWidth().background(Theme.text.copy(alpha = CARD_ALPHA), RoundedCornerShape(CardRadius)).padding(horizontal = Sp.s3)) {
+        PitchRow(
+            shownSemitones = SoundSheetLogic.shownSemitones(sound, rateDrag),
+            onStep = { player.setPitch(SoundSheetLogic.steppedPitch(sound, it)) },
+            onReset = { player.setPitch(0.0) },
+        )
+        HorizontalDivider(color = Theme.line)
+        LinkRow(checked = sound.pitchLinked, onChange = player::setPitchLinked)
+        HorizontalDivider(color = Theme.line)
+        EqualizerRow(onClick = onOpenEqualizer)
     }
 }
 

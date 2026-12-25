@@ -262,6 +262,7 @@ internal fun PlayerBottomRow(
     onSound: () -> Unit,
     onSpeed: () -> Unit,
     modifier: Modifier = Modifier,
+    roomSpeed: String? = null,
 ) {
     Row(
         modifier.fillMaxWidth().playerSurface(PlayerSurfaceRole.Controls, CircleShape).padding(horizontal = Sp.s2),
@@ -281,7 +282,7 @@ internal fun PlayerBottomRow(
                 Box(Modifier.align(Alignment.TopEnd).padding(RatingDotInset).size(RatingDotSide).background(PlayerMatteInk, CircleShape))
             }
         }
-        val rateText = SoundSheetLogic.rateLabel(rate).replace(".0×", "×")
+        val rateText = roomSpeed ?: SoundSheetLogic.rateLabel(rate).replace(".0×", "×")
         val speedDescription = "${t("Скорость")}, $rateText"
         Box(
             Modifier.widthIn(min = IconBoxSide).heightIn(min = IconBoxSide)
@@ -289,7 +290,8 @@ internal fun PlayerBottomRow(
                 .semantics { contentDescription = speedDescription }.padding(horizontal = Sp.s1),
             contentAlignment = Alignment.Center,
         ) {
-            Text(rateText, style = TypeScale.body.style(FontWeight.SemiBold, mono = true), color = PlayerMatteSecondary)
+            Text(rateText, style = if (roomSpeed == null) TypeScale.body.style(FontWeight.SemiBold, mono = true)
+                else TypeScale.small.style(FontWeight.SemiBold), color = PlayerMatteSecondary)
         }
     }
 }

@@ -727,7 +727,7 @@ private fun RootContent(
                     },
                     onMiniOpen = { Actions.note(Action.OPEN, Action.PLAYER_OPEN); openPlayer() },
                     onMiniToggleLike = player::toggleLike,
-                    onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggle,
+                    onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggleMini,
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindOverlay),
                     nested = nested,
                 )
