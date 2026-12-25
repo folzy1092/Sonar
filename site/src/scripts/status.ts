@@ -9,10 +9,9 @@ import {
   currentSample,
   formatDuration,
   formatUptime,
+  historyWindow,
   lastDays,
   minutesSince,
-  parseHistory,
-  parseIncidents,
   parseStatus,
   uptimeState,
   type HistoryDay,
@@ -52,8 +51,7 @@ function rowName(row: HTMLElement): string {
 }
 
 /** Страница собрана заранее — даты полосок пересчитываются на сегодняшний день. */
-function relabelDays(root: HTMLElement): void {
-  const days = lastDays(Date.now(), HISTORY_DAYS)
+function relabelDays(root: HTMLElement, days = lastDays(Date.now())): void {
   for (const bars of root.querySelectorAll<HTMLElement>('[data-bars]')) {
     bars.querySelectorAll<HTMLElement>('.bar').forEach((bar, i) => {
       bar.dataset.date = days[i]
@@ -219,24 +217,13 @@ function renderIncidents(
   emptyText.textContent = observed ? s.noIncidents : s.words.none
 }
 
-async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string, api: string, current: () => boolean): Promise<void> {
-  const [status, history] = await Promise.allSettled([
-    getJson(`${api}/status`),
-    getJson(`${api}/status/history?days=${HISTORY_DAYS}`),
-  ])
-  if (!current()) return  // an earlier poll must not overwrite a fresher one
-  const report = currentSample(status.status === 'fulfilled' ? parseStatus(status.value) : null, Date.now())
-  const rawHistory = history.status === 'fulfilled' ? history.value : null
-  const days = parseHistory(rawHistory)
-  relabelDays(root)  // includes midnight in a long-lived status tab
-  renderBanner(root, s, lang, locale, report, status.status === 'rejected' ? status.reason : null)
+function renderRows(root: HTMLElement, s: Strings, locale: string, report: StatusReport | null, days: readonly HistoryDay[]): void {
   for (const row of rows(root)) renderRow(row, s, locale, report, days)
   for (const group of root.querySelectorAll<HTMLElement>('[data-status-group], [data-status-services]')) {
     group.hidden = !group.querySelector('[data-row]:not([hidden])')
   }
   const legend = root.querySelector<HTMLElement>('[data-status-legend]')
   if (legend) legend.hidden = !root.querySelector('[data-bars]:not([hidden])')
-  renderIncidents(root, s, locale, days, parseIncidents(rawHistory))
 }
 
 export function initStatus(root: HTMLElement): void {
@@ -250,9 +237,27 @@ export function initStatus(root: HTMLElement): void {
   if (!s.api) return
   const api = s.api.replace(/\/+$/, '')
   let request = 0
+  let report: StatusReport | null = null
+  let days: readonly HistoryDay[] = []
   const load = () => {
     const id = ++request
-    void refresh(root, s, lang, locale, api, () => request === id)
+    // У каждого запроса свой результат. Медленная история не задерживает статус и наоборот.
+    const showCurrent = (value: unknown, error: unknown = null) => {
+      if (id !== request) return
+      report = currentSample(parseStatus(value), Date.now())
+      renderBanner(root, s, lang, locale, report, error)
+      renderRows(root, s, locale, report, days)
+    }
+    const showHistory = (value: unknown) => {
+      if (id !== request) return
+      const history = historyWindow(value, Date.now())
+      days = history.days
+      relabelDays(root, history.dates)
+      renderRows(root, s, locale, report, days)
+      renderIncidents(root, s, locale, days, history.incidents)
+    }
+    void getJson(`${api}/status`).then(showCurrent, (error) => showCurrent(null, error))
+    void getJson(`${api}/status/history?days=${HISTORY_DAYS}`).then(showHistory, () => showHistory(null))
   }
   // Первый раз — сразу; дальше — раз в минуту, пока вкладку видно, и при возвращении на неё.
   load()
