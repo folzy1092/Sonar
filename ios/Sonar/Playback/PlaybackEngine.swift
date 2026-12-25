@@ -83,6 +83,8 @@ final class PlaybackEngine {
     @ObservationIgnored private(set) var roomRate: Float?
     @ObservationIgnored private var roomReturn: RoomQueueReturn?
     var roomQueueGeneration: Int { queueId }
+    // Выбор A → B → A внутри одной очереди тоже отзывает прежний запрос на вход.
+    var roomSelectionGeneration: Int { loadToken }
     /// Пауза не от комнаты: наушники, таймер сна, звонок, кнопка «пауза». Пока она стоит, комната плеер не возобновляет
     /// (иначе её секундный тик отменял бы системные паузы); снимает её новое состояние комнаты или «Play» самого человека.
     @ObservationIgnored private(set) var pausedOutsideRoom = false

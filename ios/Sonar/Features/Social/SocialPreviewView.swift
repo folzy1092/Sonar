@@ -97,12 +97,14 @@ struct SocialPreviewView: View {
             if RemoteControl.shared.state != nil { RoomMeasureCard() }
         } else if live.room?.closed == true {
             RoomSeedCard(live: live, invitePeer: invitePeer, title: t("Комната закрыта"))
+                .id(live.me)
         } else if !live.loaded {
             Text(live.listLoad.failed ? t("Нет связи с сервером Sonar") : t("Загружаю…"))
                 .font(.system(size: 14)).foregroundStyle(Theme.textTertiary)
                 .frame(maxWidth: .infinity).padding(.vertical, 24)
         } else {
             RoomSeedCard(live: live, invitePeer: invitePeer, title: t("Своей комнаты пока нет"))
+                .id(live.me)
         }
     }
 
@@ -238,7 +240,9 @@ struct SocialPreviewView: View {
         let control = RoomCore.canControl(room, me)
         return SystemSection(title: t("Очередь комнаты")) {
             if RoomCore.can(room, me, .queueClear), !room.queue.isEmpty || room.playing {
-                SystemButtonRow(icon: .trash, title: t("Очистить очередь"), tint: Theme.danger) { clearTarget = room }
+                SystemButtonRow(icon: .trash, title: t("Очистить очередь"),
+                                subtitle: live.queueConfirmed ? nil : t("Дождись подтверждения очереди."),
+                                tint: Theme.danger, enabled: live.queueConfirmed) { clearTarget = room }
                 RowDivider()
             }
             SystemButtonRow(icon: .plus, title: edit ? t("Добавить, что играет у меня") : t("Предложить, что играет у меня"),
@@ -343,11 +347,12 @@ private struct RoomSeedCard: View {
     let title: String
     @State private var preview: RoomSeed?
     @State private var attempt: RoomSeed?
+    @State private var sending: Task<Void, Never>?
     @State private var trackTitle = ""
     @State private var changed = false
 
     private func capture(_ mode: RoomSeed.Mode) -> RoomSeed {
-        RoomSeed(engine.currentSnapshot(), playing: engine.isPlaying, generation: engine.roomQueueGeneration, mode: mode)
+        RoomSeed(engine.currentSnapshot(), playing: engine.isPlaying, generation: engine.roomSelectionGeneration, mode: mode)
     }
 
     private func select(_ mode: RoomSeed.Mode) {
@@ -369,8 +374,11 @@ private struct RoomSeedCard: View {
         // После потери ответа повторяем тот же манифест, включая позицию.
         let sent = attempt ?? fresh
         attempt = sent
-        Task {
-            _ = await live.create(invite: invitePeer.map { [$0] } ?? [], seed: sent) {
+        sending = Task {
+            _ = await live.create(invite: invitePeer.map { [$0] } ?? [], seed: sent, onClosed: {
+                attempt = nil
+                self.preview = capture(sent.mode)
+            }) {
                 sent.sameSelection(as: capture(sent.mode))
             }
         }
@@ -430,5 +438,12 @@ private struct RoomSeedCard: View {
             }
         }
         .onAppear { if preview == nil { select(engine.current == nil || engine.inRoom ? .empty : .all) } }
+        .onChange(of: live.busy) { _, busy in
+            if !busy && preview == nil { select(engine.current == nil || engine.inRoom ? .empty : .all) }
+        }
+        .onDisappear {
+            sending?.cancel()
+            sending = nil
+        }
     }
 }

@@ -247,6 +247,8 @@ final class RoomPlayback {
     func resyncNow() {
         guard room != nil else { return }
         queueGeneration = player.roomQueueGeneration
+        // Явный запрос повторяет поиск недоступного трека один раз. Тик его не повторяет.
+        missing = nil
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
         player.releaseRoomHold()
         forceSeek = true

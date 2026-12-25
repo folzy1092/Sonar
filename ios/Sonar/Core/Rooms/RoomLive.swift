@@ -147,6 +147,7 @@ typealias RoomCancel = @MainActor () -> Void
 /// Всё, что `RoomLive` берёт снаружи: аккаунт, сеть, часы и таймеры. Тесты подставляют своё.
 struct RoomLiveDeps {
     var me: @MainActor () -> String
+    var selection: @MainActor () -> Int
     var usable: @MainActor () -> Bool
     /// Наши часы, мс.
     var localNow: @MainActor () -> Int
@@ -210,7 +211,10 @@ final class RoomLive {
     @ObservationIgnored private var roomId: String?
     @ObservationIgnored private var confirmed: Room?
     /// Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`).
-    @ObservationIgnored private var pending: [RoomOp] = []
+    private var pending: [RoomOp] = []
+    var queueConfirmed: Bool {
+        pending.isEmpty && confirmed != nil && confirmed?.rev == room?.rev
+    }
     /// Комната, из которой вышли, но сервер ещё не подтвердил выход: `room.leave` повторяем после переподключения.
     @ObservationIgnored private var leaving: String?
     @ObservationIgnored private var cancelJoin: RoomCancel?
@@ -221,7 +225,7 @@ final class RoomLive {
     @ObservationIgnored private var dismissed = Set<String>()
     @ObservationIgnored private var samples: [ClockSample] = []
     @ObservationIgnored private var owner = ""
-    @ObservationIgnored private var creationEpoch = 0
+    @ObservationIgnored private var roomEpoch = 0
     @ObservationIgnored private var asking = Set<String>()
     @ObservationIgnored private var limitLoaded = false
     @ObservationIgnored private var screens = 0
@@ -273,7 +277,8 @@ final class RoomLive {
 
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
     private func clear() {
-        creationEpoch &+= 1
+        roomEpoch &+= 1
+        busy = false
         roomId = nil
         confirmed = nil
         room = nil
@@ -436,6 +441,8 @@ final class RoomLive {
         }
         guard errorRoom == roomId else { return }
         say(Self.roomErrorText(code))
+        // «stale» сопровождается свежим снимком. Не запускаем старый трек между ответами.
+        if code == "stale", pending.contains(.queueClear) { return }
         cancelRollback()
         cancelJoinTimer()
         pending = []
@@ -493,16 +500,19 @@ final class RoomLive {
         guard usable else { return }
         resetIfOtherAccount()
         let account = owner
+        let epoch = roomEpoch
+        let selection = deps.selection()
         let ticket = listLoad.begin()
         await loadLimit(ticket: ticket, account: account)
-        guard usable, account == me, !Task.isCancelled, listLoad.accepts(ticket) else { return }
+        guard usable, account == me, epoch == roomEpoch, !Task.isCancelled, listLoad.accepts(ticket) else { return }
         let reply = try? await deps.list()
-        guard usable, account == me, !Task.isCancelled, listLoad.finish(ticket, success: reply != nil), let mine = reply else { return }
+        guard usable, account == me, epoch == roomEpoch, !Task.isCancelled,
+              listLoad.finish(ticket, success: reply != nil), let mine = reply else { return }
         invites = mine.invites.filter { !dismissed.contains($0.roomId) }
         // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
         if let leaving, !mine.rooms.contains(where: { $0.id == leaving }) { self.leaving = nil }
         let open = mine.rooms.first { !$0.closed && $0.id != leaving }
-        if roomId == nil, room == nil, let open {
+        if roomId == nil, room == nil, !busy, selection == deps.selection(), let open, open.isMember(account) {
             openRoom(open)
         } else if let id = roomId, let fresh = mine.rooms.first(where: { $0.id == id }) {
             onState(fresh) // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
@@ -523,29 +533,40 @@ final class RoomLive {
         roomId = room.id
         confirmed = room
         adopt(room)
-        Task { await sendJoin() }
+        let epoch = roomEpoch
+        Task { if self.roomEpoch == epoch && self.roomId == room.id { await sendJoin() } }
     }
 
     /// Новая комната (я — хост). `invite` — ники друзей: все проверяются до создания. → удалось ли.
     func create(invite: [String] = [], seed: RoomSeed = RoomSeed(nil, playing: false, generation: 0, mode: .empty),
+                onClosed: @MainActor () -> Void = {},
                 stillCurrent: @MainActor () -> Bool = { true }) async -> Bool {
         resetIfOtherAccount()
         guard usable, !busy, roomId == nil, !me.isEmpty else { return false }
         let account = me
-        let epoch = creationEpoch
+        let epoch = roomEpoch
+        let selection = deps.selection()
         busy = true
-        defer { busy = false }
+        defer { if epoch == roomEpoch { busy = false } }
         do {
             let created = try await seed.send(invite: invite, post: deps.postPart, finish: deps.create) {
-                self.usable && self.me == account && self.creationEpoch == epoch && self.roomId == nil && stillCurrent()
+                self.usable && self.me == account && self.roomEpoch == epoch && self.roomId == nil &&
+                    selection == self.deps.selection() && stillCurrent()
             }
-            guard created.host == account, created.isMember(account), !created.closed else {
+            // Повтор финализации возвращает последнее состояние уже созданной комнаты.
+            // Если она успела закрыться, следующий запрос должен иметь новый идентификатор.
+            if created.closed {
+                onClosed()
+                say(t("Комната закрыта"))
+                return false
+            }
+            guard created.host == account, created.isMember(account) else {
                 throw APIError(status: 0, code: "bad_queue", message: "")
             }
             openRoom(created)
             return true
         } catch {
-            guard !Task.isCancelled, account == me, epoch == creationEpoch else { return false }
+            guard !Task.isCancelled, account == me, epoch == roomEpoch else { return false }
             say(Self.failText(error))
             return false
         }
@@ -568,10 +589,14 @@ final class RoomLive {
     /// Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно.
     func accept(_ roomId: String) async {
         guard usable else { return }
+        resetIfOtherAccount()
         if let cur = room, !cur.closed, cur.id != roomId {
             if cur.host == me { return say(t("Сначала закрой свою комнату")) }
             leave()
         }
+        roomEpoch &+= 1
+        busy = false
+        let epoch = roomEpoch
         invites.removeAll { $0.roomId == roomId }
         if leaving == roomId { leaving = nil } // передумали выходить
         cancelRollback()
@@ -585,6 +610,7 @@ final class RoomLive {
         do {
             try await deps.send(RoomWire.join(roomId))
         } catch {
+            guard epoch == roomEpoch, self.roomId == roomId else { return }
             cancelJoinTimer()
             self.roomId = nil
             say(Self.failText(error))
@@ -643,6 +669,10 @@ final class RoomLive {
             return
         }
         if case .leave = operation { return leave() }
+        if operation == .queueClear, !queueConfirmed {
+            say(t("Дождись подтверждения очереди."))
+            return
+        }
         switch RoomCore.apply(cur, by: me, operation, serverNow: now(), maxMembers: Int.max) {
         case let .failure(error):
             if error != .noop { say(Self.roomErrorText(error.rawValue)) }
@@ -750,7 +780,7 @@ final class RoomLive {
     /// Коды ошибок комнат, у которых есть свой текст.
     private static let knownCodes: Set<String> = [
         "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
-        "self", "too_many", "no_live", "signed_out", "queue_changed", "bad_queue", "queue_incomplete", "queue_busy",
+        "self", "too_many", "no_live", "signed_out", "queue_changed", "bad_queue", "queue_incomplete", "queue_busy", "stale",
     ]
 
     /// Код ошибки сервера или ядра → текст без технических кодов.
@@ -758,7 +788,7 @@ final class RoomLive {
         switch code {
         case "forbidden": t("У этой роли нет на это прав")
         case "full": t("В комнате нет мест")
-        case "queue_changed": t("Очередь изменилась. Проверь выбор ещё раз.")
+        case "queue_changed", "stale": t("Очередь изменилась. Проверь выбор ещё раз.")
         case "bad_queue": t("Проверь очередь и позицию трека.")
         case "queue_incomplete": t("Получена только часть очереди. Повтори отправку.")
         case "queue_busy": t("Слишком много незавершённых очередей. Попробуй позже.")

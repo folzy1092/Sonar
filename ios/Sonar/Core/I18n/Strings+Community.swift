@@ -3,6 +3,7 @@
 
 extension I18n {
     static let communityEN: [String: String] = [
+        "Дождись подтверждения очереди.": "Wait for the queue update to be confirmed.",
         "Вся очередь": "Entire queue",
         "Только текущий трек": "Current track only",
         "Пустая комната": "Empty room",
@@ -45,6 +46,7 @@ extension I18n {
         "Открыть «Сообщество»": "Open Community",
     ]
     static let communityUK: [String: String] = [
+        "Дождись подтверждения очереди.": "Дочекайся підтвердження черги.",
         "Вся очередь": "Уся черга",
         "Только текущий трек": "Лише поточний трек",
         "Пустая комната": "Порожня кімната",
@@ -87,6 +89,7 @@ extension I18n {
         "Открыть «Сообщество»": "Відкрити «Спільнота»",
     ]
     static let communityES: [String: String] = [
+        "Дождись подтверждения очереди.": "Espera la confirmación de la cola.",
         "Вся очередь": "Toda la cola",
         "Только текущий трек": "Solo la canción actual",
         "Пустая комната": "Sala vacía",
@@ -129,6 +132,7 @@ extension I18n {
         "Открыть «Сообщество»": "Abrir Comunidad",
     ]
     static let communityDE: [String: String] = [
+        "Дождись подтверждения очереди.": "Warte auf die Bestätigung der Warteschlange.",
         "Вся очередь": "Gesamte Warteschlange",
         "Только текущий трек": "Nur aktueller Titel",
         "Пустая комната": "Leerer Raum",
@@ -171,6 +175,7 @@ extension I18n {
         "Открыть «Сообщество»": "„Community“ öffnen",
     ]
     static let communityPL: [String: String] = [
+        "Дождись подтверждения очереди.": "Poczekaj na potwierdzenie kolejki.",
         "Вся очередь": "Cała kolejka",
         "Только текущий трек": "Tylko bieżący utwór",
         "Пустая комната": "Pusty pokój",

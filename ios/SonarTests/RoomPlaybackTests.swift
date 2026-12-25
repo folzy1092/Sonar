@@ -337,6 +337,25 @@ final class RoomPlaybackTests: XCTestCase {
         playback.stop()
     }
 
+    func testExplicitResyncRetriesMissingOnceAndCanRecover() async {
+        let player = FakePlayer()
+        var requested = 0
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requested += 1
+            return requested == 2 ? makeTrack(ref, "A") : nil
+        }, serverNow: { 1000 })
+        defer { playback.stop() }
+        playback.follow(room())
+        await playback.run()
+        await playback.run()
+        XCTAssertEqual(requested, 1)
+        playback.resyncNow()
+        await playback.run()
+        await playback.run()
+        XCTAssertEqual(requested, 2)
+        XCTAssertEqual(player.state?.playing, true)
+    }
+
     func testRefusedOpenDoesNotLoop() async {
         let player = FakePlayer()
         player.accepts = false
@@ -578,7 +597,7 @@ final class RoomPlaybackTests: XCTestCase {
     func testResyncNowIsDroppedWhenTrackCannotBeFound() async {
         let player = FakePlayer()
         let playback = await follow(room(), player: player, serverNow: 5000, found: false)
-        playback.resyncNow() // шаг выходит по `missing`: флаг гасится
+        playback.resyncNow() // повторный поиск также не дал трек, флаг гасится
         for _ in 0 ..< 20 { await Task.yield() }
         player.state = RoomLocal(ref: "sc:1", positionMs: 4100, durationMs: 200_000, playing: true) // трек появился сам
         playback.follow(room(rev: 2))

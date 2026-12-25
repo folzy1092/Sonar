@@ -114,4 +114,46 @@ final class RoomSeedTests: XCTestCase {
         XCTAssertEqual(bodies.count, 2)
         XCTAssertEqual(bodies.first, bodies.last)
     }
+
+    func testQueueEndpointsUseRealClientAndNeverFallBackOn404() async throws {
+        let seed = RoomSeed(source(255), playing: true, generation: 1, mode: .all)
+        let base = try XCTUnwrap(URL(string: "https://example.invalid/api"))
+        for supported in [false, true] {
+            let client = APIClient(base: base) { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let data = try XCTUnwrap(request.httpBody)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                XCTAssertEqual(body["request_id"] as? String, seed.requestID)
+                XCTAssertEqual(body["total"] as? Int, seed.refs.count)
+                switch request.url?.path {
+                case "/api/rooms/queue/part":
+                    guard supported else { return (Data(), 404) }
+                    let part = try XCTUnwrap(body["part"] as? Int)
+                    let expected = Array(seed.refs.dropFirst(part * 100).prefix(100))
+                    XCTAssertEqual(body["refs"] as? [String], expected)
+                    return (try JSONSerialization.data(withJSONObject: ["part": part, "total": 255]), 200)
+                case "/api/rooms/queue/create":
+                    XCTAssertTrue(supported)
+                    XCTAssertEqual(body["invite"] as? [String], ["ann"])
+                    XCTAssertEqual(body["pos"] as? Int, 36)
+                    XCTAssertEqual(body["position_ms"] as? Int, 31_000)
+                    let room = RoomCore.newRoom(id: "r", host: .init(username: "me"), queue: seed.refs, serverNow: 1)
+                    return (try JSONEncoder().encode(room), 201)
+                default:
+                    XCTFail("Запрещён переход на старое создание пустой комнаты")
+                    return (Data(), 400)
+                }
+            }
+            do {
+                let result = try await seed.send(invite: ["ann"], post: { try await client.stageRoomQueue($0) },
+                    finish: { try await client.createRoom($0) }, active: { true })
+                XCTAssertTrue(supported)
+                XCTAssertEqual(result.queue.map(\.ref), seed.refs)
+            } catch let error as APIError {
+                XCTAssertFalse(supported)
+                XCTAssertEqual(error.status, 404)
+            }
+        }
+    }
 }
