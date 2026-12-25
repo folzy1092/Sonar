@@ -154,7 +154,8 @@ struct RoomLiveDeps {
     var send: @MainActor (String) async throws -> Void
     var list: @MainActor () async throws -> RoomList
     var limits: @MainActor () async throws -> RoomLimit?
-    var create: @MainActor ([String]) async throws -> Room
+    var postPart: @MainActor (RoomSeed.Part) async throws -> RoomSeed.Ack
+    var create: @MainActor (RoomSeed.Manifest) async throws -> Room
     /// (комната, ник) → позвали (`true`) или он уже в комнате.
     var invite: @MainActor (String, String) async throws -> Bool
     var after: @MainActor (Int, @escaping @MainActor () -> Void) -> RoomCancel
@@ -220,6 +221,7 @@ final class RoomLive {
     @ObservationIgnored private var dismissed = Set<String>()
     @ObservationIgnored private var samples: [ClockSample] = []
     @ObservationIgnored private var owner = ""
+    @ObservationIgnored private var creationEpoch = 0
     @ObservationIgnored private var asking = Set<String>()
     @ObservationIgnored private var limitLoaded = false
     @ObservationIgnored private var screens = 0
@@ -271,6 +273,7 @@ final class RoomLive {
 
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
     private func clear() {
+        creationEpoch &+= 1
         roomId = nil
         confirmed = nil
         room = nil
@@ -524,14 +527,25 @@ final class RoomLive {
     }
 
     /// Новая комната (я — хост). `invite` — ники друзей: все проверяются до создания. → удалось ли.
-    func create(invite: [String] = []) async -> Bool {
-        guard usable, !busy else { return false }
+    func create(invite: [String] = [], seed: RoomSeed = RoomSeed(nil, playing: false, generation: 0, mode: .empty),
+                stillCurrent: @MainActor () -> Bool = { true }) async -> Bool {
+        resetIfOtherAccount()
+        guard usable, !busy, roomId == nil, !me.isEmpty else { return false }
+        let account = me
+        let epoch = creationEpoch
         busy = true
         defer { busy = false }
         do {
-            openRoom(try await deps.create(invite))
+            let created = try await seed.send(invite: invite, post: deps.postPart, finish: deps.create) {
+                self.usable && self.me == account && self.creationEpoch == epoch && self.roomId == nil && stillCurrent()
+            }
+            guard created.host == account, created.isMember(account), !created.closed else {
+                throw APIError(status: 0, code: "bad_queue", message: "")
+            }
+            openRoom(created)
             return true
         } catch {
+            guard !Task.isCancelled, account == me, epoch == creationEpoch else { return false }
             say(Self.failText(error))
             return false
         }
@@ -736,7 +750,7 @@ final class RoomLive {
     /// Коды ошибок комнат, у которых есть свой текст.
     private static let knownCodes: Set<String> = [
         "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
-        "self", "too_many", "no_live", "signed_out",
+        "self", "too_many", "no_live", "signed_out", "queue_changed", "bad_queue", "queue_incomplete", "queue_busy",
     ]
 
     /// Код ошибки сервера или ядра → текст без технических кодов.
@@ -744,6 +758,10 @@ final class RoomLive {
         switch code {
         case "forbidden": t("У этой роли нет на это прав")
         case "full": t("В комнате нет мест")
+        case "queue_changed": t("Очередь изменилась. Проверь выбор ещё раз.")
+        case "bad_queue": t("Проверь очередь и позицию трека.")
+        case "queue_incomplete": t("Получена только часть очереди. Повтори отправку.")
+        case "queue_busy": t("Слишком много незавершённых очередей. Попробуй позже.")
         case "already_open": t("У тебя уже есть открытая комната — закрой её или выйди")
         case "not_allowed": t("Этого человека нельзя позвать: он не в друзьях или закрыл приглашения")
         case "closed": t("Комната закрыта")

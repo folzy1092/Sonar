@@ -48,6 +48,9 @@ final class RoomLiveTests: XCTestCase {
         var keep: [Bool] = []
         var tracks: [String: Track] = [:]
         var created: Room?
+        var staged: [RoomSeed.Part] = []
+        var manifests: [RoomSeed.Manifest] = []
+        var onPart: (() -> Void)?
         let follower = Follower()
         var live: RoomLive!
 
@@ -70,7 +73,13 @@ final class RoomLiveTests: XCTestCase {
                     return RoomList(rooms: self.rooms, invites: self.invites)
                 },
                 limits: { nil },
-                create: { [weak self] _ in
+                postPart: { [weak self] part in
+                    self?.staged.append(part)
+                    self?.onPart?()
+                    return .init(part: part.part, total: part.total)
+                },
+                create: { [weak self] manifest in
+                    self?.manifests.append(manifest)
                     guard let room = self?.created else { throw APIError(status: 409, code: "already_open", message: "") }
                     return room
                 },
@@ -515,6 +524,30 @@ final class RoomLiveTests: XCTestCase {
         await settle()
         XCTAssertEqual(rig.live.room?.id, "r1")
         XCTAssertEqual(rig.sentTypes, ["room.join"])
+    }
+
+    func testSeedHandoffStopsAtAccountOrQueueChangeAndCarriesChatInvite() async {
+        let snapshot = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A")], order: [0], pos: 0, position: 31,
+            context: "Личное", shuffle: false, repeatMode: .off, autoRefs: [])
+        let seed = RoomSeed(snapshot, playing: true, generation: 1, mode: .all)
+        for reason in ["account", "queue", "ok"] {
+            let rig = Rig()
+            rig.created = room(queue: seed.refs)
+            var valid = true
+            rig.onPart = { [weak rig] in
+                if reason == "account" { rig?.me = "another" }
+                if reason == "queue" { valid = false }
+            }
+            let made = await rig.live.create(invite: ["friend"], seed: seed, stillCurrent: { valid })
+            XCTAssertEqual(rig.staged.count, 1)
+            XCTAssertEqual(made, reason == "ok")
+            XCTAssertEqual(rig.live.room != nil, reason == "ok")
+            XCTAssertEqual(rig.manifests.count, reason == "ok" ? 1 : 0)
+            if made {
+                XCTAssertEqual(rig.manifests.first?.invite, ["friend"])
+                XCTAssertEqual(rig.manifests.first?.positionMs, 31_000)
+            }
+        }
     }
 
     func testClosedRoomReleasesSocket() async {

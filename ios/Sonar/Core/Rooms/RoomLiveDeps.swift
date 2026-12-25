@@ -20,7 +20,6 @@ final class RoomSocketKeeper {
 }
 
 extension RoomLiveDeps {
-    private struct CreateBody: Encodable { var invite: [String] }
     private struct InviteBody: Encodable { var username: String }
     private struct InviteReply: Decodable { var sent: Bool }
     private struct Lossy<T: Decodable & Sendable>: Decodable, Sendable {
@@ -83,7 +82,8 @@ extension RoomLiveDeps {
                 guard let free = reply.roomLimit?.free, let deep = reply.roomLimit?.deep else { return nil }
                 return RoomLimit(free: free, deep: deep)
             },
-            create: { try await client().send("POST", "rooms", body: CreateBody(invite: $0), as: Room.self) },
+            postPart: { try await client().send("POST", "rooms/queue/part", body: $0, as: RoomSeed.Ack.self) },
+            create: { try await client().send("POST", "rooms/queue/create", body: $0, as: Room.self) },
             invite: { room, username in
                 try await client().send("POST", "rooms/\(segment(room))/invite", body: InviteBody(username: username), as: InviteReply.self).sent
             },

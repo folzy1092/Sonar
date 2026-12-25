@@ -84,6 +84,13 @@ struct ThreadScreen: View {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
                 Text(thread?.peer.flatMap { store.names[$0] } ?? thread?.peer ?? "").sonarFont(.sub).lineLimit(1)
                 Spacer()
+                if let peer = thread?.peer, !peer.isEmpty, RoomLive.shared.usable {
+                    NavigationLink(destination: SocialPreviewView(invitePeer: peer)) {
+                        SonarIcon(.headphone, size: 20).foregroundStyle(Theme.text)
+                            .frame(width: 44, height: 44).background(Theme.raised, in: Circle())
+                    }
+                    .accessibilityLabel(t("Позвать в комнату"))
+                }
             }
             .padding(.horizontal, Sp.s4)
             ScrollViewReader { proxy in
