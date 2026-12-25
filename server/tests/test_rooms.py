@@ -885,3 +885,41 @@ def test_throttled_window_slides(monkeypatch):
     assert rooms.throttled(hub, "r2", "u") is False                                   # и в другой комнате — свой
     clock[0] += rooms.OPS_WINDOW_S + 0.1
     assert rooms.throttled(hub, "r", "u") is False
+
+
+@pytest.mark.parametrize("rev", [None, False, "2", 1, 3])
+def test_clear_needs_the_revision_shown_to_the_host(client, tok, con, rev):
+    rid = make_room(client, tok)["id"]
+    ws = open_ws(client, tok, "mira")
+    join(ws, rid)
+    send_op(ws, rid, type="queue.add", ref="sc:11")
+    shown = ws.receive_json()["room"]
+    assert shown["rev"] == 2
+    request = {"type": "room.op", "room": rid, "op": {"type": "queue.clear"}}
+    if rev is not None:
+        request["client_rev"] = rev
+    ws.send_json(request)
+    assert ws.receive_json() == {"type": "room.error", "room": rid, "code": "stale"}
+    assert ws.receive_json() == {"type": "room.state", "room": shown}
+    assert rooms.load(con, rid) == shown
+    ws.send_json({**request, "client_rev": shown["rev"]})
+    assert ws.receive_json()["room"]["queue"] == []
+    quiet(ws)
+
+
+def test_confirmed_clear_cannot_remove_a_later_dj_entry(client, tok, con):
+    rid = make_room(client, tok, ["kostya"])["id"]
+    ws = open_ws(client, tok, "mira")
+    join(ws, rid)
+    assert rooms.join(con, rid, uid(con, "kostya"))[2]
+    send_op(ws, rid, type="dj.set", username="kostya", on=True)
+    assert ws.receive_json()["room"]["djs"] == ["kostya"]
+    send_op(ws, rid, type="queue.add", ref="sc:11")
+    seen = ws.receive_json()["room"]
+    fresh, err = rooms.apply(con, rid, uid(con, "kostya"), {"type": "queue.add", "ref": "sc:22"})
+    assert not err and len(fresh["queue"]) == 2
+    ws.send_json({"type": "room.op", "room": rid, "op": {"type": "queue.clear"}, "client_rev": seen["rev"]})
+    assert ws.receive_json()["type"] == "room.error"
+    assert ws.receive_json() == {"type": "room.state", "room": fresh}
+    assert rooms.load(con, rid) == fresh
+    quiet(ws)

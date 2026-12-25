@@ -153,12 +153,12 @@ def test_clear_belongs_to_host_keeps_members_and_stops_anchor(client, db):
     op = rooms.parse_op({"type": "queue.clear"})
     assert op == {"type": "queue.clear"}
     assert rooms.apply(db, rid, "lev", op) == (None, "forbidden")
-    cleared, error = rooms.apply(db, rid, "mira", op, now=102000)
+    cleared, error = rooms.apply(db, rid, "mira", op, now=102000, client_rev=before["rev"])
     assert error is None
     assert cleared == {**before, "rev": before["rev"] + 1, "queue": [], "pos": 0, "playing": False,
                        "anchor": {"position_ms": 0, "server_ts_ms": 102000}}
     assert rooms.load(db, rid) == cleared
-    assert rooms.apply(db, rid, "mira", op) == (None, "noop")
+    assert rooms.apply(db, rid, "mira", op, client_rev=cleared["rev"]) == (None, "noop")
     assert client.post(CREATE, json=manifest(2, pos=1)).json() == cleared
 
 

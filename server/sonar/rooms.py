@@ -426,13 +426,18 @@ def members_limit(con: sqlite3.Connection, room_id: str) -> int:
     return room_limit(host is not None and host in subs.deep_ids(con, [host]))
 
 
-def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: int | None = None) -> Result:
+def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: int | None = None,
+          *, client_rev: int | None = None) -> Result:
     """Захватываем запись до чтения версии, иначе два соединения могут записать один и тот же rev + 1."""
     with tx(con):
         now = now or now_ms()
         room, me = load(con, room_id), F.user_row(con, user_id)
         if room is None or me is None or not _is_member(room, me["username"]):
             return _fail("not_member")      # постороннему — `not_member` раньше `closed`: закрытая комната не выдаётся
+        # Очистку подтвердили для конкретного снимка. Проверяем версию под той же блокировкой, что и запись.
+        if op["type"] == "queue.clear" and not room["closed"] and room["host"] == me["username"]:
+            if type(client_rev) is not int or client_rev != room["rev"]:
+                return _fail("stale")
         new, err = apply_op(room, me["username"], op, now, members_limit(con, room_id))
         if new is None:
             return _fail(err)
@@ -706,8 +711,15 @@ async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str) 
         await conn.send(_state(room))
 
 
-async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op: dict) -> None:
-    room, err = apply(con, room_id, conn.user_id, op)
+async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op: dict,
+                 client_rev: int | None = None) -> None:
+    room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev)
+    if err == "stale":
+        snapshot = load(con, room_id)
+        await conn.send(_error(room_id, err))
+        if snapshot and _host_id(con, room_id) == conn.user_id:
+            await conn.send(_state(snapshot))
+        return
     if room is None:
         if err != "noop":    # «ничего не поменялось» — молча
             await conn.send(_error(room_id, err or "forbidden"))
@@ -750,7 +762,7 @@ async def handle(conn: Conn, msg: dict) -> None:
         if op["type"] == "suggest":
             await _on_suggest(conn, con, hub, room_id, op["ref"])
         else:
-            await _on_op(conn, con, hub, room_id, op)
+            await _on_op(conn, con, hub, room_id, op, client_rev=msg.get("client_rev"))
 
 
 async def on_leave(conn: Conn) -> None:
