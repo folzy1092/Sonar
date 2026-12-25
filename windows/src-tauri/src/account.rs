@@ -302,6 +302,11 @@ impl SessionCache {
     self.0.lock().unwrap_or_else(|p| p.into_inner())
   }
 
+  fn live_generation(&self, sent: &str) -> Option<u64> {
+    let state = self.state();
+    (!state.revoked && state.token.as_deref() == Some(sent)).then_some(state.generation)
+  }
+
   /// Локальная сессия: из памяти, иначе из keyring. `Unreadable` в кэш не попадает — только запоминается на
   /// [`UNREADABLE_MEMO`], потом keyring перечитается.
   fn local(&self, store: &impl SessionStore, pause: Duration, now: std::time::Instant) -> Local {
@@ -372,6 +377,11 @@ impl SessionCache {
 
 fn local_session() -> Local {
   SESSION_CACHE.local(&KeyringSession, READ_PAUSE, std::time::Instant::now())
+}
+
+/// Сверка уже открытого соединения не читает системное хранилище.
+pub(crate) fn live_generation(sent: &str) -> Option<u64> {
+  SESSION_CACHE.live_generation(sent)
 }
 
 pub(crate) fn token() -> Option<String> {
@@ -1572,6 +1582,21 @@ mod tests {
 
   fn cache() -> SessionCache {
     SessionCache(Mutex::new(CacheState::default()))
+  }
+
+  #[test]
+  fn live_generation_follows_direct_switch_and_same_account_sign_in() {
+    let c = cache();
+    assert_eq!(c.live_generation("a"), None);
+    c.set("a");
+    let initial = c.live_generation("a").unwrap();
+    c.set("b");
+    assert_eq!(c.live_generation("a"), None);
+    assert!(c.live_generation("b").is_some());
+    c.set("a");
+    assert_ne!(c.live_generation("a").unwrap(), initial);
+    assert!(c.forget_if(&FakeStore::with("a"), Some("a")));
+    assert_eq!(c.live_generation("a"), None);
   }
 
   fn after(cache: &SessionCache, store: &FakeStore, status: u16, body: &str, sent: &str) -> Verdict {
