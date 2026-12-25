@@ -173,3 +173,50 @@ def test_upgrade_old_queue_preserves_duplicate_identity(db, tmp_path):
         assert error is None
         assert moved["queue"] == [second, first]
         assert rooms.load(upgraded, rid) == moved
+
+
+@pytest.mark.parametrize("endpoint", [PART, CREATE, "classic", "invite"])
+@pytest.mark.parametrize("invalidate", ["relogin", "logout", "ban"])
+def test_revoked_session_after_reading_body_cannot_mutate_room(client, db, monkeypatch, endpoint, invalidate):
+    from sonar.api import rooms as api_rooms
+
+    refs = ["sc:1"]
+    if endpoint == CREATE:
+        assert client.post(PART, json=part(refs)).is_success
+    if endpoint == "invite":
+        room_id = client.post("/api/rooms", json={"invite": []}).json()["id"]
+    tables = ("room_seeds", "room_seed_parts", "rooms", "room_members", "room_invites", "room_queue")
+    before = {name: [tuple(row) for row in db.execute(f"SELECT * FROM {name}")] for name in tables}
+    sent = []
+    monkeypatch.setattr(api_rooms, "_invite_event", lambda req, rid, host, peers: sent.extend(peers))
+    original = api_rooms.small_body
+    previous = sessions.by_token(db, client.headers["Authorization"].split()[1])
+    assert previous is not None
+    replacement = []
+
+    async def read_then_invalidate(request):
+        data = await original(request)
+        if invalidate == "relogin":
+            replacement.append(bearer(db, previous.user_id))
+        elif invalidate == "logout":
+            sessions.drop(db, previous.id)
+        else:
+            db.execute("UPDATE users SET banned=1 WHERE id=?", (previous.user_id,))
+        return data
+
+    monkeypatch.setattr(api_rooms, "small_body", read_then_invalidate)
+    if endpoint == "invite":
+        path, payload = f"/api/rooms/{room_id}/invite", {"username": "lev"}
+    else:
+        path, payload = {
+            PART: (PART, part(refs)), CREATE: (CREATE, manifest(len(refs))),
+            "classic": ("/api/rooms", {"invite": ["lev"]}),
+        }[endpoint]
+    response = client.post(path, json=payload)
+    assert response.status_code == 401
+    assert {name: [tuple(row) for row in db.execute(f"SELECT * FROM {name}")] for name in tables} == before
+    assert sent == []
+    if invalidate == "relogin":
+        monkeypatch.setattr(api_rooms, "small_body", original)
+        assert client.post(path, json=payload, headers=replacement[0]).is_success
+        assert sent == ([] if endpoint == PART else ["lev"])

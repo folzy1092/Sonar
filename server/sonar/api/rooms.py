@@ -2,13 +2,16 @@
 Сама игра (`room.join`, `room.op`, …) идёт по `WS /api/live` — `sonar/rooms.py`."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, Request
 
 from .. import friends as F
-from .. import room_seeds, rooms
+from .. import room_seeds, rooms, sessions
+from ..db import tx
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import _keep, session
+from .deps import _keep, bearer, session
 from .errors import ApiError
 
 router = APIRouter()
@@ -16,6 +19,17 @@ router = APIRouter()
 
 def _err(e: rooms.RoomError) -> ApiError:
     return ApiError(e.status, e.code, e.message)
+
+
+@contextmanager
+def _room_session_write(request: Request, expected: Session):
+    """После чтения тела сверяем исходную сессию под тем же замком, что и запись комнаты."""
+    con = request.app.state.con
+    with tx(con):
+        token = bearer(request)
+        if not token or sessions.app_session(con, token) != expected:
+            raise ApiError(401, "unauthorized", "Сессия завершена")
+        yield con
 
 
 def _invite_event(request: Request, room_id: str, from_id: str, to_ids: list[str]) -> None:
@@ -34,9 +48,9 @@ async def create_room(request: Request, s: Session = Depends(session)):
     invite = data.get("invite") or []
     if not isinstance(invite, list) or not all(isinstance(u, str) for u in invite):
         raise ApiError(400, "bad_request", "invite — список ников")
-    con = request.app.state.con
     try:
-        room, peers = rooms.create(con, s.user_id, invite)
+        with _room_session_write(request, s) as con:
+            room, peers = rooms.create(con, s.user_id, invite)
     except rooms.RoomError as e:
         raise _err(e) from None
     rooms.watch(con, request.app.state.hub, room["id"])   # хост не пришёл по сокету за 2 минуты — комната закроется
@@ -47,8 +61,10 @@ async def create_room(request: Request, s: Session = Depends(session)):
 @router.post("/rooms/queue/part")
 async def stage_queue(request: Request, s: Session = Depends(session)):
     """До последней части новая комната недоступна даже хосту."""
+    data = await small_body(request)
     try:
-        return room_seeds.put_part(request.app.state.con, s.user_id, await small_body(request))
+        with _room_session_write(request, s) as con:
+            return room_seeds.put_part(con, s.user_id, data)
     except rooms.RoomError as e:
         raise _err(e) from None
 
@@ -56,9 +72,10 @@ async def stage_queue(request: Request, s: Session = Depends(session)):
 @router.post("/rooms/queue/create", status_code=201)
 async def create_with_queue(request: Request, s: Session = Depends(session)):
     """Завершение переноса отдельным запросом. Старый сервер не создаст пустую комнату."""
-    con = request.app.state.con
+    data = await small_body(request)
     try:
-        room, peers = room_seeds.finish(con, s.user_id, await small_body(request))
+        with _room_session_write(request, s) as con:
+            room, peers = room_seeds.finish(con, s.user_id, data)
     except rooms.RoomError as e:
         raise _err(e) from None
     if not room["closed"]:
@@ -97,7 +114,8 @@ async def invite(room_id: str, request: Request, s: Session = Depends(session)):
     if not isinstance(name, str) or not name.strip():
         raise ApiError(400, "bad_request", "Нужен username")
     try:
-        peer = rooms.invite_to(request.app.state.con, room_id, s.user_id, name)
+        with _room_session_write(request, s) as con:
+            peer = rooms.invite_to(con, room_id, s.user_id, name)
     except rooms.RoomError as e:
         raise _err(e) from None
     _invite_event(request, room_id, s.user_id, [peer] if peer else [])
