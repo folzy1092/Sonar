@@ -53,6 +53,7 @@ object RoomWire {
         when (op) {
             is RoomOp.Play -> op.position?.let { out["position_ms"] = JsonPrimitive(it) }
             is RoomOp.Pause -> out["position_ms"] = JsonPrimitive(op.position)
+            is RoomOp.SpeedSet -> out["speed"] = JsonPrimitive(op.speed)
             is RoomOp.Seek -> out["position_ms"] = JsonPrimitive(op.position)
             is RoomOp.Jump -> out["index"] = JsonPrimitive(op.index)
             is RoomOp.QueueRemove -> out["index"] = JsonPrimitive(op.index)
@@ -81,7 +82,9 @@ object RoomWire {
         ),
     )
 
-    fun join(room: String): String = json(mapOf("type" to JsonPrimitive("room.join"), "room" to JsonPrimitive(room)))
+    fun join(room: String): String = json(mapOf(
+        "type" to JsonPrimitive("room.join"), "room" to JsonPrimitive(room), "transport_version" to JsonPrimitive(2),
+    ))
 
     fun leave(room: String): String = json(mapOf("type" to JsonPrimitive("room.leave"), "room" to JsonPrimitive(room)))
 

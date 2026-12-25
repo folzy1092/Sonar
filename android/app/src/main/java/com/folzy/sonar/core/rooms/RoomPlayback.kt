@@ -2,6 +2,7 @@ package com.folzy.sonar.core.rooms
 
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.RepeatMode
+import com.folzy.sonar.playback.SoundMath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,26 +90,27 @@ data class RoomPlan(
          */
         fun make(room: Room, local: RoomLocal, serverNow: Long, force: Boolean = false): RoomPlan {
             val ref = currentRef(room) ?: return idle
-            if (local.ref != ref) return idle.copy(load = ref)
+            val base = idle.copy(rate = room.rate)
+            if (local.ref != ref) return base.copy(load = ref)
             // трек у лидера доиграл (а следующего ещё нет или лидер не успел нажать): стоим на конце, трек не перезагружаем
             if (room.playing && local.durationMs > 0 &&
                 RoomCore.anchorPosition(room, serverNow) >= local.durationMs - END_EPSILON_MS
             ) {
-                return idle
+                return base
             }
             return when (val action = RoomSync.action(room, localPosition = local.positionMs, serverNow = serverNow)) {
                 // якорь в будущем: встаём в начало и включаем ровно к старту
-                is SyncAction.Wait -> idle.copy(
+                is SyncAction.Wait -> base.copy(
                     seekMs = if (local.positionMs > RoomSync.OK_MS || local.playing) 0L else null,
                     startInMs = action.startIn,
                 )
-                is SyncAction.Seek -> idle.copy(play = room.playing, seekMs = action.position)
+                is SyncAction.Seek -> base.copy(play = room.playing, seekMs = action.position)
                 is SyncAction.Nudge ->
-                    if (force) idle.copy(play = true, seekMs = RoomCore.anchorPosition(room, serverNow))
-                    else idle.copy(play = true, rate = action.rate)
+                    if (force) base.copy(play = true, seekMs = RoomCore.anchorPosition(room, serverNow))
+                    else base.copy(play = true, rate = (base.rate * action.rate).coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX))
                 is SyncAction.None ->
-                    if (force) idle.copy(play = room.playing, seekMs = RoomCore.anchorPosition(room, serverNow))
-                    else idle.copy(play = room.playing)
+                    if (force) base.copy(play = room.playing, seekMs = RoomCore.anchorPosition(room, serverNow))
+                    else base.copy(play = room.playing)
             }
         }
     }

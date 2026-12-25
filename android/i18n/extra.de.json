@@ -517,5 +517,8 @@
  "Остановить музыку и убрать {count} у всех?": "Wiedergabe stoppen und {count} für alle entfernen?",
  "Очередь комнаты заполнена": "Die Warteschlange ist voll",
  "Очистить очередь": "Warteschlange leeren",
- "Очистить очередь комнаты?": "Warteschlange des Raums leeren?"
+ "Очистить очередь комнаты?": "Warteschlange des Raums leeren?",
+ "Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.": "Du wählst Titel und spulst für alle. Die Pause gilt nur für dich.",
+ "Для общей скорости всем участникам нужно обновить Sonar": "Für die gemeinsame Geschwindigkeit müssen alle Sonar aktualisieren.",
+ "Допустимая скорость от 0,50× до 2,00× с шагом 0,01×": "Geschwindigkeit von 0,50× bis 2,00× in Schritten von 0,01×."
 }

@@ -68,10 +68,51 @@ class RoomCoreTest {
         val passed = ok(RoomCore.apply(r, "host", RoomOp.LeaderSet("ann"), 5000))
         assertEquals("ann", passed.leader)
         assertEquals(13_000L, RoomCore.anchorPosition(passed, 5000))
-        assertTrue(RoomCore.can(passed, "ann", RoomOp.Pause(0)))
-        assertFalse(RoomCore.can(passed, "host", RoomOp.Pause(0)))
+        assertFalse(RoomCore.can(passed, "ann", RoomOp.Pause(0)))
+        assertTrue(RoomCore.can(passed, "host", RoomOp.Pause(0)))
         assertTrue(RoomCore.can(passed, "host", RoomOp.LeaderSet("dj")))
         assertEquals(RoomError.NoUser, err(passed, "host", RoomOp.LeaderSet("nope")))
+    }
+
+    @Test
+    fun delegatedLeaderHasNavigationButNoGlobalPauseSpeedOrRoleGrant() {
+        val r = room().copy(leader = "ann")
+        for (user in listOf("host", "ann")) {
+            for (operation in listOf(RoomOp.Next, RoomOp.Prev, RoomOp.Jump(1), RoomOp.Seek(250))) {
+                assertFalse(ok(RoomCore.apply(r, user, operation, 2000)).playing)
+            }
+        }
+        for (user in listOf("ann", "dj")) {
+            assertEquals(RoomError.Forbidden, err(r, user, RoomOp.Play()))
+            assertEquals(RoomError.Forbidden, err(r, user, RoomOp.Pause(500)))
+            assertEquals(RoomError.Forbidden, err(r, user, RoomOp.DjSet(user, true)))
+            assertEquals(RoomError.Forbidden, err(r, user, RoomOp.LeaderSet("dj")))
+        }
+        assertEquals(RoomError.Forbidden, err(r, "ann", RoomOp.SpeedSet(1.25)))
+        assertTrue(RoomCore.canChangeSpeed(r, "dj"))
+        val revoked = ok(RoomCore.apply(r, "host", RoomOp.DjSet("dj", false), 0))
+        assertEquals(RoomError.Forbidden, err(revoked, "dj", RoomOp.SpeedSet(1.25)))
+    }
+
+    @Test
+    fun sharedSpeedReanchorsWithHundredthsAndPreservesWarmupAndPause() {
+        val warm = room().copy(playing = true, anchor = RoomAnchor(2000, 0))
+        val fast = ok(RoomCore.apply(warm, "dj", RoomOp.SpeedSet(1.25), 1500))
+        assertEquals(warm.anchor, fast.anchor)
+        assertEquals(2L, RoomCore.anchorPosition(fast.copy(speed = 1.5), 2001))
+        assertEquals(12_500L, RoomCore.anchorPosition(fast, 12_000))
+        assertEquals(8501L, RoomCore.advanceWait(fast, 1500, 10_001))
+        assertEquals(RoomError.Noop, err(fast, "host", RoomOp.Play(77)))
+        val slower = ok(RoomCore.apply(fast, "host", RoomOp.SpeedSet(0.9), 12_000))
+        assertEquals(RoomAnchor(12_000, 12_500), slower.anchor)
+        val paused = ok(RoomCore.apply(slower, "host", RoomOp.Pause(99), 13_000))
+        assertEquals(RoomAnchor(13_000, 13_400), paused.anchor)
+        val changed = ok(RoomCore.apply(paused, "dj", RoomOp.SpeedSet(2.0), 17_000))
+        assertEquals(13_400L, RoomCore.anchorPosition(changed, 28_000))
+        for (value in listOf(Double.NaN, Double.POSITIVE_INFINITY, 0.49, 1.235, 2.01)) {
+            assertEquals(RoomError.BadSpeed, err(fast, "host", RoomOp.SpeedSet(value)))
+        }
+        for (i in 50..200) assertEquals(i, RoomCore.validSpeed(i / 100.0))
     }
 
     @Test
@@ -234,6 +275,9 @@ class RoomCoreTest {
         assertEquals(RoomAnchor(5, 7), room.anchor)
         assertEquals("h", room.queue.firstOrNull()?.addedBy)
         assertNull(room.queue.single().entryId)
+        assertEquals(1.0, room.rate)
+        assertFalse(RoomCore.canChangeSpeed(room, "h"))
+        assertEquals(RoomError.Incompatible, err(room, "h", RoomOp.SpeedSet(1.25)))
     }
 
     @Test

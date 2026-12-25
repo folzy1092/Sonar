@@ -156,6 +156,18 @@ class RoomPlaybackTest {
     }
 
     @Test
+    fun sharedSpeedComposesWithDriftAndManualSyncUsesOnlyTheBaseRate() {
+        val room = room().copy(speed = 1.25)
+        assertEquals(1.25, RoomPlan.make(room, local(at = 12_500), 11_000).rate)
+        assertEquals(1.25 * 1.03, RoomPlan.make(room, local(at = 12_000), 11_000).rate)
+        assertEquals(1.25 * 0.97, RoomPlan.make(room, local(at = 13_000), 11_000).rate)
+        assertEquals(1.25, RoomPlan.make(room, local(at = 12_000), 11_000, force = true).rate)
+        assertEquals(2.0, RoomPlan.make(room.copy(speed = 2.0), local(at = 19_500), 11_000).rate)
+        assertEquals(0.5, RoomPlan.make(room.copy(speed = 0.5), local(at = 5500), 11_000).rate)
+        assertEquals(1.25, RoomPlan.make(room.copy(playing = false), local(), 11_000).rate)
+    }
+
+    @Test
     fun planWaitsForFutureAnchor() {
         val plan = RoomPlan.make(room(serverTs = 7000), local(at = 0), 6000)
         assertEquals(1000L, plan.startInMs)
