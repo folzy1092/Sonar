@@ -106,9 +106,11 @@ data class RoomPlan(
                     startInMs = action.startIn,
                 )
                 is SyncAction.Seek -> base.copy(play = room.playing, seekMs = action.position)
-                is SyncAction.Nudge ->
-                    if (force) base.copy(play = true, seekMs = RoomCore.anchorPosition(room, serverNow))
-                    else base.copy(play = true, rate = (base.rate * action.rate).coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX))
+                is SyncAction.Nudge -> {
+                    val adjusted = (base.rate * action.rate).coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX)
+                    if (force || adjusted == base.rate) base.copy(play = true, seekMs = RoomCore.anchorPosition(room, serverNow))
+                    else base.copy(play = true, rate = adjusted)
+                }
                 is SyncAction.None ->
                     if (force) base.copy(play = room.playing, seekMs = RoomCore.anchorPosition(room, serverNow))
                     else base.copy(play = room.playing)

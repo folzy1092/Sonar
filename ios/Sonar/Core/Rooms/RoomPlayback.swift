@@ -130,7 +130,7 @@ struct RoomPlan: Equatable, Sendable {
             plan.seekMs = position
         case let .nudge(rate, _):
             plan.play = true
-            if force {
+            if force || rate == plan.rate {
                 plan.seekMs = RoomCore.anchorPosition(room, serverNow: serverNow)
             } else {
                 plan.rate = rate

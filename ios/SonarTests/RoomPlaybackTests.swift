@@ -249,6 +249,18 @@ final class RoomPlaybackTests: XCTestCase {
         return playback
     }
 
+    func testRateLimitSeeksOnlyWhenNudgeCannotCorrectDrift() {
+        var r = room()
+        r.speed = 2
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 7000, playing: true), serverNow: 5000).seekMs, 8000)
+        XCTAssertNil(RoomPlan.make(r, local: local(at: 9000, playing: true), serverNow: 5000).seekMs)
+        r.speed = 0.5
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 3000, playing: true), serverNow: 5000).seekMs, 2000)
+        let behind = RoomPlan.make(r, local: local(at: 1000, playing: true), serverNow: 5000)
+        XCTAssertNil(behind.seekMs)
+        XCTAssertEqual(behind.rate, 0.515, accuracy: 0.000001)
+    }
+
     func testSharedRateUsesRelativeDriftAndExplicitReturnRestoresBase() {
         var r = room()
         r.speed = 1.25

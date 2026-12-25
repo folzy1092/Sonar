@@ -156,6 +156,18 @@ class RoomPlaybackTest {
     }
 
     @Test
+    fun rateLimitSeeksOnlyWhenNudgeCannotCorrectDrift() {
+        val room = room().copy(speed = 2.0)
+        assertEquals(20_000L, RoomPlan.make(room, local(at = 19_000), 11_000).seekMs)
+        assertNull(RoomPlan.make(room, local(at = 21_000), 11_000).seekMs)
+        val slow = room.copy(speed = 0.5)
+        assertEquals(5000L, RoomPlan.make(slow, local(at = 6000), 11_000).seekMs)
+        val behind = RoomPlan.make(slow, local(at = 4000), 11_000)
+        assertNull(behind.seekMs)
+        assertEquals(0.515, behind.rate)
+    }
+
+    @Test
     fun sharedSpeedComposesWithDriftAndManualSyncUsesOnlyTheBaseRate() {
         val room = room().copy(speed = 1.25)
         assertEquals(1.25, RoomPlan.make(room, local(at = 12_500), 11_000).rate)

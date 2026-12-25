@@ -285,3 +285,14 @@ it('поправка дрейфа умножает общую скорость, 
   expect(planPlayback(fast, {...local, positionMs:2500}, 12000).rate).toBe(1.25)
   expect(planPlayback({...fast, playing:false}, local, 12000).rate).toBe(1.25)
 })
+
+it('на пределе скорости переходит к эфиру, если поправка не сокращает дрейф', () => {
+  const local = { ref: 'sc:1', positionMs: 19000, durationMs: 32000, playing: true }
+  expect(planPlayback(room({ speed: 2 }), local, 20000)).toMatchObject({ rate: 2, seekMs: 20000 })
+  expect(planPlayback(room({ speed: 0.5 }), { ...local, positionMs: 6000 }, 20000))
+    .toMatchObject({ rate: 0.5, seekMs: 5000 })
+  expect(planPlayback(room({ speed: 2 }), { ...local, positionMs: 21000 }, 20000))
+    .toMatchObject({ rate: 1.94, seekMs: null })
+  expect(planPlayback(room({ speed: 0.5 }), { ...local, positionMs: 4000 }, 20000))
+    .toMatchObject({ rate: 0.515, seekMs: null })
+})

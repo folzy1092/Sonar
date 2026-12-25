@@ -58,8 +58,12 @@ export function planPlayback(room: Room, local: LocalPlayer, serverNow: number, 
       return { ...base, seekMs: local.positionMs > 250 || local.playing ? 0 : null, startInMs: act.start_in_ms }
     case 'seek':
       return { ...base, play: room.playing, seekMs: act.position_ms }
-    case 'nudge':
-      return force ? { ...base, play: true, seekMs: anchorPosition(room, serverNow) } : { ...base, play: true, rate: Math.max(0.5, Math.min(2, base.rate * act.rate)) }
+    case 'nudge': {
+      const adjusted = Math.max(0.5, Math.min(2, base.rate * act.rate))
+      return force || adjusted === base.rate
+        ? { ...base, play: true, seekMs: anchorPosition(room, serverNow) }
+        : { ...base, play: true, rate: adjusted }
+    }
     case 'none':
       return { ...base, play: room.playing, seekMs: force ? anchorPosition(room, serverNow) : null }
   }
