@@ -137,6 +137,26 @@ final class CoreTextTests: XCTestCase {
         XCTAssertEqual(found?.ref, "ym:8")
     }
 
+    func testRejectsVersionSubstitutionEvenWhenTheTitleCoreMatches() {
+        let plain = ym("1", "A", "Morning Lights", 100_000)
+        for label in ["Live", "Remix", "Acoustic", "Sped Up", "SpedUp", "SpeedUp", "Лайв", "Акустическая"] {
+            let other = ym("2", "A", "Morning Lights (\(label))", 100_000)
+            XCTAssertFalse(TrackMatch.sameTrack(other, plain), label)
+            XCTAssertNil(TrackMatch.from(other).best([plain]), label)
+        }
+        let joined = ym("3", "A", "Morning Lights (SpedUp)", 100_000)
+        XCTAssertTrue(TrackMatch.sameTrack(joined, ym("4", "A", "Morning Lights [Sped Up]", 100_000)))
+    }
+
+    func testRejectsNearlyIdenticalNamedRemixesAndEmptyTitles() {
+        let first = ym("1", "A", "Morning Lights (DJ One Remix)", 100_000)
+        let other = ym("2", "A", "Morning Lights (DJ Two Remix)", 100_000)
+        XCTAssertFalse(TrackMatch.sameTrack(first, other))
+        XCTAssertFalse(TrackMatch.sameTrack(first, ym("6", "A", "Morning Lights (DJ Two Remix Official Audio)", 100_000)))
+        XCTAssertTrue(TrackMatch.sameTrack(first, ym("3", "A", "Morning Lights [DJ ONE Remix]", 100_000)))
+        XCTAssertFalse(TrackMatch.sameTrack(ym("4", "A", "---", 100_000), ym("5", "A", "!!!", 100_000)))
+    }
+
     func testKeepsRemixOnlyForRemix() {
         let wanted = TrackMatch.soundCloud(uploader: "A", metaArtist: nil, title: "Song (Remix)", durationMs: 100_000)
         XCTAssertEqual(wanted.best([ym("1", "A", "Song", 100_000), ym("2", "A", "Song (Remix)", 100_000)])?.ref, "ym:2")
