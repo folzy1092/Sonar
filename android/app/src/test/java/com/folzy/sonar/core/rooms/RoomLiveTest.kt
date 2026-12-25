@@ -527,6 +527,17 @@ class RoomLiveTest {
     }
 
     @Test
+    fun incompatibleJoinKeepsTheInvitation() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.invites = listOf(RoomInvite("r1", "ann"))
+        rig.live.load()
+        rig.live.accept("r1")
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"incompatible"}""")
+        assertEquals(rig.invites, rig.live.invites.value)
+        assertEquals(RoomLive.roomErrorText("incompatible"), rig.said.last())
+    }
+
+    @Test
     fun joinRefusedShowsReasonAndNoRoom() = runTest {
         val rig = Rig(backgroundScope)
         rig.me = "ann"
@@ -981,10 +992,47 @@ class RoomLiveTest {
         assertEquals("queue.move", move?.get("type")?.string)
         assertEquals(2, move?.get("from")?.jsonPrimitive?.int)
         assertEquals(0, move?.get("to")?.jsonPrimitive?.int)
-        assertEquals("""{"room":"r1","type":"room.join"}""", RoomWire.join("r1"))
+        assertEquals("""{"room":"r1","transport_version":2,"type":"room.join"}""", RoomWire.join("r1"))
+        assertEquals("""{"speed":1.25,"type":"speed.set"}""",
+            obj(RoomWire.opMessage("r1", RoomOp.SpeedSet(1.25), 4))["op"].toString())
         assertEquals("""{"room":"r1","type":"room.leave"}""", RoomWire.leave("r1"))
         assertEquals("""{"ref":"sc:1","room":"r1","type":"room.suggest"}""", RoomWire.suggest("r1", "sc:1"))
         assertEquals("""{"t0":1000,"type":"ping"}""", RoomWire.ping(1000))
+    }
+
+    @Test
+    fun fastTransportUsesDisplayedRevisionAndSpeedWaitsForConfirmation() = runTest {
+        val rig = joined()
+        rig.live.op(RoomOp.Play())
+        rig.live.op(RoomOp.Pause(0))
+        rig.live.op(RoomOp.SpeedSet(1.25))
+        settle()
+        assertEquals(listOf("play", "pause"), rig.sentOps)
+        assertEquals(listOf(1, 2), rig.sent.drop(1).map { obj(it)["client_rev"]!!.jsonPrimitive.int })
+        rig.live.receive(state(assertNotNull(rig.live.room.value)))
+        rig.live.op(RoomOp.SpeedSet(1.25))
+        settle()
+        assertEquals("speed.set", rig.sentOps.last())
+        assertEquals(3, obj(rig.sent.last())["client_rev"]!!.jsonPrimitive.int)
+        assertEquals(1.25, rig.live.room.value?.rate)
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"incompatible"}""")
+        assertEquals(1.0, rig.live.room.value?.rate)
+        assertEquals(RoomLive.roomErrorText("incompatible"), rig.said.last())
+    }
+
+    @Test
+    fun delayedAdvanceUsesRoomRateAndCannotUndoPause() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 10_001)
+        rig.rooms = listOf(room(playing = true).copy(speed = 1.25, anchor = RoomAnchor(1500, 0)))
+        rig.live.load()
+        settle()
+        val timer = rig.liveTimers.single { it.ms == 8501L }
+        rig.live.op(RoomOp.Pause(0))
+        timer.work()
+        settle()
+        assertEquals(listOf("pause"), rig.sentOps)
+        assertEquals(false, rig.live.room.value?.playing)
     }
 
     @Test

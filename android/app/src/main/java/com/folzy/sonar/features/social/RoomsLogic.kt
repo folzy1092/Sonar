@@ -71,8 +71,10 @@ object RoomsLogic {
     fun trackArtist(track: Track?): String = track?.artist.orEmpty()
 
     fun nowPlayingFooter(room: Room, me: String, nameOf: (String) -> String): String =
-        if (RoomCore.canControl(room, me)) {
+        if (room.host == me) {
             t("Пульт у тебя: пауза и перемотка — у всех сразу")
+        } else if (RoomCore.canControl(room, me)) {
+            t("Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.")
         } else {
             t("Пультом управляет {name}", mapOf("name" to nameOf(room.leader)))
         }
@@ -130,9 +132,9 @@ object RoomsLogic {
         return if (handedOver(room, username)) "$role · ${t("пульт отдан")}" else role
     }
 
-    /** Кнопки «Отдать пульт» и «Диджей» под участником: могу раздавать роли, а он не лидер. */
+    /** Хост может назначить диджеем и действующего ведущего. */
     fun canGiveRoles(room: Room, me: String, member: RoomMember): Boolean =
-        RoomCore.canManageRoles(room, me) && member.username != room.leader
+        RoomCore.canManageRoles(room, me) && (member.username != room.leader || canToggleDj(room, member))
 
     /** «Диджей» не у хоста: ему и так можно всё. */
     fun canToggleDj(room: Room, member: RoomMember): Boolean = member.username != room.host

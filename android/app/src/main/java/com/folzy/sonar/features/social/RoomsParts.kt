@@ -348,7 +348,9 @@ private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
         }
         if (RoomsLogic.canGiveRoles(room, live.me, member)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                RoomChip(t("Отдать пульт"), on = false, onClick = { live.op(RoomOp.LeaderSet(member.username)) })
+                if (member.username != room.leader) {
+                    RoomChip(t("Отдать пульт"), on = false, onClick = { live.op(RoomOp.LeaderSet(member.username)) })
+                }
                 if (RoomsLogic.canToggleDj(room, member)) {
                     val dj = RoomsLogic.isDj(room, member.username)
                     RoomChip(t("Диджей"), on = dj, onClick = { live.op(RoomOp.DjSet(member.username, !dj)) })

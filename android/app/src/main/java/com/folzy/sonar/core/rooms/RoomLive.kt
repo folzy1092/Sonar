@@ -147,6 +147,7 @@ class RoomLive(
     /** Комната, из которой вышли, но сервер ещё не подтвердил выход: `room.leave` повторяем после переподключения. */
     private var leaving: String? = null
     private var cancelJoin: (() -> Unit)? = null
+    private var joiningInvite: RoomInvite? = null
     private var cancelAdvanceTimer: (() -> Unit)? = null
     private var cancelRollbackTimer: (() -> Unit)? = null
 
@@ -199,6 +200,7 @@ class RoomLive(
 
     /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
     private fun clear() {
+        joiningInvite = null
         roomId = null
         confirmed = null
         _room.value = null
@@ -320,6 +322,7 @@ class RoomLive(
     fun onState(snapshot: Room) {
         if (snapshot.id == leaving) return onLeaveState(snapshot)
         if (snapshot.id != roomId) return
+        joiningInvite = null
         cancelJoinTimer()
         val base = confirmed
         // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
@@ -375,6 +378,11 @@ class RoomLive(
         pending = emptyList()
         val known = confirmed
         if (known == null) {
+            val invite = joiningInvite
+            if (code == "incompatible" && invite?.roomId == errorRoom && _invites.value.none { it.roomId == errorRoom }) {
+                _invites.value = _invites.value + invite
+            }
+            joiningInvite = null
             // не пустили (нет мест, закрыта, не звали): комнаты у нас нет
             roomId = null
             _room.value = null
@@ -574,6 +582,7 @@ class RoomLive(
             if (cur.host == me) return say(t("Сначала закрой свою комнату"))
             leave()
         }
+        joiningInvite = _invites.value.firstOrNull { it.roomId == id }
         _invites.update { list -> list.filter { it.roomId != id } }
         if (leaving == id) leaving = null // передумали выходить
         cancelRollback()
@@ -674,8 +683,11 @@ class RoomLive(
         val id = roomId ?: return
         if (!usable || owner != account()) return
         // Очистку подтверждают для точного состава очереди, который уже принял сервер.
-        if (operation == RoomOp.QueueClear && (pending.isNotEmpty() || confirmed != cur)) return
-        val clientRev = confirmed?.rev ?: cur.rev
+        if ((operation == RoomOp.QueueClear || operation is RoomOp.SpeedSet) && (pending.isNotEmpty() || confirmed != cur)) return
+        val clientRev = when (operation) {
+            is RoomOp.Play, is RoomOp.Pause, RoomOp.Next -> cur.rev
+            else -> confirmed?.rev ?: cur.rev
+        }
         if (operation is RoomOp.Suggest) {
             scope.launch { suggest(operation.ref) }
             return
@@ -728,16 +740,17 @@ class RoomLive(
         val key = advanceKey(room)
         if (duration <= 0 || key == advancedKey) return
         val now = now()
-        val wait = maxOf(0L, room.anchor.serverTs - now) + maxOf(0L, duration - RoomCore.anchorPosition(room, now))
-        cancelAdvanceTimer = deps.after(wait) { advance(key) }
+        val wait = RoomCore.advanceWait(room, now, duration)
+        val source = visit()
+        cancelAdvanceTimer = deps.after(wait) { if (current(source)) advance(key) }
     }
 
     private fun advanceKey(room: Room): String = "${room.id}:${room.rev}:${room.pos}"
 
     private fun advance(key: String) {
-        cancelAdvanceTimer = null
         val room = _room.value ?: return
-        if (advanceKey(room) != key) return
+        if (advanceKey(room) != key || room.closed || !room.playing || room.leader != me) return
+        cancelAdvanceTimer = null
         advancedKey = key
         op(RoomOp.Next)
     }
@@ -818,7 +831,7 @@ class RoomLive(
         /** Коды ошибок комнат, у которых есть свой текст. */
         private val knownCodes = setOf(
             "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
-            "self", "too_many", "no_live", "signed_out", "stale",
+            "self", "too_many", "no_live", "signed_out", "stale", "incompatible", "bad_speed",
         )
 
         /** Код ошибки сервера или ядра → текст без технических кодов. */
@@ -829,6 +842,8 @@ class RoomLive(
             "not_allowed" -> t("Этого человека нельзя позвать: он не в друзьях или закрыл приглашения")
             "closed" -> t("Комната закрыта")
             "stale" -> t("Очередь изменилась. Проверь её перед отправкой.")
+            "incompatible" -> t("Для общей скорости всем участникам нужно обновить Sonar")
+            "bad_speed" -> t("Допустимая скорость от 0,50× до 2,00× с шагом 0,01×")
             "not_member" -> t("Ты не в комнате")
             "bad_index" -> t("Так нельзя: этот трек играет или очередь кончилась")
             "no_user" -> t("Этого участника уже нет в комнате")
