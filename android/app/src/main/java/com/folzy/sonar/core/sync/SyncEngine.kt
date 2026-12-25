@@ -91,8 +91,11 @@ class SyncEngine(
     private val lock = Any()
     private val state: SyncJournal = loadJournal()
 
-    /** Поколение журнала: [reset] увеличивает. Только под [lock]. */
+    /** Поколение журнала меняется при [reset] и смене стороны обмена. Только под [lock]. */
     private var generation = 0
+
+    /** До завершения «Получить всё» временный сдвиг pushedRev видит только движок, на диск идёт прежний. Под [lock]. */
+    private var takingFrom: Long? = null
 
     /** [reset] был: движок мёртв, в общий `sync.json` не пишет (там уже журнал нового аккаунта). Только под [lock]. */
     private var closed = false
@@ -286,6 +289,7 @@ class SyncEngine(
         val (keptPushed, keptPulled) = lockedAt(gen) {
             scan()
             val kept = state.pushedRev to state.pulledRev
+            takingFrom = state.pushedRev
             state.markPushed(state.rev) // своё неотправленное — забыто
             kept
         }
@@ -297,11 +301,23 @@ class SyncEngine(
         try {
             while (true) {
                 page.changes.mapTo(present) { SyncKey(it.type, it.key) }
-                applied += applyAt(gen, page.changes) // страница ложится сразу, не копится в памяти
+                // Если процесс выгрузят, следующий pull должен увидеть и удаления между страницами.
+                applied += applyAt(gen, page.changes, moveCursor = false)
                 if (!page.more) break
                 if (page.next <= after) throw SyncError.BadPaging
                 after = page.next
                 page = transport.snapshotPage(after)
+            }
+            lockedAt(gen) {
+                // Страницы могли сдвинуть соседние строки. После сверки удаляем отсутствующие только по полному снимку.
+                scan()
+                state.markPushed(state.rev)
+                val missing = state.rows.filter { (key, row) -> key !in present && row.value !is JsonNull }.keys.sorted()
+                    .map { SyncChange(it.type, it.key, JsonNull, rev = 0) }
+                applied += applyLockedScan(missing, moveCursor = false)
+                state.pulledRev = maxOf(keptPulled, firstRev)
+                takingFrom = null
+                save()
             }
         } catch (error: Exception) {
             if (error is StaleExchange) throw error
@@ -310,23 +326,10 @@ class SyncEngine(
             lockedAt(gen) {
                 state.restorePushed(keptPushed)
                 state.pulledRev = keptPulled
+                takingFrom = null
                 save()
             }
             throw error
-        }
-        // страницы могли сдвинуть соседние строки (порядок Любимых через added_at) — scan принял бы это за свои правки и
-        // удаление ниже их пропустило бы; «Получить» забывает своё, поэтому снова отмечаем всё отправленным
-        val missing = lockedAt(gen) {
-            scan()
-            state.markPushed(state.rev)
-            // чего на сервере нет — удаляем у себя (только когда страницы пришли все)
-            state.rows.filter { (key, row) -> key !in present && row.value !is JsonNull }.keys.sorted()
-                .map { SyncChange(it.type, it.key, JsonNull, rev = 0) }
-        }
-        applied += applyAt(gen, missing)
-        lockedAt(gen) {
-            state.pulledRev = maxOf(keptPulled, firstRev) // apply мог поднять выше rev поздних страниц — возвращаем
-            save()
         }
         startBlobFetch(transport)
         return applied
@@ -601,7 +604,12 @@ class SyncEngine(
 
     /** С кем обмен (`SyncTarget.tag`): сменилась сторона — курсоры с нуля. */
     fun use(target: String) {
-        locked { if (!closed && state.use(target)) save() }
+        locked {
+            if (closed || !state.use(target)) return
+            generation++
+            takingFrom = null
+            save()
+        }
     }
 
     /** Выход из аккаунта: журнал забывается, движок больше ничего не пишет — для следующего входа нужен новый [SyncEngine]. */
@@ -609,6 +617,7 @@ class SyncEngine(
         locked {
             closed = true // дальше движок мёртв: новый аккаунт — новый движок на том же файле
             generation++ // идущий обмен увидит это под замком и выйдет, ничего не записав
+            takingFrom = null
             state.reset()
             save()
         }
@@ -618,7 +627,9 @@ class SyncEngine(
         val target = file ?: return
         locked {
             try {
-                writeFileAtomically(target, state.encode().toByteArray(Charsets.UTF_8))
+                val snapshot = takingFrom?.takeIf { it != state.pushedRev }
+                    ?.let { kept -> state.copy().apply { restorePushed(kept) } } ?: state
+                writeFileAtomically(target, snapshot.encode().toByteArray(Charsets.UTF_8))
             } catch (error: IOException) {
                 log.warn("синк: журнал не записался: ${error.message}") // пишем при следующем шаге, в памяти он цел
             }

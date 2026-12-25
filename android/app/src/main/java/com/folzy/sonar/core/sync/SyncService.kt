@@ -118,10 +118,21 @@ class SyncService(
     /** Выход из аккаунта: журнал забывается (другой аккаунт — чистое слияние), данные на телефоне остаются. */
     fun stopAndForget() {
         stop()
-        val old = synchronized(lock) { engine.also { engine = null } }
+        val old = synchronized(lock) {
+            engine.also {
+                engine = null
+                statusFlow.value = SyncStatus()
+            }
+        }
         detach()
         old?.reset()
-        statusFlow.value = SyncStatus()
+    }
+
+    /** Выход и новый вход не могут вклиниться между проверкой владельца ответа и обновлением статуса. */
+    private inline fun ifCurrent(current: SyncEngine?, update: () -> Unit): Boolean = synchronized(lock) {
+        if (engine !== current) return false
+        update()
+        true
     }
 
     /**
@@ -149,23 +160,24 @@ class SyncService(
     }
 
     private suspend fun exchangeOnce(current: SyncEngine, server: SyncTransport): Boolean {
-        if (synchronized(lock) { engine } !== current) return true // вышли, пока ждали: движок сброшен, журнал уже чужой
         try {
-            statusFlow.update { it.copy(syncing = true, target = server.target) }
+            if (!ifCurrent(current) { statusFlow.update { it.copy(syncing = true, target = server.target) } }) return true
             current.use(server.target)
             val report = current.syncOnce(server)
             // вышли из аккаунта посреди обмена: «синхронизировано только что» показывать нельзя (статус уже сброшен)
-            if (synchronized(lock) { engine } === current) {
+            ifCurrent(current) {
                 statusFlow.update { it.copy(syncing = false, lastSyncAt = clock(), lastReport = report, lastError = null) }
             }
             return true
         } catch (cancel: CancellationException) {
-            statusFlow.update { it.copy(syncing = false) }
+            ifCurrent(current) { statusFlow.update { it.copy(syncing = false) } }
             throw cancel
         } catch (error: Exception) {
-            failed(error)
-            // ПК отвязал телефон: ключ больше не подходит — не стучимся каждые 2 минуты, пока не привяжут заново
-            if (server.endsSyncing(error)) stop()
+            ifCurrent(current) {
+                failed(error)
+                // ПК отвязал телефон: не останавливаем уже другой сеанс.
+                if (server.endsSyncing(error)) stop()
+            }
             return false
         } finally {
             server.close()
@@ -181,25 +193,29 @@ class SyncService(
         val server = transport()
         if (current == null || server == null || server.target != TARGET_SERVER) { // ПК по Wi‑Fi целиком не умеет
             server?.close()
-            statusFlow.update { it.copy(lastError = SyncError.SnapshotUnsupported.message) }
+            ifCurrent(current) { statusFlow.update { it.copy(lastError = SyncError.SnapshotUnsupported.message) } }
             return false
         }
         if (!exchange.tryLock()) return false
         try {
-            statusFlow.update { it.copy(syncing = true) }
-            cancelWaitingSoon()
+            synchronized(lock) {
+                if (engine !== current) return false
+                statusFlow.update { it.copy(syncing = true) }
+                cancelWaitingSoon()
+            }
             current.use(TARGET_SERVER)
             val report = when (direction) {
                 Whole.SEND -> current.sendAll(server)
                 Whole.TAKE -> SyncReport(pulled = current.takeAll(server))
             }
-            statusFlow.update { it.copy(syncing = false, lastSyncAt = clock(), lastReport = report, lastError = null) }
-            return true
+            return ifCurrent(current) {
+                statusFlow.update { it.copy(syncing = false, lastSyncAt = clock(), lastReport = report, lastError = null) }
+            }
         } catch (cancel: CancellationException) {
-            statusFlow.update { it.copy(syncing = false) }
+            ifCurrent(current) { statusFlow.update { it.copy(syncing = false) } }
             throw cancel
         } catch (error: Exception) {
-            failed(error)
+            ifCurrent(current) { failed(error) }
             return false
         } finally {
             exchange.unlock()
