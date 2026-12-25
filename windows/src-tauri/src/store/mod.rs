@@ -717,6 +717,42 @@ impl Store {
       .optional()?)
   }
 
+  /// Keep the deleted source marker so another old source-less duplicate is not silently adopted.
+  pub fn playlist_source_seen(&self, source: &str) -> Result<bool> {
+    Ok(self.db.query_row(
+      "SELECT EXISTS(SELECT 1 FROM playlists WHERE user_id = ?1 AND source_ref = ?2)",
+      [LOCAL_USER, source], |r| r.get(0),
+    )?)
+  }
+
+  /// A snapshot and its source marker become visible together; even failed item insertion rolls back.
+  pub fn create_recommendation(&mut self, name: &str, refs: &[String], source: &str, tracks: &[Track]) -> Result<String> {
+    let id = new_id("pl");
+    let now = now_ms();
+    let tx = self.db.transaction()?;
+    Self::upsert_tracks_on(&tx, tracks)?;
+    let rev: i64 = tx.query_row("UPDATE sync_rev SET value = value + 1 WHERE id = 1 RETURNING value", [], |r| r.get(0))?;
+    tx.execute("INSERT INTO playlists (id,user_id,name,source_ref,created_at,updated_at,rev) VALUES (?1,?2,?3,?4,?5,?5,?6)",
+      params![id,LOCAL_USER,name.trim(),source,now,rev])?;
+    {
+      let mut st = tx.prepare("INSERT INTO playlist_items (id,playlist_id,ref,position,added_at,rev) VALUES (?1,?2,?3,?4,?5,?6)")?;
+      for (i,r) in refs.iter().enumerate() { st.execute(params![new_id("pi"),id,r,i as f64,now,rev])?; }
+    }
+    tx.commit()?;
+    Ok(id)
+  }
+
+  /// Explicit removal of a verified recommendation copy, including a legacy source-less copy.
+  pub fn delete_recommendation(&mut self, id: &str, source: &str) -> Result<()> {
+    let tx = self.db.transaction()?;
+    let rev: i64 = tx.query_row("UPDATE sync_rev SET value = value + 1 WHERE id = 1 RETURNING value", [], |r| r.get(0))?;
+    let n=tx.execute("UPDATE playlists SET deleted=1, source_ref=?3, updated_at=?4, rev=?5 WHERE user_id=?1 AND id=?2 AND deleted=0",
+      params![LOCAL_USER,id,source,now_ms(),rev])?;
+    anyhow::ensure!(n==1,"плейлист не найден");
+    tx.commit()?;
+    Ok(())
+  }
+
   fn summary(&self, row: &rusqlite::Row) -> rusqlite::Result<Playlist> {
     let collab: Collab =
       row.get::<_, Option<String>>(6)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
@@ -1402,5 +1438,31 @@ mod tests {
     assert!(p.owner.is_none() && p.collaborators.is_empty());
     let json = serde_json::to_value(&p).unwrap();
     assert!(json["tracks"][1].get("added_by").is_none(), "added_by без значения не уходит в JSON");
+  }
+}
+
+#[cfg(test)]
+mod recommendation_atomic_tests {
+  use super::*;
+
+  #[test]
+  fn recommendation_create_and_delete_rollback_on_failure() {
+    let mut s=Store::memory().unwrap();
+    let refs=vec!["sc:1".to_owned(),"sc:2".to_owned()];
+    let source="sonar:reco/v1/discoveries/fixture";
+    s.db.execute_batch("CREATE TRIGGER fail_reco_item BEFORE INSERT ON playlist_items WHEN NEW.ref='sc:2' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(s.create_recommendation("Подборка",&refs,source,&[]).is_err());
+    assert!(!s.playlist_source_seen(source).unwrap());
+    assert!(s.playlists().unwrap().is_empty());
+    s.db.execute_batch("DROP TRIGGER fail_reco_item").unwrap();
+    let id=s.create_recommendation("Подборка",&refs,source,&[]).unwrap();
+    assert_eq!(s.playlist(&id).unwrap().unwrap().track_count,2);
+    s.db.execute_batch("CREATE TRIGGER fail_reco_delete BEFORE UPDATE OF deleted ON playlists BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(s.delete_recommendation(&id,source).is_err());
+    assert_eq!(s.playlist(&id).unwrap().unwrap().track_count,2);
+    s.db.execute_batch("DROP TRIGGER fail_reco_delete").unwrap();
+    s.delete_recommendation(&id,source).unwrap();
+    assert!(s.playlist(&id).unwrap().is_none());
+    assert!(s.playlist_source_seen(source).unwrap());
   }
 }

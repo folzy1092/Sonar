@@ -21,6 +21,19 @@ final class PlaylistCopyTests: XCTestCase {
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
 
+    func testRecommendationSourceMatchesPortableFingerprint() {
+        let refs = ["sc:1", "ym:2"]
+        let origin = PlaylistCopy.recommendationSource(shelf: "discoveries", refs: refs)
+        XCTAssertEqual(origin, "sonar:reco/v1/discoveries/373a5ef143b0a3110efde378316190f2cea252e5aa75130936434a6150c2ed19")
+        XCTAssertEqual(PlaylistCopy.recommendationSource(shelf: "discoveries", refs: refs + ["sc:1"]), origin)
+        XCTAssertNotEqual(PlaylistCopy.recommendationSource(shelf: "discoveries", refs: Array(refs.reversed())), origin)
+        XCTAssertNotEqual(PlaylistCopy.recommendationSource(shelf: "discoveries", refs: ["ym:1", "ym:2"]), origin)
+        XCTAssertNotEqual(PlaylistCopy.recommendationSource(shelf: "capsule", refs: refs), origin)
+        XCTAssertNil(PlaylistCopy.recommendationSource(shelf: "discoveries", refs: []))
+        XCTAssertEqual(PlaylistCopy.recommendationSource(shelf: "capsule", refs: ["yt:a/b", "sc:2"]),
+                       "sonar:reco/v1/capsule/f22907992d95d446a5d2c368e490ab953643f3a3938f3103deeeebe111729fab")
+    }
+
     func testCopyNameMatchesPC() throws {
         for c in try fixture().copyName {
             XCTAssertEqual(PlaylistCopy.copyName(c.name, taken: c.taken, max: c.max ?? 200), c.out, c.name)

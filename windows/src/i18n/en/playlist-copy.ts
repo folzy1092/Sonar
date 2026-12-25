@@ -1,5 +1,6 @@
 // Английский словарь (playlist-copy).
 export default {
+  'Убрать из моих плейлистов': 'Remove from my playlists',
   'В мои плейлисты': 'Add to my playlists',
   'Ещё копия': 'Another copy',
   'Название плейлиста': 'Playlist name',

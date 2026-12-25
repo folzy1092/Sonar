@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
+import { importScopeEpoch } from './import-scope'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
 import type { LyricsSnapshot } from '../lyrics/core/types'
@@ -604,6 +605,17 @@ export const api = {
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
   importCreate: (name: string, source: string, tracks: Track[]) =>
     call<Playlist>('import_create', { name, source, tracks }).then((p) => (playlistEdited(p.id), p)),
+
+  recommendationState: (shelf: string, title: string, copyWord: string, refs: string[]) =>
+    call<{ scopeToken: string; playlist: Playlist | null }>('recommendation_state', { shelf, title, copyWord, refs }),
+  saveRecommendation: (shelf: string, title: string, copyWord: string, name: string, tracks: Track[], scopeToken: string) => {
+    const epoch = importScopeEpoch()
+    return call<Playlist>('save_recommendation', { shelf, title, copyWord, name, tracks, scopeToken }).then(p => { if (epoch === importScopeEpoch()) playlistEdited(p.id); return p })
+  },
+  removeRecommendation: (shelf: string, title: string, copyWord: string, refs: string[], scopeToken: string, id: string) => {
+    const epoch = importScopeEpoch()
+    return call<void>('remove_recommendation', { shelf, title, copyWord, refs, scopeToken, id }).then(r => { if (epoch === importScopeEpoch()) playlistEdited(id, true); return r })
+  },
 
   setLike: (itemRef: string, on: boolean, item?: Track | Album | Artist) => call<void>('set_like', { itemRef, on, item }),
   likedRefs: () => call<string[]>('liked_refs'),

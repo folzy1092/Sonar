@@ -27,6 +27,7 @@ mod glass;
 mod gvideo;
 mod hotkeys;
 mod import_link;
+mod recommendation_copy;
 mod installed_build_access;
 mod launch_marker;
 mod track_cache;
@@ -278,7 +279,7 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
-      track_links::take_shared_track,
+      track_links::take_shared_link,
       settings_profile::take_settings_profile,
       settings_profile::apply_settings_profile,
       settings_profile::save_settings_profile,
@@ -439,6 +440,9 @@ pub fn run() {
       import_link::import_link,
       import_link::import_cancel,
       import_link::import_create,
+      recommendation_copy::recommendation_state,
+      recommendation_copy::save_recommendation,
+      recommendation_copy::remove_recommendation,
       commands::set_like,
       commands::liked_refs,
       commands::favorites,

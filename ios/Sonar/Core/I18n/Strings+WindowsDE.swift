@@ -2625,6 +2625,7 @@ extension I18n {
         "Убрать из Любимых": "Aus Favoriten entfernen",
         "Убрать из витрины": "Aus der Vitrine entfernen",
         "Убрать из медиатеки": "Aus der Mediathek entfernen",
+        "Убрать из моих плейлистов": "Aus meinen Playlists entfernen",
         "Убрать из очереди": "Aus der Warteschlange entfernen",
         "Убрать из плейлиста": "Aus Playlist entfernen",
         "Убрать отмеченные ({count})": "Markierte entfernen ({count})",

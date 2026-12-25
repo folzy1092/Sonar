@@ -60,7 +60,7 @@
   import { watchSettingsProfiles } from './lib/settings-profile-live'
   import { watchProfileV2Scope, type ProfileV2Overlay } from './lib/settings-profile-v2-live'
   import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
-  import { watchSharedTracks } from './lib/track-link-live'
+  import { watchSharedLinks } from './lib/track-link-live'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
@@ -229,7 +229,7 @@
     void roomLive.listenGlobal()
     downloads.init()
     player.init(profileReady)
-    if (isTauri) void accountReady.catch(() => {}).then(watchSharedTracks).catch(() => {})
+    if (isTauri) void accountReady.catch(() => {}).then(watchSharedLinks).catch(() => {})
     if (isTauri) void accountReady.catch(() => {}).then(() => watchSettingsProfiles(profileReady)).catch(() => {})
     wave.init()
     autoplay.init()

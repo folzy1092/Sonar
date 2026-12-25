@@ -104,12 +104,14 @@ class Library {
     }
   }
 
-  async refreshPlaylists() {
+  async refreshPlaylists(accept = () => true) {
     try {
-      this.playlists = await api.playlists()
+      const playlists = await api.playlists()
+      if (!accept()) return
+      this.playlists = playlists
       this.version++
     } catch (e) {
-      toast.show(errorText(e))
+      if (accept()) toast.show(errorText(e))
     }
   }
 
