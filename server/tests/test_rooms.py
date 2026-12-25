@@ -1059,3 +1059,62 @@ def test_transport_version_belongs_to_the_joined_channel(client, tok):
     assert host.receive_json() == {"type": "room.error", "room": rid, "code": "incompatible"}
     assert host.receive_json()["room"] == r
     quiet(guest)
+
+
+def test_pause_check_echo_only_to_existing_requester(client, tok):
+    r = make_room(client, tok, ["kostya"])
+    host = open_ws(client, tok, "mira")
+    guest = open_ws(client, tok, "kostya")
+    hello = {"type": "room.join", "room": r["id"], "transport_version": 2}
+    host.send_json(hello)
+    assert host.receive_json() == {"type": "room.state", "room": r}
+    guest.send_json(hello)
+    state = host.receive_json()
+    assert guest.receive_json() == state
+    host.send_json({**hello, "pause_check": "fresh-123"})
+    assert host.receive_json() == {**state, "pause_check": "fresh-123"}
+    for invalid in (None, False, ["s"], "", "x" * 65, "bad key", "bad\n"):
+        host.send_json({**hello, "pause_check": invalid})
+        assert host.receive_json() == state
+    host.send_json({"type": "room.join", "room": r["id"], "pause_check": "old"})
+    assert host.receive_json() == state
+    quiet(guest)
+
+
+def test_host_checks_lost_pause_then_retries_with_guest_listening(client, tok, monkeypatch):
+    """Два соединения, пропуск команды и повторная сверка без изменения состояния гостя."""
+    rid = make_room(client, tok, ["kostya"])["id"]
+    host, guest = (open_ws(client, tok, name) for name in ("mira", "kostya"))
+    hello = {"type": "room.join", "room": rid, "transport_version": 2}
+    host.send_json(hello)
+    assert host.receive_json()["room"]["rev"] == 1
+    guest.send_json(hello)
+    current = host.receive_json()
+    assert guest.receive_json() == current
+    monkeypatch.setattr(rooms, "OPS_WINDOW_S", 60)
+    monkeypatch.setattr(rooms, "OPS_PER_WINDOW", 3)
+
+    def commit(ws, state, **operation):
+        ws.send_json({"type": "room.op", "room": rid, "client_rev": state["room"]["rev"], "op": operation})
+        result = host.receive_json()
+        assert result["type"] == "room.state" and result["room"]["rev"] == state["room"]["rev"] + 1
+        assert guest.receive_json() == result
+        return result
+
+    current = commit(host, current, type="queue.add", ref="sc:22")
+    current = commit(host, current, type="dj.set", username="kostya", on=True)
+    current = commit(guest, current, type="speed.set", speed=1.25)
+    current = commit(host, current, type="play")
+    assert current["room"]["playing"] and current["room"]["speed"] == 1.25
+    host.send_json({"type": "room.op", "room": rid, "client_rev": current["room"]["rev"],
+                    "op": {"type": "pause", "position_ms": 0}})
+    host.send_json({**hello, "pause_check": "check-1"})
+    assert host.receive_json() == {**current, "pause_check": "check-1"}
+    quiet(guest)
+    monkeypatch.setattr(rooms, "OPS_WINDOW_S", 0)
+    paused = commit(host, current, type="pause", position_ms=0)
+    assert not paused["room"]["playing"]
+    changed = commit(guest, paused, type="speed.set", speed=0.9)
+    assert changed["room"]["anchor"]["position_ms"] == paused["room"]["anchor"]["position_ms"]
+    assert not changed["room"]["playing"]
+    assert commit(host, changed, type="play")["room"]["playing"]

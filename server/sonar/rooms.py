@@ -733,7 +733,8 @@ async def leave_all(con: sqlite3.Connection, hub: Hub, user_id: str) -> None:
             log.exception("комната %s: выход при удалении аккаунта упал", room_id)
 
 
-async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, transport: int) -> None:
+async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, transport: int,
+                   pause_check: object = None) -> None:
     room, err, changed = join(con, room_id, conn.user_id, speed_supported=transport >= 2)
     if room is None:
         await conn.send(_error(room_id, err or "not_member"))
@@ -750,7 +751,11 @@ async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, 
     if changed:
         await hub.to_channel(channel(room_id), _state(room))
     else:
-        await conn.send(_state(room))
+        # Только прямой ответ на сверку, без записи в комнату и рассылки другим участникам.
+        state = _state(room)
+        if transport >= 2 and isinstance(pause_check, str) and re.fullmatch(r"[A-Za-z0-9-]{1,64}", pause_check):
+            state["pause_check"] = pause_check
+        await conn.send(state)
 
 
 async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op: dict,
@@ -798,7 +803,8 @@ async def handle(conn: Conn, msg: dict) -> None:
     con, hub, kind = st.con, st.hub, msg["type"]
     if kind == "room.join":
         version = msg.get("transport_version")
-        await _on_join(conn, con, hub, room_id, version if type(version) is int and version >= 2 else 1)
+        await _on_join(conn, con, hub, room_id, version if type(version) is int and version >= 2 else 1,
+                       msg.get("pause_check"))
     elif kind == "room.leave":
         await _on_op(conn, con, hub, room_id, {"type": "leave"})
     elif kind == "room.suggest" or kind == "room.op":

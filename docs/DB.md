@@ -1103,6 +1103,7 @@ CREATE TABLE rooms (
   playing       INTEGER NOT NULL DEFAULT 0,
   anchor_ts     INTEGER NOT NULL,               -- часы сервера, мс
   anchor_pos    INTEGER NOT NULL DEFAULT 0,     -- мс
+  speed_hundredths INTEGER NOT NULL DEFAULT 100, -- общая скорость, в сотых долях
   rev           INTEGER NOT NULL DEFAULT 1,     -- +1 на каждую принятую операцию, в одной транзакции с ней
   closed_at     INTEGER,                        -- закрыта; через 7 дней строка стирается (rooms.prune)
   created_at    INTEGER NOT NULL
