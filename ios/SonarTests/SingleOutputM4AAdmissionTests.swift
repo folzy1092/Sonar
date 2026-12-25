@@ -106,7 +106,7 @@ final class SingleOutputM4AAdmissionTests: XCTestCase {
     }
 
     func testLocalByteBoundsAndMalformedTablesRejected() {
-        rejects(fixture { movie(offset: 0) }, .malformed)
+        rejects(fixture { _ in movie(offset: 0) }, .malformed)
         rejects(fixture { movie(offset: $0, secondOffset: $0 + 1) }, .malformed)
         rejects(fixture { movie(offset: $0, secondOffset: $0 + 30) }, .malformed)
         rejects(fixture({ movie(offset: $0) }, payloadCount: 16), .malformed)

@@ -50,6 +50,20 @@ final class SingleOutputLocalDecoderTests: XCTestCase {
         return url
     }
 
+    // Keep non-Sendable AVFoundation objects in a single nonisolated async
+    // context; only the independent track-duration oracle crosses to XCTest.
+    private nonisolated static func nativeAACFrames(at url: URL, rate: Int32) async throws
+        -> (frames: Int64, exactComparison: Int32) {
+        let asset = AVURLAsset(url: url, options: [
+            AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
+        ])
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let range = try await track.load(.timeRange)
+        let frames = CMTimeConvertScale(range.duration, timescale: rate, method: .default)
+        return (frames.value, CMTimeCompare(range.duration, frames))
+    }
+
     private func exactBytes(_ url: URL) throws -> Int64 {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return try XCTUnwrap((attributes[.size] as? NSNumber)?.int64Value)
@@ -150,16 +164,10 @@ final class SingleOutputLocalDecoderTests: XCTestCase {
             XCTAssertGreaterThan(try SingleOutputM4AAdmission.inspect(url: url, expectedBytes: bytes).sampleCount, 0)
             let source = try await SingleOutputLocalDecoder.openAuthorizedDownload(at: url, expectedBytes: bytes)
             XCTAssertEqual(source.sourceSampleRate, rate)
-            let asset = AVURLAsset(url: url, options: [
-                AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
-            ])
-            let tracks = try await asset.loadTracks(withMediaType: .audio)
-            let track = try XCTUnwrap(tracks.first)
-            let range = try await track.load(.timeRange)
-            let frames = CMTimeConvertScale(range.duration, timescale: Int32(rate), method: .default)
-            XCTAssertEqual(CMTimeCompare(range.duration, frames), 0)
-            XCTAssertEqual(source.sourceFrameCount, frames.value)
-            XCTAssertEqual(source.frameCount, frames.value * 48_000 / Int64(rate))
+            let oracle = try await Self.nativeAACFrames(at: url, rate: Int32(rate))
+            XCTAssertEqual(oracle.exactComparison, 0)
+            XCTAssertEqual(source.sourceFrameCount, oracle.frames)
+            XCTAssertEqual(source.frameCount, oracle.frames * 48_000 / Int64(rate))
             XCTAssertLessThan(abs(source.sourceFrameCount - Int64(sourceFrames)), 4096,
                               "AAC encoder padding/trim must not create unexplained duration")
             var left: [Float] = [], right: [Float] = []
