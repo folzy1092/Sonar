@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import player_order, plays_import, sessions, sync
+from .. import player_order, playlist_quota, plays_import, sessions, sync
 from ..db import tx
 from ..sessions import Session
 from .auth import body as small_body
@@ -103,10 +103,14 @@ async def push(request: Request, s: Session = Depends(session)):
     liked: list = []
     # «Отправить на сервер» целиком, нажатое человеком, — единственный путь обойти защиту от массового удаления лайков
     with _session_write(request, s) as con:
+        ops, rejected = playlist_quota.partition(con, s.user_id, ops)
         rev, applied = sync.push(con, s.user_id, ops, liked, allow_mass_delete=data.get("allow_mass_delete") is True)
     for card in liked:
         request.app.state.webhooks.emit(s.user_id, "track.liked", card)
-    return {"rev": rev, "applied": applied}
+    result = {"rev": rev, "applied": applied}
+    if rejected:
+        result["rejected"] = rejected
+    return result
 
 
 @router.get("/sync/snapshot")
