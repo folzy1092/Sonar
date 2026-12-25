@@ -126,6 +126,25 @@ class SignedDecisionAfterDownloadTest {
     }
 
     @Test
+    fun betaHashChangedDuringCopyRejectsSameBuildAndSizeBeforeCommit() = runTest {
+        val first = decision(expiresAt = 900_000, channel = "beta")
+        val replacement = content.copyOf().apply { this[lastIndex] = (last() + 1).toByte() }
+        var published = first
+        val s = setup(first, { published }, session = { "test-session" }, afterCopy = {
+            published = decision(sha256 = sha(replacement), revision = 2, expiresAt = 900_000, channel = "beta")
+        })
+
+        s.installer.start(release(first))
+        advanceUntilIdle()
+
+        assertNotEquals(first.sha256, published.sha256)
+        assertEquals(InstallStage.Failed(UpdateChecker.DECISION_REPLACED), s.installer.stage.value)
+        assertTrue(s.system.committed.isEmpty())
+        assertTrue(s.accepted.isEmpty())
+        assertFalse(s.file.exists())
+    }
+
+    @Test
     fun `expired decision is renewed by a fresh one for the same file and the apk is kept`() = runTest {
         val original = decision(expiresAt = 1_000)
         val fresh = decision(expiresAt = 900_000, revision = 2)
