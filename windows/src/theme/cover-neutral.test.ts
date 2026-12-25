@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  coverPalette, COVER_STRENGTHS, keepsContrast, pickAccent, pickBase, readable, rgbToOklch, SURFACES, themeFrom, TINTS,
+  contrast, coverPalette, COVER_STRENGTHS, keepsContrast, pickAccent, pickBase, readable, rgbToOklch, SURFACES, themeFrom, TINTS,
   type RGB, type Surface,
 } from './palette'
 import { colorOf, colorSources, theme } from './theme.svelte'
@@ -59,6 +59,41 @@ describe('площадь цвета на обложке', () => {
     expect(duo).toMatchObject({ base: blue, accent: red, automaticNeutral: false })
     const gold = coverPalette([...pixels(gray, 20), ...pixels(yellow, 80), ...pixels(gray, 1500, 0)])
     expect(gold).toMatchObject({ base: yellow, accent: yellow })
+  })
+
+  it('не теряет медиану цветности, когда на стартовых точках кластеров лежат серые полосы', () => {
+    // Поля одинаковой площади, разделители серые. В среднем RGB тоже серый,
+    // но у 58 из 64 столбцов цветность выше порога.
+    const warm: RGB = [72, 20, 23]
+    const cold: RGB = [20, 72, 69]
+    const stripe: RGB = [46, 46, 46]
+    const rows = Array.from({ length: 64 * 64 }, (_, i) => {
+      const x = i % 64
+      const edge = x === 0 || x === 63 || x % 13 === 12
+      return [...(edge ? stripe : i < 2048 ? warm : cold), 255]
+    })
+    for (const order of [rows, [...rows].reverse()]) {
+      const info = coverPalette(new Uint8ClampedArray(order.flat()))!
+      expect(info.automaticNeutral).toBe(false)
+      expect([warm, cold]).toContainEqual(info.accent)
+      for (const light of [true, false]) {
+        const result = themeFrom(info.accent, 'classic', light, {
+          lightness: info.lightness, strength: 'strong', confirmedColor: true,
+        })
+        expect(result.lch.bg.c).toBeGreaterThan(0)
+        expect(contrast(result.accent, result.ink)).toBeGreaterThanOrEqual(4.5)
+        expect(keepsContrast(result, themeFrom(null, 'classic', light))).toBe(true)
+      }
+    }
+  })
+
+  it('не передаёт в CSS испорченные компоненты цвета', () => {
+    const good: RGB = [42, 60, 91]
+    for (const invalid of [[NaN, 20, 23], [20, 256, 24], [8, -1, 240], [2, Infinity, 5]] as RGB[]) {
+      expect(themeFrom(invalid).vars).toEqual(themeFrom(null).vars)
+      expect(themeFrom(good, 'classic', false, null, { tint: 'duo', tone: invalid }).vars)
+        .toEqual(themeFrom(good, 'classic', false).vars)
+    }
   })
 
   it('нижняя медиана покрытия гасит фон светлого портрета, не стирая локальную палитру картинки', () => {
@@ -287,6 +322,21 @@ it('после таймаута старый цвет не возвращает�
     expect(classes.has('neutral-cover')).toBe(false)
     expect(theme.accent).toEqual([72, 20, 23])
     expect(vars.get('--player-matte-dark')).not.toMatch(/0\.000 0/)
+    // При возврате к прежнему адресу повторная загрузка может опередить первую.
+    const old = load('same-url')
+    await load('replacement')
+    const fresh = load('same-url')
+    data = pixels([42, 60, 149], 50)
+    requests[11].onload!(new Event('load'))
+    await fresh
+    const coldBg = vars.get('--bg')
+    data = pixels([72, 20, 23], 50)
+    requests[10].onload!(new Event('load'))
+    await old
+    expect(vars.get('--bg')).toBe(coldBg)
+    expect(await colorOf('same-url')).toEqual([42, 60, 149])
+    await load('same-url')
+    expect(vars.get('--bg')).toBe(coldBg)
     await load(null)
     expect(classes.has('neutral-cover')).toBe(false)
   } finally {
