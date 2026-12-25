@@ -148,7 +148,7 @@ final class DownloadStore {
 
     /// One immutable local-file admission snapshot. No URL can be supplied by a playback caller.
     /// A missing, replaced, truncated or symlinked file invalidates the snapshot. Do not log paths/IDs.
-    struct SingleOutputAuthorization: Sendable {
+    struct SingleOutputAuthorization: Sendable, Equatable {
         let ref: String
         let url: URL
         let bytes: Int64
@@ -192,6 +192,15 @@ final class DownloadStore {
               url.standardizedFileURL.deletingLastPathComponent().path == directory.standardizedFileURL.path,
               url.resolvingSymlinksInPath().deletingLastPathComponent().path == directory.resolvingSymlinksInPath().path else { return nil }
         return SingleOutputAuthorization(ref: ref, url: url, bytes: entry.bytes)
+    }
+
+    /// Revalidate only this already-admitted index row (no whole-inventory scan).
+    /// A failed explicit deletion must revoke authorization even if bytes survive.
+    func retainsRenderAuthorization(_ file: SingleOutputAuthorization) -> Bool {
+        guard let entry = entries[file.ref], entry.track.ref == file.ref,
+              progress[file.ref] == nil, entry.bytes == file.bytes,
+              directory.appendingPathComponent(entry.file) == file.url else { return false }
+        return file.isCurrent()
     }
 
     /// Качество скачанного — для плашки в плеере.

@@ -58,6 +58,9 @@ final class WaveCache {
     private var lastUpcoming: [Track] = []
     private var lastCurrent: Track?
     private var lastEnabled = false
+    private var hasRetentionPolicy = false
+    private var renderPins: Set<String> = []
+    private var releasedPinsNeedPrune = false
 
     init() {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -70,8 +73,27 @@ final class WaveCache {
 
     var renderRefs: Set<String> { Set(store.downloaded.map(\.ref)) }
 
+    /// Only actual cache-owned files from the live graph slots, not other stores
+    /// containing the same ref. Called on control-side exact slot membership changes.
+    func setRenderFiles(_ files: [DownloadStore.SingleOutputAuthorization]) {
+        let next = Set(files.compactMap { file in store.localURL(file.ref) == file.url ? file.ref : nil })
+        guard next != renderPins else { return }
+        let released = !renderPins.subtracting(next).isEmpty
+        renderPins = next
+        if released, hasRetentionPolicy { releasedPinsNeedPrune = true; flushReleasedRenderPins() }
+    }
+
+    func flushReleasedRenderPins() {
+        guard releasedPinsNeedPrune, !OfflineFlag.isOn else { return }
+        prune()
+    }
+
     func renderFile(_ ref: String) -> DownloadStore.SingleOutputAuthorization? {
         store.singleOutputAuthorization(ref: ref)
+    }
+
+    func retainsRenderAuthorization(_ file: DownloadStore.SingleOutputAuthorization) -> Bool {
+        store.retainsRenderAuthorization(file)
     }
 
     func localURL(_ ref: String) -> URL? {
@@ -106,19 +128,27 @@ final class WaveCache {
         lastUpcoming = upcoming
         lastCurrent = current
         lastEnabled = enabled
-        let plan = WaveCachePlan.plan(upcoming: upcoming.map(\.ref), current: current?.ref,
-                                      cached: Set(store.downloaded.map(\.ref)),
-                                      downloaded: Set(DownloadStore.shared.downloaded.map(\.ref)),
-                                      attempted: attempted, enabled: enabled)
-        for ref in plan.evict { store.remove(ref) }
+        hasRetentionPolicy = true
+        let plan = prune()
         let byRef = Dictionary(upcoming.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         queue = plan.fetch.compactMap { byRef[$0] }
         startPump()
     }
 
+    @discardableResult
+    private func prune() -> WaveCachePlan.Plan {
+        releasedPinsNeedPrune = false
+        let plan = WaveCachePlan.plan(upcoming: lastUpcoming.map(\.ref), current: lastCurrent?.ref,
+                                      cached: Set(store.downloaded.map(\.ref)),
+                                      downloaded: Set(DownloadStore.shared.downloaded.map(\.ref)),
+                                      attempted: attempted, enabled: lastEnabled, pinned: renderPins)
+        for ref in plan.evict { store.remove(ref) }
+        return plan
+    }
+
     /// Сеть сменилась (пришёл Wi‑Fi) — продолжить с тем же «Далее».
     private func reapply() {
-        guard lastEnabled else { return }
+        guard lastEnabled else { flushReleasedRenderPins(); return }
         update(upcoming: lastUpcoming, current: lastCurrent, isWave: true, enabled: true)
     }
 

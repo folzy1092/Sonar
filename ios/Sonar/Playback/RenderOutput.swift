@@ -38,7 +38,7 @@ final class RenderVoice: @unchecked Sendable {
     deinit { context.unprepare() }
 
     func add(_ stream: RenderStream, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ count: Int) {
-        guard playing.load(ordering: .acquiring) else { return }
+        guard playing.load(ordering: .acquiring), !stream.failed.load(ordering: .acquiring) else { return }
         let planes = scratch.floatChannelData!
         let start = Int64(stream.position.load(ordering: .relaxed))
         let n = stream.render(planes[0], planes[1], count: count, target: rate.load(ordering: .relaxed),
@@ -189,6 +189,11 @@ final class RenderOutput {
     let bus = RenderBus()
     let engine = AVAudioEngine()
     private(set) var slots: [RenderDeck?] = [nil, nil]
+    /// Control-side observer; only actual occupied slots convey cache ownership.
+    var onOwnedFilesChanged: (@MainActor ([RenderStream.File]) -> Void)? {
+        didSet { notifyOwnedFiles() }
+    }
+    private func notifyOwnedFiles() { onOwnedFilesChanged?(slots.compactMap { $0?.file }) }
 
     init() {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
@@ -199,9 +204,13 @@ final class RenderOutput {
 
     func install(_ deck: RenderDeck) {
         let slot = deck.slot
-        if let old = slots[slot], old !== deck { release(old) }
+        let ownerChanged = slots[slot] !== deck
+        // Replace atomically on the owner side. Don't transiently release a pin
+        // when replacing the same ref in the same slot (seek keeps the owner).
+        if let old = slots[slot], old !== deck { old.invalidate() }
         slots[slot] = deck
         bus.install(.init(deck.voice, deck.stream), at: slot)
+        if ownerChanged { notifyOwnedFiles() }
     }
 
     func release(_ deck: RenderDeck) {
@@ -209,6 +218,15 @@ final class RenderOutput {
         deck.invalidate()
         slots[deck.slot] = nil
         bus.install(nil, at: deck.slot)
+        notifyOwnedFiles()
+    }
+
+    /// The active B keeps its source and fades to unity in 480 frames. A is
+    /// removed by exact slot identity before pause/resume can replay the old tail.
+    func cancelPlainTail(_ tail: RenderDeck, keeping active: RenderDeck) {
+        guard tail !== active, slots[active.slot] === active, slots[tail.slot] === tail else { return }
+        active.voice.finishFadeIn()
+        release(tail)
     }
 
     func start() throws {

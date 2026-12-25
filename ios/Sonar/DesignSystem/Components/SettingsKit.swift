@@ -14,7 +14,7 @@ struct ScreenHeader: View {
                     .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .frame(width: 50, height: 50)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background { GlassFill(shape: Circle()) }
                     .overlay(Circle().strokeBorder(Theme.line))
             }
             .buttonStyle(PressableStyle(scale: 0.92))
@@ -24,7 +24,7 @@ struct ScreenHeader: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: 50)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background { GlassFill(shape: Capsule()) }
                 .overlay(Capsule().strokeBorder(Theme.line))
         }
         .padding(.horizontal, Theme.gutter)

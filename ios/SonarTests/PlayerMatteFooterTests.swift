@@ -5,7 +5,7 @@ import XCTest
 final class PlayerMatteFooterTests: XCTestCase {
     func testCompactNormalWidthKeepsQueueBetweenTimeLabels() {
         let arrange = PlayerFooterGeometry.arrange(width: 320 - 2 * 24, leading: 25, trailing: 32)
-        XCTAssertEqual(arrange, .init(inline: true, queueWidth: 188))
+        XCTAssertEqual(arrange, .init(inline: true, queueWidth: 192))
     }
 
     func testAsymmetricTimesReserveTheLargerWidthOnBothSides() {
@@ -16,9 +16,28 @@ final class PlayerMatteFooterTests: XCTestCase {
 
     func testLargeTypeAndNarrowWidthStackWithoutWideningTimingRow() {
         let accessible = PlayerFooterGeometry.arrange(width: 320 - 2 * 24, leading: 73, trailing: 76)
-        XCTAssertEqual(accessible, .init(inline: false, queueWidth: 188))
+        XCTAssertEqual(accessible, .init(inline: false, queueWidth: 272))
         let narrow = PlayerFooterGeometry.arrange(width: 160, leading: 41, trailing: 39)
         XCTAssertEqual(narrow, .init(inline: false, queueWidth: 160))
+    }
+
+    func testQueueUsesSpareSpaceWithoutMovingOrTouchingTimes() {
+        let gap = PlayerFooterGeometry.columnGap
+        for width in [CGFloat(272), 320, 345, 393, 600] {
+            for leading in [CGFloat(20), 32, 60] {
+                for trailing in [CGFloat(20), 32, 70] {
+                    let result = PlayerFooterGeometry.arrange(width: width, leading: leading, trailing: trailing)
+                    XCTAssertLessThanOrEqual(result.queueWidth, width)
+                    XCTAssertLessThanOrEqual(result.queueWidth, 280)
+                    if result.inline {
+                        XCTAssertEqual(result.queueWidth, min(280, width - 2 * max(leading, trailing) - 2 * gap))
+                        XCTAssertGreaterThanOrEqual((width - result.queueWidth) / 2, max(leading, trailing) + gap)
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(PlayerFooterGeometry.arrange(width: 345, leading: 25, trailing: 32).queueWidth, 265)
+        XCTAssertEqual(PlayerFooterGeometry.arrange(width: 600, leading: 25, trailing: 32).queueWidth, 280)
     }
 
     func testTimingButtonDoesNotClaimTheOverflowingSliderTouchArea() {

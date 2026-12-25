@@ -34,14 +34,14 @@ struct PlayerViewSettingsView: View {
             }
             .cascade(1)
 
-            PlayerCard(title: t("player-surface::Материал плеера"),
+            PlayerCard(title: t("player-surface::Материал интерфейса и плеера"),
                        footer: surface.material == .glass && (reduceTransparency || contrast == .increased)
                          ? t("player-surface::Системные настройки требуют матовый фон") : nil) {
                 ChoiceTiles(items: [
                     ChoiceItem(id: "matte", icon: .square, title: t("player-surface::Матовый")),
                     ChoiceItem(id: "glass", icon: .layers, title: t("player-surface::Стекло")),
                 ], selected: surface.material.rawValue, height: 80) { raw in
-                    settings.set(PlayerSurfaceMaterial.key, .string(PlayerSurfaceMaterial.resolve(raw).rawValue))
+                    PlayerSurfacePreferences.setMaterial(PlayerSurfaceMaterial.resolve(raw), in: settings)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)

@@ -4,7 +4,7 @@ import UIKit
 // Общие детали экранов Интерфейса (Вид, Вкладки, Профиль) — в стиле «Мини-плеера»
 // (`MiniPlayerSettingsView`): шапка «‹ · Название», плитки, карточки со строками, нижние листы выбора.
 
-/// Экран: круглая «Назад» и капсула-заголовок, прокрутка (сворачивает нижнюю панель), прозрачный фон
+/// Экран: закреплённые круглая «Назад» и капсула-заголовок, прокрутка (сворачивает нижнюю панель), прозрачный фон
 /// поверх фона приложения.
 struct LookScreen<Content: View>: View {
     let title: String
@@ -13,29 +13,34 @@ struct LookScreen<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Text(title)
-                        .sonarFont(.sub, weight: .semibold)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .background(Theme.raised.opacity(0.92), in: Capsule())
-                }
-                .padding(.top, 8)
-                content
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                Text(title)
+                    .sonarFont(.sub, weight: .semibold)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background { GlassFill(shape: Capsule()) }
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, BottomChrome.rootListInset)
-        }
-        .scrollIndicators(.hidden)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
-            chrome.scrolled(to: offset)
+            .padding(.top, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    content
+                }
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 18)
+                .padding(.bottom, BottomChrome.rootListInset)
+            }
+            .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
+                chrome.scrolled(to: offset)
+            }
         }
         .pageBackground()
-        .statusBarBackdrop(page: true)
         .toolbar(.hidden, for: .navigationBar)
     }
 }
@@ -275,40 +280,15 @@ extension View {
 
 // MARK: - Стекло
 
-/// Заливка панели по настройкам Вида: «Прозрачность» выключена — плотная поверхность темы; включена —
-/// размытие по типу стекла (Ультра — тонкое, Баланс — плотнее, Без размытия — нет) и поверхность с
-/// альфой по непрозрачности (`appearance.opacity`, 15–100 %).
+/// Та же поверхность, что у плеера: выбор материала/непрозрачности общий, роль сохраняет оттенок вкладок.
 struct GlassFill<S: Shape>: View {
     let shape: S
-    var tint: Color?
-    @Environment(SettingsStore.self) private var settings
-
-    /// Непрозрачность заливки поверх стекла: без «Прозрачности» — 1, иначе по `appearance.opacity`
-    /// (с размытием — чуть меньше, его и так видно). Ею же гаснет фон-обложка мини-плеера.
-    @MainActor
-    static func alpha(_ settings: SettingsStore) -> Double {
-        guard settings.bool(LookKey.glass) else { return 1 }
-        let type = GlassType(rawValue: settings.string(LookKey.glassType)) ?? .ultra
-        let opacity = min(1, max(0.15, settings.number(LookKey.opacity, fallback: 80) / 100))
-        return type == .noBlur ? opacity : opacity * 0.78
-    }
+    var adapted = false
+    var overScrollingContent = false
 
     var body: some View {
-        let glass = settings.bool(LookKey.glass)
-        let type = GlassType(rawValue: settings.string(LookKey.glassType)) ?? .ultra
-        let color = tint ?? Theme.surface
-        ZStack {
-            if glass {
-                switch type {
-                case .ultra: shape.fill(.ultraThinMaterial)
-                case .balance: shape.fill(.regularMaterial)
-                case .noBlur: EmptyView()
-                }
-            }
-            shape.fill(color.opacity(Self.alpha(settings)))
-        }
-        .animation(Motion.spring, value: glass)
-        .animation(Motion.spring, value: type)
+        PlayerSurfaceFill(shape: shape, role: adapted ? .chromePalette : .chrome,
+                          overScrollingContent: overScrollingContent)
     }
 }
 

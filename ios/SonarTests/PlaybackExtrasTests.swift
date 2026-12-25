@@ -170,6 +170,22 @@ final class PlaybackExtrasTests: XCTestCase {
                                           enabled: true).fetch, ["sc:1"], "без повторов")
     }
 
+    func testOwnedWaveTailSurvivesPromotionAndDisabledCacheUntilExactRelease() {
+        let cached: Set<String> = ["a", "b", "c", "old"]
+        let active = WaveCachePlan.plan(upcoming: ["c"], current: "b", cached: cached,
+            downloaded: [], attempted: [], enabled: true, pinned: ["a", "b"])
+        XCTAssertEqual(active.evict, ["old"])
+        let retired = WaveCachePlan.plan(upcoming: ["c"], current: "b", cached: cached,
+            downloaded: [], attempted: [], enabled: true, pinned: ["b"])
+        XCTAssertEqual(retired.evict, ["a", "old"])
+        let disabled = WaveCachePlan.plan(upcoming: ["c"], current: "b", cached: cached,
+            downloaded: [], attempted: [], enabled: false, pinned: ["a", "b"])
+        XCTAssertEqual(disabled.evict, ["c", "old"])
+        XCTAssertTrue(disabled.fetch.isEmpty)
+        XCTAssertEqual(WaveCachePlan.plan(upcoming: [], current: nil, cached: cached,
+            downloaded: [], attempted: [], enabled: false).evict, cached.sorted())
+    }
+
     func testNextPlayableOffline() {
         let refs = ["a", "b", "c", "d"]
         XCTAssertEqual(WaveCachePlan.nextPlayable(from: 0, refs: refs, isLocal: { $0 == "c" }), 2)

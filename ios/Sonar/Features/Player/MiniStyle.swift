@@ -148,7 +148,7 @@ struct MiniStyle: Equatable {
     }
 }
 
-/// Existing MiniStyle chooses the tint/artwork source and geometry; local player material chooses the fill.
+/// MiniStyle выбирает оттенок, обложку и геометрию; материал общий с остальным интерфейсом.
 struct MiniPlayerSurface: View {
     var height: CGFloat = BottomChrome.miniHeight
     var pageTrack: Track? = nil

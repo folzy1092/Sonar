@@ -66,10 +66,21 @@ protocol BlendDeckControl: AnyObject {
     /// `done` — когда перемотка кончилась (на главном акторе): задержка от запроса, с; nil — перемотка не вышла
     /// (элемент не готов или её отменила другая).
     func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
+    /// Optional commit-time authorization for async prepared renderer replacement. Legacy
+    /// AVPlayer seeks keep their existing admission policy; the native renderer must recheck.
+    func blendSeek(toSec sec: Double, ifStillQuiet: @escaping @MainActor @Sendable () -> Bool,
+                   done: @escaping @MainActor @Sendable (Double?) -> Void)
     /// Confirm the paused B's cue position and completed media preroll. On success
     /// return seek latency (zero if already positioned); do not include preroll time.
     /// Nil means readiness could not be established for this item.
     func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
+}
+
+extension BlendDeckControl {
+    func blendSeek(toSec sec: Double, ifStillQuiet: @escaping @MainActor @Sendable () -> Bool,
+                   done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        blendSeek(toSec: sec, done: done)
+    }
 }
 
 @MainActor
@@ -284,6 +295,7 @@ final class BlendController {
         var cue = Cue.idle
         /// Идёт перемотка B (`blendSeek`): пока она не кончилась, фазу не меряем.
         var seeking = false
+        var rollingPermitEpoch = 0
         /// B реально поехал (время файла пошло) — до этого фазу не меряем: после `play()` время ещё стоит.
         var bRolling = false
         var rollingAt = 0.0
@@ -413,6 +425,7 @@ final class BlendController {
     func pause() {
         guard let l = live, !l.paused, l.settleFrom == nil else { return }
         l.paused = true
+        l.rollingPermitEpoch &+= 1 // a pending prepared correction cannot cross a user pause
         l.pausedAt = host.now()
         l.missingOutputSince = nil
         stopTimer()
@@ -999,12 +1012,33 @@ final class BlendController {
                 // цель берём на такт, где сетка будет к её концу (провал + замеренная задержка), иначе B садится позади
                 let leadBars = (Self.dipSec + seekLatencyEstSec) / max(1e-3, secPerBar)
                 let aimMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: bar + leadBars)
-                deck.blendSeek(toSec: aimMs / 1000) { [weak self, weak l] latency in
-                    guard let self, let l else { return }
+                let seekNumber = l.seeks
+                let permitEpoch = l.rollingPermitEpoch
+                let key = pair.key
+                let plan = pair.plan
+                let a = pair.deckA
+                deck.blendSeek(toSec: aimMs / 1000, ifStillQuiet: { [weak self, weak l, weak deck, weak a] in
+                    guard let self, let l, let deck, let a, self.live === l,
+                          l.seeking, l.seeks == seekNumber, l.rollingPermitEpoch == permitEpoch,
+                          l.bRolling, !l.paused, !l.promoted,
+                          l.settleFrom == nil, !deck.isPaused, !a.isPaused,
+                          l.deckB === deck, let current = self.pair,
+                          current.key == key, current.plan == plan, current.deckA === a,
+                          self.host.now() - l.lastSeekAt < 3 else { return false }
+                    let map = BlendBarMap.b(current.plan, current.anB)
+                    let aBar = self.barOfA(current)
+                    let bBar = map.bar(atMs: deck.currentTime * 1000)
+                    let destinationBar = map.bar(atMs: aimMs)
+                    guard aBar < current.curves.promoteBar else { return false }
+                    return Self.rollingCorrectionQuiet(curves: current.curves, aBar: aBar,
+                        bBar: bBar, destinationBar: destinationBar,
+                        aMsPerBar: BlendPlanner.barMs(current.anA), bMsPerBar: map.msPerBar)
+                }, done: { [weak self, weak l] latency in
+                    guard let self, let l, self.live === l, l.seeks == seekNumber,
+                          let pair = self.pair else { return }
                     l.seeking = false
-                    guard self.live === l, let pair = self.pair else { return }
                     self.noteSeek(pair, l, what: "перемотка B", latency: latency)
-                }
+                })
                 return
             }
         }
@@ -1021,6 +1055,43 @@ final class BlendController {
         // (1958/1980). Keep reporting phase error, but don't immediately retune the renderer.
         guard now - l.rollingAt >= Self.rateStartupGuardSec else { return }
         regulate(l, deck, base: base, errMs: errMs, now: now)
+    }
+
+    /// Commit-time quiet proof for rolling PCM replacement: the A-based planned bar, B's
+    /// actual media-mapped bar, and the proposed destination must all stay below threshold.
+    /// Check every curve knot as well as endpoints (a short peak may lie inside the interval).
+    /// Raw B gain bounds trimmed gain from above. Conservative 200ms at the renderer's maximum
+    /// supported 4x covers a native quantum and control scheduling margin; not acoustic proof.
+    static func rollingCorrectionQuiet(curves: BlendCurves, aBar: Double, bBar: Double,
+                                       destinationBar: Double, aMsPerBar: Double, bMsPerBar: Double) -> Bool {
+        guard [aBar, bBar, destinationBar, aMsPerBar, bMsPerBar].allSatisfy(\.isFinite),
+              aMsPerBar > 0, bMsPerBar > 0 else { return false }
+        let marginMs = 800.0
+        func quiet(_ bar: Double, msPerBar: Double) -> Bool {
+            let lo = bar - marginMs / msPerBar, hi = bar + marginMs / msPerBar
+            guard lo.isFinite, hi.isFinite, hi < curves.promoteBar else { return false }
+            let points = curves.b[.gain] ?? []
+            func under(_ at: Double) -> Bool {
+                let gain = BlendMix.valueAt(points, rest: curves.rest[.gain], bar: at)
+                return gain.isFinite && gain >= 0 && gain < audibleGain
+            }
+            guard under(lo), under(hi), points.allSatisfy({ point in
+                point.bar.isFinite && point.v.isFinite && point.v >= 0 &&
+                    (!(lo...hi).contains(point.bar) || point.v < audibleGain)
+            }) else { return false }
+            // Equal-power interpolation can peak ABOVE both endpoints. Check its
+            // analytic interior maximum as well, including partial segments.
+            for (from, to) in zip(points, points.dropFirst()) {
+                guard from.bar <= to.bar else { return false }
+                guard to.shape == .eq, to.bar > from.bar else { continue }
+                let x = atan2(to.v, from.v) / (.pi / 2)
+                let peakBar = from.bar + (to.bar - from.bar) * x
+                if (lo...hi).contains(peakBar), !under(peakBar) { return false }
+            }
+            return true
+        }
+        return quiet(aBar, msPerBar: aMsPerBar) && quiet(bBar, msPerBar: bMsPerBar)
+            && quiet(destinationBar, msPerBar: bMsPerBar)
     }
 
     /// Регулятор скорости B: мёртвая зона, цель — `|err|/1000` (не больше `corrMax`) со знаком ошибки; к цели идём

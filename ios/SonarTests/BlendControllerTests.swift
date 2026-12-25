@@ -6,6 +6,31 @@ import XCTest
 // преролл и тихий старт B, A текущий до промоута, промоут без `load()`, пауза, «Следующий», ошибка B, откат при
 // поздней загрузке, фаза сходится, выключение не рвёт идущий переход, «Другой момент», «К переходу».
 
+final class RollingCorrectionQuietTests: XCTestCase {
+    @MainActor func testDelayedCorrectionNeedsQuietPlanActualAndDestinationAndNoInteriorPeak() {
+        var c = BlendCurves(a: [:], b: [.gain: [
+            .init(bar: 0, v: 0, shape: .lin), .init(bar: 2, v: 0.05, shape: .lin),
+            .init(bar: 3, v: 0.3, shape: .lin), .init(bar: 4, v: 0.05, shape: .lin),
+            .init(bar: 8, v: 1, shape: .lin)
+        ]], promoteBar: 8, endBar: 8, echoDelaySec: 0, rest: BlendMix.restValues(nyquist: 24_000))
+        func allowed(_ a: Double, _ b: Double, _ dest: Double) -> Bool {
+            BlendController.rollingCorrectionQuiet(curves: c, aBar: a, bBar: b, destinationBar: dest,
+                                                   aMsPerBar: 2000, bMsPerBar: 2000)
+        }
+        XCTAssertTrue(allowed(1, 1, 1)) // early completion
+        XCTAssertFalse(allowed(3, 1, 1)) // delayed A program now audible
+        XCTAssertFalse(allowed(1, 3, 1)) // actual B source is already audible
+        XCTAssertFalse(allowed(1, 1, 3)) // new source position would be audible
+        XCTAssertFalse(allowed(7.8, 1, 1)) // handoff fence
+        XCTAssertFalse(allowed(.nan, 1, 1))
+        c.b[.gain] = [.init(bar: 0, v: 0, shape: .lin), .init(bar: 1, v: 0.25, shape: .lin),
+                      .init(bar: 1.1, v: 0, shape: .lin), .init(bar: 2, v: 0, shape: .lin)]
+        XCTAssertFalse(allowed(1, 1, 1)) // endpoints alone would miss the peak
+        c.b[.gain] = [.init(bar: 0.6, v: 0.08, shape: .lin), .init(bar: 1.4, v: 0.08, shape: .eq)]
+        XCTAssertFalse(allowed(1, 1, 1)) // equal-power interior > 0.1, both endpoints quiet
+    }
+}
+
 private let step = 0.05
 
 private extension Double {
@@ -119,6 +144,13 @@ private final class FakeDeck: BlendDeckControl {
     }
 
     func blendShift(_ ratio: Double) { shift = ratio }
+
+    private(set) var rollingPermit: (@MainActor @Sendable () -> Bool)?
+    func blendSeek(toSec sec: Double, ifStillQuiet: @escaping @MainActor @Sendable () -> Bool,
+                   done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        rollingPermit = ifStillQuiet // Inspect the exact controller closure; emulate legacy seek as before.
+        blendSeek(toSec: sec, done: done)
+    }
 
     func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
         seekTargets.append(sec)
@@ -630,6 +662,33 @@ final class BlendControllerTests: XCTestCase {
         s.advance(0.5)
         XCTAssertEqual(b.seekTargets.count, 1)
         XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
+    }
+
+    func testRollingCorrectionPermitRevokedByPauseCancellationAndLateCompletion() throws {
+        for cancel in [false, true] {
+            let s = Rig(.init(type: .smooth, seekLatencySec: 2))
+            try s.toPreroll()
+            try s.until { s.bPlaying }
+            let b = try XCTUnwrap(s.deckB)
+            try s.untilRolling(b)
+            b.currentTime += 0.5
+            s.advance(step)
+            XCTAssertEqual(b.seekTargets.count, 1)
+            let permit = try XCTUnwrap(b.rollingPermit)
+            if cancel {
+                s.ctl.cancel()
+                XCTAssertFalse(permit())
+            } else {
+                // The exact async permission cannot survive a pause/resume, even if the
+                // same live pair survives; a new correction must receive a new permit.
+                s.ctl.pause()
+                XCTAssertFalse(permit())
+                s.ctl.resume()
+                XCTAssertFalse(permit())
+                s.advance(1.1)
+                XCTAssertFalse(permit())
+            }
+        }
     }
 
     /// Перемотка B — через `blendSeek` (провал громкости 10 мс внутри дека), цель — сетка на такте, где она будет к

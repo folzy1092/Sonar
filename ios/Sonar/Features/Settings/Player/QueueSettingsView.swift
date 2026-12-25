@@ -33,8 +33,8 @@ struct QueueSettingsView: View {
             .cascade(1)
 
             PlayerCard {
-                PlayerToggleRow(icon: .next, title: "Предпросмотр следующего",
-                                subtitle: "За 10 секунд до конца показываем «Дальше» с названием следующего в мини-плеере и плеере",
+                PlayerToggleRow(icon: .next, title: t("Предпросмотр следующего"),
+                                subtitle: t("player-surface::В мини-плеере за 10 секунд до конца показывается следующий трек"),
                                 isOn: flag("queue.preview"))
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .listExpand, title: "Авто похожие",

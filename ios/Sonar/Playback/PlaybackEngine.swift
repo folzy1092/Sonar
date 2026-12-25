@@ -201,6 +201,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var renderPreload: Task<Void, Never>?
     @ObservationIgnored private var renderRequest = 0
     @ObservationIgnored private var renderRevision = 0
+    @ObservationIgnored private var renderAccountID: String?
     @ObservationIgnored private var plainNext: RenderDeck?
     @ObservationIgnored private var renderTail: RenderDeck?
     @ObservationIgnored private var privateRoute = false
@@ -437,25 +438,29 @@ final class PlaybackEngine {
 
     // Observe the existing exact seek; never start playback or introduce a second seek. Route/resume can rearm
     // while it is outstanding. Keep polling, but suppress every pre-completion block in that interval.
-    private func seekWatchingOutput(to time: CMTime) {
-        guard let item = currentItem, player.currentItem === item else {
-            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-            return
-        }
+    @discardableResult
+    private func seekWatchingOutput(to time: CMTime, item: AVPlayerItem, generation: Int, slot: Int) -> Bool {
+        // AVQueuePlayer may already have advanced natively, or still retain the previous item
+        // while the requested track resolves. Never seek whichever item happens to be current.
+        guard loadToken == generation, active == slot, currentItem === item,
+              decks[slot].currentItem === item else { return false }
         outputSeekSequence &+= 1
-        let ticket = outputSeekSequence, generation = loadToken, owner = ObjectIdentifier(item)
+        let ticket = outputSeekSequence, owner = ObjectIdentifier(item)
         outputSeekPending = ticket
         armOutputWatch()
-        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        // AVPlayerItem's exact seek remains bound to this item even if the native queue advances
+        // immediately after the ownership check. No second/automatic seek is introduced.
+        item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.outputSeekPending == ticket, self.loadToken == generation,
+                guard let self, self.outputSeekPending == ticket, self.loadToken == generation, self.active == slot,
                       let current = self.currentItem, ObjectIdentifier(current) == owner,
-                      self.player.currentItem === current else { return }
+                      self.decks[slot].currentItem === current else { return }
                 self.outputSeekPending = nil
                 // Finished OR cancelled: only evidence captured after this callback can describe current output.
                 self.armOutputWatch()
             }
         }
+        return true
     }
 
     private func noteOutput(_ trace: PlaybackTrace.Attempt, item: AVPlayerItem, now: Double,
@@ -752,6 +757,13 @@ final class PlaybackEngine {
     @ObservationIgnored private var playingBeforeInterruption = false
     /// Восстановленный трек (ref) начнётся с этой секунды; другой трек — с начала.
     @ObservationIgnored private var pendingStart: (ref: String, seconds: Double)?
+    /// User seek while no logical item is attached. Exact selection, not merely ref (duplicates exist).
+    @ObservationIgnored private var pendingLegacySeek: PlaybackLegacyOwnership.PendingSeek?
+    private var legacySelection: PlaybackLegacyOwnership.Selection? {
+        guard order.indices.contains(pos), let current else { return nil }
+        // Shuffle changes display position, not this occurrence within the same queue.
+        return .init(generation: loadToken, slot: active, queue: queueId, trackIndex: order[pos], ref: current.ref)
+    }
     @ObservationIgnored private let snapshotStore = PlaybackSnapshotStore()
     /// Запись снимка очереди на диск: последовательная, по номерам (`SnapshotWriter`); открывается в `restore()`.
     @ObservationIgnored private lazy var snapshotWriter = SnapshotWriter(.init(
@@ -844,10 +856,9 @@ final class PlaybackEngine {
         }
         for (index, deck) in decks.enumerated() {
             deck.automaticallyWaitsToMinimizeStalling = true
-            timeObservers.append(deck.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
+            timeObservers.append(deck.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.traceProgress(time, on: index)
-                    self?.tick(time, deck: index)
+                    self?.tick(deck: index)
                 }
             })
             // состояние «играет» — только у текущей деки (уходящая на паузе ничего не значит)
@@ -1249,7 +1260,8 @@ final class PlaybackEngine {
         closeStagedRetire()
         logMarkedAction("resume")
         Journal.shared.action(.play)
-        guard current != nil, !playbackBlocked, !holdsOfflineStop else { return }
+        guard current != nil, !playbackBlocked, !holdsOfflineStop,
+              !PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: inRoom) else { return }
         touch()
         sessionActivation.endedInterruption() // explicit Play can retry even if iOS omitted .ended
         pausedOutsideRoom = false
@@ -1288,12 +1300,31 @@ final class PlaybackEngine {
         lastPlayingGeneration = nil
         pausedOutsideRoom = true
         stopOutgoing()
+        // The plain graph overlap is the same outgoing-tail contract as native
+        // crossfade: explicit Pause discards A, rather than replaying it on Resume.
+        if renderTail != nil { cancelPlain() }
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
         if blend.phase == .promoting { blend.abort() } else { blend.pause() }
         pauseRender()
         player.pause()
         // возврат скорости после сведения — сейчас и тихо: дек уже стоит, «Играть» поедет на цели; паузу не снимает
         rateReturn.settle()
+    }
+
+    /// Remote ownership includes a local Play request which is still resolving.
+    /// Pausing only isPlaying misses that request and lets its async completion start audio.
+    func suspendForRemoteControl() {
+        guard RemoteControl.shared.isActive else {
+            if isPlaying { pause() } // preserve the existing measurement-session behavior
+            return
+        }
+        guard PlaybackRenderAccess.pausesOnRemoteActivation(playing: isPlaying, loading: isLoading,
+                                                            hasRender: rendered != nil, inRoom: inRoom) else { return }
+        if rendered != nil, !inRoom {
+            revokeRenderAccess()
+        } else {
+            pause()
+        }
     }
 
     /// Вызывается контроллером доступа даже в фоне, без события SwiftUI.
@@ -1368,22 +1399,27 @@ final class PlaybackEngine {
     }
 
     func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        let intended = legacySelection
+        let item = currentItem
+        let destination = PlaybackLegacyOwnership.seek(logical: item.map(ObjectIdentifier.init),
+            native: player.currentItem.map(ObjectIdentifier.init), selection: intended)
+        // A native gapless transition may have changed the item before its logical callback.
+        // A seek of the previous row must not mutate the new native item or the old row's state.
+        if rendered == nil, destination == .discard { return }
         closeStagedRetire()
         logMarkedAction("seek")
-        naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
         touch()
-        position = max(0, min(seconds, duration))
-        // восстановленный трек ещё не загружен — начнётся с этой секунды
-        if currentItem == nil, rendered == nil, let track = current { pendingStart = (track.ref, position) }
+        let target = max(0, min(seconds, duration))
         stopOutgoing()
         blend.cancel()
         // перемотка и так перестраивает рендер: запись скорости к цели тонет в ней, отдельного шага не будет
         rateReturn.settle()
         fadeIn = nil
-        if blendOn, !inRoom, let item = currentItem, player.currentItem === item, let ref = current?.ref {
-            CrashLog.note("Аудио: перемотка slot=\(active) ref=\(ref) from=\(String(format: "%.2f", currentSeconds())) to=\(String(format: "%.2f", position))")
-        }
+        guard legacySelection == intended else { return }
         if let deck = rendered {
+            naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
+            position = target
             cancelPlain()
             lastTick = nil
             deck.position(position) { [weak self, weak deck] _ in
@@ -1391,9 +1427,28 @@ final class PlaybackEngine {
                 self.position = deck.currentTime
                 self.nowPlaying.update()
             }
-        } else {
-            seekWatchingOutput(to: CMTime(seconds: position, preferredTimescale: 600))
-        }
+        } else if let intended {
+            switch destination {
+            case .exactItem:
+                guard let item, currentItem === item, player.currentItem === item,
+                      loadToken == intended.generation, active == intended.slot else { return }
+                if blendOn, !inRoom, let ref = current?.ref {
+                    CrashLog.note("Аудио: перемотка slot=\(active) ref=\(ref) from=\(String(format: "%.2f", currentSeconds())) to=\(String(format: "%.2f", target))")
+                }
+                guard seekWatchingOutput(to: CMTime(seconds: target, preferredTimescale: 600),
+                    item: item, generation: intended.generation, slot: intended.slot) else { return }
+                naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
+                position = target
+            case .deferred:
+                guard currentItem == nil else { return }
+                naturalEndGate.didSeek(generation: loadToken, autoplay: loadIntent.autoplay)
+                position = target
+                pendingLegacySeek = .init(selection: intended, seconds: target)
+                // A stale generic restored start must not override a newer explicit selection-pinned seek.
+                if pendingStart?.ref == intended.ref { pendingStart = nil }
+            case .discard: return
+            }
+        } else { return }
         nowPlaying.update()
         updateFades()
         // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1);
@@ -1929,8 +1984,12 @@ final class PlaybackEngine {
             pos = target
         }
         guard let track = current else { return }
+        // A user seek of the still-unloaded restored row belongs to this exact previous selection.
+        let deferredBeforeLoad = pendingLegacySeek?.target(for: legacySelection)
+        pendingLegacySeek = nil
         loadToken += 1
         let token = loadToken
+        let selection = legacySelection
         loadIntent = newLoadIntent(autoplay: autoplay, fresh: fresh, userSelection: userSelection)
         if !fresh {
             retried = false
@@ -1943,7 +2002,7 @@ final class PlaybackEngine {
         let broken = brokenNext
         brokenNext = false
         // откуда начать: свежая ссылка — с того же места, восстановленный трек — с запомненной секунды
-        let start = fresh ? position : (pendingStart?.ref == track.ref ? pendingStart?.seconds ?? 0 : 0)
+        let start = deferredBeforeLoad ?? (fresh ? position : (pendingStart?.ref == track.ref ? pendingStart?.seconds ?? 0 : 0))
         pendingStart = nil
         blend.abort()
         stopRender()
@@ -1993,9 +2052,26 @@ final class PlaybackEngine {
                 let source = playable.source
                 Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
                 self.announce(playable.via, ref: track.ref)
+                let pendingAtResolve = self.pendingLegacySeek
+                let resolvedSelection = self.legacySelection
+                let resolvedStart = pendingAtResolve?.target(for: resolvedSelection) ?? start
                 if incoming == nil, !fresh, !safe, !broken, playable.via == nil,
-                   await self.openRender(track, source: source, start: start, token: token, revision: environment) { return }
+                   await self.openRender(track, source: source, start: resolvedStart, token: token,
+                                         revision: environment, pendingSeek: pendingAtResolve) { return }
                 guard token == self.loadToken else { return }
+                // Refusing a graph admission because the PC now owns playback must
+                // not fall through to a newly started local AVQueuePlayer.
+                if PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: self.inRoom) {
+                    self.parkRenderAdmission(track, at: start)
+                    return
+                }
+                // Resolve/RenderStream preparation suspended. The latest explicit seek of the
+                // currently selected loading row wins; harmless queue reordering does not abort load.
+                let latestSelection = self.legacySelection
+                let deferred = latestSelection?.generation == token && latestSelection?.slot == selection?.slot &&
+                    latestSelection?.ref == track.ref ? self.pendingLegacySeek?.target(for: latestSelection) : nil
+                if deferred != nil { self.pendingLegacySeek = nil }
+                let attachedStart = deferred ?? start
                 let item = incoming?.item ?? self.makeItem(source)
                 self.quality = Self.label(source)
                 self.isHLS = Self.streamsHLS(source)
@@ -2003,9 +2079,10 @@ final class PlaybackEngine {
                 self.attach(item)
                 self.player.insert(item, after: nil)
                 Journal.shared.trace(trace, "item.attached", Self.traceItem(item))
-                if start > 1 {
-                    self.position = start
-                    self.seekWatchingOutput(to: CMTime(seconds: start, preferredTimescale: 600))
+                if deferred != nil || deferredBeforeLoad != nil || attachedStart > 1 {
+                    self.position = attachedStart
+                    self.seekWatchingOutput(to: CMTime(seconds: attachedStart, preferredTimescale: 600),
+                        item: item, generation: token, slot: self.active)
                 }
                 self.updateFades()
                 RemovedTracks.shared.mark(track.ref, false)
@@ -2225,13 +2302,20 @@ final class PlaybackEngine {
 
     // MARK: - Время и переходы
 
-    private func tick(_ time: CMTime, deck: Int) {
+    private func tick(deck: Int) {
         guard InstalledBuildAccess.shared.permitsUse else {
             if decks[deck].rate != 0 { suspendForBuildAccess() }
             return
         }
-        let seconds = time.seconds
-        guard deck == active, seconds.isFinite, currentItem != nil, player.currentItem === currentItem else { return }
+        guard deck == active, let item = currentItem, player.currentItem === item else { return }
+        let generation = loadToken, time = item.currentTime()
+        guard let seconds = PlaybackLegacyOwnership.tick(logical: currentItem.map(ObjectIdentifier.init),
+            native: player.currentItem.map(ObjectIdentifier.init), observed: ObjectIdentifier(item),
+            callbackSlot: deck, activeSlot: active, sampledGeneration: generation, currentGeneration: loadToken,
+            actualSeconds: time.seconds) else { return }
+        // The periodic callback merely woke us. Its queued CMTime may belong to a released item
+        // on this reused physical slot. Trace/history, end cap and Blend all use the same actual clock.
+        traceProgress(time, on: deck)
         listened(at: seconds)
         position = seconds
         // Не ставить B в AVQueuePlayer и не запускать новый переход, пока A должен остановиться.
@@ -2241,11 +2325,12 @@ final class PlaybackEngine {
         if let cap = endCap {
             if seconds < cap {
                 endCapHit = false
-            } else if seconds >= cap + 1.0, !endCapHit, let currentItem {
+            } else if seconds >= cap + 1.0, !endCapHit, currentItem === item,
+                      active == deck, loadToken == generation, player.currentItem === item {
                 endCapHit = true
                 // следующий в очереди этой деки — переходим сами; иначе старая дека не должна дальше играть «тишину»
                 if let preloaded, !preloaded.onStandby { player.advanceToNextItem() } else { player.pause() }
-                itemEnded(ObjectIdentifier(currentItem))
+                itemEnded(ObjectIdentifier(item))
                 return
             }
         }
@@ -2985,7 +3070,8 @@ final class PlaybackEngine {
             sessionActivation.endedInterruption()
             defer { playingBeforeInterruption = false; interruptionOwner = nil }
             guard interruptionOwner == loadToken else { return }
-            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop else {
+            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop,
+                  !PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: inRoom) else {
                 // Both an async resolver and the end notification of an already attached item
                 // consult this intent. Neither is permission to play the successor after a call.
                 loadIntent = .paused
@@ -3027,8 +3113,10 @@ final class PlaybackEngine {
     private func observeSubscription() {
         withObservationTracking {
             _ = SonarDeep.mine()
+            _ = SonarDeep.amDev
         } onChange: { [weak self] in
             Task { @MainActor in
+                self?.checkRenderAccess()
                 self?.applyTempo()
                 self?.observeSubscription()
             }
@@ -3446,6 +3534,7 @@ final class PlaybackEngine {
         servedBy = nil
         servedAlias = nil
         pendingStart = nil
+        pendingLegacySeek = nil
         walk = nil
         isWave = false
         isMix = false
@@ -4196,6 +4285,13 @@ private extension PlaybackEngine {
         return RecentCache.shared.renderFile(ref)
     }
 
+    static func renderAuthorizationCurrent(_ file: RenderStream.File) -> Bool {
+        // Same immutable admission from the same authoritative store. A newly
+        // downloaded copy at a different URL does not revoke a still-owned cache file.
+        DownloadStore.shared.retainsRenderAuthorization(file) ||
+            WaveCache.shared.retainsRenderAuthorization(file) || RecentCache.shared.retainsRenderAuthorization(file)
+    }
+
     var localRenderQueue: Bool {
         let refs = Set(order.map { tracks[$0].ref })
         var rest = refs.subtracting(DownloadStore.shared.downloaded.map(\.ref))
@@ -4204,28 +4300,123 @@ private extension PlaybackEngine {
         return rest.isEmpty
     }
 
-    func openRender(_ track: Track, source: StreamSource, start: Double, token: Int, revision: Int) async -> Bool {
+    var renderAccess: PlaybackRenderAccess.Facts {
+        .init(accountID: AccountStore.shared.signedIn ? AccountStore.shared.user?.id : nil,
+              verifiedDev: SonarDeep.amDev, inRoom: inRoom, remoteActive: RemoteControl.shared.isActive,
+              buildAllowed: !playbackBlocked)
+    }
+
+    /// Current exact source remains selected for a later explicit local Play. No
+    /// backend is started by this revoked in-flight admission.
+    func parkRenderAdmission(_ track: Track, at start: Double) {
+        let selection = legacySelection
+        pendingLegacySeek = PlaybackLegacyOwnership.parkedSeek(pendingLegacySeek, selection: selection, fallback: start)
+        let parked = pendingLegacySeek?.target(for: selection) ?? start
+        loadIntent = .paused
+        isPlaying = false
+        isLoading = false
+        lastPlayingGeneration = nil
+        pendingStart = nil // a new row with the same ref must not inherit the parked seek
+        position = parked
+        BackgroundHold.shared.end(&loadHold)
+        nowPlaying.update()
+        saveSnapshot(force: true)
+    }
+
+    /// Revocation must also retire an already paused graph. Preserve only its actual
+    /// frozen media position for a later explicit Play, never automatically fallback.
+    func revokeRenderAccess() {
+        guard let deck = rendered else { return }
+        pause()
+        blend.abort()
+        stopRender()
+        if let current { parkRenderAdmission(current, at: deck.currentTime) }
+        else {
+            isPlaying = false
+            isLoading = false
+            nowPlaying.update()
+            saveSnapshot(force: true)
+        }
+    }
+
+    @discardableResult
+    func checkRenderAccess() -> Bool {
+        guard rendered != nil else { return true }
+        guard let account = renderAccountID, renderAccess.permits(account: account) else {
+            revokeRenderAccess()
+            return false
+        }
+        return true
+    }
+
+    func openRender(_ track: Track, source: StreamSource, start: Double, token: Int, revision: Int,
+                    pendingSeek: PlaybackLegacyOwnership.PendingSeek?) async -> Bool {
         // До акустической проверки — штатная очередь владельца. Комната, HLS,
         // неподтверждённые файлы и смешанные пары сохраняют прежний транспорт.
-        guard SonarDeep.amDev, !inRoom, !isRecapQueue, overlapSec > 0,
+        let admission = renderAccess
+        guard let account = admission.accountID, admission.permits(account: account), !isRecapQueue, overlapSec > 0,
               case let .file(url, label) = source, url.isFileURL,
               let file = Self.renderFile(track.ref), file.url == url,
-              let next = upNext.first, Self.renderFile(next.ref) != nil, localRenderQueue,
-              let stream = try? await RenderStream.prepare(file, seconds: start) else { return false }
-        guard token == loadToken, current?.ref == track.ref else { return true }
-        guard revision == renderRevision, file.isCurrent(), Self.renderFile(track.ref)?.url == file.url,
-              !inRoom, !playbackBlocked, !sessionActivation.interrupted, loadIntent.autoplay,
-              activateSession(), loadIntent.autoplay else { return false }
+              let next = upNext.first, Self.renderFile(next.ref) != nil, localRenderQueue else { return false }
+        let prepared = try? await RenderStream.prepare(file, seconds: start)
+        guard token == loadToken, current?.ref == track.ref else {
+            prepared?.cancelled.store(true, ordering: .releasing); return true
+        }
+        // Re-evaluate the exact verified account and exclusive playback environment,
+        // not the cached facts from before the suspension. No stale fallback start.
+        guard renderAccess.permits(account: account) else {
+            prepared?.cancelled.store(true, ordering: .releasing)
+            parkRenderAdmission(track, at: start)
+            return true
+        }
+        guard Self.renderAuthorizationCurrent(file) else {
+            // Do not hand the now-revoked file URL to the legacy native loader.
+            prepared?.cancelled.store(true, ordering: .releasing)
+            parkRenderAdmission(track, at: start)
+            message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError))
+            return true
+        }
+        // A more recent explicit seek must be consumed by the lawful legacy attach,
+        // never start a graph prepared at the old position.
+        guard pendingLegacySeek == pendingSeek else {
+            prepared?.cancelled.store(true, ordering: .releasing); return false
+        }
+        guard let stream = prepared else { return false } // unsupported but still-authorized file
+        guard revision == renderRevision, !inRoom, !playbackBlocked, !sessionActivation.interrupted, loadIntent.autoplay,
+              activateSession(), loadIntent.autoplay else { stream.cancelled.store(true, ordering: .releasing); return false }
+        guard token == loadToken, current?.ref == track.ref else {
+            stream.cancelled.store(true, ordering: .releasing); return true
+        }
+        guard renderAccess.permits(account: account) else {
+            stream.cancelled.store(true, ordering: .releasing)
+            parkRenderAdmission(track, at: start)
+            return true
+        }
+        guard Self.renderAuthorizationCurrent(file) else {
+            stream.cancelled.store(true, ordering: .releasing)
+            parkRenderAdmission(track, at: start)
+            message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError))
+            return true
+        }
         for p in decks { p.pause(); p.removeAllItems() }
-        guard decks.allSatisfy({ $0.currentItem == nil && $0.rate == 0 }) else { return false }
+        guard decks.allSatisfy({ $0.currentItem == nil && $0.rate == 0 }) else {
+            stream.cancelled.store(true, ordering: .releasing); return false
+        }
         blendDecks.removeAll()
         let graph = RenderOutput()
         let deck = RenderDeck(output: graph, slot: active, file: file, stream: stream,
-                              quality: label, leveler: track.loudness == nil)
+                              quality: label, leveler: track.loudness == nil,
+                              isAuthorizationCurrent: { Self.renderAuthorizationCurrent(file) })
         deck.preservesPitch = pitchAlgorithm != .varispeed
         deck.rate = Double(effectiveRate)
         graph.install(deck)
         output = graph
+        renderAccountID = account
+        graph.onOwnedFilesChanged = { [weak self, weak graph] files in
+            guard let self, let graph, self.output === graph else { return }
+            WaveCache.shared.setRenderFiles(files)
+            RecentCache.shared.setRenderFiles(files)
+        }
         rememberRoute()
         rendered = deck
         isHLS = false
@@ -4233,10 +4424,23 @@ private extension PlaybackEngine {
         position = deck.currentTime
         applyVolumes()
         deck.play()
+        guard !deck.isPaused else {
+            stopRender()
+            if !Self.renderAuthorizationCurrent(file) {
+                loadIntent = .paused; isPlaying = false; isLoading = false
+                pendingStart = (track.ref, start)
+                BackgroundHold.shared.end(&loadHold)
+                message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError))
+                nowPlaying.update(); saveSnapshot(force: true)
+                return true
+            }
+            return false
+        }
         do { try graph.start() } catch {
             stopRender()
             return false
         }
+        if pendingLegacySeek == pendingSeek { pendingLegacySeek = nil }
         quality = label
         failStreak = 0
         isLoading = false
@@ -4265,7 +4469,12 @@ private extension PlaybackEngine {
     func pollRender() {
         guard let deck = rendered, let output else { return }
         output.bus.collect()
+        guard checkRenderAccess() else { return }
         guard !playbackBlocked else { if isPlaying { suspendForBuildAccess() }; return }
+        // A completely prefetched stream has no remaining producer to detect
+        // deletion/replacement. Revalidate each actual slot on this 100ms control
+        // tick, not in the audio callback or via a whole inventory scan.
+        for case let slot? in output.slots { _ = slot.validateAuthorization() }
         guard isPlaying, loadIntent.autoplay, !sessionActivation.interrupted, !deck.seeking else { return }
         if deck.stream.failed.load(ordering: .acquiring) {
             renderSnapshot("render.decode_failed")
@@ -4334,7 +4543,8 @@ private extension PlaybackEngine {
     func loadRenderPeer(_ ref: String, start: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void)
         -> (@MainActor () -> Void)? {
         cancelPlain()
-        guard let graph = output, let owner = rendered, let file = Self.renderFile(ref),
+        guard let account = renderAccountID, renderAccess.permits(account: account),
+              let graph = output, let owner = rendered, let file = Self.renderFile(ref),
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: ref) else { done(nil); return nil }
         let track = tracks[order[target]]
@@ -4347,14 +4557,18 @@ private extension PlaybackEngine {
                 if request == self.renderRequest { self.renderPreload = nil; done(nil) }
                 return
             }
-            guard request == self.renderRequest else { return }
+            guard !Task.isCancelled, request == self.renderRequest else {
+                stream.cancelled.store(true, ordering: .releasing); return
+            }
             self.renderPreload = nil
             guard let owner, let graph, self.output === graph, self.rendered === owner, token == self.loadToken,
-                  self.renderRevision == revision, !self.sessionActivation.interrupted, !self.playbackBlocked,
+                  self.renderRevision == revision, self.renderAccess.permits(account: account),
+                  !self.sessionActivation.interrupted, !self.playbackBlocked,
                   self.preloadTargetMatches(target, ref: ref), self.sleep?.isEndOfTrack != true,
-                  file.isCurrent(), Self.renderFile(ref)?.url == file.url else { done(nil); return }
+                  Self.renderAuthorizationCurrent(file) else { stream.cancelled.store(true, ordering: .releasing); done(nil); return }
             let deck = RenderDeck(output: graph, slot: 1 - owner.slot, file: file, stream: stream,
-                                  quality: label, leveler: track.loudness == nil)
+                                  quality: label, leveler: track.loudness == nil,
+                                  isAuthorizationCurrent: { Self.renderAuthorizationCurrent(file) })
             deck.voice.gain.store(Float(Loudness.gain(lufs: track.loudness, enabled: self.normalize)), ordering: .releasing)
             graph.install(deck)
             done(deck)
@@ -4370,16 +4584,17 @@ private extension PlaybackEngine {
         renderPreload = nil
         if let plainNext { output?.release(plainNext); self.plainNext = nil }
         if let renderTail {
-            rendered?.voice.finishFadeIn()
-            output?.release(renderTail)
+            if let rendered { output?.cancelPlainTail(renderTail, keeping: rendered) }
+            else { output?.release(renderTail) }
             self.renderTail = nil
         }
     }
 
     func startPlain(_ a: RenderDeck, atEnd: Bool) -> Bool {
-        guard let b = plainNext, let graph = output, graph.slots[b.slot] === b,
+        guard let account = renderAccountID, renderAccess.permits(account: account),
+              let b = plainNext, let graph = output, graph.slots[b.slot] === b,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
-              preloadTargetMatches(target, ref: b.file.ref), b.file.isCurrent(), !b.stream.failed.load(ordering: .acquiring)
+              preloadTargetMatches(target, ref: b.file.ref), b.validateAuthorization(), !b.stream.failed.load(ordering: .acquiring)
         else { cancelPlain(); return false }
         let left = (a.duration - a.currentTime) / Double(max(a.actualRate, 0.5))
         let span = Fades.overlapSpan(seconds: overlapSec, outgoing: duration, incoming: b.duration)
@@ -4389,19 +4604,21 @@ private extension PlaybackEngine {
         let fixed = BlendAnalysisHub.shared.peek(b.file.ref).flatMap { scopedTempoTarget?.rate(for: $0) }
         b.preservesPitch = fixed != nil || !settings.linked
         b.rate = fixed ?? settings.rate
-        if !atEnd {
-            b.voice.fadeIn(frames: Int(left * 48_000))
-            renderTail = a
-        } else { graph.release(a) }
+        if !atEnd { b.voice.fadeIn(frames: Int(left * 48_000)) }
         b.play()
-        if !atEnd { a.voice.fadeOut(frames: Int(left * 48_000)) }
+        guard !b.isPaused else { graph.release(b); return false }
+        if !atEnd {
+            renderTail = a
+            a.voice.fadeOut(frames: Int(left * 48_000))
+        } else { graph.release(a) }
         advanceRender(b, to: target, listened: 0)
         return true
     }
 
     func promoteRender(_ candidate: any BlendDeckControl, listened: Double, accepted: () -> Void) -> Bool {
         guard let b = candidate as? RenderDeck else { return false }
-        guard let graph = output, graph.slots[b.slot] === b, b.slot != active, b.outputConfirmed(),
+        guard let account = renderAccountID, renderAccess.permits(account: account),
+              let graph = output, graph.slots[b.slot] === b, b.slot != active, b.outputConfirmed(),
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: b.file.ref), loadIntent.autoplay, !sessionActivation.interrupted,
               !playbackBlocked, sleep?.isEndOfTrack != true else { return true }
@@ -4467,9 +4684,10 @@ private extension PlaybackEngine {
     }
 
     func resumeRender() {
+        guard checkRenderAccess() else { return }
         guard let output, let rendered, loadIntent.autoplay, !playbackBlocked,
               !sessionActivation.interrupted, activateSession(), loadIntent.autoplay else { return }
-        guard rendered.file.isCurrent(), Self.renderFile(rendered.file.ref)?.url == rendered.file.url else {
+        guard rendered.validateAuthorization() else {
             stopRender()
             if let current { pendingStart = (current.ref, position) }
             load(autoplay: true)
@@ -4478,6 +4696,7 @@ private extension PlaybackEngine {
         pausedOutsideRoom = false
         rememberRoute()
         rendered.play()
+        guard !rendered.isPaused else { pause(); return }
         do { try output.start() } catch { pause(); return }
         queueEnded = false
         lastPlayingGeneration = loadToken
@@ -4512,7 +4731,8 @@ private extension PlaybackEngine {
     }
 
     func checkRenderInventory() {
-        if let rendered, !rendered.file.isCurrent() { pause(); stopRender() }
+        WaveCache.shared.flushReleasedRenderPins()
+        if let rendered, !rendered.validateAuthorization() { pause(); stopRender() }
     }
 
     func resetRenderSession() {
@@ -4532,6 +4752,7 @@ private extension PlaybackEngine {
         output?.stop()
         output = nil
         rendered = nil
+        renderAccountID = nil
         renderedRate = nil
         renderAdvancing = false
     }

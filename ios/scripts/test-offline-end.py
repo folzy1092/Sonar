@@ -18,6 +18,9 @@ s=(r/'ios/Sonar/Playback/PlaybackEngine.swift').read_text()
 q=(r/'ios/Sonar/Core/Offline/OfflineFilter.swift').read_text().split('enum OfflineQueue {',1)[1].split('/// Предложить',1)[0]
 q='enum OfflineQueue {'+q
 names=['    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
+render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
+if '    func suspendForRemoteControl()' in s:
+    names.append('    func suspendForRemoteControl()')
 methods=[]
 for name in names:
     start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
@@ -45,6 +48,7 @@ import Foundation
 @MainActor enum OfflineFlag {static var isOn=true}
 @MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){}}
 @MainActor final class InstalledBuildAccess {static let shared=InstalledBuildAccess();var permitsUse=true}
+@MainActor final class RemoteControl {static let shared=RemoteControl();var isActive=false}
 struct Tag { init(_ s:StaticString,_ n:Int){}; init(_ s:StaticString,fixed:StaticString){} }
 struct Trace { var generation=0 }
 @MainActor final class Journal {
@@ -64,7 +68,7 @@ struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
 struct Track {let ref:String;var durationMs=1000}
 enum Phase {case idle,prerolling}
 enum Status {case readyToPlay, failed}
-@MainActor final class Item {var status=Status.readyToPlay;var error:Error?}
+@MainActor final class Item {var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
 @MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 @MainActor final class Blend {
     var isActive=false,phase=Phase.idle,finishes=0
@@ -84,9 +88,13 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
 @MainActor final class Engine {
  var rendered:Int?
  func resumeRender(){};func pauseRender(){};func checkRenderInventory(){}
+ func revokeRenderAccess(){pause();rendered=nil}
     func closeStagedRetire() {} // this fixture has no experimental retired deck
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
+ var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
+ var tracedSeconds:Double?
+ func traceProgress(_ time:CMTime,on deck:Int){tracedSeconds=time.seconds}
  var offlineFadeTask:Task<Void,Never>?,endCap:Double?,endCapHit=false
  var isLoading=false,isPlaying=true,loadIntent=PlaybackLoadIntent.play,loopMode=RepeatMode.off,sleep:Sleep?,queueEnded=false
  static let preloadLead=30.0
@@ -129,7 +137,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func startCrossfade(span:Double){}
  func suspendForBuildAccess(){}
  func emitEnded(_ old:Item){itemEnded(ObjectIdentifier(old))}
- func finalTick(){tick(.init(seconds:0.8),deck:0)}
+ func finalTick(){currentItem?.seconds=0.8;tick(deck:0)}
+ func queuedWake(actual:Double){currentItem?.seconds=actual;tick(deck:0)}
  METHODS
 }
 @main struct Report {
@@ -244,10 +253,37 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("late primary tick during a call cannot prime the standby slot",e.considers==0 && e.preloads==0)
      e.endInterruption(allow:true);e.finalTick()
      test("authorized resumption enables planning again",e.considers==1 && e.preloads==1) }
+   REMOTE_TESTS
+   do { let e=Engine();e.handoffToRollingB();e.endCap=0.5
+     // A's queued periodic callback now carries no time; model B's actual frame near its start.
+     e.queuedWake(actual:0.1)
+     test("reused slot wake uses B clock for trace and end cap", e.position==0.1 && e.tracedSeconds==0.1 && !e.endCapHit && e.loaded.isEmpty)
+     let before=e.position;e.player.currentItem=Item();e.queuedWake(actual:99)
+     test("logical/native mismatch rejects delayed tick before history or planning", e.position==before && e.tracedSeconds==0.1 && !e.endCapHit) }
    exit(failures > 0 ? 1:0)
  }
 }
 '''
-(o/'sim.swift').write_text(swift.replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
-subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),'-o',str(o/'sim')],check=True)
+remote_tests = r'''
+   do { let e=Engine();e.isPlaying=false;e.isLoading=true
+     RemoteControl.shared.isActive=true;e.suspendForRemoteControl();e.resume()
+     test("remote activation revokes pending local intent before any Play", !e.loadIntent.autoplay && e.player.starts==0 && e.loaded.isEmpty)
+     RemoteControl.shared.isActive=false;e.resume()
+     test("new explicit local Play after remote disconnect is accepted", e.loadIntent.autoplay && e.player.starts==1) }
+   do { let e=Engine();e.inRoom=true;e.isPlaying=false;e.isLoading=true
+     RemoteControl.shared.isActive=true;e.suspendForRemoteControl()
+     test("room pending timing is unchanged by remote activation", e.loadIntent.autoplay && e.paused.isEmpty)
+     RemoteControl.shared.isActive=false }
+   do { let e=Engine();e.beginInterruption();RemoteControl.shared.isActive=true;e.endInterruption(allow:true)
+     test("system interruption end cannot reclaim remote-owned local output", !e.loadIntent.autoplay && e.player.starts==0)
+     RemoteControl.shared.isActive=false }
+''' if '    func suspendForRemoteControl()' in s else ''
+(o/'sim.swift').write_text(swift.replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
+subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),*([str(render_access)] if render_access.exists() else []),str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),'-o',str(o/'sim')],check=True)
+# The existing CI step also covers the pure seek/slot ownership policy and source integration.
+subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',
+                str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),
+                str(r/'ios/scripts/test-legacy-playback-ownership.swift'),'-o',str(o/'legacy-ownership')],check=True)
+subprocess.run([str(o/'legacy-ownership')],check=True)
+subprocess.run([sys.executable,str(r/'ios/scripts/test-legacy-playback-ownership.py')],check=True)
 sys.exit(subprocess.run([str(o/'sim')]).returncode)

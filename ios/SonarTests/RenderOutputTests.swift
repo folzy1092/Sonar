@@ -138,18 +138,18 @@ final class RenderOutputTests: XCTestCase {
         output.stop()
     }
 
-    private func fixture(_ dir: URL) throws -> RenderStream.File {
+    private func fixture(_ dir: URL, frames: Int = 144_000) throws -> RenderStream.File {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let ref = "sc:123"
-        let track = Track(ref: ref, title: ref, artist: "test", artists: [], album: nil, durationMs: 3000,
+        let track = Track(ref: ref, title: ref, artist: "test", artists: [], album: nil, durationMs: frames / 48,
                           coverURL: nil, url: nil, explicit: false, available: true, plays: nil, tags: nil)
         let name = DownloadStore.fileName(ref: ref, ext: "wav")
         let url = dir.appendingPathComponent(name)
         let fmt = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 144_000))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frames)))
         buffer.frameLength = buffer.frameCapacity
         let channels = try XCTUnwrap(buffer.floatChannelData)
-        for i in 0..<144_000 {
+        for i in 0..<frames {
             channels[0][i] = Float(sin(Double(i) * 0.05)) * 0.25
             channels[1][i] = Float(cos(Double(i) * 0.04)) * 0.14
         }
@@ -209,6 +209,123 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertTrue(output.engine.isRunning)
     }
 
+    func testSlotPinsSameRefAndStaleReleaseAreExact() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 24_000)
+        var counts: [Int] = []
+        output.onOwnedFilesChanged = { files in
+            XCTAssertTrue(files.allSatisfy { $0 == file })
+            counts.append(files.count)
+        }
+        defer { output.stop(); output.onOwnedFilesChanged = nil }
+        let a = RenderDeck(output: output, slot: 0, file: file,
+                           stream: try await RenderStream.prepare(file, seconds: 0), quality: "PCM", leveler: false)
+        let b = RenderDeck(output: output, slot: 1, file: file,
+                           stream: try await RenderStream.prepare(file, seconds: 0), quality: "PCM", leveler: false)
+        output.install(a); output.install(b)
+        let replacement = RenderDeck(output: output, slot: 0, file: file,
+            stream: try await RenderStream.prepare(file, seconds: 0), quality: "PCM", leveler: false)
+        output.install(replacement); output.release(a)
+        XCTAssertEqual(counts, [0, 1, 2, 2], "no transient unpin on same-ref replacement/stale release")
+        output.release(replacement)
+        XCTAssertEqual(counts.last, 1)
+        output.release(b)
+        XCTAssertEqual(counts, [0, 1, 2, 2, 1, 0])
+    }
+
+    func testFullyBufferedDeletedFileCannotStartOrPromote() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 24_000)
+        let stream = try await RenderStream.prepare(file, seconds: 0)
+        XCTAssertEqual(stream.buffered, 24_000, "producer exhausted; no refill will catch revocation")
+        let deck = RenderDeck(output: output, slot: 0, file: file, stream: stream, quality: "PCM", leveler: false)
+        output.install(deck)
+        try start(); defer { output.stop() }
+        try FileManager.default.removeItem(at: file.url)
+        deck.play()
+        XCTAssertTrue(deck.isPaused)
+        XCTAssertTrue(stream.failed.load(ordering: .acquiring))
+        XCTAssertFalse(deck.outputConfirmed())
+        XCTAssertTrue(try pull(480).allSatisfy { $0 == .zero })
+        XCTAssertEqual(stream.position.load(ordering: .acquiring), 0)
+    }
+
+    func testSeekRejectsRevokedIndexAfterPreparation() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 24_000)
+        let source = try await RenderStream.prepare(file, seconds: 0)
+        var permitted = true
+        let deck = RenderDeck(output: output, slot: 0, file: file, stream: source, quality: "PCM", leveler: false,
+                              isAuthorizationCurrent: { permitted })
+        output.install(deck); defer { output.stop() }
+        let value: Double? = await withCheckedContinuation { c in
+            deck.position(0.1) { c.resume(returning: $0) }
+            // File remains intact but the authoritative index lease is revoked
+            // before the async preparation returns to the main actor.
+            permitted = false
+        }
+        XCTAssertNil(value)
+        XCTAssertTrue(deck.stream === source)
+        XCTAssertTrue(deck.isPaused)
+        XCTAssertTrue(source.failed.load(ordering: .acquiring))
+        XCTAssertFalse(deck.outputConfirmed())
+    }
+
+    func testRollingCorrectionRevalidatesAtCommitAndDoesNotResetInFlightRamp() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir)
+        try start()
+        defer { output.stop() }
+        let stream = try await RenderStream.prepare(file, seconds: 0)
+        let deck = RenderDeck(output: output, slot: 0, file: file, stream: stream, quality: "PCM", leveler: false)
+        output.install(deck)
+        deck.play()
+        _ = try pull(480)
+        var closureCalled = false
+        // The authorization has changed by the time the prepared decoder is ready.
+        let late: Double? = await withCheckedContinuation { c in
+            deck.blendSeek(toSec: 0.5, ifStillQuiet: { closureCalled = true; return false }) { c.resume(returning: $0) }
+        }
+        XCTAssertTrue(closureCalled)
+        XCTAssertNil(late)
+        XCTAssertTrue(deck.stream === stream)
+        XCTAssertEqual(deck.currentTime, 0.01, accuracy: 1 / 48_000)
+        _ = try pull(480)
+        XCTAssertEqual(deck.currentTime, 0.02, accuracy: 1 / 48_000)
+        // A settled, genuinely quiet correction is still supported; not blanket-disabled.
+        let accepted: Double? = await withCheckedContinuation { c in
+            deck.blendSeek(toSec: 0.5, ifStillQuiet: { true }) { c.resume(returning: $0) }
+        }
+        XCTAssertNotNil(accepted)
+        XCTAssertFalse(deck.stream === stream)
+        let current = deck.stream
+        _ = try pull(480)
+        deck.rate = 0.935
+        _ = try pull(480)
+        let before = deck.currentTime, actual = current.actualRate.load(ordering: .acquiring)
+        XCTAssertLessThan(actual, 1)
+        XCTAssertGreaterThan(actual, 0.935)
+        let blocked: Double? = await withCheckedContinuation { c in
+            deck.blendSeek(toSec: 1, ifStillQuiet: { true }) { c.resume(returning: $0) }
+        }
+        XCTAssertNil(blocked)
+        XCTAssertTrue(deck.stream === current)
+        XCTAssertEqual(deck.currentTime, before, accuracy: 1 / 48_000)
+        _ = try pull(480)
+        let after = current.actualRate.load(ordering: .acquiring)
+        XCTAssertEqual(after, 1 - 0.065 * 960 / 96_000, accuracy: 1e-8)
+        XCTAssertGreaterThan(deck.currentTime, before)
+        // Explicit user seek remains available and is not constrained by the rolling gate.
+        deck.pause()
+        let user: Double? = await withCheckedContinuation { c in deck.position(1) { c.resume(returning: $0) } }
+        XCTAssertNotNil(user)
+        XCTAssertEqual(deck.currentTime, 1, accuracy: 1 / 48_000)
+    }
+
     func testInterruptedRouteAndCancelledFade() throws {
         try start()
         defer { output.stop() }
@@ -255,4 +372,46 @@ final class RenderOutputTests: XCTestCase {
         _ = try pull(480)
         XCTAssertFalse(input.stream.unavailable)
     }
+    /// Real RenderOutput/RenderDeck lifecycle. Explicit Pause of the normal
+    /// graph overlap discards the old A exactly; Resume may never replay it.
+    func testPlainTailCancellationBeforePauseDoesNotResumeOldDeck() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir)
+        try start()
+        defer { output.stop() }
+        func deck(_ slot: Int) async throws -> RenderDeck {
+            let stream = try await RenderStream.prepare(file, seconds: 0)
+            let result = RenderDeck(output: output, slot: slot, file: file, stream: stream, quality: "PCM", leveler: false)
+            output.install(result)
+            return result
+        }
+        let a = try await deck(0)
+        a.play()
+        _ = try pull(480)
+        let b = try await deck(1)
+        b.voice.fadeIn(frames: 96_000)
+        a.voice.fadeOut(frames: 96_000)
+        b.play()
+        _ = try pull(480)
+        let aAt = a.currentTime, bAt = b.currentTime
+        output.cancelPlainTail(a, keeping: b)
+        output.pause()
+        b.pause()
+        XCTAssertNil(output.slots[0]); XCTAssertTrue(output.slots[1] === b)
+        XCTAssertTrue(a.isPaused)
+        b.play()
+        try output.start()
+        _ = try pull(480)
+        let data = try pull(480)
+        XCTAssertGreaterThan(data.map { abs($0.x) }.max() ?? 0, 0.2)
+        XCTAssertEqual(a.currentTime, aAt, accuracy: 1 / 48_000)
+        XCTAssertEqual(b.currentTime, bAt + 960 / 48_000, accuracy: 1 / 48_000)
+        // Stale tail cancellation after reuse cannot remove or affect either current slot.
+        let replacement = try await deck(0)
+        output.cancelPlainTail(a, keeping: b)
+        XCTAssertTrue(output.slots[0] === replacement)
+        XCTAssertTrue(output.slots[1] === b)
+    }
+
 }
