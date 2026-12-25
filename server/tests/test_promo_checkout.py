@@ -278,3 +278,28 @@ def test_late_confirmed_callback_after_manual_close_notifies_without_grant(fx,co
     assert notify(fx,fields={'payload':oid},authenticated=True).is_success
     assert 'late_confirmation' in events
     assert promotions.reservation(con,oid)['state']=='review_closed' and not subs.effective(con,'u_boris')
+
+
+def test_checkout_response_at_reservation_expiry_keeps_reference_but_not_link(fx, con, monkeypatch):
+    client, bank, fields, _ = fx
+    create = bank.create
+
+    async def delayed(**kwargs):
+        result = await create(**kwargs)
+        expiry = promotions.reservation(con, kwargs["order_id"])["expires_at"]
+        monkeypatch.setattr(promotions, "now_ms", lambda: expiry)
+        return result
+
+    monkeypatch.setattr(bank, "create", delayed)
+    response = client.post(ORDERS, json=fields)
+    assert response.status_code == 409 and "url" not in response.json()
+    oid = con.execute("SELECT id FROM payments").fetchone()[0]
+    assert payments.get(con, oid).provider_id == "tx-1"
+    r = promotions.reservation(con, oid)
+    assert (r["state"], r["consumes"], r["checkout_url"]) == ("released", 0, None)
+    assert client.post(ORDERS, json=fields).status_code == 409
+    assert len(bank.created) == 1
+    bank.states["tx-1"]["status"] = "CONFIRMED"
+    assert notify(fx).is_success
+    assert promotions.reservation(con, oid)["state"] == "review"
+    assert not subs.effective(con, "u_boris")

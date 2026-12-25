@@ -3,7 +3,7 @@ from threading import Barrier
 
 import pytest
 
-from sonar import promotions as p
+from sonar import payments, promotions as p, subs
 from sonar.db import connect, tx
 
 
@@ -72,8 +72,8 @@ def test_reservations_refund_limit_and_late_review(con):
     p.set_status(con, cid, "active", "owner")
     q = quote(con, "u1")
     order(con, "u1", "p1", q)
-    assert p.attach_url(con, "p1", "https://provider.invalid/invoice")
-    assert not p.attach_url(con, "p1", "https://provider.invalid/other")
+    assert p.attach_url(con, "p1", "https://provider.invalid/invoice", now=101)
+    assert not p.attach_url(con, "p1", "https://provider.invalid/other", now=101)
     r = p.by_request(con, "u1", "r_p1")
     assert r["checkout_url"] == "https://provider.invalid/invoice"
     assert (r["code"], r["period"], r["method"]) == ("DECEMBER", "1m", 2)
@@ -115,7 +115,7 @@ def test_expiry_and_concurrent_last_slot(tmp_path):
     user(con, "u2")
     cid = campaign(con, total_limit=1, ends_at=10_000_000_000)
     p.set_status(con, cid, "active", "owner")
-    barrier = Barrier(2)
+    barrier = Barrier(2, timeout=10)
 
     def try_order(uid):
         db = connect(path)
@@ -133,14 +133,42 @@ def test_expiry_and_concurrent_last_slot(tmp_path):
         results = list(pool.map(try_order, ("u1", "u2")))
     assert sum(results) == 1
     row = con.execute("SELECT order_id,state,expires_at FROM promo_reservations").fetchone()
-    assert row["state"] == "reserved"
-    assert not p.set_reservation(con, row["order_id"], "used", row["expires_at"])
-    other = "u2" if row["order_id"] == "u1" else "u1"
-    q = quote(con, other, now=row["expires_at"])
-    order(con, other, other, q, row["expires_at"])
-    assert p.reservation(con, row["order_id"])["state"] == "released"
-    assert p.set_reservation(con, row["order_id"], "review", row["expires_at"])
-    assert p.reservation(con, row["order_id"])["consumes"] == 0
+    first, expiry = row["order_id"], row["expires_at"]
+    other = "u2" if first == "u1" else "u1"
+    assert row["state"] == "reserved" and expiry == 101 + 48 * 3600_000
+    assert con.execute("SELECT count(*) FROM payments").fetchone()[0] == 1
+    assert payments.attach(con, first, "bank-" + first, now=102)
+    with pytest.raises(p.PromoError, match="promo_unavailable"):
+        quote(con, other, now=expiry - 1)
+    assert not p.set_reservation(con, first, "used", expiry)
+    q = quote(con, other, now=expiry)
+    order(con, other, other, q, expiry)
+    assert p.reservation(con, first)["state"] == "released"
+    assert payments.attach(con, other, "bank-" + other, now=expiry)
+
+    def settle(oid, status, now):
+        receipt = {"id": "bank-" + oid, "payload": oid, "status": status,
+                   "paymentDetails": {"currency": "RUB", "amount": q["amount"]}}
+        return payments.apply(con, oid, status, None, None, now=now,
+                              verified_provider=True, promo_receipt=receipt)
+
+    # Опоздавшее подтверждение и повтор не забирают место у следующего заказа.
+    assert settle(first, "CONFIRMED", expiry + 1) == "mismatch"
+    assert settle(first, "CONFIRMED", expiry + 2) == "noop"
+    assert p.reservation(con, first)["state"] == "review"
+    assert p.reservation(con, first)["consumes"] == 0
+    assert not subs.effective(con, first, now=expiry + 2)
+    assert settle(other, "CONFIRMED", expiry + 3) == "paid"
+    assert settle(other, "CONFIRMED", expiry + 4) == "noop"
+    assert subs.effective(con, other, now=expiry + 4)
+    assert con.execute("SELECT count(*) FROM subscriptions").fetchone()[0] == 1
+    assert settle(other, "REFUNDED", expiry + 5) == "refunded"
+    assert settle(other, "REFUNDED", expiry + 6) == "noop"
+    assert not subs.effective(con, other, now=expiry + 6)
+    assert p.reservation(con, other)["state"] == "refunded"
+    assert p.reservation(con, other)["consumes"] == 1
+    with pytest.raises(p.PromoError, match="promo_unavailable"):
+        quote(con, first, now=expiry + 7)
     con.close()
 
 
@@ -184,7 +212,7 @@ def test_close_review_releases_capacity_and_audits_without_grant(con):
     cid = campaign(con, total_limit=1)
     p.set_status(con, cid, "active", "owner")
     order(con, "u1", "p1", quote(con, "u1"))
-    p.attach_url(con, "p1", "https://provider.invalid/invoice")
+    p.attach_url(con, "p1", "https://provider.invalid/invoice", now=101)
     rows = p.needs_review(con, cid)
     assert rows == [{"order_id": "p1", "state": "reserved", "order_status": "created",
                      "amount": 128, "created_at": 101, "has_provider": False}]

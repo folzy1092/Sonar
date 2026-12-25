@@ -224,13 +224,19 @@ def by_request(con, user_id, request_id):
                                     (user_id, request_id)).fetchone())
 
 
-def attach_url(con, order_id, url):
+def attach_url(con, order_id, url, *, now=None):
     """Private, one-time checkout result; callers validate the provider response."""
     if not isinstance(url, str) or not url or len(url) > 4096:
         return False
     with tx(con):
         r = reservation(con, order_id)
         if r is None or r["state"] != "reserved":
+            return False
+        # Ответ кассы мог задержаться до истечения резерва. Сохраняем номер
+        # заказа для последующей сверки, но оплачивать эту ссылку уже нельзя.
+        now = now_ms() if now is None else now
+        if now >= r["expires_at"]:
+            set_reservation(con, order_id, "released", now)
             return False
         if r["checkout_url"] is not None:
             return r["checkout_url"] == url
