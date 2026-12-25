@@ -8,12 +8,12 @@
 //! задачи (`cancel`): «Остановить» или новый импорт не тратят запросы на остальные треки.
 
 use super::fallback::{can_back_up, candidates};
-use super::Core;
+use super::{Core, PlaylistPage};
 use crate::providers::apple;
 use crate::providers::links::{parse, Link};
 use crate::providers::matching::Wanted;
 use crate::providers::registry::{parse_ref, RefKind, ServiceId};
-use crate::providers::Track;
+use crate::providers::{AlbumPage, Track};
 use anyhow::{anyhow, bail, Result};
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
@@ -37,7 +37,7 @@ pub struct ImportHead {
   pub title: String,
   pub owner: String,
   pub cover_url: Option<String>,
-  /// Сколько треков в источнике (Apple отдаёт со страницы не больше ~100 — тогда `total` больше).
+  /// Размер из заголовка, не меньше числа прочитанных строк. Ноль в заголовке может означать неизвестный размер.
   pub total: u32,
   /// ref плейлиста или альбома сервиса либо адрес страницы Apple Music — `source_ref` нового плейлиста.
   pub source: String,
@@ -48,6 +48,36 @@ pub struct ImportHead {
 pub struct ImportSource {
   pub head: ImportHead,
   pub tracks: Vec<Track>,
+}
+
+impl ImportSource {
+  fn playlist(service: String, source: &str, page: PlaylistPage) -> Self {
+    let PlaylistPage { playlist, tracks } = page;
+    let head = ImportHead {
+      service,
+      source: source.to_owned(),
+      album: false,
+      title: playlist.title,
+      owner: playlist.owner,
+      cover_url: playlist.cover_url,
+      total: playlist.track_count.max(tracks.len() as u32),
+    };
+    Self { head, tracks }
+  }
+
+  fn album(service: String, source: &str, page: AlbumPage) -> Self {
+    let AlbumPage { album, tracks } = page;
+    let head = ImportHead {
+      service,
+      source: source.to_owned(),
+      album: true,
+      title: album.title,
+      owner: album.artist,
+      cover_url: album.cover_url,
+      total: album.track_count.max(tracks.len() as u32),
+    };
+    Self { head, tracks }
+  }
 }
 
 /// Что вышло с треком.
@@ -134,21 +164,8 @@ impl Core {
     let (svc, kind) = parse_ref(r).ok_or_else(|| anyhow!("плохая ссылка"))?;
     let service = svc.id.as_str().to_owned();
     match kind {
-      RefKind::Playlist => {
-        let p = self.service_playlist(r).await?;
-        let total = p.tracks.len() as u32;
-        let pl = p.playlist;
-        let head =
-          ImportHead { service, album: false, title: pl.title, owner: pl.owner, cover_url: pl.cover_url, total, source: r.to_owned() };
-        Ok(ImportSource { head, tracks: p.tracks })
-      }
-      RefKind::Album => {
-        let p = self.album_page(r).await?;
-        let total = p.tracks.len() as u32;
-        let a = p.album;
-        let head = ImportHead { service, album: true, title: a.title, owner: a.artist, cover_url: a.cover_url, total, source: r.to_owned() };
-        Ok(ImportSource { head, tracks: p.tracks })
-      }
+      RefKind::Playlist => Ok(ImportSource::playlist(service, r, self.service_playlist(r).await?)),
+      RefKind::Album => Ok(ImportSource::album(service, r, self.album_page(r).await?)),
       _ => bail!("Перенести можно только плейлист или альбом"),
     }
   }
@@ -233,6 +250,32 @@ mod tests {
       plays: None,
       tags: None,
     }
+  }
+
+  #[test]
+  fn partial_playlist_keeps_reported_total_and_source_order() {
+    let tracks = vec![track("sc:1", "A", "One"), track("sc:2", "B", "Two"), track("sc:1", "A", "One")];
+    for (reported, expected) in [(5, 5), (0, 3), (1, 3), (3, 3)] {
+      let playlist = crate::providers::soundcloud::playlist_from_json(&serde_json::json!({
+        "id": 42, "title": "Список", "track_count": reported, "user": { "username": "Автор" }
+      })).unwrap();
+      let page = PlaylistPage { playlist, tracks: tracks.clone() };
+      let source = ImportSource::playlist("sc".into(), "scpl:42", page);
+      assert_eq!(source.head.total, expected);
+      assert_eq!(source.head.source, "scpl:42");
+      assert_eq!(source.tracks, tracks);
+    }
+  }
+
+  #[test]
+  fn empty_album_page_keeps_reported_total() {
+    let album = crate::providers::soundcloud::album_from_json(&serde_json::json!({
+      "id": 42, "title": "Альбом", "track_count": 7, "user": { "username": "Автор" }
+    })).unwrap();
+    let source = ImportSource::album("sc".into(), "scalb:42", AlbumPage { album, tracks: vec![] });
+    assert_eq!(source.head.total, 7);
+    assert!(source.head.album);
+    assert!(source.tracks.is_empty());
   }
 
   #[test]

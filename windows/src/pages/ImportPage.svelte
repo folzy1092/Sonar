@@ -13,7 +13,7 @@
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
   import { importJob } from '../lib/import.svelte'
-  import { APPLE_MUSIC, importSummary, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
+  import { APPLE_MUSIC, importSummary, importTracks, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
@@ -29,6 +29,7 @@
   const head = $derived(job.state.head)
   const summary = $derived(importSummary(job.state))
   const unread = $derived(unreadCount(job.state))
+  const uniqueCount = $derived(job.running ? null : importTracks(job.state).length)
   const missingTracks = $derived(summary.missing.map((i) => ({ index: i, track: job.state.tracks[i] })))
   let name = $state('')
   let saving = $state(false)
@@ -87,7 +88,7 @@
 
   <section class="sum" aria-live="polite">
     <div class="sum-top">
-      <b>{foundText(summary.matched, summary.total)}</b>
+      <b>{foundText(summary.matched, summary.total + unread)}</b>
       {#if job.running}
         <span class="muted">{t('Ищу пары в подключённых сервисах…')}</span>
         <button class="btn ghost press" onclick={() => importJob.stop()}>{t('Остановить')}</button>
@@ -95,9 +96,15 @@
         <span class="muted">{summary.missing.length} {tn(summary.missing.length, ['трек не нашёлся', 'трека не нашлись', 'треков не нашлись'])}</span>
       {/if}
     </div>
-    <div class="bar"><span style:width="{progressShare(summary) * 100}%" class:done={!job.running}></span></div>
+    <div class="bar"><span style:width="{progressShare(summary, unread) * 100}%" class:done={!job.running && summary.done && !unread}></span></div>
     {#if unread}
-      <p class="hint">{t('Apple Music показывает на странице не все треки: ещё {n} не прочитались.', { n: unread })}</p>
+      <p class="hint">{t('Удалось прочитать {read} из {total} ({service}).', { read: summary.total, total: head.total, service: serviceName(head.service) })}</p>
+    {/if}
+    {#if !job.running && !summary.done}
+      <p class="hint">{t('Поиск остановлен. Проверено {checked} из {total}.', { checked: summary.checked, total: summary.total })}</p>
+    {/if}
+    {#if uniqueCount !== null && uniqueCount < summary.matched}
+      <p class="hint">{t('Уникальных треков — {n}.', { n: uniqueCount })}</p>
     {/if}
   </section>
 
@@ -147,7 +154,11 @@
             {#key step?.status ?? 'wait'}
               <span class="st" in:pop={{ y: 4 }}>
                 {#if !step}
-                  <span class="dot" class:idle={!job.running} aria-label={t('Ищу…')}></span>
+                  {#if job.running}
+                    <span class="dot" aria-label={t('Ищу…')}></span>
+                  {:else}
+                    {t('Не проверено')}
+                  {/if}
                 {:else if step.status === 'missing'}
                   <Icon name="x" size={15} /> {t('Не нашёлся')}
                 {:else if pair}
@@ -407,9 +418,8 @@
     background: var(--text-3);
     animation: breathe 1.1s var(--ease) infinite alternate;
   }
-  .dot.idle {
-    animation: none;
-    opacity: 0.3;
+  @media (prefers-reduced-motion: reduce) {
+    .dot { animation: none; }
   }
   @keyframes breathe {
     from {

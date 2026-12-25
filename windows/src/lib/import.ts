@@ -18,7 +18,7 @@ export interface ImportHead {
   title: string
   owner: string
   cover_url: string | null
-  /** Сколько треков в источнике: у Apple Music страница отдаёт не все — тогда больше, чем прочитано. */
+  /** Известный размер источника, не меньше количества прочитанных строк. */
   total: number
   /** ref плейлиста/альбома сервиса или адрес страницы Apple Music. */
   source: string
@@ -142,7 +142,7 @@ export function importTracks(state: ImportState): Track[] {
   })
 }
 
-/** Источник отдал не все треки (страница Apple Music): сколько не прочиталось. */
+/** Сколько строк из заявленного источником числа не прочиталось. Ноль не гарантирует полноты. */
 export function unreadCount(state: ImportState): number {
   return state.head ? Math.max(0, state.head.total - state.tracks.length) : 0
 }
@@ -152,9 +152,10 @@ export function manualQuery(track: Pick<Track, 'title' | 'artist'>): string {
   return servicesQuery(track)
 }
 
-/** Доля проверенного для полоски прогресса, 0…1. */
-export function progressShare(s: ImportSummary): number {
-  return s.total ? s.checked / s.total : s.done ? 1 : 0
+// Непрочитанные строки входят в размер источника, но не в число проверенных.
+export function progressShare(s: ImportSummary, unread = 0): number {
+  const size = s.total + unread
+  return size ? s.checked / size : s.done ? 1 : 0
 }
 
 let seq = 0
