@@ -263,6 +263,24 @@ class RoomLiveTest {
     // --- чужие снимки
 
     @Test
+    fun clearIsPredictedAndNextAdditionHasFreshIdWithoutAutoplay() = runTest {
+        val rig = joined()
+        val base = assertNotNull(rig.live.room.value)
+        rig.live.op(RoomOp.QueueClear)
+        val empty = assertNotNull(rig.live.room.value)
+        assertTrue(empty.queue.isEmpty())
+        assertFalse(empty.playing)
+        assertEquals(base.members, empty.members)
+        assertEquals(base.rev + 1, empty.rev)
+        rig.live.op(RoomOp.QueueAdd(base.queue.first().ref))
+        val next = assertNotNull(rig.live.room.value)
+        assertEquals("r${base.rev + 2}", next.queue.single().entryId)
+        assertFalse(next.playing)
+        rig.live.receive(state(empty))
+        assertEquals(next.queue, rig.live.room.value?.queue)
+    }
+
+    @Test
     fun foreignSnapshotKeepsUnconfirmedOperationOnTop() = runTest {
         val rig = joined()
         val base = assertNotNull(rig.live.room.value)
@@ -759,6 +777,8 @@ class RoomLiveTest {
         assertEquals("ann", dj?.get("username")?.string)
         assertEquals(true, (dj?.get("on") as? JsonPrimitive)?.boolean)
         val move = obj(RoomWire.opMessage("r1", RoomOp.QueueMove(2, 0), clientRev = 1))["op"]?.jsonObject
+        val clear = obj(RoomWire.opMessage("r1", RoomOp.QueueClear, clientRev = 1))["op"]?.jsonObject
+        assertEquals("""{"type":"queue.clear"}""", clear.toString())
         assertEquals("queue.move", move?.get("type")?.string)
         assertEquals(2, move?.get("from")?.jsonPrimitive?.int)
         assertEquals(0, move?.get("to")?.jsonPrimitive?.int)

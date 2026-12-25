@@ -67,7 +67,7 @@ object RoomWire {
                 out["username"] = JsonPrimitive(op.username)
                 out["on"] = JsonPrimitive(op.on)
             }
-            is RoomOp.Join, RoomOp.Leave, RoomOp.Next, RoomOp.Prev, RoomOp.Close -> Unit
+            is RoomOp.Join, RoomOp.Leave, RoomOp.Next, RoomOp.Prev, RoomOp.QueueClear, RoomOp.Close -> Unit
         }
         return out
     }

@@ -20,6 +20,7 @@ data class RoomMember(
 data class RoomItem(
     val ref: String,
     @SerialName("added_by") val addedBy: String,
+    @SerialName("entry_id") val entryId: String? = null,
 )
 
 /** Якорь времени: в момент `serverTs` (часы сервера, мс) лидер был на `position` (мс). */
@@ -97,6 +98,10 @@ sealed interface RoomOp {
         override val name get() = "queue.add"
     }
 
+    data object QueueClear : RoomOp {
+        override val name get() = "queue.clear"
+    }
+
     data class QueueRemove(val index: Int) : RoomOp {
         override val name get() = "queue.remove"
     }
@@ -148,6 +153,7 @@ object RoomCore {
     /** Участников бесплатно и с Sonar Deep у хоста (решение владельца 2026-11-25; потом — `GET /config`). */
     const val MAX_MEMBERS = 4
     const val MAX_MEMBERS_DEEP = 8
+    const val MAX_QUEUE = 1000
 
     /** Через сколько после команды стартует новый трек: у каждого успевает прогреться поток. */
     const val START_DELAY_MS = 1500L
@@ -190,7 +196,7 @@ object RoomCore {
                 canControl(room, username)
             is RoomOp.QueueAdd, is RoomOp.QueueRemove, is RoomOp.QueueMove -> canEditQueue(room, username)
             is RoomOp.LeaderSet, is RoomOp.DjSet -> canManageRoles(room, username)
-            RoomOp.Close -> room.host == username
+            RoomOp.QueueClear, RoomOp.Close -> room.host == username
         }
     }
 
@@ -246,7 +252,16 @@ object RoomCore {
                 if (op.index !in room.queue.indices) fail(RoomError.BadIndex)
                 else done(room, startTrack(op.index))
             }
-            is RoomOp.QueueAdd -> done(room) { it.copy(queue = it.queue + RoomItem(op.ref, by)) }
+            is RoomOp.QueueAdd -> {
+                if (room.queue.size >= MAX_QUEUE) fail(RoomError.Full)
+                else done(room) { it.copy(queue = it.queue + RoomItem(op.ref, by, "r${it.rev + 1}")) }
+            }
+            RoomOp.QueueClear -> {
+                if (room.queue.isEmpty() && !room.playing) fail(RoomError.Noop)
+                else done(room) {
+                    it.copy(queue = emptyList(), pos = 0, playing = false, anchor = RoomAnchor(serverNow, 0L))
+                }
+            }
             is RoomOp.QueueRemove -> {
                 if (op.index !in room.queue.indices || op.index == room.pos) fail(RoomError.BadIndex)
                 else done(room) { r ->
@@ -325,7 +340,7 @@ object RoomCore {
         leader = host.username,
         djs = emptyList(),
         members = listOf(host),
-        queue = queue.map { RoomItem(it, host.username) },
+        queue = queue.mapIndexed { index, ref -> RoomItem(ref, host.username, "q$index") },
         pos = 0,
         playing = false,
         anchor = RoomAnchor(serverNow, 0L),

@@ -152,7 +152,7 @@ class RoomCoreTest {
     fun queueEditKeepsPlayingTrack() {
         var r = ok(RoomCore.apply(room(), "host", RoomOp.Jump(1), 0))
         r = ok(RoomCore.apply(r, "dj", RoomOp.QueueAdd("sc:9"), 0))
-        assertEquals(RoomItem("sc:9", "dj"), r.queue.last())
+        assertEquals(RoomItem("sc:9", "dj", "r${r.rev}"), r.queue.last())
         assertEquals(RoomError.BadIndex, err(r, "dj", RoomOp.QueueRemove(1)))
         r = ok(RoomCore.apply(r, "dj", RoomOp.QueueRemove(0), 0))
         assertEquals("ym:2", r.queue[r.pos].ref)
@@ -179,6 +179,44 @@ class RoomCoreTest {
     }
 
     @Test
+    fun repeatedEntriesKeepTheirIdsAndPositionAcrossSnapshotsAndMoves() {
+        for (size in listOf(0, 1, 255, 1000)) {
+            val room = RoomCore.newRoom("r", m("host"), List(size) { "sc:1" }, 5000).copy(
+                pos = if (size > 36) 36 else 0,
+                anchor = RoomAnchor(5000, if (size > 36) 31_000 else 0),
+            )
+            val json = SonarJson.encodeToString(Room.serializer(), room)
+            val restored = SonarJson.decodeFromString<Room>(json)
+            assertEquals(room, restored)
+            assertEquals(List(size) { "q$it" }, restored.queue.map { it.entryId })
+            if (size > 36) {
+                val moved = ok(RoomCore.apply(restored, "host", RoomOp.QueueMove(0, size - 1), 6000))
+                assertEquals("q36", moved.queue[moved.pos].entryId)
+                assertEquals(31_000L, RoomCore.anchorPosition(moved, 6000))
+            }
+            if (size == 1000) assertEquals(RoomError.Full, err(restored, "host", RoomOp.QueueAdd("sc:1")))
+        }
+        val almost = RoomCore.newRoom("r", m("host"), List(999) { "sc:1" }, 0)
+        val full = ok(RoomCore.apply(almost, "host", RoomOp.QueueAdd("sc:1"), 0))
+        assertEquals("r2", full.queue.last().entryId)
+        assertEquals(1000, full.queue.map { it.entryId }.toSet().size)
+        assertEquals(RoomError.Full, err(full, "host", RoomOp.QueueAdd("sc:1")))
+    }
+
+    @Test
+    fun onlyHostClearsQueueWithoutClosingRoom() {
+        val before = room().copy(leader = "ann", playing = true, pos = 2, anchor = RoomAnchor(1, 31_000))
+        for (user in listOf("dj", "ann")) assertEquals(RoomError.Forbidden, err(before, user, RoomOp.QueueClear))
+        val cleared = ok(RoomCore.apply(before, "host", RoomOp.QueueClear, 7000))
+        assertEquals(before.copy(queue = emptyList(), pos = 0, playing = false,
+            anchor = RoomAnchor(7000, 0), rev = before.rev + 1), cleared)
+        assertEquals(RoomError.Noop, err(cleared, "host", RoomOp.QueueClear))
+        val stopped = ok(RoomCore.apply(cleared.copy(playing = true), "host", RoomOp.QueueClear, 8000))
+        assertFalse(stopped.playing)
+        assertEquals(RoomAnchor(8000, 0), stopped.anchor)
+    }
+
+    @Test
     fun snapshotOnlyNewer() {
         val r = room()
         val newer = r.copy(rev = r.rev + 1, pos = 2)
@@ -195,6 +233,7 @@ class RoomCoreTest {
         val room = SonarJson.decodeFromString<Room>(json)
         assertEquals(RoomAnchor(5, 7), room.anchor)
         assertEquals("h", room.queue.firstOrNull()?.addedBy)
+        assertNull(room.queue.single().entryId)
     }
 
     @Test
@@ -202,6 +241,7 @@ class RoomCoreTest {
         val text = SonarJson.encodeToString(Room.serializer(), RoomCore.newRoom("r", RoomMember("h", "Аш"), listOf("sc:1"), 5))
         assertTrue("\"server_ts_ms\":5" in text && "\"position_ms\":0" in text, text)
         assertTrue("\"added_by\":\"h\"" in text && "\"display_name\":\"Аш\"" in text, text)
+        assertTrue("\"entry_id\":\"q0\"" in text, text)
         assertEquals(RoomCore.newRoom("r", RoomMember("h", "Аш"), listOf("sc:1"), 5), SonarJson.decodeFromString<Room>(text))
     }
 
