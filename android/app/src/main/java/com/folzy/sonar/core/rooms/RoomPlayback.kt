@@ -233,7 +233,10 @@ class RoomPlayback(
         }
         if (!room.playing) {
             clearStart()
-            if (owner == player.generation && player.local(room.id)?.playing == true) player.pauseForRoom()
+            if (owner == player.generation) {
+                val local = player.local(room.id)
+                if (local != null && (local.playing || known?.playing == true)) player.pauseForRoom()
+            }
         }
         if (ticker == null) {
             ticker = scope.launch {

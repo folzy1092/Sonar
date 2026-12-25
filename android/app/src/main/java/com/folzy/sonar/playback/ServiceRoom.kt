@@ -16,7 +16,7 @@ import com.folzy.sonar.core.rooms.RoomRules
 // перехватывает (`PlaybackCommands.play`), подпись — «Комната» (`PlaybackState.contextLabel`). Комната
 // в снимок очереди не пишется (`ServiceSnapshot`), а контекст `room:` при восстановлении срезается `RoomRules.restoredContext`.
 
-/** Звук, который слышно в комнате: скорость — комнатная (1× или подстройка ±3 %), тон не меняется; эквалайзер свой. */
+/** К общей скорости применяется поправка дрейфа. Эквалайзер остаётся личным, тон не меняется. */
 internal object RoomSound {
     fun effective(state: SoundState, inRoom: Boolean, roomRate: Float?): SoundState {
         if (!inRoom) return state
@@ -50,7 +50,7 @@ internal class ServiceRoom {
         return saved?.takeIf { it.account == account && it.generation == generation }?.queue
     }
 
-    /** Скорость, которую просит синхронизация комнаты (1 ± 3 %); null — 1×. */
+    /** Общая скорость с поправкой синхронизации. */
     var rate: Float? = null
         private set
 

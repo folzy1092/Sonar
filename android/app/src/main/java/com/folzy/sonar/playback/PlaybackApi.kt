@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicLong
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomCommand
+import com.folzy.sonar.core.rooms.RoomControl
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.playback.wave.WaveMode
@@ -219,8 +221,20 @@ object PlaybackCommands {
         service?.stopRoom(expected, leaving)
     }
 
-    /** Пауза / продолжить. */
-    fun toggle() = post { it.toggle() }
+    /** Отложенная кнопка не должна перейти из комнаты в личный плеер или обратно. */
+    private fun userCommand(command: RoomCommand, source: RoomControl) {
+        val context = PlaybackService.state.value.context
+        val generation = roomGeneration
+        val session = if (RoomContext.isRoom(context)) SonarApp.rooms.session else null
+        post {
+            if (session != null) {
+                if (it.context != context || generation != roomGeneration || session != SonarApp.rooms.session) return@post
+            } else if (it.inRoom) return@post
+            it.userCommand(command, source)
+        }
+    }
+
+    fun toggle(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Toggle, source)
 
     /** A cover tap only owns the playback instance visible on release; do not queue it for service startup. */
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
@@ -232,12 +246,12 @@ object PlaybackCommands {
     fun pause() = post { it.pause() }
 
     /** Следующий по нашей очереди (повтор трека «вперёд» не держит). */
-    fun next() = post { it.next() }
+    fun next(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Next, source)
 
     /** «Назад»: после 3 с — в начало трека, раньше — на предыдущий. */
-    fun previous() = post { it.previous() }
+    fun previous(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Previous, source)
 
-    fun seek(positionMs: Long) = post { it.seek(positionMs) }
+    fun seek(positionMs: Long) = userCommand(RoomCommand.Seek(positionMs), RoomControl.Player)
 
     /** The track can advance between the UI's release callback and this main-looper command. */
     internal fun seekTimeline(

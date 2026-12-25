@@ -37,6 +37,9 @@ import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.GVideo
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomCommand
+import com.folzy.sonar.core.rooms.RoomControl
+import com.folzy.sonar.core.rooms.RoomCore
 import com.folzy.sonar.core.rooms.RoomRules
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendFixedTempoTarget
@@ -281,6 +284,7 @@ class PlaybackService : MediaLibraryService() {
         val owner: String, val refill: FixedTempoRefill,
     )
     private var tempoRefillJob: Job? = null
+    private var personalTempo: FixedTempo? = null
     private var fixedTempo: FixedTempo? = null
         set(value) {
             if (field === value) return
@@ -325,7 +329,7 @@ class PlaybackService : MediaLibraryService() {
     private fun resetTrackRate() {
         holdSound.onNewTrack()
         stopRateReturn()
-        SoundPrefs.of(this).resetRate()
+        if (!inRoom) SoundPrefs.of(this).resetRate()
     }
 
     private fun nowSec(): Double = android.os.SystemClock.elapsedRealtime() / 1000.0
@@ -466,9 +470,12 @@ class PlaybackService : MediaLibraryService() {
             // Прямые запуски (в том числе Android Auto) могут миновать очередь команд телефона.
             PlaybackCommands.personalQueueChosen()
             room.forget()
+            personalTempo = null
         } else if (!inRoom) {
             room.forget()
+            personalTempo = null
             if (snapshotHost.snapshotAllowed && currentTrack != null) {
+                personalTempo = scopedFixedTempo
                 room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
                     tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context,
                 ))
@@ -577,7 +584,22 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
         // These are live service values, not the snapshot at UP. Check and toggle in the same main-loop task.
-        timelineEpoch.runIfCurrent(epoch, ref, currentTrack?.ref, ::toggle)
+        timelineEpoch.runIfCurrent(epoch, ref, currentTrack?.ref) { userCommand(RoomCommand.Toggle, RoomControl.Cover) }
+    }
+
+    /** Внутренние pause/resume/seek плеера и аудиофокус сюда не попадают. */
+    internal fun userCommand(command: RoomCommand, source: RoomControl) {
+        if (inRoom) {
+            SonarApp.rooms.transport(context.orEmpty().removePrefix(RoomContext.PREFIX), command, source)
+            return
+        }
+        when (command) {
+            RoomCommand.Toggle -> toggle()
+            is RoomCommand.SetPlaying -> if (command.playing) resume() else pause()
+            RoomCommand.Next -> next()
+            RoomCommand.Previous -> previous()
+            is RoomCommand.Seek -> seek(command.positionMs)
+        }
     }
 
     internal fun toggle() {
@@ -648,7 +670,12 @@ class PlaybackService : MediaLibraryService() {
 
     /** Пауза по воле комнаты (лидер остановил, трек ещё не стартовал): это не «пауза не от комнаты». */
     internal fun pauseForRoom() {
-        room.pauseForRoom { pause() }
+        room.pauseForRoom {
+            // В том числе когда новый источник ещё открывается, а звук идёт со старой деки.
+            decks.onLoadCurrent()
+            pendingLoad.wantsPlay = false
+            exo.pause()
+        }
         publish()
     }
 
@@ -664,7 +691,8 @@ class PlaybackService : MediaLibraryService() {
         room.end()
         val previous = if (leaving) room.takePersonal(accountKey(), PlaybackCommands.accountGeneration) else null
         clearActiveQueue(if (leaving) null else expectedContext)
-        if (previous != null) restoreQueue(previous)
+        if (previous != null) restoreQueue(previous, personalTempo)
+        if (leaving) personalTempo = null
         applySound()
     }
 
@@ -728,7 +756,7 @@ class PlaybackService : MediaLibraryService() {
         if (!timelineEpoch.accepts(epoch) || loading || track?.ref != ref || pos != queuePosition ||
             this.context != context || durationMs <= 0L || playbackDurationMs(track) != durationMs
         ) return
-        seek(positionMs.coerceIn(0L, durationMs))
+        userCommand(RoomCommand.Seek(positionMs.coerceIn(0L, durationMs)), RoomControl.Player)
     }
 
     internal fun seek(positionMs: Long) {
@@ -779,6 +807,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun appendQueueEdit(edit: (QueueModel<Track>) -> QueueModel<Track>) {
+        if (inRoom) return SonarApp.rooms.explainQueue()
         touched()
         val wasEmpty = order.isEmpty()
         editQueue(edit)
@@ -812,14 +841,17 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Свести сейчас» / «Другой момент» / предпросмотр с экрана сведения — правила в [ServiceDecks]. */
     internal fun blendFinishNow() {
+        if (inRoom) return
         decks.finishNow()
     }
 
     internal fun blendAnother() {
+        if (inRoom) return
         decks.another()
     }
 
     internal fun blendPreview() {
+        if (inRoom) return
         val ms = decks.previewAtMs() ?: return
         seek(ms.toLong())
         if (!exo.playWhenReady) exo.play()
@@ -1200,6 +1232,10 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady && !SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return }
+            if (playWhenReady && inRoom && !SonarApp.rooms.canPlay(context, currentTrack?.ref)) {
+                pauseForRoom()
+                return
+            }
             if (loading) return
             room.onPlayWanted(playWhenReady, inRoom)
             if (playWhenReady) decks.onResume() else decks.onPause()
@@ -1437,8 +1473,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Поставить очередь из снимка на паузу: без загрузки потока, без записи прослушивания и без «играет» на сервер. */
-    private fun restoreQueue(queue: RestoredQueue) {
-        fixedTempo = null
+    private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null) {
+        fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
         tracks = queue.tracks
         order = queue.order
         pos = queue.pos
@@ -1454,6 +1490,7 @@ class PlaybackService : MediaLibraryService() {
     /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
     private fun clearQueueForSignOut() {
         room.forget()
+        personalTempo = null
         clearActiveQueue(null)
     }
 
@@ -1506,14 +1543,22 @@ class PlaybackService : MediaLibraryService() {
 
     /** Что сервис отдаёт `QueuePlayer` (см. [QueueHost]). */
     private val host = object : QueueHost {
-        override val hasNext: Boolean get() = QueueMath.nextPos(pos, order.size, repeat, manual = true) != null
-        override val hasQueue: Boolean get() = order.isNotEmpty()
+        override val inRoom: Boolean get() = this@PlaybackService.inRoom
+        private val controlledRoom get() = SonarApp.rooms.room.value?.takeIf {
+            !it.closed && RoomContext.of(it.id) == context && RoomCore.canControl(it, SonarApp.rooms.me)
+        }
+        override val canSeek: Boolean get() = !inRoom || controlledRoom != null
+        override val hasNext: Boolean get() = if (inRoom) controlledRoom?.let { it.pos < it.queue.lastIndex } == true
+            else QueueMath.nextPos(pos, order.size, repeat, manual = true) != null
+        override val hasQueue: Boolean get() = if (inRoom) controlledRoom?.let { it.pos > 0 } == true else order.isNotEmpty()
         override val isLoading: Boolean get() = loading || autoHold
         override val isStopped: Boolean get() = !loading && currentTrack != null && exo.playbackState == Player.STATE_IDLE
 
-        override fun next() = this@PlaybackService.next()
+        override fun next() = userCommand(RoomCommand.Next, RoomControl.MediaSession)
 
-        override fun previous() = this@PlaybackService.previous()
+        override fun previous() = userCommand(RoomCommand.Previous, RoomControl.MediaSession)
+
+        override fun roomCommand(command: RoomCommand) = userCommand(command, RoomControl.MediaSession)
 
         override fun setWantPlay(play: Boolean) {
             pendingLoad.wantsPlay = play

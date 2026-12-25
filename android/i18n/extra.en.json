@@ -520,5 +520,6 @@
  "Очистить очередь комнаты?": "Clear the room queue?",
  "Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.": "You choose tracks and seek for everyone. Pause only affects you.",
  "Для общей скорости всем участникам нужно обновить Sonar": "Everyone needs to update Sonar to use a shared speed.",
- "Допустимая скорость от 0,50× до 2,00× с шагом 0,01×": "Choose a speed from 0.50× to 2.00× in steps of 0.01×."
+ "Допустимая скорость от 0,50× до 2,00× с шагом 0,01×": "Choose a speed from 0.50× to 2.00× in steps of 0.01×.",
+ "Добавляй треки на экране комнаты": "Add tracks from the room screen"
 }

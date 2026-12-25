@@ -1096,6 +1096,26 @@ class RoomLiveTest {
     }
 
     @Test
+    fun oldPlayerOrDelayedAudioFocusCannotStartWhileHeldOrBeforeTheAnchor() = runTest {
+        val initial = room("other", members = listOf("host"), playing = true).copy(anchor = RoomAnchor(1500, 0))
+        val rig = joined(initial)
+        val live = rig.live
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+        rig.localNow = 1500L
+        assertTrue(live.canPlay("room:r1", "sc:1"))
+        assertFalse(live.canPlay("room:r1", "sc:2"))
+        assertFalse(live.canPlay("room:r2", "sc:1"))
+        live.transport("r1", RoomCommand.Toggle, RoomControl.Cover)
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+        live.resyncNow()
+        assertTrue(live.canPlay("room:r1", "sc:1"))
+        live.onState(initial.copy(rev = 2, playing = false))
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+        live.leave()
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+    }
+
+    @Test
     fun oldSpeedGestureCannotOutliveRevisionRoleOrAccount() = runTest {
         val initial = room("other", members = listOf("host")).copy(djs = listOf("host"))
         val rig = joined(initial)

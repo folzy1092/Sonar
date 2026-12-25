@@ -705,6 +705,16 @@ class RoomLive(
         }
     }
 
+    /** Последняя проверка перед запуском звука из отложенной загрузки или системного восстановления. */
+    fun canPlay(context: String?, ref: String?): Boolean {
+        val cur = _room.value ?: return false
+        return ref != null && RoomContext.of(cur.id) == context && roomId == cur.id &&
+            usable && owner == account() && cur.isMember(me) && !_localPaused.value && cur.playing &&
+            RoomPlan.currentRef(cur) == ref && cur.anchor.serverTs <= now()
+    }
+
+    fun explainQueue() = say(t("Добавляй треки на экране комнаты"))
+
     /** Выйти из комнаты (хост — закрывает её: так решает сервер). */
     fun leave() {
         val id = roomId
