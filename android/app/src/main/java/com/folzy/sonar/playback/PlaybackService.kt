@@ -692,15 +692,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun previous() {
-        touched()
-        val positionMs = if (loading) 0 else exo.currentPosition
-        when (val action = PlaybackPlan.previous(positionMs, pos, order.size, repeat)) {
+        // До открытия трека ExoPlayer ещё пуст или показывает прежний элемент. Берём секунду текущей строки.
+        when (val action = PlaybackPlan.previous(snapshotPositionMs(), pos, order.size, repeat)) {
             PreviousAction.Restart -> {
-                if (loading) return
-                exo.seekTo(0)
-                if (exo.playbackState == Player.STATE_ENDED) exo.play()
+                val ended = !loading && exo.playbackState == Player.STATE_ENDED
+                seek(0)
+                if (ended) exo.play()
             }
             is PreviousAction.GoTo -> {
+                touched()
                 endListening(manualSkip = true)
                 beginUserLoad()
                 pos = action.pos
@@ -749,7 +749,7 @@ class PlaybackService : MediaLibraryService() {
         touched()
         if (on == shuffle) return
         shuffle = on
-        val (newOrder, newPos) = PlaybackPlan.reorder(order, pos, tracks.size, on)
+        val (newOrder, newPos) = PlaybackPlan.reorder(order, pos, on)
         order = newOrder
         pos = newPos
         rebuildQueueView()
@@ -1009,6 +1009,8 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Вперёд» на уже подгруженный трек: убрать текущий из ExoPlayer — он сам перейдёт на следующий, без паузы на сеть. */
     private fun advanceToPreloaded(target: Int) {
+        // Удаление первого элемента меняет список вручную. Здесь нет автоматического перехода, который сменит эпоху.
+        timelineEpoch.replace()
         pos = target
         attempt = Attempt.Plain
         preloadFailedFor = null

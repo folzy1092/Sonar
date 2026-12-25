@@ -294,6 +294,29 @@ class PlaybackSnapshotTest {
     }
 
     @Test
+    fun shuffleAfterOfflineRestoreKeepsOnlyAvailableRowsAndTheSameDuplicate() {
+        val same = track("sc:1")
+        val saved = build(
+            tracks = listOf(track("remote"), same, track("local"), same, track("remote2")),
+            order = listOf(0, 2, 3, 4, 1), pos = 2, positionMs = 42_000, shuffle = true,
+        )!!
+        val restored = QueueRestore.plan(roundTrip(saved)!!, RestoreMode.QUEUE, pruneUnavailable = true) {
+            it.ref == same.ref || it.ref == "local"
+        }!!
+        assertEquals(listOf(2, 3, 1), restored.order)
+        assertEquals(3, restored.order[restored.pos])
+        assertEquals(42_000L, restored.positionMs)
+
+        val (plain, pos) = PlaybackPlan.reorder(restored.order, restored.pos, shuffle = false)
+        assertEquals(listOf(1, 2, 3), plain)
+        assertEquals(3, plain[pos])
+        val (shuffled, nextPos) = PlaybackPlan.reorder(plain, pos, shuffle = true) { 0.2 }
+        assertEquals(0, nextPos)
+        assertEquals(3, shuffled[nextPos])
+        assertEquals(plain, shuffled.sorted())
+    }
+
+    @Test
     fun roomContextIsDropped() {
         assertNull(QueueRestore.plan(sample(context = "room:42"), RestoreMode.QUEUE) { true }!!.context)
     }
