@@ -27,6 +27,14 @@ struct BlendBarMap: Hashable, Sendable {
     static func b(_ plan: TransitionPlan, _ anB: BlendAnalysis) -> BlendBarMap {
         BlendBarMap(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: plan.beatRatio * BlendPlanner.barMs(anB))
     }
+
+    /// Own-speed experiment: map the same wall interval of A's bar onto B's media.
+    /// Tempo mismatch must not prolong or shorten the fade relative to the promotion clock.
+    static func bOwnTempo(_ plan: TransitionPlan, _ anA: BlendAnalysis,
+                          rateA: Double, rateB: Double) -> BlendBarMap {
+        BlendBarMap(bar0: Double(plan.inAtBar), ms0: plan.inMs,
+                    msPerBar: BlendPlanner.barMs(anA) / rateA * rateB)
+    }
 }
 
 /// Что играет дек: кривые одной стороны перехода.

@@ -1165,14 +1165,11 @@ struct FullPlayerView: View {
 
     private func timeRow(next: Track?) -> some View {
         let position = scrubbing ?? engine.position
-        let remaining = engine.duration - position
-        let countdown = settings.bool("queue.preview") && scrubbing == nil && remaining > 0
-            && remaining <= PlayerMetrics.Title.previewSeconds ? Int(remaining.rounded(.up)) : nil
         return PlayerTimeRowLayout {
             Text(Self.time(position)).fixedSize(horizontal: true, vertical: false)
             Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
             if let next {
-                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL, countdown: countdown) {
+                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL) {
                     touched()
                     showQueue = true
                 }

@@ -4,7 +4,8 @@ import Foundation
 /// даже при разной длине подписей. Если не влезает, кнопка идет ниже времени.
 enum PlayerFooterGeometry {
     static let inlineWidth: CGFloat = 188
-    static let maxStackedWidth: CGFloat = 188
+    static let maxInlineWidth: CGFloat = 280
+    static let maxStackedWidth: CGFloat = 280
     static let columnGap: CGFloat = 8
     static let rowGap: CGFloat = 4
     /// Полоса высотой 4/6 pt имеет сенсорную область 24 pt. Отдельная кнопка
@@ -21,8 +22,10 @@ enum PlayerFooterGeometry {
     }
 
     static func arrange(width: CGFloat, leading: CGFloat, trailing: CGFloat) -> Arrangement {
-        if width >= idealWidth(leading: leading, trailing: trailing) {
-            return Arrangement(inline: true, queueWidth: inlineWidth)
+        let available = width - 2 * max(leading, trailing) - 2 * columnGap
+        if available >= inlineWidth {
+            // Без счетчика используем свободное место между временами; не растягиваем капсулу на планшете.
+            return Arrangement(inline: true, queueWidth: min(maxInlineWidth, available))
         }
         return Arrangement(inline: false, queueWidth: min(maxStackedWidth, max(0, width)))
     }

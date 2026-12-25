@@ -14,6 +14,10 @@ struct BlendSettings: Hashable, Sendable {
     /// Перевес 👍/👎 по видам за 60 дней (§8.6): «Авто» реже берёт вид с минусом.
     var ratings: [BlendKind: Double] = [:]
     var timing: BlendTiming = .auto
+    /// Device-local Dev experiment; never synced or exported as an ordinary audio preference.
+    /// Snapshot per transition. Both decks keep their respective user/track/locked rates.
+    var keepOwnTempo = false
+    static let ownTempoDiagnosticKey = "diag.blendKeepOwnTempo"
 
     /// Значения по умолчанию из §7.3.
     static let defaults = BlendSettings(type: .auto, lengthSec: 10, cutSec: 16, tempoTolPct: 8, keyShift: true)

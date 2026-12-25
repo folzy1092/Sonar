@@ -26,7 +26,9 @@ struct LookSettingsView: View {
     private var backdrop: BackdropMode { BackdropMode(rawValue: settings.string(LookKey.background)) ?? .coverColor }
     private var glassType: GlassType { GlassType(rawValue: settings.string(LookKey.glassType)) ?? .ultra }
     private var surface: Surface { Surface(rawValue: settings.string(LookKey.surface)) ?? .classic }
-    private var opacity: Int { Int(settings.number(LookKey.opacity, fallback: 80).rounded()) }
+    private var material: PlayerSurfacePreferences { .current(settings) }
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     private var corners: MiniStyle.Corners { MiniStyle.current(settings).corners }
     private var strength: CoverStrength { CoverStrength(setting: settings.string(LookKey.coverStrength)) }
     /// Без темы под обложку «Два цвета» показываем как «Весь интерфейс» — так тема и красится.
@@ -82,13 +84,24 @@ struct LookSettingsView: View {
             .cascade(5)
 
             LookCard {
-                LookToggle(title: "Прозрачность", value: settings.bool(LookKey.glass) ? "Включено (\(opacity)%)" : "Выключено",
-                           isOn: binding(LookKey.glass))
-                if settings.bool(LookKey.glass) {
-                    LookSlider(title: "Непрозрачность", range: 15 ... 100, value: number(LookKey.opacity))
+                LookToggle(title: t("Прозрачность"), value: material.material == .glass ? "Включено (\(material.opacity)%)" : "Выключено",
+                           isOn: Binding(get: { material.material == .glass }, set: {
+                               PlayerSurfacePreferences.setMaterial($0 ? .glass : .matte, in: settings)
+                           }))
+                if material.material == .glass {
+                    LookSlider(title: t("Непрозрачность"), range: 5 ... 100, step: 5,
+                               value: Binding(get: { Double(material.opacity) },
+                                              set: { PlayerSurfacePreferences.setOpacity($0, in: settings) }))
                         .transition(.opacity)
                     LookRow(title: "Тип стекла", value: glassType.title, icon: glassIcon(glassType)) { sheet = .glass }
                         .transition(.opacity)
+                    if reduceTransparency || contrast == .increased {
+                        Text(t("player-surface::Системные настройки требуют матовый фон"))
+                            .sonarFont(.small)
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 10)
+                    }
                 }
             }
             .cascade(6)
@@ -119,7 +132,7 @@ struct LookSettingsView: View {
         }
         .animation(Motion.spring, value: backdrop)
         .onAppear { appIcon = AppIcon.shown }
-        .animation(Motion.spring, value: settings.bool(LookKey.glass))
+        .animation(Motion.spring, value: material.material)
         .animation(Motion.spring, value: settings.bool(LookKey.coverTheme))
         .sheet(item: $sheet, onDismiss: {
             if pickAfterSheet {

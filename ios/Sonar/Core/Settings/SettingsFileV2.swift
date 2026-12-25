@@ -250,16 +250,48 @@ enum SettingsFileV2 {
         guard data.count <= limit, !data.starts(with: [0xef, 0xbb, 0xbf]), !data.contains(0),
               let raw = String(data: data, encoding: .utf8),
               raw.range(of: #",\s*\]"#, options: .regularExpression) == nil else { return nil }
-        return try? JSONDecoder().decode(File.self, from: data).values
+        guard let values = try? JSONDecoder().decode(File.self, from: data).values else { return nil }
+        return normalizeSurfaceAliases(values)
+    }
+
+    static let surfaceAliases: [String: String] = [
+        LookKey.glass: PlayerSurfaceMaterial.key,
+        LookKey.opacity: PlayerSurfacePreferences.opacityKey,
+    ]
+
+    /// Только для уже проверенных значений V2; также поддерживает локальные профили прежней сборки.
+    static func normalizeSurfaceAliases(_ input: [String: SettingValue]) -> [String: SettingValue] {
+        var values = input
+        if values[LookKey.glass] == nil, case let .string(old)? = values[PlayerSurfaceMaterial.key] {
+            values[LookKey.glass] = .bool(PlayerSurfaceMaterial.resolve(old) == .glass)
+        }
+        if values[LookKey.opacity] == nil, let old = values[PlayerSurfacePreferences.opacityKey] {
+            values[LookKey.opacity] = old
+        }
+        return values
+    }
+
+    /// Совместимые поля есть в файле, но в предпросмотре показываем единственный реальный выбор.
+    static func previewKeys(_ values: [String: SettingValue]) -> [String] {
+        let aliases = Set(surfaceAliases.compactMap { canonical, old in values[canonical] == nil ? nil : old })
+        return values.keys.filter { !aliases.contains($0) }.sorted()
     }
 
     @MainActor static func export(_ store: SettingsStore) throws -> Data {
         var values: [String: SettingValue] = [:]
+        // Экспортируем действующий выбор в оба совместимых поля, а не неактивные старые значения.
+        // Так файл остается читаемым прежним клиентом и не изменяет вид при повторном импорте.
+        let material = PlayerSurfacePreferences.current(store)
+        let surfaceValues: [String: SettingValue] = [
+            LookKey.glass: .bool(material.material == .glass), LookKey.opacity: .int(material.opacity),
+            PlayerSurfaceMaterial.key: .string(material.material.rawValue),
+            PlayerSurfacePreferences.opacityKey: .int(material.opacity),
+        ]
         let selected = store.string(LookKey.style)
         let style = CustomStyles.named(selected, in: CustomStyles.load(store))?.axes.settingValues
             ?? StylePreset.named(selected)?.axes ?? axisDefaults
         for key in keys {
-            guard var value = store.value(key) ?? extra[key] ?? style[key] else { continue }
+            guard var value = surfaceValues[key] ?? store.value(key) ?? extra[key] ?? style[key] else { continue }
             if key == "audio.eq", case let .string(raw) = value { value = .string(Equalizer.encode(Equalizer.parse(raw))) }
             if valid(key, value) { values[key] = value }
             else if key == EqualizerUserPresets.key || key == CustomStyles.key || key == LookKey.style || axisDefaults[key] != nil {

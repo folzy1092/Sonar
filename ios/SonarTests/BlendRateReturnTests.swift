@@ -39,6 +39,8 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     let name: String
     private let clock: @MainActor () -> Double
     private(set) var log: [(at: Double, cmd: Cmd)] = []
+    private(set) var liveBlendWrites = 0
+    private(set) var blendSeeks = 0
     private var speed = 1.0
     private var time = 0.0
     private var startWait = 0.0
@@ -46,6 +48,7 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     private var rendered = false
     private(set) var pcmAt = 0.0
     private(set) var ducked = false
+    var ownTempoMediaDuration: Double?
     var startDelaySec = 0.25
     /// Перестройка рендера AVPlayer после записи скорости играющему деку.
     var writeStallSec = 0.2
@@ -74,6 +77,7 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     var rate: Double {
         get { speed }
         set {
+            if !isPaused { liveBlendWrites += 1 }
             speed = newValue
             note(.blend(newValue))
         }
@@ -88,6 +92,7 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     func blendRamp(_ ramp: BlendRamp) {}
     func blendShift(_ ratio: Double) {}
     func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        blendSeeks += 1
         time = sec
         done(0)
     }
@@ -142,6 +147,8 @@ private final class Player: BlendHost {
     var analyses: [String: BlendAnalysis] = [:]
     var sounds: [String: BlendSound] = [:]
     var tempoTarget: BlendFixedTempoTarget?
+    var keepOwnTempo = false
+    var suppliedOwnTempoDuration: Double?
     var refs: [String]
     private(set) var pos = 0
     private(set) var deck: Deck!
@@ -200,10 +207,12 @@ private final class Player: BlendHost {
         timers[id] = (now() + sec, run)
         return RateTimer { [weak self] in self?.timers[id] = nil }
     }
+    func ownTempoTransitionReady() -> Bool { back.phase == .idle }
     func settings() -> BlendSettings {
         var s = BlendSettings.defaults
         s.type = .bass
         s.timing = .auto
+        s.keepOwnTempo = keepOwnTempo
         return s
     }
     func analysis(_ ref: String) -> BlendAnalysis? { analyses[ref] }
@@ -211,6 +220,7 @@ private final class Player: BlendHost {
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
         let d = Deck(ref, clock: { [unowned self] in self.now() })
         d.currentTime = startSec
+        d.ownTempoMediaDuration = suppliedOwnTempoDuration ?? analyses[ref].map { $0.durationMs / 1000 }
         decks.append(d)
         let timer = after(0) { done(d) }
         return { timer.cancel() }
@@ -577,6 +587,111 @@ final class BlendRateReturnTests: XCTestCase {
             XCTAssertEqual(p.back.phase, .idle)
         }
         XCTAssertEqual(p.notes.count, 3)
+    }
+
+    func testOwnTempoMitigationAvoidsLiveRateReturnAcrossThreeTransitions() throws {
+        let p = Player(bpms: [128, 128 / 0.935, 128 / 1.083, 128 / 0.962])
+        p.keepOwnTempo = true
+        // This deterministic host models a source without tap; real HLS/audio
+        // graph and physical headphone behavior require separate device tests.
+        p.deck.tap = false
+        for index in 1...3 {
+            try p.toPromote()
+            let b = try XCTUnwrap(p.deck)
+            XCTAssertEqual(p.ref, p.refs[index])
+            XCTAssertEqual(b.rate, 1)
+            XCTAssertEqual(p.target, 1)
+            XCTAssertEqual(p.heard, 1)
+            XCTAssertNil(p.back.temporary)
+            try p.until(maxSec: 30) { p.holds.last?.on == false }
+            p.advance(BlendRateReturn.delaySec + 1)
+            XCTAssertTrue(b.returnWrites.isEmpty)
+            XCTAssertEqual(b.liveBlendWrites, 0)
+            XCTAssertEqual(b.blendSeeks, 0)
+            XCTAssertFalse(b.log.contains { $0.cmd == .duck(true) })
+            XCTAssertEqual(p.back.phase, .idle)
+        }
+    }
+
+    func testOwnTempoRespectsTrackSoundAndFixedTempoTargets() throws {
+        let own = Player(bpms: [128, 128 / 0.935],
+                         sounds: ["t1": BlendSound(rate: 1.1, pitch: 0, linked: true)])
+        own.keepOwnTempo = true
+        try own.toPromote()
+        let b = try XCTUnwrap(own.deck)
+        XCTAssertEqual(b.rate, 1.1, accuracy: 1e-6)
+        XCTAssertFalse(b.preservesPitch)
+        try own.until(maxSec: 30) { own.holds.last?.on == false }
+        own.advance(BlendRateReturn.delaySec + 1)
+        XCTAssertEqual(b.blendWrites.count, 1, "paused target setup only")
+        XCTAssertEqual(b.liveBlendWrites, 0)
+        XCTAssertTrue(b.returnWrites.isEmpty)
+        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("t0", bpm: 128), effectiveRate: 1))
+        let fixed = Player(bpms: [128, 128 / 1.05], tempoTarget: target)
+        fixed.keepOwnTempo = true
+        try fixed.toPromote()
+        let d = try XCTUnwrap(fixed.deck)
+        XCTAssertEqual(d.rate, 1.05, accuracy: 1e-6)
+        try fixed.until(maxSec: 30) { fixed.holds.last?.on == false }
+        fixed.advance(BlendRateReturn.delaySec + 1)
+        XCTAssertEqual(d.liveBlendWrites, 0)
+        XCTAssertTrue(d.returnWrites.isEmpty)
+        XCTAssertTrue(d.preservesPitch)
+    }
+
+    func testOwnTempoToggleDoesNotRetunePrerollAlreadyInFlight() throws {
+        let p = Player(bpms: [128, 128 / 0.935])
+        p.keepOwnTempo = true
+        try p.toPreroll()
+        p.keepOwnTempo = false
+        try p.until { !p.promotedAt.isEmpty }
+        let b = try XCTUnwrap(p.deck)
+        XCTAssertEqual(b.rate, 1)
+        try p.until(maxSec: 30) { p.holds.last?.on == false }
+        p.advance(BlendRateReturn.delaySec + 1)
+        XCTAssertTrue(b.returnWrites.isEmpty)
+        XCTAssertEqual(b.liveBlendWrites, 0)
+    }
+
+    func testOwnTempoWaitsForPreviousLegacyReturnRatherThanForcingIt() throws {
+        let p = Player(bpms: [128, 128 / 0.935, 128 / 1.083])
+        // Existing transition is deliberately legacy. Enable only after B owns output.
+        try p.toPromote()
+        let oldB = try XCTUnwrap(p.deck)
+        XCTAssertNotNil(p.back.temporary)
+        p.keepOwnTempo = true
+        try p.until(maxSec: 30) { p.holds.last?.on == false }
+        p.deck.currentTime = 60
+        p.advance(0.1)
+        XCTAssertTrue(oldB.returnWrites.isEmpty, "next diagnostic plan must not force old return early")
+        XCTAssertEqual(p.back.phase, .waiting)
+        XCTAssertFalse(p.ctl.isActive)
+        XCTAssertNotEqual(p.ctl.phase, .prerolling)
+        p.advance(BlendRateReturn.delaySec + 1)
+        XCTAssertEqual(oldB.returnWrites.count, 1, "the previous legacy transition owns its original return")
+        XCTAssertEqual(p.back.phase, .idle)
+        try p.toPromote()
+        let newB = try XCTUnwrap(p.deck)
+        XCTAssertEqual(newB.rate, 1)
+        try p.until(maxSec: 30) { p.holds.last?.on == false }
+        p.advance(BlendRateReturn.delaySec + 1)
+        XCTAssertTrue(newB.returnWrites.isEmpty)
+    }
+
+    func testOwnTempoRejectsVerifiedShorterNativeBWithoutStartingIt() throws {
+        let p = Player(bpms: [128, 128 / 0.935])
+        p.keepOwnTempo = true
+        p.suppliedOwnTempoDuration = 0.1 // analysis says full song; actual prepared asset is too short
+        let a = try XCTUnwrap(p.deck)
+        try p.toPreroll()
+        try p.until { p.ctl.phase == .fallback || p.ctl.failedFor("t0", "t1") }
+        XCTAssertEqual(p.ref, "t0")
+        XCTAssertEqual(p.deck === a, true)
+        XCTAssertTrue(p.promotedAt.isEmpty)
+        let rejectedB = try XCTUnwrap(p.decks.last)
+        XCTAssertFalse(rejectedB === a)
+        XCTAssertTrue(rejectedB.isPaused)
+        XCTAssertEqual(rejectedB.liveBlendWrites, 0)
     }
 
     /// Своя скорость B 1.1 и связанный тон: B сводится на 1.05 (темп A), возвращается к 1.1; тон едет со скоростью.

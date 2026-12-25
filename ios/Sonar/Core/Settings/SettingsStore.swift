@@ -102,9 +102,10 @@ final class SettingsStore {
         let scope = "sonar.local.profile.2." + owner()
         if scope != cachedScope {
             cachedScope = scope
-            cachedOverrides = storage.data(forKey: scope).flatMap {
+            let saved = storage.data(forKey: scope).flatMap {
                 try? JSONDecoder().decode([String: SettingValue].self, from: $0)
             }?.filter { SettingsFileV2.valid($0.key, $0.value) } ?? [:]
+            cachedOverrides = SettingsFileV2.normalizeSurfaceAliases(saved)
         }
         return cachedOverrides
     }
@@ -129,9 +130,15 @@ final class SettingsStore {
         wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { string($0) }.joined(separator: ":"))
     }
 
-    func value(_ key: String) -> SettingValue? {
+    /// Явное эффективное значение: локальный профиль выше основного хранилища, без умолчаний.
+    /// `storedValues` по-прежнему только основное хранилище для синхронизации.
+    func explicitValue(_ key: String) -> SettingValue? {
         if SettingsFileV2.keys.contains(key), let local = overrides[key] { return local }
-        return values[key] ?? Self.defaults[key]
+        return values[key]
+    }
+
+    func value(_ key: String) -> SettingValue? {
+        explicitValue(key) ?? Self.defaults[key]
     }
 
     func bool(_ key: String) -> Bool {
@@ -154,8 +161,13 @@ final class SettingsStore {
     }
 
     func set(_ key: String, _ value: SettingValue, fromSync: Bool = false) {
-        if !fromSync, SettingsFileV2.keys.contains(key), overrides[key] != nil {
-            saveOverrides(overrides.filter { $0.key != key })
+        if !fromSync, SettingsFileV2.keys.contains(key) {
+            let alias = SettingsFileV2.surfaceAliases[key]
+            if overrides[key] != nil || alias.flatMap({ overrides[$0] }) != nil {
+                // Явная правка общего поля отменяет и прежнее локальное переопределение-алиас,
+                // иначе при следующем запуске оно ошибочно восстановило бы старое значение.
+                saveOverrides(overrides.filter { $0.key != key && $0.key != alias })
+            }
         }
         values[key] = value
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }

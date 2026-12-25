@@ -5,33 +5,38 @@ import UIKit
 // «Мини-плеер» (`MiniPlayerSettingsView`): круглая «Назад» и название в капсуле, карточки поверхности 2,
 // строки с подписью значения, выбор — нижним листом с галочкой цветом темы. Значки — MingCute.
 
-/// Страница настроек: шапка, прокрутка, карточки проявляются каскадом.
+/// Страница настроек: шапка остаётся сверху, прокручиваются только карточки.
 struct PlayerSettingsPage<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Text(title)
-                        .sonarFont(.sub, weight: .semibold)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .background(Theme.raised.opacity(0.92), in: Capsule())
-                }
-                .padding(.top, 8)
-                content
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                Text(title)
+                    .sonarFont(.sub, weight: .semibold)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background { GlassFill(shape: Capsule()) }
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, BottomChrome.rootListInset)
+            .padding(.top, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    content
+                }
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 18)
+                .padding(.bottom, BottomChrome.rootListInset)
+            }
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
         .background(Theme.background.ignoresSafeArea())
-        .statusBarBackdrop()
         .toolbar(.hidden, for: .navigationBar)
     }
 }

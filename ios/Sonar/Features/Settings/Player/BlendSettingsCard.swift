@@ -13,6 +13,7 @@ struct BlendSettingsCard: View {
     @State private var picker: Pick?
     @AppStorage(SingleOutputLabLaunch.requestKey) private var labRequested = false
     @AppStorage("diag.legacyDeckRetire") private var legacyRetire = false
+    @AppStorage(BlendSettings.ownTempoDiagnosticKey) private var keepOwnTempo = false
 
     private var isDev: Bool {
         SonarDeep.amDev
@@ -46,6 +47,10 @@ struct BlendSettingsCard: View {
                                 subtitle: t("Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev"),
                                 isOn: Binding(get: { settings.bool("audio.blend_debug") },
                                               set: { settings.set("audio.blend_debug", $0) }))
+                PlayerRowDivider()
+                PlayerToggleRow(icon: .wave, title: t("Сведение без изменения темпа"),
+                                subtitle: t("Dev: со следующего перехода каждый трек играет на своей выбранной скорости, без синхронизации долей. Кривые сведения остаются. Это не плавное управление темпом."),
+                                isOn: $keepOwnTempo)
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .sliders, title: t("Прежнее освобождение деки"),
                                 subtitle: t("Следующий локальный переход использует прежнее освобождение деки для сравнения. Только Dev."),

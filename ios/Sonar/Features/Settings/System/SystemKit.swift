@@ -15,7 +15,7 @@ struct SystemScreen<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                CircleButton(icon: .back, label: t("навигация::Назад")) { dismiss() }
+                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
                 // заголовок — цветом текста, а не серым «неактивным» (FIXES Э5б §3.6), как на других вложенных экранах
                 Text(title)
                     .sonarFont(.sub, weight: .semibold)
@@ -24,7 +24,7 @@ struct SystemScreen<Content: View>: View {
                     .contentTransition(.opacity)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
-                    .background(Theme.raised.opacity(0.92), in: Capsule())
+                    .background { GlassFill(shape: Capsule()) }
             }
             .padding(.horizontal, Theme.gutter)
             .padding(.top, 8)

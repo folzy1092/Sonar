@@ -190,7 +190,7 @@ private struct MiniReadout {
         let name = ReuploadStore.shared.artistLine(for: track)
         artist = engine.playsFrom(for: track).map { "\(name) · \($0)" } ?? name
         nextTitle = settings.bool("queue.preview") && engine.duration > 0 && engine.position > 0
-            && engine.duration - engine.position <= 10 ? Self.nextInQueue(engine)?.title : nil
+            && engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds ? Self.nextInQueue(engine)?.title : nil
         sound = engine.ownSoundParts
         loading = engine.isLoading
         playing = engine.isPlaying
@@ -231,7 +231,7 @@ private struct MiniTrackCard: View {
     private var nextTitle: String? {
         if let captured { return captured.nextTitle }
         guard live, settings.bool("queue.preview"), engine.duration > 0, engine.position > 0,
-              engine.duration - engine.position <= 10 else { return nil }
+              engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds else { return nil }
         return MiniReadout.nextInQueue(engine)?.title
     }
 

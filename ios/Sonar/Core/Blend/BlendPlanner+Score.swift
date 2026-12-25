@@ -159,7 +159,7 @@ extension BlendPlanner {
             .rating: 1 + min(0, rating),
         ]
         let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (parts[$1] ?? 0) }
-        return TransitionPlan(
+        let plan = TransitionPlan(
             kind: kind,
             sync: sync,
             bars: shape.bars,
@@ -177,5 +177,20 @@ extension BlendPlanner {
             score: BlendMath.round(total / weightSum, 4),
             parts: parts
         )
+        // Apply before sorting/truncating to top 8 so a shorter legal candidate
+        // can win. The actual source duration is independently checked on load.
+        if p.opts.keepOwnTempo && ownTempoRequiredBMs(plan, anA: a,
+                rateA: p.opts.rateA, rateB: p.opts.rateB) > b.durationMs { return nil }
+        return plan
+    }
+
+    /// The end of B's actual program (including echo tail), not just promote
+    /// point. Include a small media safety reserve at the selected own speed.
+    static func ownTempoRequiredBMs(_ plan: TransitionPlan, anA: BlendAnalysis,
+                                    rateA: Double, rateB: Double) -> Double {
+        guard rateA.isFinite, rateA > 0, rateB.isFinite, rateB > 0 else { return .infinity }
+        let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+        let wallMs = max(0, curves.endBar - Double(plan.inAtBar)) * barMs(anA) / rateA
+        return plan.inMs + (wallMs + endSafeMs) * rateB
     }
 }

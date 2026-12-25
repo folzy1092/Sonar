@@ -102,7 +102,7 @@ struct SettingsProfileReviewSheet: View {
         "appearance.cover_shape": "Форма обложки",
         "appearance.cover_strength": "Сила цвета обложки",
         "appearance.cover_theme": "Под трек",
-        "appearance.glass": "Стекло",
+        "appearance.glass": "player-surface::Материал интерфейса и плеера",
         "appearance.glass_type": "Тип стекла",
         "appearance.mini_background": "Фон мини-плеера",
         "appearance.mode": "Тема",
@@ -177,9 +177,11 @@ struct SettingsProfileReviewSheet: View {
 
     private func display(_ key: String, _ value: SettingValue) -> String {
         switch value {
-        case .bool(let on): return t(on ? "Включено" : "Выключено")
-        case .int(let n): return key.hasSuffix("opacity") ? "\(n)%" : String(n)
-        case .double(let n): return n.formatted()
+        case .bool(let on):
+            if key == LookKey.glass { return t(on ? "player-surface::Стекло" : "player-surface::Матовый") }
+            return t(on ? "Включено" : "Выключено")
+        case .int(let n): return key == LookKey.opacity ? "\(PlayerSurfacePreferences.clampOpacity(Double(n)))%" : key.hasSuffix("opacity") ? "\(n)%" : String(n)
+        case .double(let n): return key == LookKey.opacity ? "\(PlayerSurfacePreferences.clampOpacity(n))%" : n.formatted()
         case .string(let raw):
             if key == CustomStyles.key {
                 let names = CustomStyles.decode(raw).map(\.name)
@@ -208,7 +210,7 @@ struct SettingsProfileReviewSheet: View {
             List {
                 Section {
                     if let local = request.profile.local {
-                        ForEach(local.keys.sorted(), id: \.self) { key in
+                        ForEach(SettingsFileV2.previewKeys(local), id: \.self) { key in
                             if let value = local[key] {
                                 LabeledContent(label(key), value: display(key, value))
                                     .fixedSize(horizontal: false, vertical: true)

@@ -98,6 +98,10 @@ jobs:
           python3 scripts/test_analyze_playback.py
           python3 scripts/test-track-haptics.py
           python3 scripts/test-player-surfaces.py
+          python3 scripts/test-settings-pinned-headers.py
+          python3 scripts/test-next-footer.py
+          python3 scripts/test-serial-playback-wiring.py
+          python3 scripts/test-own-tempo-policy.py
           python3 scripts/test-output-rewrite-wiring.py
           swiftc -swift-version 6 Sonar/Playback/SingleOutputPairPlan.swift scripts/test-output-rewrite-plan.swift -o "$RUNNER_TEMP/sonar-output-plan"
           "$RUNNER_TEMP/sonar-output-plan"

@@ -53,6 +53,10 @@ protocol BlendDeckControl: AnyObject {
     /// Скорость без смены высоты (у связанного трека — как пластинка).
     var preservesPitch: Bool { get set }
     var isPaused: Bool { get }
+    /// Native AVPlayer must still own its item with zero actual rate and a paused status.
+    var canConfigurePausedRate: Bool { get }
+    /// Actual item duration, in seconds; unknown is not proof of available audio.
+    var ownTempoMediaDuration: Double? { get }
     /// Fresh nonempty PCM from this generation, not just play() or an AVPlayer seek.
     func outputConfirmed() -> Bool
     func play()
@@ -72,12 +76,20 @@ protocol BlendDeckControl: AnyObject {
     func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
 }
 
+extension BlendDeckControl {
+    var canConfigurePausedRate: Bool { isPaused }
+    var ownTempoMediaDuration: Double? { nil }
+}
+
 @MainActor
 protocol BlendHost: AnyObject {
     /// Монотонные часы, с.
     func now() -> Double
     func after(_ sec: Double, _ run: @escaping @MainActor () -> Void) -> BlendTimer
     func settings() -> BlendSettings
+    /// Never force an earlier transition's pending return onto a live A merely
+    /// because the next transition uses the diagnostic mode.
+    func ownTempoTransitionReady() -> Bool
     /// Готовый анализ или nil (тогда хозяин сам ставит трек в очередь анализа).
     func analysis(_ ref: String) -> BlendAnalysis?
     func sound(_ ref: String) -> BlendSound
@@ -112,6 +124,7 @@ protocol BlendHost: AnyObject {
 }
 
 extension BlendHost {
+    func ownTempoTransitionReady() -> Bool { true }
     func preparePlainNext(_ deck: any BlendDeckControl) { release(deck) }
     func blendNote(_ text: String) { CrashLog.note(text) }
     func blendEvent(_ name: String, _ extra: String) {}
@@ -340,6 +353,7 @@ final class BlendController {
     /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
     @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings)?
+    @ObservationIgnored private var ownTempoDeferredDeck: ObjectIdentifier?
     @ObservationIgnored private var options: [TransitionPlan] = []
     @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
     @ObservationIgnored private var token = 0
@@ -396,7 +410,20 @@ final class BlendController {
         } else if failed == pairKey {
             return false
         }
-        let settings = host.settings()
+        var settings = host.settings()
+        // The Dev toggle affects the next transition, not a preroll already owning B.
+        if live != nil, let pair { settings.keepOwnTempo = pair.settings.keepOwnTempo }
+        if live == nil, settings.keepOwnTempo, !host.ownTempoTransitionReady() {
+            setPair(nil)
+            phase = .idle
+            let identity = ObjectIdentifier(c.deckA)
+            if ownTempoDeferredDeck != identity {
+                host.blendNote("own_speed_deferred reason=previous_rate_return_pending")
+                ownTempoDeferredDeck = identity
+            }
+            return false // ordinary queue can continue while old return completes
+        }
+        ownTempoDeferredDeck = nil
         // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
         let vocals = settings.timing == .cutLimit ? nil : host.vocals(c.a, durationMs: c.durMs)
         // версия текста в ключе: текст пришёл позже — ещё не начатый план пересчитывается
@@ -591,7 +618,7 @@ final class BlendController {
             type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
             tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
             rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings,
-            timing: settings.timing, vocalsA: vocalsA
+            timing: settings.timing, vocalsA: vocalsA, keepOwnTempo: settings.keepOwnTempo
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"
@@ -674,6 +701,9 @@ final class BlendController {
         traceStartedAt = host.now()
         traceActive = true
         event("TRANSITION_STARTED", "kind=\(p.kind.rawValue) sync=\(p.sync ? 1 : 0) bars=\(p.bars) tempo=\(Int(p.tempoA.rounded()))→\(Int(p.tempoB.rounded())) shift=\(String(format: "%.1f", p.shift))")
+        if pair.settings.keepOwnTempo {
+            event("TRANSITION_TEMPO_POLICY", "mode=own_speed sync=0 targetA=\(String(format: "%.3f", pair.rateA)) targetB=\(String(format: "%.3f", pair.soundB.rate))")
+        }
         host.hold(true)
         let token = token
         let startSec = BlendTimeline.expectedB(pair.plan, pair.anB, bar: pair.bStartBar) / 1000
@@ -707,14 +737,37 @@ final class BlendController {
         }
         event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=1")
         l.deckB = deck
+        if pair.settings.keepOwnTempo {
+            guard deck.canConfigurePausedRate else {
+                fallBackToPlainNext("own_speed_B_not_paused")
+                return
+            }
+            guard ownTempoDurationFits(pair, deck) else {
+                fallBackToPlainNext("own_speed_B_duration_unverified_or_short")
+                return
+            }
+        }
         // B can be cued without touching A's gain or filters. Late or
         // unsupported playback still leaves A in its original program.
+        let map: BlendBarMap = pair.settings.keepOwnTempo
+            ? .bOwnTempo(pair.plan, pair.anA, rateA: pair.rateA, rateB: pair.soundB.rate)
+            : .b(pair.plan, pair.anB)
         deck.blendStart(
-            BlendDeckProgram(curves: pair.curves, side: .b, gainMul: pair.gainMul, map: .b(pair.plan, pair.anB)),
+            BlendDeckProgram(curves: pair.curves, side: .b, gainMul: pair.gainMul, map: map),
             echoDelaySec: pair.curves.echoDelaySec
         )
         deck.preservesPitch = !pair.soundB.linked
-        setRate(deck, rateB(pair, bar: max(0, pair.bStartBar)), immediate: true)
+        if pair.settings.keepOwnTempo {
+            // One exact target setup on paused B only; no live correction or restoration.
+            let goal = pair.soundB.rate
+            if !Self.ownRateMatches(deck.rate, goal) {
+                let previous = deck.rate
+                deck.rate = goal
+                event("TRANSITION_RATE_WRITE", "deck=B from=\(String(format: "%.3f", previous)) to=\(String(format: "%.3f", goal)) rolling_ms=-1 reason=own_speed_paused")
+            }
+        } else {
+            setRate(deck, rateB(pair, bar: max(0, pair.bStartBar)), immediate: true)
+        }
         deck.blendShift(Self.ratio(semitones: pair.plan.shift))
     }
 
@@ -771,7 +824,14 @@ final class BlendController {
                 fallBackToPlainNext("таймаут_подготовки_B")
                 return
             }
-            if due && l.cue == .ready { startB(deckB) }
+            if due && l.cue == .ready {
+                if pair.settings.keepOwnTempo && (!deckB.canConfigurePausedRate ||
+                    !Self.ownRateMatches(deckB.rate, pair.soundB.rate) || !ownTempoDurationFits(pair, deckB)) {
+                    fallBackToPlainNext("own_speed_B_target_not_ready")
+                    return
+                }
+                startB(deckB)
+            }
         }
         guard let after = live else { return }
         if after.bPlaying && !after.bRolling && !after.seeking { checkRolling(after, deckB, now: now) }
@@ -897,12 +957,12 @@ final class BlendController {
     }
 
     private func syncA(_ pair: Pair, bar: Double) {
-        guard !pair.fixedTempo, let tempo = Self.heldTempo(pair.plan) else { return }
+        guard !pair.settings.keepOwnTempo, !pair.fixedTempo, let tempo = Self.heldTempo(pair.plan) else { return }
         setRate(pair.deckA, tempo / pair.anA.bpm)
     }
 
     private func rateB(_ pair: Pair, bar: Double) -> Double {
-        guard !pair.fixedTempo, let tempo = Self.heldTempo(pair.plan) else { return pair.soundB.rate }
+        guard !pair.settings.keepOwnTempo, !pair.fixedTempo, let tempo = Self.heldTempo(pair.plan) else { return pair.soundB.rate }
         return tempo * pair.plan.beatRatio / pair.anB.bpm
     }
 
@@ -939,6 +999,12 @@ final class BlendController {
         }
     }
 
+    private func ownTempoDurationFits(_ pair: Pair, _ deck: any BlendDeckControl) -> Bool {
+        guard let seconds = deck.ownTempoMediaDuration, seconds.isFinite, seconds > 0 else { return false }
+        return BlendPlanner.ownTempoRequiredBMs(pair.plan, anA: pair.anA,
+            rateA: pair.rateA, rateB: pair.soundB.rate) <= seconds * 1000
+    }
+
     /// Never overlap playback with a pending or failed initial seek/preroll.
     private func startB(_ deck: any BlendDeckControl) {
         guard let l = live, l.cue == .ready else { return }
@@ -971,6 +1037,9 @@ final class BlendController {
     /// Доли B держатся за сеткой перехода: мелкий уход — не трогаем, средний — медленной подстройкой скорости,
     /// крупный — перемоткой, но только пока B тихий (слышимого B перемотка роняет в ноль на сотни мс).
     private func syncB(_ pair: Pair, _ deck: any BlendDeckControl, bar: Double, secPerBar: Double) {
+        // In the explicitly selected mode, never send a live automatic rate or phase seek.
+        // The curves still mix both sources; only their tempo grids are independent.
+        guard !pair.settings.keepOwnTempo else { return }
         let base = rateB(pair, bar: bar)
         guard pair.plan.sync, let l = live else {
             setRate(deck, base)
@@ -1124,7 +1193,7 @@ final class BlendController {
     private func restoreOutgoing(_ pair: Pair, _ l: Live) {
         guard l.outgoingProgramStarted else { return }
         pair.deckA.blendRamp(.values(pair.curves.rest, seconds: Self.cancelSec))
-        setRate(pair.deckA, pair.rateA, immediate: true)
+        if !pair.settings.keepOwnTempo { setRate(pair.deckA, pair.rateA, immediate: true) }
     }
 
     private func fallBackToPlainNext(_ reason: String) {
@@ -1237,6 +1306,13 @@ final class BlendController {
                 complete()
             }
         }
+    }
+
+    /// Compare against Float-backed AVPlayer.defaultRate, not the broad DSP
+    /// tolerance used for optional ongoing phase adjustment.
+    static func ownRateMatches(_ actual: Double, _ target: Double) -> Bool {
+        actual.isFinite && target.isFinite && target > 0
+            && abs(actual - target) <= max(1e-7, abs(target) * 2e-7)
     }
 
     /// Скорость дека. Плавная смена темпа по плану («лесенка», жалоба владельца 2026-12-13 в четвёртый раз): каждая запись
