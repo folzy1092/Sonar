@@ -19,6 +19,7 @@ from ..db import kv_set, now_ms
 from ..friends import FriendError
 from ..payments import PayError
 from ..platega import Payer, PlategaError
+from .. import platega_live
 from ..platega_observation import ReceiptFields, loads_receipt
 from ..sessions import Session
 from .auth import body
@@ -42,7 +43,7 @@ def _platega(request: Request):
     payments_off`. Колбэк и сверка уже созданных заказов этой проверки не проходят: деньги не теряются."""
     st = request.app.state
     p = getattr(st, "platega", None)
-    if p is None or not prefs.pay_switch_on(st.con):
+    if p is None or not platega_live.checkout_ready(st) or not prefs.pay_switch_on(st.con):
         raise ApiError(503, "payments_off", "Оплата пока не подключена")
     return p
 
@@ -118,9 +119,12 @@ async def create_order(request: Request):
 
 
 async def _create_order(request: Request, fields: dict):
-    platega = _platega(request)
     st = request.app.state
+    if getattr(st, "platega_live", None) is None:
+        _platega(request)
     data = await body(request)
+    await platega_live.refresh_checkout(st)
+    platega = _platega(request)
     if 'promo_code' in data:
         # No silently full-priced invoice when the caller intended a discount.
         raise ApiError(400, 'promo_unavailable', 'Промокод оформляется в своем профиле')
@@ -142,6 +146,7 @@ async def _create_order(request: Request, fields: dict):
                                 sbp_fee=st.settings.platega_sbp_buyer_fee_percent)
     except PayError as err:
         raise _pay_error(err) from None
+    platega_live.bind(st, order, platega)
     pay_notify.payment_logged(order, "checkout", "created")
     back = f"{st.settings.site_url}{'' if lang == 'ru' else '/' + lang}/pay/?order={order.id}"
     name = subs.PLANS[order.plan][0]
@@ -160,7 +165,7 @@ async def _create_order(request: Request, fields: dict):
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил — попробуй ещё раз через минуту") from None
     if not payments.attach(st.con, order.id, created.transaction_id):
         raise ApiError(409, "pay_attach_conflict", "Ссылка не выдана. Проверь существующий заказ.")
-    await verify_checkout_quote(st, order, created.transaction_id)
+    await verify_checkout_quote(st, order, created.transaction_id, platega)
     pay_notify.payment_logged(order, "checkout", "pending")
     return {"order_id": order.id, "url": created.url, "amount": order.amount}
 
@@ -176,30 +181,31 @@ def _merchant_matches(provider, receipt, quoted=None):
                for key in ("mechantId", "merchantId") if key in receipt)
 
 
-def _settlement_merchant(st, order, receipt):
+def _settlement_merchant(st, order, receipt, provider):
     quote = payments.quote_for(st.con, order.id)
     if quote and quote["buyer_percent"] and quote["quoted_provider_id"]:
-        return _merchant_matches(st.platega, receipt, quote["quoted_merchant_id"] or "")
-    return _merchant_matches(st.platega, receipt)
+        return _merchant_matches(provider, receipt, quote["quoted_merchant_id"] or "")
+    return _merchant_matches(provider, receipt)
 
 
-async def verify_checkout_quote(st, order, tid):
+async def verify_checkout_quote(st, order, tid, provider=None):
     """For the merchant's opt-in split SBP terms, do not expose an unverified payment URL.
     Only a GET is retried. Never create a second external invoice. Store binding before returning a URL.
     """
     quote = payments.quote_for(st.con, order.id)
     if not quote or not quote["buyer_percent"]:
         return
-    merchant = getattr(st.platega, "merchant_id", None)
+    provider = provider if provider is not None else platega_live.for_order(st, order)
+    merchant = getattr(provider, "merchant_id", None)
     matched = False
     for attempt in range(2):
         try:
-            receipt = await st.platega.status(tid)
+            receipt = await provider.status(tid) if provider is not None else None
         except PlategaError:
             receipt = None
         if receipt:
             details = receipt.get("paymentDetails") if isinstance(receipt, dict) else None
-            matched = (isinstance(merchant, str) and bool(merchant) and _merchant_matches(st.platega, receipt, merchant)
+            matched = (isinstance(merchant, str) and bool(merchant) and _merchant_matches(provider, receipt, merchant)
                        and payments.sbp_receipt(order, receipt, tid) and receipt.get("status") == "PENDING"
                        and isinstance(details, dict)
                        and payments.exact_amount(details.get("amount"), details.get("currency"), quote["charge_minor"]))
@@ -234,9 +240,12 @@ async def check_order(st, order: payments.Order) -> str:
     """Вебхук мог потеряться: сверяем заказ с Platega сами (сайт после возврата с формы и фоновая сверка)."""
     if order.plan == payments.TEST_TOPUP_PLAN and payments.test_topup_reviewed(st.con, order.id):
         return "noop"
+    provider = platega_live.for_order(st, order)
     payments.touch(st.con, order.id)
     try:
-        tx = await st.platega.status(order.provider_id)
+        if provider is None:
+            raise PlategaError("касса заказа недоступна")
+        tx = await provider.status(order.provider_id)
     except PlategaError as err:
         pay_notify.payment_logged(order, "poll", "provider_unavailable")
         await pay_notify.recon_error(st, order, err)
@@ -246,7 +255,7 @@ async def check_order(st, order: payments.Order) -> str:
         await pay_notify.payment_event(st, order, "poll", "identity_mismatch")
         return "noop"
     details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
-    if not _order_identity(order, tx) or not _settlement_merchant(st, order, tx):
+    if not _order_identity(order, tx) or not _settlement_merchant(st, order, tx, provider):
         await pay_notify.payment_event(st, order, "poll", "identity_mismatch")
         return "noop"
     status = str(tx.get("status", ""))
@@ -419,13 +428,13 @@ async def _platega_callback(request: Request):
     tid, payload = data.get("id"), data.get("payload")
     if not isinstance(tid, str) or not tid.strip():
         return {"ok": True}
-    platega = getattr(st, "platega", None)
     order = payments.by_provider(st.con, tid)
     if order is None and isinstance(payload, str) and payload:
         order = payments.get(st.con, payload)
     if order is None or (order.provider_id and tid != order.provider_id):
         log.warning("payment stage=callback outcome=order_not_found")
         return {"ok": True}
+    platega = platega_live.for_order(st, order)
     if platega is None:
         pay_notify.payment_logged(order, "callback", "provider_unavailable")
         raise ApiError(503, "payments_off", "Оплата пока не подключена")
@@ -469,7 +478,7 @@ async def _platega_callback(request: Request):
             pay_notify.payment_logged(order, "callback", "identity_mismatch")
         return {"ok": True}
     test_topup = order.plan == payments.TEST_TOPUP_PLAN
-    if not _order_identity(order, tx) or not _settlement_merchant(st, order, tx):
+    if not _order_identity(order, tx) or not _settlement_merchant(st, order, tx, platega):
         if authentic or (stored_id and verified_id):
             await pay_notify.payment_event(st, order, "callback", "identity_mismatch")
         else:

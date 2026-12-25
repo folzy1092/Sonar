@@ -37,6 +37,7 @@ from .config import Settings
 from .db import kv_set
 from .api.errors import is_api
 from .platega import Platega
+from .platega_live import LiveCredentials
 from .monitor_runner import monitor_loop, rollout_guard_loop
 from .status import Status
 from .updater import Updater
@@ -355,9 +356,13 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
         traffic = _app.state.monitor_traffic
         monitor = asyncio.create_task(monitor_loop(_app, database_path, traffic, settings.data_dir)) if database_path and traffic else None
         rollout = asyncio.create_task(rollout_guard_loop(_app, database_path, settings.rollout_guard_mode)) if database_path else None
+        reload_task = asyncio.create_task(_app.state.platega_live.run()) if _app.state.platega_live else None
         try:
             yield
         finally:
+            if reload_task is not None:
+                reload_task.cancel()
+                await asyncio.gather(reload_task, return_exceptions=True)
             if rollout is not None:
                 rollout.cancel()
                 await asyncio.gather(rollout, return_exceptions=True)
@@ -390,6 +395,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.on_sub_granted = None      # бот ставит: Deep выдана вручную / с баланса / местом — тому, кому выдали (bot/deep.py `sub_notice`)
     app.state.platega = (Platega(settings.platega_merchant_id, settings.platega_secret, settings.platega_base_url)
                          if settings.payments_enabled else None)  # оплата Sonar Deep (payments.py), без ключей — выкл.
+    app.state.platega_live = LiveCredentials(app.state, settings.platega_env_path) if settings.platega_env_path else None
     kv_set(con, payments.ENABLED_KEY, "1" if settings.payments_enabled else "0")   # пределы клиентов — только с оплатой
     app.state.admin_auth = AdminAuth(con)
     app.state.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))  # «Сборки» в админке

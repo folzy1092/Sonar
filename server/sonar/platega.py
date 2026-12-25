@@ -108,7 +108,7 @@ class Platega:
         (200 — ключи приняты, 401 — нет). Тело не читаем и не логируем: там суммы. Нет связи — PlategaError."""
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as http:
-                async with http.get(self.base_url + "/balance/all", headers=self._headers()) as r:
+                async with http.get(self.base_url + "/balance/all", headers=self._headers(), allow_redirects=False) as r:
                     return r.status
         except (aiohttp.ClientError, TimeoutError) as err:
             log.warning("Platega balance: %s", type(err).__name__)

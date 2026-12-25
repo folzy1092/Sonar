@@ -10,6 +10,7 @@ from .. import pay_notify, payments, promotions, subs
 from ..admin import prefs
 from ..db import now_ms, tx
 from ..platega import Payer, PlategaError
+from .. import platega_live
 from ..sessions import Session
 from . import pay
 from .auth import body
@@ -115,6 +116,12 @@ async def order(request: Request, s: Session = Depends(web_session)):
     expected = data.get('expected_amount')
     if type(expected) is not int:
         raise _reject('promo_price_changed', 409)
+    await platega_live.refresh_checkout(st)
+    # The provider probe may await; revalidate account and current settings before reserving.
+    current = await web_session(request)
+    if (current.id, current.user_id) != (s.id, s.user_id):
+        raise ApiError(401, 'session_changed', 'Войди еще раз')
+    user, code, plan, period, method = _inputs(st, data, current)
     with tx(st.con):
         prev = promotions.by_request(st.con, user['id'], request_id)
         if prev:
@@ -124,9 +131,12 @@ async def order(request: Request, s: Session = Depends(web_session)):
                     return _response({'order_id': existing.id, 'amount': existing.amount,
                                       'url': _back(st, existing.id, data.get('lang'))}, 201)
                 if (existing and existing.status == 'pending' and prev['state'] == 'reserved'
-                        and prev['expires_at'] > now_ms() and prev['checkout_url']):
+                        and prev['expires_at'] > now_ms() and prev['checkout_url']
+                        and platega_live.for_order(st, existing) is st.platega
+                        and platega_live.checkout_ready(st)):
                     return _response({'order_id': existing.id, 'amount': existing.amount, 'url': prev['checkout_url']}, 201)
             raise _reject('promo_pending', 409)
+        platega = pay._platega(request)
         q = _quote(st, user, code, plan, period, method)
         if expected != q['amount']:
             raise _reject('promo_price_changed', 409)
@@ -140,10 +150,11 @@ async def order(request: Request, s: Session = Depends(web_session)):
         except payments.PayError as exc:
             raise pay._pay_error(exc) from None
         o = payments.get(st.con, original.id)
+        platega_live.bind(st, o, platega)
     back = _back(st, o.id, data.get('lang'))
     pay_notify.payment_logged(o, 'checkout', 'created')
     try:
-        created = await st.platega.create(order_id=o.id, amount=o.amount, method=o.method,
+        created = await platega.create(order_id=o.id, amount=o.amount, method=o.method,
                             return_url=back, failed_url=back,
                             description=f"Sonar Deep {subs.PLANS[o.plan][0]} · {o.months} мес. · @{user['username']}",
                             payer=Payer(user['id'],user['number'],user['username'],client_ip(request),user['tg_id']))

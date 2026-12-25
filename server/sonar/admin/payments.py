@@ -15,6 +15,7 @@ from .. import pay_notify, payments
 from ..db import kv_get, now_ms, tx
 from ..events import tz
 from ..platega import PlategaError
+from .. import platega_live
 from . import prefs, users
 
 PAGE = 100
@@ -437,7 +438,7 @@ async def refund(st, admin: str, order_id: str, reason_text: str) -> str:
         raise PayAdminError("pay_not_refundable")
     if not order.provider_id:
         raise PayAdminError("pay_no_provider")
-    platega = getattr(st, "platega", None)
+    platega = platega_live.for_order(st, order)
     if platega is None:
         raise PayAdminError("pay_off")
     pay_notify.payment_logged(order, "admin_refund", "requested")

@@ -419,6 +419,11 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
 CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
+-- Merchant identity only, no API credentials. Empty means legacy cashier unknown after rotation.
+CREATE TABLE IF NOT EXISTS payment_merchant_bindings (
+  order_id TEXT PRIMARY KEY REFERENCES payments(id) ON DELETE CASCADE,
+  merchant_id TEXT NOT NULL
+);
 -- Immutable principal and required payer total for a new owner-selected top-up or opt-in SBP split invoice.
 CREATE TABLE IF NOT EXISTS payment_sbp_quotes (
   order_id TEXT PRIMARY KEY REFERENCES payments(id),

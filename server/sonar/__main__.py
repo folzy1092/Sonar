@@ -84,6 +84,9 @@ async def serve_web(con, settings, status, ctx) -> None:
         await logs.event("⚠️", titles.get(alert["kind"], titles["low_data"]), lines=lines, error=True)
 
     if logs is not None:
+        async def platega_reload(code, message):
+            await logs.event("✅" if code == "active" else "⚠️", "Настройки Platega", lines=[message], error=code != "active")
+        app.state.on_platega_reload = platega_reload
         app.state.on_monitor_alert = monitor_alert
         app.state.on_rollout_alert = rollout_alert
     box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)

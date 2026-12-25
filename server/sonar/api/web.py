@@ -15,6 +15,7 @@ from ..accounts import AccountError
 from ..admin import prefs
 from ..db import now_ms
 from ..platega import Payer, PlategaError
+from .. import platega_live
 from . import pay
 from .auth import account_error, body, text_field
 from .deps import _reject, banned_error, client_ip
@@ -249,16 +250,23 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
     if current is None or current.id != s.id:
         raise ApiError(401, "unauthorized", "Нет или неверная сессия", headers=_PRIVATE)
     user = _test_topup_account(request, current)
+    await platega_live.refresh_checkout(st)
+    current = _current(request)
+    if current is None or current.id != s.id:
+        raise ApiError(401, "unauthorized", "Нет или неверная сессия", headers=_PRIVATE)
+    user = _test_topup_account(request, current)
+    platega = pay._platega(request)
     try:
         order = payments.create_test_topup(st.con, user.id, data.get("amount", payments.TEST_TOPUP_RUB),
                                            sbp_fee=st.settings.platega_sbp_buyer_fee_percent)
     except payments.PayError as exc:
         log.warning("payment kind=test_topup stage=checkout outcome=%s", exc.code)
         raise ApiError(exc.status, exc.code, exc.message, headers=_PRIVATE) from None
+    platega_live.bind(st, order, platega)
     pay_notify.payment_logged(order, "checkout", "created")
     back = st.settings.site_url.rstrip("/") + "/account/"
     try:
-        created = await st.platega.create(
+        created = await platega.create(
             order_id=order.id, amount=order.amount, method=order.method,
             description=f"Sonar · проверочное пополнение баланса {order.amount} ₽",
             return_url=back, failed_url=back, observe_receipt=True,
@@ -272,7 +280,7 @@ async def start_test_topup(request: Request, s: sessions.Session = Depends(web_s
         await pay_notify.payment_event(st, order, "checkout", "attach_conflict")
         raise ApiError(409, "pay_test_attach_conflict", "Ссылка не выдана. Проверь существующий заказ.",
                        headers=_PRIVATE)
-    await pay.verify_checkout_quote(st, order, created.transaction_id)
+    await pay.verify_checkout_quote(st, order, created.transaction_id, platega)
     pay_notify.receipt_logged(order, "create", created.receipt)
     pay_notify.payment_logged(order, "checkout", "pending")
     return JSONResponse({"url": created.url, "amount": order.amount}, headers=_PRIVATE)

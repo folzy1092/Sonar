@@ -75,6 +75,7 @@ class Settings:
     promo_method_minimums: dict[int, int] = field(default_factory=dict)
     platega_sbp_buyer_fee_percent: str = '0'  # 1: verify SBP payer total BEFORE returning checkout URL
     test_topup_enabled: bool = False
+    platega_env_path: Path | None = field(default=None, repr=False)
     platega_merchant_id: str = ""
     platega_secret: str = ""
     platega_base_url: str = "https://api.payplatform.cc"
@@ -137,6 +138,8 @@ def load(env_file: Path | None = None, *, startup_report: bool = False) -> Setti
         port=_int("PORT") or 8080,
     )
     _payments(s)
+    if s.payments_enabled:
+        s.platega_env_path = Path(os.environ["SONAR_HOME"]) / ".env" if os.getenv("SONAR_HOME") else (env_file or SERVER_DIR / ".env")
     if backup_config := os.getenv("SONAR_BACKUP_RCLONE_CONFIG", "").strip():
         s.backup_rclone_config = Path(backup_config)
     s.admin_host, s.admin_path, s.admin_access_team, s.admin_access_aud = _admin_hidden(s.public_url, warn=not startup_report)

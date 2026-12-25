@@ -113,16 +113,20 @@ async def reconcile_unknown(st, order_id, provider_id):
     from . import pay_notify, payments
     from .api import pay
     from .platega import PlategaError
+    from . import platega_live
     r = promotions.reservation(st.con, order_id)
     o = payments.get(st.con, order_id)
     if (not r or not o or r['state'] == 'review_closed' or o.provider_id is not None
             or o.status != 'created' or not valid_reference(provider_id) or not getattr(st, 'platega', None)):
         return 'noop'
+    provider = platega_live.for_order(st, o)
+    if provider is None:
+        return "noop"
     try:
-        receipt = await st.platega.status(provider_id)
+        receipt = await provider.status(provider_id)
     except PlategaError:
         return 'noop'
-    if not bind_verified(st.con, order_id, provider_id, receipt):
+    if not pay._merchant_matches(provider, receipt) or not bind_verified(st.con, order_id, provider_id, receipt):
         return 'noop'
     status = str(receipt.get('status') or '').upper()
     outcome = payments.apply(st.con, order_id, status, None, None, verified_provider=True, promo_receipt=receipt)
