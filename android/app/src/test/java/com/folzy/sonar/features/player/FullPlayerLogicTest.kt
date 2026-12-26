@@ -159,6 +159,9 @@ class FullPlayerLogicTest {
         assertEquals(listOf(QueueAction.PlayNext, QueueAction.ToEnd, QueueAction.Remove), QueueLogic.actions(1, 3))
         assertEquals(listOf(QueueAction.PlayNext, QueueAction.Remove), QueueLogic.actions(2, 3))
         assertEquals(listOf(QueueAction.Remove), QueueLogic.actions(0, 1))
+        assertEquals(emptyList(), QueueLogic.actions(0, 3, keepNext = true))
+        assertEquals(listOf(QueueAction.ToEnd, QueueAction.Remove), QueueLogic.actions(1, 3, keepNext = true))
+        assertEquals(listOf(QueueAction.PlayNext, QueueAction.Remove), QueueLogic.actions(2, 3, keepNext = true))
     }
 
     @Test

@@ -52,6 +52,8 @@ data class PlaybackState(
     val accountGeneration: Long = 0,
     /** Источники в порядке строк экрана, обновляются вместе с queueLayoutEpoch. */
     val queueOrigins: QueueOrigins = QueueOrigins(),
+    /** B уже принят в стык автосета. Изменять очередь можно только после него. */
+    val keepPartyHead: Boolean = false,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -402,7 +404,7 @@ object PlaybackCommands {
     /** 👍 (1) / 👎 (-1) прошлому переходу — один раз на переход (`BlendRatings.rate`). */
     fun blendRate(score: Int) = postBlend { SonarApp.blendRatings.rate(score) }
 
-    /** «Свести в сет» из очереди: [list] — что в пуле, [name] — название очереди. */
+    /** «Свести в сет» принимает только показанную очередь [shown] с тем же владельцем. */
     fun blendStartParty(shown: PlaybackState, name: String) {
         val revision = tempoQueueRevision()
         postBlend { service ->

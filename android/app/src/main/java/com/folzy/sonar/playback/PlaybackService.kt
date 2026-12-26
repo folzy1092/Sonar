@@ -1539,6 +1539,7 @@ class PlaybackService : MediaLibraryService() {
             timelineEpoch = timelineEpoch.current,
             queueLayoutEpoch = queueLayoutEpoch.current,
             queueOrigins = visibleOrigins,
+            keepPartyHead = keepPartyHead,
             accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)

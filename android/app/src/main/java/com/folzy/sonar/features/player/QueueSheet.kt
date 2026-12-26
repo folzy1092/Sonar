@@ -139,12 +139,13 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { index, track ->
                         val position = state.pos + 1 + index
                         if (index > 0 && origins.startsGroup(position)) SectionTitle(t(origins.labelAt(position)))
-                        key(state.queueLayoutEpoch, state.pos) {
+                        key(state.queueLayoutEpoch, state.pos, state.keepPartyHead && index == 0) {
                             UpcomingRow(
                                 track = track,
                                 colors = colors,
                                 offset = index,
                                 count = upcoming.size,
+                                keepNext = state.keepPartyHead,
                                 player = player,
                                 pos = state.pos,
                                 queueLayoutEpoch = state.queueLayoutEpoch,
@@ -189,6 +190,7 @@ private fun UpcomingRow(
     colors: TrackRowColors,
     offset: Int,
     count: Int,
+    keepNext: Boolean,
     player: PlayerController,
     pos: Int,
     queueLayoutEpoch: Long,
@@ -207,14 +209,16 @@ private fun UpcomingRow(
             val remove = value == SwipeToDismissBoxValue.EndToStart
             val target = offsetNow()
             if (remove && target != null) player.removeUpcoming(target)
-            remove && target != null
+            // Команду могут отклонить после начала перехода. Строку убирает только подтверждённая очередь.
+            false
         },
     )
     val rowMenu = remember { TrackMenuOpener { _, _ -> menuOpen = true } }
-    val actions = queueMenuItems(track, offset, count, offsetNow, player, openTrackMenu) { menuOpen = false }
+    val actions = queueMenuItems(track, offset, count, keepNext, offsetNow, player, openTrackMenu) { menuOpen = false }
     SwipeToDismissBox(
         state = swipe,
         enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = !keepNext || offset > 0,
         backgroundContent = {
             Box(Modifier.fillMaxWidth().background(Theme.danger).padding(end = Sp.gutter), contentAlignment = Alignment.CenterEnd) {
                 Icon(painterResource(R.drawable.ic_trash), contentDescription = t("Убрать из очереди"), tint = Theme.background, modifier = Modifier.size(SwipeIconSide))
@@ -259,12 +263,13 @@ private fun queueMenuItems(
     track: Track,
     offset: Int,
     count: Int,
+    keepNext: Boolean,
     offsetNow: () -> Int?,
     player: PlayerController,
     openTrackMenu: TrackMenuOpener?,
     close: () -> Unit,
 ): List<MenuItem> {
-    val items = QueueLogic.actions(offset, count).map { action ->
+    val items = QueueLogic.actions(offset, count, keepNext).map { action ->
         when (action) {
             QueueAction.PlayNext -> MenuItem(t("Следующим"), onClick = { close(); offsetNow()?.let { player.moveUpcoming(it, toEnd = false) } })
             QueueAction.ToEnd -> MenuItem(t("В конец очереди"), onClick = { close(); offsetNow()?.let { player.moveUpcoming(it, toEnd = true) } })

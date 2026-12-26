@@ -118,8 +118,10 @@ enum class QueueAction { PlayNext, ToEnd, Remove }
 
 object QueueLogic {
     /** Действия строки «Далее» с номером [offset] из [count]: «следующим» — не для ближайшего, «в конец» — не для последнего. */
-    fun actions(offset: Int, count: Int): List<QueueAction> = buildList {
-        if (offset > 0) add(QueueAction.PlayNext)
+    fun actions(offset: Int, count: Int, keepNext: Boolean = false): List<QueueAction> = buildList {
+        val firstFree = if (keepNext) 1 else 0
+        if (offset < firstFree) return@buildList
+        if (offset > firstFree) add(QueueAction.PlayNext)
         if (offset < count - 1) add(QueueAction.ToEnd)
         add(QueueAction.Remove)
     }
