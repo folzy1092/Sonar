@@ -5,16 +5,13 @@
 import base64
 from contextlib import contextmanager
 import hashlib
-from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import time
-from urllib.parse import urlsplit
 import wave
 
 from playwright.sync_api import sync_playwright, expect, Error
@@ -54,34 +51,39 @@ def runtime_version():
     return None
 
 
-def attach(pw, port, app):
-    deadline = time.monotonic() + 40
-    last = "process stopped before connection"
-    while time.monotonic() < deadline and app.poll() is None:
-        client = HTTPConnection("127.0.0.1", port, timeout=2)
+def profile_endpoint(profile: Path):
+    # Порт 0 назначает сам браузер. Берём адрес только из нового профиля этого запуска.
+    for folder in (profile / "EBWebView", profile):
         try:
-            client.request("GET", "/json/version")
-            response = client.getresponse()
-            if response.status != 200:
-                raise HTTPException(f"version endpoint returned {response.status}")
-            endpoint = urlsplit(json.load(response)["webSocketDebuggerUrl"])
-            if endpoint.scheme != "ws" or endpoint.hostname not in ("localhost", "127.0.0.1", "::1") or endpoint.port != port:
-                raise RuntimeError("Unexpected WebView2 endpoint")
+            lines = (folder / "DevToolsActivePort").read_text(encoding="ascii").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        if len(lines) != 2 or not re.fullmatch(r"[0-9]{1,5}", lines[0]):
+            continue
+        port, path = int(lines[0]), lines[1]
+        if 0 < port <= 65535 and re.fullmatch(r"/devtools/browser/[a-zA-Z0-9-]+", path):
+            return f"ws://127.0.0.1:{port}{path}"
+    return None
+
+
+def attach(pw, profile, app):
+    deadline = time.monotonic() + 40
+    last = "no DevToolsActivePort in the temporary WebView2 profile"
+    while time.monotonic() < deadline and app.poll() is None:
+        endpoint = profile_endpoint(profile)
+        if endpoint is not None:
             report["endpoint_ready"] = True
-            # Подключаемся к существующему WebView напрямую. Не меняем настройки загрузок и эмуляции.
-            return pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{endpoint.path}",
-                                                is_local=True, no_defaults=True, timeout=8000)
-        except (OSError, HTTPException, ValueError, KeyError, Error) as exc:
-            detail = re.sub(r"ws://\S+", "<loopback>", str(exc)).splitlines()
-            last = f"{type(exc).__name__}: {detail[0][:140] if detail else 'no details'}"
-        finally:
-            client.close()
+            try:
+                return pw.chromium.connect_over_cdp(endpoint, is_local=True, no_defaults=True, timeout=8000)
+            except Error as exc:
+                detail = re.sub(r"ws://\S+", "<loopback>", str(exc)).splitlines()
+                last = f"{type(exc).__name__}: {detail[0][:140] if detail else 'no details'}"
         time.sleep(.5)
     raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
 
 
-def connect(pw, port, app):
-    browser = attach(pw, port, app)
+def connect(pw, profile, app):
+    browser = attach(pw, profile, app)
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         for ctx in browser.contexts:
@@ -261,14 +263,13 @@ def run():
         exe = target / "sonar.exe"  # имя пакета в src-tauri/Cargo.toml
         if not exe.is_file():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}",
-                   WEBVIEW2_USER_DATA_FOLDER=str(root / "WebView2"))
+        profile = root / "WebView2"
+        env = dict(os.environ,
+                   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
+                   WEBVIEW2_USER_DATA_FOLDER=str(profile))
         app = subprocess.Popen([exe], env=env)
         try:
-            page = connect(pw, port, app)
+            page = connect(pw, profile, app)
             try:
                 clips(page)
                 local_player(page, root / "Music")
@@ -276,7 +277,7 @@ def run():
                 page.screenshot(path=OUT / "stopped.png")
                 raise
         finally:
-            report["profile_created"] = (root / "WebView2").is_dir()
+            report["profile_created"] = profile.is_dir()
             if app.poll() is None:
                 if "webview" not in report:
                     # Диагностика модального системного окна именно установленного Sonar.
