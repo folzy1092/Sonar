@@ -29,6 +29,14 @@ final class BlendSetStore {
     private(set) var done = 0
     private(set) var cut = 0
     @ObservationIgnored private var timingTask: Task<Void, Never>?
+    @ObservationIgnored private var checkTask: Task<Void, Never>?
+    @ObservationIgnored private var originalRefs = Set<String>()
+    private(set) var report: SetOffline?
+    private(set) var checking = false
+    private(set) var replacing = false
+    private(set) var replacement: SetOffline.Choice?
+    enum CheckFailure { case changed, tooLong }
+    private(set) var checkFailure: CheckFailure?
     /// Общий анализ для всех вхождений. Внутренний nil означает неудачную попытку.
     private var found: [String: BlendAnalysis?] = [:]
     private var hub: BlendAnalysisHub { .shared }
@@ -44,8 +52,8 @@ final class BlendSetStore {
     var analyzing: Bool { !tracks.isEmpty && done < total }
     var curve: SetCurve { draft.curve }
     var length: SetLength { draft.length }
-    var calculating: Bool { draft.calculating }
-    var result: SetResult? { draft.result }
+    var calculating: Bool { draft.calculating || replacing }
+    var result: SetResult? { replacing ? nil : draft.result }
     var timed: TimedSet? { draft.timed }
 
     struct Item: Identifiable {
@@ -55,10 +63,18 @@ final class BlendSetStore {
     }
 
     func rows(_ result: SetResult) -> [Item] {
-        result.rows.compactMap { row in
-            guard let slot = row.slot, tracks.indices.contains(slot), tracks[slot].ref == row.ref else { return nil }
-            return Item(id: slot, track: tracks[slot], row: row)
+        let list = applying(replacement, to: tracks)
+        return result.rows.compactMap { row in
+            guard let slot = row.slot, list.indices.contains(slot), list[slot].ref == row.ref else { return nil }
+            return Item(id: slot, track: list[slot], row: row)
         }
+    }
+
+    private func applying(_ choice: SetOffline.Choice?, to input: [Track]) -> [Track] {
+        guard let choice, input.indices.contains(choice.slot) else { return input }
+        var list = input
+        list[choice.slot] = choice.track
+        return list
     }
 
     func start(_ list: [Track], name: String, owner: ListeningSession, service: RemoteLibraryScope?) -> Session? {
@@ -68,6 +84,7 @@ final class BlendSetStore {
         session = token
         self.name = name
         tracks = Array(list.prefix(SetBuilder.maxTracks))
+        originalRefs = Set(list.map(\.ref))
         cut = list.count - tracks.count
         // Лимит сборщика в строках. Файл анализируется один раз даже при повторах.
         var seen = Set<String>()
@@ -85,8 +102,15 @@ final class BlendSetStore {
     }
 
     func toggle(_ slot: Int, in token: Session) {
-        guard isCurrent(token) else { return }
+        guard isCurrent(token), !replacing else { return }
         draft.toggle(slot)
+    }
+
+    private func input(_ list: [Track], replacement: SetOffline.Choice?) -> [SetInput] {
+        list.map { track in
+            let a = replacement?.track.ref == track.ref ? replacement?.analysis : found[track.ref] ?? nil
+            return SetInput(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness)
+        }
     }
 
     /// Снимок настроек и уже известных строк берём на главном потоке. Планировщик пар
@@ -96,19 +120,29 @@ final class BlendSetStore {
         guard isCurrent(token), !rebuild || draft.canRebuild else { return }
         timingTask?.cancel()
         timingTask = nil
-        let candidates = analyzing ? nil : tracks.map { track in
-            let a = found[track.ref] ?? nil
-            return SetInput(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness)
-        }
+        replacing = false
+        clearCheck()
+        let list = applying(replacement, to: tracks)
+        let candidates = analyzing ? nil : input(list, replacement: replacement)
         let shape = curve ?? self.curve, target = length ?? self.length
         let points = curve == nil ? (energy ?? draft.energy) : nil
         guard let forecast = draft.select(candidates, curve: shape, length: target, rebuild: rebuild, energy: points) else { return }
+        measure(token, list: list, replacement: replacement, order: forecast.order, energy: forecast.energy,
+                baseline: forecast.baseline) { store, result in
+            if let result { store.draft.accept(result, for: forecast) }
+        }
+    }
+
+    private func measure(_ token: Session, list: [Track], replacement: SetOffline.Choice?, order: [Int]?,
+                         energy: SetEnergy?, baseline: TimedSet.Baseline?,
+                         finish: @escaping @MainActor (BlendSetStore, TimedSet?) -> Void) {
+        let curve = draft.curve, length = draft.length, pins = draft.pins
         let engine = PlaybackEngine.shared
         let settings = engine.settings()
         let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
         let crossfadeMs = 1000 * (configured > 0 ? configured : BlendPrefs.crossfadeDefaultSec)
-        let input = tracks.map { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?) in
-            let map = found[track.ref] ?? nil
+        let input = list.map { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?) in
+            let map = replacement?.track.ref == track.ref ? replacement?.analysis : found[track.ref] ?? nil
             let sound = engine.sound(track.ref)
             let source = settings.timing == .cutLimit || map == nil || !track.available ? nil : LyricsStore.shared.loadedVocals(track.ref)
             let item = SetTimeTrack(ref: track.ref, durationMs: Double(track.durationMs), analysis: map,
@@ -126,17 +160,92 @@ final class BlendSetStore {
                     }
                     items.append(item)
                 }
-                return SetBuilderTime.build(items, curve: forecast.curve, length: forecast.length, settings: settings,
-                                            crossfadeMs: crossfadeMs, order: forecast.order, preserveOccurrences: true,
-                                            energy: forecast.energy, pins: forecast.pins, previous: forecast.baseline)
+                return SetBuilderTime.build(items, curve: curve, length: length, settings: settings,
+                                            crossfadeMs: crossfadeMs, order: order, preserveOccurrences: true,
+                                            energy: energy, pins: pins, previous: baseline)
             }
             let result = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
-            guard !Task.isCancelled, let self, self.isCurrent(token), let result else { return }
-            self.draft.accept(result, for: forecast)
+            guard !Task.isCancelled, let self, self.isCurrent(token) else { return }
+            finish(self, result)
+        }
+    }
+
+    private func clearCheck() {
+        checkTask?.cancel()
+        checkTask = nil
+        checking = false
+        checkFailure = nil
+        report = nil
+    }
+
+    private var localFiles: [DownloadStore.FileSnapshot] {
+        [DownloadStore.shared.fileSnapshot, WaveCache.shared.fileSnapshot]
+    }
+
+    func checkOffline(_ token: Session) {
+        guard isCurrent(token), let result, !result.rows.isEmpty else { return }
+        clearCheck()
+        checking = true
+        let list = applying(replacement, to: tracks)
+        let slots = result.rows.compactMap(\.slot)
+        let files = localFiles, maps = BlendAnalysisFiles.directory
+        let excluded = originalRefs, suggest = replacement == nil
+        checkTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let task = Task.detached(priority: .utility) {
+                SetOffline.check(slots, tracks: list, excluding: excluded, suggest: suggest, files: files, maps: maps)
+            }
+            let checked = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            guard !Task.isCancelled, let self, self.isCurrent(token) else { return }
+            self.checking = false
+            self.report = checked
+            self.checkTask = nil
+        }
+    }
+
+    /// Проверка не разрешает автообмен. Подтверждение и отмена относятся к тому же
+    /// месту черновика, изменения исходного плейлиста и очереди здесь нет.
+    func changeOffline(_ token: Session, undo: Bool) {
+        guard isCurrent(token), let result, !checking, undo == (replacement != nil),
+              let choice = undo ? replacement : report?.choice, !draft.pins.contains(choice.slot) else { return }
+        clearCheck()
+        let next = undo ? nil : choice
+        let list = applying(next, to: tracks)
+        let slots = result.rows.compactMap(\.slot)
+        let finish: @MainActor (BlendSetStore, TimedSet?) -> Void = { store, timed in
+            store.replacing = false
+            if let next {
+                let files = store.localFiles
+                guard files.lazy.compactMap({ $0.stamp(next.track.ref) }).first == next.stamp,
+                      slots.allSatisfy({ i in list[i].available && files.contains { $0.hasAudio(list[i].ref) } }),
+                      !store.tracks[next.slot].available || !files.contains(where: { $0.hasAudio(store.tracks[next.slot].ref) })
+                else {
+                    store.checkFailure = .changed
+                    return
+                }
+            }
+            let candidates = store.input(list, replacement: next)
+            guard store.draft.replace(choice.slot, input: candidates, timed: timed) else {
+                store.checkFailure = .tooLong
+                return
+            }
+            store.replacement = next
+            store.checkOffline(token)
+        }
+        if length == .all {
+            finish(self, nil)
+        } else {
+            replacing = true
+            // Ровно видимые позиции. Ручная кривая уже учтена в их порядке.
+            measure(token, list: list, replacement: next, order: slots, energy: nil, baseline: nil, finish: finish)
         }
     }
 
@@ -145,6 +254,10 @@ final class BlendSetStore {
         session = nil
         timingTask?.cancel()
         timingTask = nil
+        clearCheck()
+        replacing = false
+        replacement = nil
+        originalRefs = []
         draft = SetDraft()
         // Общие с плеером запросы доработают даже после закрытия сета.
         if !tracks.isEmpty { hub.cancel(tracks.map(\.ref)) }
@@ -165,16 +278,17 @@ final class BlendSetStore {
     /// Повторная проверка после фильтра офлайна или редактирования исходного списка.
     func issue(_ token: Session, current: [Track], shuffle: Bool) -> Issue? {
         guard isCurrent(token), let result else { return .order }
+        let list = applying(replacement, to: current)
         for row in result.rows {
             guard let slot = row.slot, current.indices.contains(slot), tracks.indices.contains(slot),
-                  row.ref == current[slot].ref, row.ref == tracks[slot].ref,
+                  row.ref == list[slot].ref, current[slot].ref == tracks[slot].ref,
                   current[slot].title == tracks[slot].title, current[slot].artist == tracks[slot].artist,
                   current[slot].durationMs == tracks[slot].durationMs else { return .order }
         }
-        if draft.pins.isEmpty { return nil }
-        if shuffle { return .shuffle }
+        if !draft.pins.isEmpty && shuffle { return .shuffle }
+        if draft.pins.isEmpty && !OfflineMode.shared.isOn { return nil }
         for row in result.rows {
-            guard let slot = row.slot, current[slot].available,
+            guard let slot = row.slot, list[slot].available,
                   OfflineMode.shared.filter.isAvailable(row.ref) else { return .unavailable }
         }
         return nil
@@ -188,7 +302,8 @@ final class BlendSetStore {
             DeepAccess.shared.refuse(SonarDeep.deepReason)
             return false
         }
-        let list = result.rows.compactMap { $0.slot.map { current[$0] } }
+        let source = applying(replacement, to: current)
+        let list = result.rows.compactMap { $0.slot.map { source[$0] } }
         guard !list.isEmpty else { return false }
         let context = title
         SettingsStore.shared.set("audio.blend", .bool(true))
@@ -200,7 +315,8 @@ final class BlendSetStore {
     /// Отказ в сохранении оставляет черновик. Перемешивание влияет только на запуск.
     func copy(_ token: Session, current: [Track]) -> (name: String, tracks: [Track])? {
         guard issue(token, current: current, shuffle: false) != .order, let result else { return nil }
-        let list = result.rows.compactMap { $0.slot.map { current[$0] } }
+        let source = applying(replacement, to: current)
+        let list = result.rows.compactMap { $0.slot.map { source[$0] } }
         guard !list.isEmpty else { return nil }
         return (title, list)
     }

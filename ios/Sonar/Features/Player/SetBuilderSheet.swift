@@ -141,6 +141,65 @@ struct SetBuilderSheet: View {
         if let visible = store.draft.visible, !visible.rows.isEmpty {
             rebuild(visible)
         }
+        if let result = store.result, !result.rows.isEmpty || store.replacement != nil {
+            offline(result).disabled(draggingEnergy)
+        }
+    }
+
+    private func label(_ track: Track) -> String {
+        [track.artist, track.title].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+
+    private func offline(_ result: SetResult) -> some View {
+        VStack(alignment: .leading, spacing: Sp.s2) {
+            if !result.rows.isEmpty {
+                secondary(t("Проверить офлайн"), loading: store.checking) { store.checkOffline(session) }
+                    .disabled(store.checking)
+            }
+            if let report = store.report {
+                Text(t("Офлайн: {ready} из {total} · {size}", [
+                    "ready": "\(report.ready)", "total": "\(report.total)", "size": bytesText(report.bytes)
+                ]))
+                Text(t("С анализом: {count} из {total}", [
+                    "count": "\(report.analyzed)", "total": "\(report.total)"
+                ]))
+                .foregroundStyle(Theme.textSecondary)
+                if report.missing.count == 1, let slot = report.missing.first,
+                   let item = store.rows(result).first(where: { $0.id == slot }) {
+                    Text(t("Нет на устройстве: {title}", ["title": label(item.track)]))
+                    if store.replacement == nil {
+                        if store.draft.pins.contains(slot) {
+                            Text(t("Сначала открепи этот трек."))
+                        } else if let choice = report.choice {
+                            Text(t("Вместо него: {title}", ["title": label(choice.track)]))
+                            secondary(t("Заменить")) { store.changeOffline(session, undo: false) }
+                        } else {
+                            Text(t("На устройстве нет подходящей замены."))
+                        }
+                    }
+                }
+            }
+            if let replacement = store.replacement {
+                Text(label(store.tracks[replacement.slot]))
+                    .foregroundStyle(Theme.textSecondary)
+                Text(t("Вместо него: {title}", ["title": label(replacement.track)]))
+                if store.draft.pins.contains(replacement.slot) {
+                    Text(t("Сначала открепи этот трек."))
+                } else {
+                    secondary(t("Отменить")) { store.changeOffline(session, undo: true) }
+                        .disabled(store.checking)
+                }
+            }
+            if let failure = store.checkFailure {
+                switch failure {
+                case .changed: Text(t("Проверь файлы ещё раз."))
+                case .tooLong: Text(t("Замена не помещается в сет. Выбери другую длину."))
+                }
+            }
+        }
+        .sonarFont(.small)
+        .foregroundStyle(Theme.text)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func rebuild(_ result: SetResult) -> some View {
@@ -360,7 +419,7 @@ struct SetBuilderSheet: View {
         }
     }
 
-    private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
+    private func secondary(_ title: String, loading: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .sonarFont(.small, weight: .semibold)
@@ -370,8 +429,11 @@ struct SetBuilderSheet: View {
                 .padding(.vertical, Sp.s2)
                 .foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, minHeight: Ctl.m + Sp.s1)
+                .opacity(loading ? 0 : 1)
+                .overlay { if loading { ProgressView().tint(Theme.accent) } }
                 .background(Theme.card, in: Capsule())
         }
+        .accessibilityLabel(Text(title))
         .buttonStyle(PressableStyle(scale: 0.96))
     }
 }

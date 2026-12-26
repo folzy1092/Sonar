@@ -374,7 +374,7 @@ struct PlaylistScreen: View {
             }
         }
         .sheet(item: $setSession) { session in
-            SetBuilderSheet(session: session) { tracks }
+            SetBuilderSheet(session: session) { Array(allTracks.prefix(SetBuilder.maxTracks)) }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
@@ -1047,15 +1047,15 @@ struct PlaylistScreen: View {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
                 addAllToPlaylist = true
             })
-            if list.count >= 2 {
-                // сет-билдер (docs/PACK_2.md §1): порядок по темпу, тональности и энергии. «Свести в сет» отсюда убран
-                // (владелец 2026-12-07, как ПК `PlaylistMenu.svelte`) — быстрый сет остался в листе сведения плеера
-                let owner = ListeningSession.current
-                rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
-                    if case .service = source, remoteScope?.isCurrent() != true { return }
-                    setSession = BlendSetStore.shared.start(list, name: title, owner: owner, service: remoteScope)
-                })
-            }
+        }
+        // У проверки сета должны остаться исходные места даже без сети.
+        let sourceTracks = allTracks
+        if sourceTracks.count >= 2 {
+            let owner = ListeningSession.current
+            rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
+                if case .service = source, remoteScope?.isCurrent() != true { return }
+                setSession = BlendSetStore.shared.start(sourceTracks, name: title, owner: owner, service: remoteScope)
+            })
         }
         // «Найти дубли» (как ПК `PlaylistMenu.svelte`): свои плейлисты и Любимые, не в офлайне (`editable`)
         if dupesSource != nil, editable, list.count >= 2 {
