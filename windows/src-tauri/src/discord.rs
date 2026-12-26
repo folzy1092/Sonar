@@ -6,7 +6,8 @@
 //! через `set_app_id`.
 
 use crate::media::MediaInfo;
-use crate::providers::registry::{parse_ref, RefKind, ServiceId};
+use crate::track_links::public_track;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use discord_rich_presence::activity::{Activity, ActivityType, Assets, StatusDisplayType, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use discord_rich_presence::activity::Button;
@@ -175,6 +176,34 @@ impl Discord {
   }
 }
 
+// /t/<код> требует регистрации на сервере. Для RPC используем автономный
+// формат shareUrl из src/lib/share-link.ts, только с данными текущего трека.
+fn listen_url(reference: &str, title: &str, artist: &str) -> Option<String> {
+  #[derive(serde::Serialize)]
+  struct Share<'a> {
+    v: u8,
+    t: String,
+    a: String,
+    src: &'a str,
+    ids: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    play: Option<&'a str>,
+  }
+
+  let (src, id) = public_track(reference)?;
+  let title = if title.trim().is_empty() { "Sonar" } else { title.trim() };
+  // Ограничиваем длину кнопки, сокращая только текст до кодирования, никогда не сам URL.
+  for limit in [128, 64, 32, 16] {
+    let data = Share {
+      v: 1, t: title.chars().take(limit).collect(), a: artist.trim().chars().take(limit).collect(),
+      src, ids: serde_json::json!({(src): id}), play: (src == "yt").then_some("yt"),
+    };
+    let url = format!("{SITE}/t/#{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(&data).ok()?));
+    if url.len() <= 512 { return Some(url); }
+  }
+  None
+}
+
 fn activity(info: &MediaInfo, look: Look) -> Activity<'_> {
   // Discord требует 2–128 символов
   let clip = |s: &str| -> String {
@@ -225,14 +254,68 @@ fn activity(info: &MediaInfo, look: Look) -> Activity<'_> {
   }
   let mut buttons = Vec::new();
   if look.listen {
-    // локальный файл есть только на этом компьютере — по ссылке его не открыть
-    let listenable = |r: &&str| matches!(parse_ref(r), Some((s, RefKind::Track)) if s.implemented && s.id != ServiceId::Local);
-    if let Some(r) = info.track_ref.as_deref().filter(listenable) {
-      buttons.push(Button::new("Слушать в Sonar", format!("{SITE}/t/{r}")));
+    if let Some(url) = info.track_ref.as_deref().and_then(|r| listen_url(r, t, ar)) {
+      buttons.push(Button::new("Слушать в Sonar", url));
     }
   }
   if look.download {
     buttons.push(Button::new("Скачать Sonar", SITE));
   }
   a.buttons(buttons)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::{json, Value};
+
+  fn buttons(reference: &str, title: &str, artist: &str, listen: bool) -> Value {
+    let info: MediaInfo = serde_json::from_value(json!({
+      "active": true, "playing": true, "track_ref": reference, "title": title, "artist": artist,
+    })).unwrap();
+    let look = Look { listen, download: true, cover: false, progress: false, format: 0, artist_photo: false };
+    serde_json::to_value(activity(&info, look)).unwrap()["buttons"].take()
+  }
+
+  #[test]
+  fn discord_uses_the_track_page_instead_of_a_ref_as_a_short_code() {
+    // shareUrl() из site/src/lib/share-link.ts для трека из отчёта.
+    let result = buttons("sc:2173444368", "SoundCloud #2173444368", "", true);
+    assert_eq!(result[0]["label"], "Слушать в Sonar");
+    assert_eq!(result[0]["url"], "https://try-sonar.ru/t/#eyJ2IjoxLCJ0IjoiU291bmRDbG91ZCAjMjE3MzQ0NDM2OCIsImEiOiIiLCJzcmMiOiJzYyIsImlkcyI6eyJzYyI6IjIxNzM0NDQzNjgifX0");
+    assert_eq!(result[1], json!({"label": "Скачать Sonar", "url": SITE}));
+  }
+
+  #[test]
+  fn discord_keeps_the_exact_track_even_with_long_unicode_metadata() {
+    for r in ["sc:2173444368", "ym:1695", "yt:abc123_X-yZ", "sp:0123456789ABCDEFGHIJKL"] {
+      let (src, id) = r.split_once(':').unwrap();
+      for title in ["Кавычки \"#\" 🎶".to_owned(), "🌊".repeat(300), "  ".to_owned()] {
+        let result = buttons(r, &title, "Артист", true);
+        let url = result[0]["url"].as_str().unwrap();
+        assert!(url.len() <= 512);
+        let hash = url.strip_prefix("https://try-sonar.ru/t/#").unwrap();
+        let data: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(hash).unwrap()).unwrap();
+        assert_eq!(data["src"], src);
+        assert_eq!(data["ids"], json!({(src):id}));
+        assert_eq!(data["a"], "Артист");
+        assert_eq!(data["play"].as_str(), (src == "yt").then_some("yt"));
+        assert!(!data["t"].as_str().unwrap().is_empty());
+        if title.trim().is_empty() {
+          assert_eq!(data["t"], "Sonar");
+        } else if title.len() < 128 {
+          assert_eq!(data["t"], title);
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn discord_omits_disabled_private_and_invalid_targets() {
+    let download = json!([{"label": "Скачать Sonar", "url": SITE}]);
+    assert_eq!(buttons("sc:123", "Song", "", false), download);
+    for r in ["local:secret", "vk:1", "scpl:12", "sp:short", "sc:1?token=x", "ym:４", "yt:123", ""] {
+      assert_eq!(buttons(r, "Song", "", true), download, "{r}");
+    }
+  }
 }

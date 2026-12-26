@@ -15,6 +15,12 @@ fn parse(raw: &str) -> Option<Target> {
       .then(|| Target::Playlist { code: code.to_owned() });
   }
   let track = raw.strip_prefix("sonar://track/")?;
+  public_track(track)?;
+  Some(Target::Track { reference: track.to_owned() })
+}
+
+/// Только те треки, которые можно открыть из публичной ссылки Sonar.
+pub(crate) fn public_track(track: &str) -> Option<(&str, &str)> {
   let (service, id) = track.split_once(':')?;
   let valid = match service {
     "sc" | "ym" => !id.is_empty() && id.len() <= (if service == "sc" { 14 } else { 12 }) && id.bytes().all(|b| b.is_ascii_digit()),
@@ -22,7 +28,7 @@ fn parse(raw: &str) -> Option<Target> {
     "sp" => id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
     _ => false,
   };
-  valid.then(|| Target::Track { reference: track.to_owned() })
+  valid.then_some((service, id))
 }
 
 #[derive(Default)]
