@@ -18,7 +18,8 @@ struct TrackMatch: Sendable {
 
     static let versionWords: Set<String> = [
         "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-        "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
+        "cover", "edit", "mix", "version", "demo", "remaster", "remastered",
+        "ремастер", "концерт", "ремикс", "лайв", "акустика", "акустическая",
     ]
     static let word = Pattern(#"[\p{L}\p{N}]+"#)
     static let artistSplit = Pattern(#"(?i)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+"#)
@@ -33,6 +34,14 @@ struct TrackMatch: Sendable {
         }).intersection(versionWords)
     }
 
+    private static func recordingTitle(_ title: String) -> String {
+        let clean = TrackText.cleanTitle(title)
+        if clean != title, versions(clean) != versions(title) {
+            return title.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return clean
+    }
+
     static func artistNames(_ s: String) -> [String] {
         artistSplit.split(s).map(TrackText.norm).filter { !$0.isEmpty }
     }
@@ -45,17 +54,19 @@ struct TrackMatch: Sendable {
         // перезалив «АРТИСТ - ТРЕК»: первый вариант разбора (docs/TITLE_SPLIT.md)
         if let reupload = TitleSplit.reuploadVariants(artist: named.first ?? "", title: title).first {
             artists.append(reupload.artist)
-            titles.append(TrackText.cleanTitle(reupload.title))
+            titles.append(Self.recordingTitle(reupload.title))
         }
         for artist in named where !artists.contains(artist) {
             artists.append(artist)
         }
         let keyword = TrackText.keywordTitle(title)
-        for candidate in [TrackText.cleanTitle(title), keyword.core] where !candidate.isEmpty && !titles.contains(candidate) {
+        let markers = versions(title)
+        let forms = [recordingTitle(title)] + (markers.isEmpty ? [keyword.core] : [])
+        for candidate in forms where !candidate.isEmpty && !titles.contains(candidate) {
             titles.append(candidate)
         }
         artists.append(contentsOf: keyword.feats)
-        return TrackMatch(artists: artists, titles: titles, durationMs: durationMs, versions: versions(title))
+        return TrackMatch(artists: artists, titles: titles, durationMs: durationMs, versions: markers)
     }
 
     /// Запросы к поиску Яндекса по порядку.
@@ -80,10 +91,12 @@ struct TrackMatch: Sendable {
         if artists.isEmpty { artists = [track.artist] }
         var titles: [String] = []
         let keyword = TrackText.keywordTitle(track.title)
-        for candidate in [TrackText.cleanTitle(track.title), keyword.core] where !candidate.isEmpty && !titles.contains(candidate) {
+        let markers = versions(track.title)
+        let forms = [recordingTitle(track.title)] + (markers.isEmpty ? [keyword.core] : [])
+        for candidate in forms where !candidate.isEmpty && !titles.contains(candidate) {
             titles.append(candidate)
         }
-        return TrackMatch(artists: artists, titles: titles, durationMs: track.durationMs, versions: versions(track.title))
+        return TrackMatch(artists: artists, titles: titles, durationMs: track.durationMs, versions: markers)
     }
 
     /// Лучший кандидат из выдачи или nil.
@@ -108,22 +121,18 @@ struct TrackMatch: Sendable {
     func score(_ candidate: Track, reuploads: Bool = false) -> Double? {
         if durationMs > 0, candidate.durationMs > 0, abs(durationMs - candidate.durationMs) > Self.maxDurationDiffMs { return nil }
         var names = candidate.artists.map { TrackText.norm($0.name) } + Self.artistNames(candidate.artist)
-        var foundTitles = [TrackText.norm(TrackText.cleanTitle(candidate.title))]
+        var foundTitles = [TrackText.norm(Self.recordingTitle(candidate.title))]
         if reuploads, let reupload = TitleSplit.reuploadVariants(artist: candidate.artist, title: candidate.title).first {
             names += Self.artistNames(reupload.artist)
-            foundTitles.append(TrackText.norm(TrackText.cleanTitle(reupload.title)))
+            foundTitles.append(TrackText.norm(Self.recordingTitle(reupload.title)))
         }
         let wanted = Set(artists.flatMap(Self.artistNames))
         let theirs = Set(names.filter { !$0.isEmpty })
         guard !theirs.isDisjoint(with: wanted), Self.versions(candidate.title) == versions else { return nil }
         foundTitles.removeAll { $0.isEmpty }
-        // У двух ремиксов может отличаться всего пара букв в имени автора.
-        // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
-        let remix = ["remix", "rmx", "ремикс"]
-        if !versions.isDisjoint(with: remix) {
-            let exact = foundTitles.contains { found in
-                remix.contains { found.contains($0) } && titles.contains { TrackText.norm($0) == found }
-            }
+        // Названия двух записей могут отличаться одной цифрой года или номера сессии.
+        if !versions.isEmpty {
+            let exact = foundTitles.contains { found in titles.contains { TrackText.norm($0) == found } }
             return exact ? 1 : nil
         }
         let score = titles.flatMap { title in foundTitles.map { TrackText.similarity(TrackText.norm(title), $0) } }.max() ?? 0

@@ -148,6 +148,31 @@ final class CoreTextTests: XCTestCase {
         XCTAssertTrue(TrackMatch.sameTrack(joined, ym("4", "A", "Morning Lights [Sped Up]", 100_000)))
     }
 
+    func testSeparatesRecordingVersions() {
+        for (one, two) in [
+            ("Live in Paris 2021", "Live in Paris 2022"),
+            ("Acoustic Session 1", "Acoustic Session 2"),
+            ("DJ One Mix", "DJ Two Mix"),
+            ("Radio Edit 1", "Radio Edit 2"),
+            ("2016 Remaster", "2018 Remaster"),
+            ("Ремастер 2016", "Ремастер 2018"),
+            ("Концерт 2021", "Концерт 2022"),
+        ] {
+            let first = ym("1", "A", "Morning Lights (\(one))", 180_000)
+            let other = ym("2", "A", "Morning Lights (\(two))", 180_000)
+            let twin = ym("3", "A", "Morning Lights [\(one.uppercased())]", 180_100)
+            XCTAssertFalse(TrackMatch.sameTrack(first, other), one)
+            XCTAssertTrue(TrackMatch.sameTrack(first, twin), one)
+            XCTAssertEqual(TrackMatch.from(first).best([other, twin])?.ref, twin.ref, one)
+            let sc = TrackMatch.soundCloud(uploader: "A", metaArtist: nil, title: first.title, durationMs: 180_000)
+            XCTAssertNil(sc.score(other), one)
+            XCTAssertNotNil(sc.score(twin), one)
+        }
+        let dated = ym("4", "A", "Song Live (Paris 2021)", 180_000)
+        XCTAssertFalse(TrackMatch.sameTrack(dated, ym("5", "A", "Song Live", 180_000)))
+        XCTAssertTrue(TrackMatch.sameTrack(dated, ym("6", "A", "Song Live [Paris 2021]", 180_000)))
+    }
+
     func testRejectsNearlyIdenticalNamedRemixesAndEmptyTitles() {
         let first = ym("1", "A", "Morning Lights (DJ One Remix)", 100_000)
         let other = ym("2", "A", "Morning Lights (DJ Two Remix)", 100_000)
