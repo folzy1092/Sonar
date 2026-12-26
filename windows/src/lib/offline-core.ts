@@ -1,6 +1,7 @@
 // Офлайн-режим (`docs/OFFLINE.md`): чистые помощники для экранов и плеера — без Tauri, проверяются тестами.
 // Что доступно, знает Rust (`offline_refs`: кэш треков, локальные файлы, двойники из кэша); здесь только фильтры.
 
+import { orderMatches, trackFields } from './search-match'
 import { sizedCover } from './cover-size'
 
 interface TrackLike {
@@ -26,19 +27,10 @@ export function uniqueByRef<T extends { ref: string }>(tracks: readonly T[]): T[
   return tracks.filter((t) => !seen.has(t.ref) && (seen.add(t.ref), true))
 }
 
-function norm(s: string): string {
-  return s.toLocaleLowerCase().replace(/\s+/g, ' ').trim()
-}
-
-/** Поиск в офлайне — по скачанному и локальному: все слова запроса есть в названии, исполнителе или альбоме. */
+/** Весь доступный пул сравнивается до применения лимита, чтобы не потерять точное название. */
 export function searchOffline<T extends TrackLike>(pool: readonly T[], query: string, limit: number): T[] {
-  const words = norm(query).split(' ').filter(Boolean)
-  if (!words.length) return []
-  const hits = pool.filter((t) => {
-    const hay = norm(`${t.title} ${t.artist} ${t.album?.title ?? ''}`)
-    return words.every((w) => hay.includes(w))
-  })
-  return uniqueByRef(hits).slice(0, limit)
+  if (!query.trim() || limit <= 0) return []
+  return uniqueByRef(orderMatches(pool, query, trackFields, true)).slice(0, limit)
 }
 
 /** Автопродолжение без сети: случайные доступные треки, которых нет в очереди и которые не «не нравится». */

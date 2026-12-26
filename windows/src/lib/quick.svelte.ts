@@ -11,6 +11,9 @@ import { connected, serviceOf, type ServiceId } from './services'
 import { settings } from './settings.svelte'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
+import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
+import { searchOffline } from './offline-core'
+import { orderMatches, trackFields } from './search-match'
 import { offline } from './offline.svelte'
 import { t } from './i18n.svelte'
 import { tracksText } from './format'
@@ -184,13 +187,16 @@ function settingItems(): { item: QuickItem; texts: string[] }[] {
 }
 
 async function playOwn(id: string, title: string) {
+  const current = captureLibraryScope()
   if (id === 'favorites') {
     const tracks = await api.favorites()
+    if (!current()) return
     if (tracks.length) await player.playList(tracks, 0, 'favorites', t('Любимые'))
     else toast.show(t('В Любимых пока пусто'))
     return
   }
   const pl = await api.playlist(id)
+  if (!current()) return
   if (pl.tracks?.length) await player.playList(pl.tracks, 0, `playlist:${id}`, title)
   else toast.show(t('В плейлисте нет треков'))
 }
@@ -314,6 +320,17 @@ class Quick {
   private seq = 0
   private timer: ReturnType<typeof setTimeout> | null = null
 
+  constructor() {
+    onLibraryScopeChange(() => {
+      this.hide()
+      this.query = ''
+      this.history = []
+    })
+    offline.onChange(() => {
+      if (this.open) this.setQuery(this.query)
+    })
+  }
+
   /** Группы с результатами — по порядку QUICK_GROUPS, пустые не показываются. */
   sections = $derived.by(() => this.build(this.query))
 
@@ -330,6 +347,7 @@ class Quick {
   hide() {
     if (!this.open) return
     this.open = false
+    this.history = []
     this.resetRemote()
   }
 
@@ -347,18 +365,19 @@ class Quick {
 
   /** Выполнить строку и закрыть окно. Ошибка — тостом. */
   run(item: QuickItem, shift: boolean) {
+    if (!this.open) return
+    const current = captureLibraryScope()
     this.hide()
     Promise.resolve()
-      .then(() => item.run(shift))
-      .catch((e) => toast.show(errorText(e)))
+      .then(() => { if (current()) return item.run(shift) })
+      .catch((e) => { if (current()) toast.show(errorText(e)) })
   }
 
   private async loadHistory() {
-    try {
-      this.history = await api.recentTracks(HISTORY_SIZE)
-    } catch {
-      this.history = [] // вне приложения — пусто
-    }
+    const opening = this.opened
+    const current = captureLibraryScope()
+    const tracks = await api.recentTracks(HISTORY_SIZE).catch(() => [])
+    if (current() && this.open && opening === this.opened) this.history = tracks
   }
 
   private resetRemote() {
@@ -382,17 +401,22 @@ class Quick {
 
   private async searchRemote(q: string, my: number) {
     try {
+      if (offline.on) {
+        const rows = await offline.pool()
+        if (my === this.seq && offline.on) this.tracks = searchOffline(rows, q, MAX_TRACKS)
+        return
+      }
       const services = connected(await api.servicesList()).filter((s) => s.caps.search)
-      if (my !== this.seq) return
+      if (my !== this.seq || offline.on) return
       // ничего — возможно, набрано не в той раскладке: пробуем каждую (en → ru, en → uk, кириллица → en)
       const ids = services.map((s) => s.id)
       const found = await searchLayouts(
         q,
         (variant) => this.fetchFrom(ids, variant),
         (r) => !r.failed && !r.tracks.length && !r.artists.length,
-        () => my === this.seq,
+        () => my === this.seq && !offline.on,
       )
-      if (my !== this.seq) return
+      if (my !== this.seq || offline.on) return
       this.tracks = found.tracks
       this.artists = found.artists
       this.remoteError = found.failed ? t('Сервисы не ответили — попробуй ещё раз') : null
@@ -407,13 +431,13 @@ class Quick {
   private async fetchFrom(ids: ServiceId[], q: string) {
     if (!ids.length) return { tracks: [], artists: [], failed: false }
     const [tracks, more] = await Promise.all([
-      Promise.allSettled(ids.map((id) => api.search(q, id, REMOTE_TRACKS_PER_SERVICE))),
+      Promise.allSettled(ids.map((id) => api.search(q, id, REMOTE_TRACKS_PER_SERVICE, settings.verifiedProfileStamp()))),
       Promise.allSettled(ids.map((id) => api.searchMore(q, id, REMOTE_ARTISTS_PER_SERVICE))),
     ])
     const ok = <T>(r: PromiseSettledResult<T>[]) => r.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
     return {
-      tracks: uniqueByRef(interleave(ok(tracks))).slice(0, MAX_TRACKS),
-      artists: uniqueByRef(interleave(ok(more).map((m) => m.artists))).slice(0, MAX_ARTISTS),
+      tracks: orderMatches(uniqueByRef(interleave(ok(tracks))), q, trackFields).slice(0, MAX_TRACKS),
+      artists: orderMatches(uniqueByRef(interleave(ok(more).map((m) => m.artists))), q, a => [a.name]).slice(0, MAX_ARTISTS),
       failed: [...tracks, ...more].every((r) => r.status === 'rejected'),
     }
   }
@@ -422,18 +446,23 @@ class Quick {
     const link = linkOf(query)
     if (link) return [{ id: 'actions', title: t(QUICK_GROUPS[0].title), items: [linkItem(link)] }]
     const q = normalize(query)
-    const pick = (rows: { item: QuickItem; texts: string[] }[], limit: number) =>
-      rank(rows, q, (r) => r.texts, limit).map((r) => r.item)
+    const pick = (rows: { item: QuickItem; texts: string[] }[], limit: number, music = false) => {
+      // Команды и сочетания не угадываем по опечаткам. В музыке сохраняем поиск по инициалам.
+      const ordinary = rank(rows, q, r => r.texts, limit)
+      if (!q || !music) return ordinary.map(r => r.item)
+      const matched = orderMatches(rows, q, r => r.texts, true)
+      return [...new Set([...matched, ...ordinary])].slice(0, limit).map(r => r.item)
+    }
     const limit = q ? LIMIT_FOUND : LIMIT_IDLE
-    const history = this.history
-    const historyRows = history.map((tr, i) => ({ item: trackItem('history', history, i), texts: [`${tr.title} ${tr.artist}`] }))
+    const history = offline.only(this.history)
+    const historyRows = history.map((tr, i) => ({ item: trackItem('history', history, i), texts: [tr.title, tr.artist, `${tr.title} ${tr.artist}`] }))
     const tracks = this.tracks
     const items: Record<QuickGroupId, QuickItem[]> = {
       // без запроса — самые частые действия, без настроений и таймеров
       actions: pick(q ? actionItems() : actionItems().slice(0, LIMIT_IDLE), limit),
       settings: q ? pick(settingItems(), limit) : [],
-      library: pick(libraryItems(), limit),
-      history: pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit),
+      library: pick(libraryItems(), limit, true),
+      history: pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit, true),
       tracks: tracks.map((_, i) => trackItem('tracks', tracks, i)),
       artists: this.artists.map(artistItem),
     }

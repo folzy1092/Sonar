@@ -97,3 +97,14 @@ describe('unified search', () => {
     })
   })
 })
+
+describe('K06 • порядок после объединения и предпочтительного сервиса', () => {
+  it('точное название в другом сервисе выше близкого, при равных именах предпочитаем свой сервис', () => {
+    const tracks = mergeTracks({
+      sc: [tr('sc:1', 'Звезда 2026', 'А'), tr('sc:2', 'Звезда', 'Б')],
+      ym: [tr('ym:3', 'Звезда', 'В')],
+    }, ['sc','ym'], 'звезда')
+    expect(tracks.map(t=>t.ref)).toEqual(['sc:2', 'ym:3', 'sc:1'])
+    expect(upgradeToPreferred(tracks, { 'ym:3':tr('sc:4','Звезда 2016','В') }, 'звезда')).toEqual(tracks)
+  })
+})

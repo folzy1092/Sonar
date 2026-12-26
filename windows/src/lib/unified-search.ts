@@ -3,6 +3,7 @@
 // `audio.fallback_order`. Один и тот же трек из разных сервисов — одна строка: остаётся версия того
 // сервиса, что стоит выше. Сервис не подключён или упал — просто молча выпадает из выдачи.
 import type { Album, Artist, SearchMore, ServicePlaylist, Track } from './api'
+import { matcher, orderMatches, trackFields } from './search-match'
 import { fallbackOrder } from './fallback'
 import { byId, IMPLEMENTED, type ServiceId } from './services'
 
@@ -53,7 +54,7 @@ export function trackKey(t: Pick<Track, 'title' | 'artist'>): string {
 const SAME_TRACK_MS = 10_000
 
 /** Списки по сервисам → один список в порядке `order`, без повторов. */
-export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, order: readonly ServiceId[]): Track[] {
+export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, order: readonly ServiceId[], query?: string): Track[] {
   const out: Track[] = []
   const seen = new Map<string, number[]>()
   for (const id of order) {
@@ -66,7 +67,7 @@ export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, orde
       out.push(t)
     }
   }
-  return out
+  return query ? orderMatches(out, query, trackFields) : out
 }
 
 /** Сколько первых чужих треков выдачи просим найти в приоритетном сервисе (столько же берёт Rust-команда). */
@@ -84,13 +85,14 @@ export function upgradeCandidates(results: readonly Track[], preferred: ServiceI
 
 /** Подмена строк двойниками из приоритетного сервиса (ключ — ref исходного трека): двойник встаёт на то же место;
  *  если он уже есть в выдаче под своим ref — строка просто убирается, без дубля. Порядок сохраняется. */
-export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Record<string, Track>>): Track[] {
+export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Record<string, Track>>, query?: string): Track[] {
+  const score = query && matcher(query)
   const present = new Set(results.map((t) => t.ref))
   const emitted = new Set<string>()
   const out: Track[] = []
   for (const row of results) {
     const twin = Object.hasOwn(twins, row.ref) ? twins[row.ref] : undefined
-    if (!twin || twin.ref === row.ref) {
+    if (!twin || twin.ref === row.ref || (score && score(trackFields(row)) <= 1 && score(trackFields(twin)) > 1)) {
       out.push(row)
       emitted.add(row.ref)
       continue
@@ -99,7 +101,7 @@ export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Re
     out.push(twin)
     emitted.add(twin.ref)
   }
-  return out
+  return query ? orderMatches(out, query, trackFields) : out
 }
 
 function mergeBy<T>(lists: (T[] | undefined)[], key: (x: T) => string): T[] {
@@ -122,5 +124,14 @@ export function mergeMore(byService: Partial<Record<ServiceId, SearchMore>>, ord
     artists: mergeBy<Artist>(lists.map((m) => m?.artists), (a) => normalizeName(a.name)),
     albums: mergeBy<Album>(lists.map((m) => m?.albums), (a) => `${normalizeName(a.title)}\u0000${mainArtist(a.artist)}`),
     playlists: mergeBy<ServicePlaylist>(lists.map((m) => m?.playlists), (p) => p.ref),
+  }
+}
+
+/** Полные совпадения выше приблизительных, при равенстве сохраняется порядок сервисов. */
+export function orderMore(more: SearchMore, query: string): SearchMore {
+  return {
+    artists: orderMatches(more.artists, query, a => [a.name]),
+    albums: orderMatches(more.albums, query, a => [a.title, a.artist]),
+    playlists: orderMatches(more.playlists, query, p => [p.title, p.owner ?? '']),
   }
 }

@@ -16,6 +16,7 @@
   import { autocompleteSource } from './autocomplete-source.svelte'
   import { canSuggest, decideKey, suggest, type FieldState } from '../lib/autocomplete'
   import { reducedMotion, fly } from '../lib/motion'
+  import { captureLibraryScope } from '../lib/library-scope'
   import { offline } from '../lib/offline.svelte'
 
   // недавнее под пустым полем: открывается кликом по полю, закрывается кликом мимо (или выбором)
@@ -88,12 +89,16 @@
     window.addEventListener('mousedown', outside, true)
     document.addEventListener('selectionchange', selection)
     return () => {
+      pickRevision++
       window.removeEventListener('mousedown', outside, true)
       document.removeEventListener('selectionchange', selection)
     }
   })
 
+  let pickRevision = 0
   async function pick(e: SearchEntry) {
+    const my = ++pickRevision
+    const current = captureLibraryScope()
     open = false
     if (e.kind === 'query') {
       search.query = e.query
@@ -105,6 +110,7 @@
       // трек из истории: сначала из кэша треков (полные данные), иначе — по сохранённому
       const stub = { ref: e.ref, title: e.title ?? '', artist: e.subtitle ?? '', artists: [], album: null, duration_ms: 0, cover_url: e.cover_url ?? null, url: null, explicit: false, available: true } as unknown as Track
       const [full] = await api.cachedTracks([e.ref]).catch(() => [] as Track[])
+      if (my !== pickRevision || !current() || search.query || router.page !== 'search') return
       void playStation(full ?? stub)
     } else openRef(e.ref)
   }
@@ -117,6 +123,7 @@
   }))
 
   function onInput() {
+    pickRevision++
     syncCaret()
     // Esc убрал подсказку только к тому тексту; любая правка (и Backspace) — снова считаем
     dismissedFor = null

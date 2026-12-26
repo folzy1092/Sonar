@@ -16,7 +16,7 @@
   import { search } from '../app/search.svelte'
   import { router } from '../app/router.svelte'
   import { settingsPanel } from './settings-section.svelte'
-  import { api, errorText, looksLikeLink, rawError, type SearchMore, type Track } from '../lib/api'
+  import { api, errorText, onLocalFilesChanged, looksLikeLink, rawError, type SearchMore, type Track } from '../lib/api'
   import SearchLink from './SearchLink.svelte'
   import { listShareCode } from '../lib/list-share'
   import { player } from '../player/player.svelte'
@@ -26,8 +26,9 @@
   import { searchHistory } from '../lib/search-history.svelte'
   import { t } from '../lib/i18n.svelte'
   import { byId, type ServiceId } from '../lib/services'
-  import { mergeMore, mergeTracks, searchOrder, upgradeCandidates, upgradeToPreferred } from '../lib/unified-search'
+  import { mergeMore, mergeTracks, orderMore, searchOrder, upgradeCandidates, upgradeToPreferred } from '../lib/unified-search'
   import { offline } from '../lib/offline.svelte'
+  import { matcher, orderMatches, trackFields } from '../lib/search-match'
   import { searchOffline } from '../lib/offline-core'
 
   /** Сколько файлов с компьютера показать в поиске. */
@@ -62,9 +63,18 @@
         ? t('Не ответили: {names}', { names: unresponsive.map((id) => byId(id)?.name ?? id).join(', ') })
         : '',
   )
+  const score = $derived(matcher(search.query))
+  const exactArtist = $derived(!!more.artists[0] && score([more.artists[0].name]) === 0)
+  const tracksFirst = $derived(!!results[0] && !!localHits[0] &&
+    score(trackFields(results[0])) < score(trackFields(localHits[0])))
+  // Полный список нужен только если буквальный поиск по файлам не нашёл точного имени.
+  // Один снимок на экран. При пересканировании или смене сессии старые файлы не используем.
+  let files: Promise<Track[]> | null = null
   let seq = 0
+  $effect(() => onLocalFilesChanged(() => { files = null }))
   $effect(() => onImportScopeChange(() => {
     ++seq
+    files = null
     openedListCode = null
     results = []
     localHits = []
@@ -103,12 +113,14 @@
     const q = search.query.trim()
     const src = search.source
     const off = offline.on
+    // Ни одна строка прежнего запроса не должна оставаться доступной по новому тексту.
+    results = []
+    localHits = []
+    more = { artists: [], albums: [], playlists: [] }
     error = null
+    notConnected = false
     unresponsive = []
     if (!q || (!artistLookup && !off && looksLikeLink(q))) {
-      results = []
-      localHits = []
-      more = { artists: [], albums: [], playlists: [] }
       loading = false
       return
     }
@@ -121,22 +133,19 @@
         await searchLocalOnly(q, my)
         return
       }
-      api
-        .localSearch(q, LOCAL_LIMIT)
-        .then((found) => my === seq && (localHits = found))
-        .catch(() => my === seq && (localHits = []))
+      void searchFiles(q, my)
       if (src === 'all') {
         await searchAll(q, my, scope)
         return
       }
       api
         .searchMore(q, src)
-        .then((m) => my === seq && (more = m))
+        .then((m) => my === seq && (more = orderMore(m, q)))
         .catch(() => my === seq && (more = { artists: [], albums: [], playlists: [] }))
       try {
         const found = await api.search(q, src, 30, scope)
         if (my === seq) {
-          results = found
+          results = orderMatches(found, q, trackFields)
           // запрос с результатами — в историю (только если 1.2 с его не меняли)
           if (found.length) setTimeout(() => my === seq && searchHistory.add({ kind: 'query', query: q }), 1200)
         }
@@ -153,6 +162,20 @@
     return () => { ++seq; clearTimeout(timer) }
   })
 
+  async function searchFiles(q: string, my: number) {
+    const direct = await api.localSearch(q, LOCAL_LIMIT).catch(() => [])
+    if (my !== seq) return
+    localHits = orderMatches(direct, q, trackFields)
+    if (q.length < 3 || q.length > 120 || (localHits[0] && matcher(q)(trackFields(localHits[0])) === 0)) return
+    const current = files ??= api.localTracks()
+    try {
+      const pool = await current
+      if (my === seq && files === current) localHits = searchOffline([...direct, ...pool], q, LOCAL_LIMIT)
+    } catch {
+      if (files === current) files = null
+    }
+  }
+
   /** Единый поиск: все сервисы параллельно, выдача пересобирается по мере ответов — предпочтительный
    *  сервис всегда сверху, повторы склеиваются (lib/unified-search.ts). Не подключён — молча пропуск. */
   async function searchAll(q: string, my: number, scope?: string) {
@@ -167,12 +190,12 @@
         .searchMore(q, id)
         .then((m) => {
           extra[id] = m
-          if (my === seq) more = mergeMore(extra, order)
+          if (my === seq) more = orderMore(mergeMore(extra, order), q)
         })
         .catch(() => {})
       try {
         tracks[id] = await api.search(q, id, 30, scope)
-        if (my === seq) results = mergeTracks(tracks, order)
+        if (my === seq) results = mergeTracks(tracks, order, q)
       } catch (e) {
         failed++
         lastError = e
@@ -181,7 +204,7 @@
     }
     await Promise.all(order.map(one))
     if (my !== seq) return
-    results = mergeTracks(tracks, order)
+    results = mergeTracks(tracks, order, q)
     if (failed < order.length) unresponsive = order.filter((id) => broken.includes(id))
     if (failed === order.length && lastError) {
       error = errorText(lastError)
@@ -189,12 +212,12 @@
     } else if (results.length) setTimeout(() => my === seq && searchHistory.add({ kind: 'query', query: q }), 1200)
     loading = false
     // точные версии приоритетного сервиса — уже поверх показанной выдачи, она не ждёт Rust
-    upgradeResults(order, tracks, my, scope).catch(() => {})
+    upgradeResults(q, order, tracks, my, scope).catch(() => {})
   }
 
   /** Приоритетный сервис не всегда поднимает трек в своём сыром поиске — просим точные версии первых строк
    *  у Rust (`preferred_twins`) и подменяем ими чужие. Ошибка команды — выдача остаётся как была. */
-  async function upgradeResults(order: ServiceId[], tracks: Partial<Record<ServiceId, Track[]>>, my: number, scope?: string) {
+  async function upgradeResults(q: string, order: ServiceId[], tracks: Partial<Record<ServiceId, Track[]>>, my: number, scope?: string) {
     const raw = settings.get('search.preferred')
     const preferred = typeof raw === 'string' ? byId(raw)?.id : undefined
     if (!preferred || !order.includes(preferred) || !tracks[preferred]) return
@@ -202,7 +225,7 @@
     if (!candidates.length) return
     try {
       const twins = await api.preferredTwins(candidates, preferred, scope)
-      if (my === seq) results = upgradeToPreferred(results, twins)
+      if (my === seq) results = upgradeToPreferred(results, twins, q)
     } catch {
       /* выдача остаётся как была */
     }
@@ -275,7 +298,7 @@
       <button class="cta" onclick={openServices}>{t('Открыть «Сервисы»')}</button>
     {/if}
   </div>
-{:else if loading && !results.length}
+{:else if loading && !results.length && !localHits.length && !more.artists.length && !more.albums.length && !more.playlists.length}
   <div class="skeleton" aria-label={t('Ищу…')}>
     {#each { length: 6 } as _, i (i)}<div class="sk"></div>{/each}
   </div>
@@ -284,7 +307,11 @@
 {:else}
   {@const all = view === 'Все'}
   {#key view}<div class="tab-in">
-  {#if all || view === 'Треки'}{@render localBlock(all)}{/if}
+  {#if all && exactArtist}
+    <h2>{t('Артисты')}</h2>
+    {@render rowOrGrid(all, artistsTiles)}
+  {/if}
+  {#if (all || view === 'Треки') && !tracksFirst}{@render localBlock(all)}{/if}
   {#if (all || view === 'Треки') && results.length}
     <h2>{t('Треки')} {#if all && results.length > 5}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list" class:stale={loading}>
@@ -293,7 +320,8 @@
       {/each}
     </div>
   {/if}
-  {#if (all || view === 'Артисты') && more.artists.length}
+  {#if (all || view === 'Треки') && tracksFirst}{@render localBlock(all)}{/if}
+  {#if ((all && !exactArtist) || view === 'Артисты') && more.artists.length}
     <h2>{t('Артисты')}</h2>
     {@render rowOrGrid(all, artistsTiles)}
   {/if}

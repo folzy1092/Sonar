@@ -17,6 +17,7 @@ class AutocompleteSource {
   private liked = $state.raw<Track[]>([])
   private recent = $state.raw<Track[]>([])
   private started = false
+  private revision = 0
   private recentAt = 0
 
   constructor() {
@@ -28,7 +29,9 @@ class AutocompleteSource {
     })
   }
 
-  readonly candidates = $derived(buildCandidates({ liked: this.liked, history: searchHistory.items, recent: this.recent }))
+  readonly candidates = $derived(buildCandidates({
+    liked: this.liked, history: searchHistory.items, recent: this.recent, includeTitles: true,
+  }))
 
   /** Поле поиска получило фокус: подтянуть то, чего ещё нет. Ошибки базы — просто без подсказки. */
   ensure() {
@@ -56,12 +59,13 @@ class AutocompleteSource {
   }
 
   private async loadLiked() {
+    const revision = ++this.revision
     const epoch = importScopeEpoch()
     try {
       const liked = await api.favorites()
-      if (epoch === importScopeEpoch()) this.liked = liked
+      if (epoch === importScopeEpoch() && this.revision === revision) this.liked = liked
     } catch {
-      if (epoch === importScopeEpoch()) this.liked = []
+      if (epoch === importScopeEpoch() && this.revision === revision) this.liked = []
     }
   }
 }
