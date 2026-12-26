@@ -3,7 +3,7 @@ import { onImportScopeChange } from '../../lib/import-scope'
 import { offline } from '../../lib/offline.svelte'
 import { player } from '../player.svelte'
 import { decodeLocal } from './analyze.svelte'
-import { RATE, PreviewOutput, renderPreview, type PreviewChoice } from './preview'
+import { RATE, PreviewOutput, renderBassPair, renderPreview, type PreviewChoice } from './preview'
 
 /** Одна активная проба на все экземпляры меню (основной и мини-плеер). */
 let owner: ListeningSession | null = null
@@ -73,9 +73,14 @@ export class ListeningSession {
       const a = await read(next.from.ref)
       const b = next.from.ref === next.to.ref ? a : await read(next.to.ref)
       const versions: AudioBuffer[] = []
-      for (const choice of choices) {
-        versions.push(await renderPreview(choice, a, b))
+      if (choices.length === 2 && choices[1].balanceBass && choices[1].plan === choices[0].plan) {
+        versions.push(...await renderBassPair(choices[0], a, b))
         signal.throwIfAborted()
+      } else {
+        for (const choice of choices) {
+          versions.push(await renderPreview(choice, a, b))
+          signal.throwIfAborted()
+        }
       }
       if (next !== player.blend.next || player.previewBus !== bus || player.media !== media) return this.stop()
       this.output = new PreviewOutput(bus, versions, this.stop)

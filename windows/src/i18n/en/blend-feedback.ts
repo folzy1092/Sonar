@@ -1,4 +1,9 @@
 export default {
+  'Сравнить бас': 'Compare bass',
+  'Вернуться к переходам': 'Back to transitions',
+  'Один переход. Коррекция баса звучит только в пробе B.': 'Same transition. Only preview B adjusts the bass.',
+  'С коррекцией': 'Adjusted',
+  'Как сейчас': 'Current',
   'Неудачный вход': 'Bad entry',
   'Голоса перекрылись': 'Overlapping vocals',
   'Бас мешает': 'Clashing bass',

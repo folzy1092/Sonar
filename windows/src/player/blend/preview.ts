@@ -1,6 +1,7 @@
 // Только локальные записи. Две версии рендерятся без HTMLMediaElement, истории и MediaSession.
 import { curvesFor, DECK_PARAMS, keyBars, tempoAt } from './curves'
 import { deckValue, paramOf } from './automation'
+import { lowMix } from './low-mix'
 import { DeckChain } from './deck-chain'
 import type { TransitionPlan } from './planner'
 
@@ -13,6 +14,8 @@ export interface PreviewChoice {
   plan: TransitionPlan
   bpmA: number
   bpmB: number
+  /** Только в отдельной пробе. Не попадает в настройки, рецепт или очередь. */
+  balanceBass?: boolean
 }
 
 /** Нулевая точка обеих версий — начало автоматизации. Вход B может быть существенно позже. */
@@ -30,7 +33,23 @@ export function previewClock({ plan, bpmA, bpmB }: PreviewChoice, end: number, k
   })
 }
 
-export async function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer): Promise<AudioBuffer> {
+export function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer): Promise<AudioBuffer> {
+  return render(choice, a, b, false)
+}
+
+/** Обе версии из одного прохода. У двух независимых контекстов даже сухие
+ * участки могут различаться из-за округления при автоматизации фильтров. */
+export async function renderBassPair(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer): Promise<[AudioBuffer, AudioBuffer]> {
+  const buffer = await render(choice, a, b, true)
+  const version = (from: number) => {
+    const out = new AudioBuffer({numberOfChannels:2, length:buffer.length, sampleRate:RATE})
+    for (let ch=0; ch<2; ch++) out.copyToChannel(buffer.getChannelData(from + ch), ch)
+    return out
+  }
+  return [version(0), version(2)]
+}
+
+async function render(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer, compare: boolean) {
   const { plan } = choice
   const curves = curvesFor(plan, RATE / 2)
   const points = previewClock(choice, curves.endBar, keyBars(curves, 0, curves.endBar))
@@ -45,14 +64,33 @@ export async function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: Au
     if (x.bar >= plan.inAtBar) needB += (y.time - x.time) * (x.b + y.b) / 2
   }
   if (needB > b.duration) throw new Error('Недостаточно записи B')
-  const ctx = new OfflineAudioContext(2, Math.ceil(length * RATE), RATE)
+  const ctx = new OfflineAudioContext(compare ? 4 : 2, Math.ceil(length * RATE), RATE)
+  const mix = compare ? await lowMix(ctx) : null
+  let dry: AudioNode = ctx.destination
+  let broken = false
+  if (mix) {
+    mix.onprocessorerror = () => { broken = true }
+    // Обычная сумма и коррекция получают одинаковое раскрытие моно в стерео.
+    dry = new GainNode(ctx, {channelCount: 2, channelCountMode: 'explicit'})
+    const bus = ctx.createChannelMerger(4)
+    const send = (source: AudioNode, offset: number) => {
+      const stereo = ctx.createChannelSplitter(2)
+      source.connect(stereo)
+      stereo.connect(bus, 0, offset)
+      stereo.connect(bus, 1, offset + 1)
+    }
+    send(dry, 0)
+    send(mix, 2)
+    bus.connect(ctx.destination)
+  }
   const trim = 10 ** (plan.gainDb / 20)
   for (const side of ['a', 'b'] as const) {
     const source = ctx.createBufferSource()
     const chain = new DeckChain(ctx)
     source.buffer = side === 'a' ? a : b
     source.connect(chain.gain)
-    chain.output.connect(ctx.destination)
+    if (mix) chain.output.connect(mix, 0, side === 'a' ? 0 : 1)
+    chain.output.connect(dry)
     chain.delay.delayTime.value = curves.echoDelaySec
     source.playbackRate.setValueAtTime(points[0][side], 0)
     for (const p of points) source.playbackRate.linearRampToValueAtTime(p[side], p.time)
@@ -68,7 +106,9 @@ export async function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: Au
       source.stop(length - AFTER)
     } else source.start(cue.time, plan.inMs / 1000)
   }
-  return ctx.startRendering()
+  const rendered = await ctx.startRendering()
+  if (broken) throw new Error('Не удалось сравнить бас')
+  return rendered
 }
 
 // Выравниваем версии по среднеквадратичному уровню без усиления и с запасом до пика.

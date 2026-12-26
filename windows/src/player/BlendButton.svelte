@@ -141,9 +141,17 @@
   }
   let draft = $state.raw<{ address: PreviewAddress | null; base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()
   const editing = $derived(draft && draft.address === address && draft.base === available[0] ? draft : undefined)
-  const versions = $derived(editing?.choice ? [editing.base, editing.choice] : editing?.invalid ? [editing.base] : available)
+  let bassBase = $state.raw<LaneChoice>()
+  const comparingBass = $derived(!!bassBase && bassBase === available[0] && !editing)
+  const versions = $derived(comparingBass ? [available[0], {...available[0], balanceBass:true}]
+    : editing?.choice ? [editing.base, editing.choice] : editing?.invalid ? [editing.base] : available)
+  function toggleBass() {
+    listen.stop()
+    bassBase = comparingBass ? undefined : available[0]
+  }
   function changePreview(choice: LaneChoice | null, invalid: boolean) {
     listen.stop()
+    bassBase = undefined
     draft = choice || invalid ? {address, base: available[0], choice, invalid} : undefined
   }
   const previewHint = $derived.by(() => {
@@ -383,12 +391,21 @@
                         <BlendLanes original={available[0]} playing={versions[listen.index]} onchange={changePreview}
                           binding={bindPair(address,available[0])} />
                       {/key}
+                      {#if !editing}
+                        <button class="btn ghost press" aria-pressed={comparingBass} onclick={toggleBass}>
+                          {comparingBass ? t('Вернуться к переходам') : t('Сравнить бас')}
+                        </button>
+                        {#if comparingBass}
+                          <p role="status">{t('Один переход. Коррекция баса звучит только в пробе B.')}</p>
+                        {/if}
+                      {/if}
                       <div class="acts">
-                        {#each versions as version, index (version.plan)}
+                        {#each versions as version, index (index)}
                           <button class="act press" aria-pressed={listen.index === index} aria-describedby="{uid}-preview"
                             onclick={() => listen.select(index, versions)}>
                             <Icon name={listen.index === index ? 'pause' : 'play'} size={14} />
-                            <span>{index ? 'B' : 'A'} · {listen.index === index ? t('Остановить') : t(KIND_TEXT[version.plan.kind].name)}
+                            <span>{index ? 'B' : 'A'} · {listen.index === index ? t('Остановить')
+                                : comparingBass ? (index ? t('С коррекцией') : t('Как сейчас')) : t(KIND_TEXT[version.plan.kind].name)}
                               <br />{formatTime(version.plan.outMs)} → {formatTime(version.plan.inMs)}</span>
                           </button>
                         {/each}
