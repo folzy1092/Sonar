@@ -381,6 +381,10 @@ class Player {
   }
 
   private startupProfile: Promise<boolean> | undefined
+  private initialQueue: Promise<void> | null = null
+
+  /** На холодном запуске комната не должна опередить личный снимок или выбор «Ничего». */
+  get pendingQueueRestore() { return this.initialQueue }
 
   init(profileReady?: Promise<boolean>) {
     if (this.audio) return
@@ -506,7 +510,7 @@ class Player {
     this.offBackfill = trackBackfill.subscribe((fresh) => this.applyBackfill(fresh))
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('pagehide', this.onPageHide)
-    void this.restore()
+    this.initialQueue = this.restore().finally(() => { this.initialQueue = null })
     void eq.load()
     // нормализация громкости — включается и выключается сразу, без перезапуска трека
     $effect.root(() => {
@@ -614,7 +618,7 @@ class Player {
         this.saveState()
         const snap = this.snapshotQueue()
         this.beforeRoom = snap && snap.context !== RECAP_CONTEXT ? {
-          snap, session: account.sessionGeneration, shuffle: this.shuffle, repeat: this.repeat, fixed: this.fixedTempo,
+          snap, session: account.sessionGeneration, untouched: this.restoredUntouched, shuffle: this.shuffle, repeat: this.repeat, fixed: this.fixedTempo,
         } : null
       }
       this.finishPlay()
@@ -642,6 +646,7 @@ class Player {
   private beforeRoom: {
     snap: QueueSnapshot
     session: number
+    untouched: boolean
     shuffle: boolean
     repeat: Repeat
     fixed: { scope: string; target: FixedTempoTarget } | null
@@ -663,6 +668,7 @@ class Player {
     this.shuffle = personal.shuffle
     this.repeat = personal.repeat
     this.fixedTempo = personal.fixed
+    this.restoredUntouched = personal.untouched
     void this.restoreQueue(personal.snap, false)
   }
 

@@ -187,6 +187,7 @@ class RoomLive {
   private owner = ''
   private ownerSession = -1
   private roomEpoch = 0
+  private joinIntent: number | undefined
   private listRequest = 0
   private rollback: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
@@ -243,6 +244,7 @@ class RoomLive {
     ++this.roomEpoch
     this.asking = new Set()
     this.roomId = null
+    this.joinIntent = undefined
     this.localPaused = false
     this.advancedKey = ''
     this.inviting = []
@@ -515,6 +517,7 @@ class RoomLive {
     this.resetIfOtherAccount()
     const current = this.currentRoom()
     const before = this.confirmed
+    const intent = this.playback.intentVersion
     const request = ++this.listRequest
     const version = ++this.inviteVersion
     let issue = SONAR_REQUEST_FAILED
@@ -544,7 +547,7 @@ class RoomLive {
     if (this.leaving && !rooms.some((r) => r.id === this.leaving)) this.leaving = null
     const open = rooms.find((r) => !r.closed && r.id !== this.leaving)
     if (!this.roomId && open && !this.room && !this.busy) {
-      this.open(open)
+      this.open(open, intent)
     } else if (this.roomId) {
       const fresh = rooms.find((r) => r.id === this.roomId)
       // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
@@ -572,8 +575,9 @@ class RoomLive {
   }
 
   /** Принять комнату с сервера как свою и подписаться на неё по сокету. */
-  private open(room: Room) {
+  private open(room: Room, intent: number) {
     this.clear()
+    this.joinIntent = intent
     this.forgetInvite(room.id)
     this.roomId = room.id
     this.confirmed = room
@@ -585,6 +589,7 @@ class RoomLive {
   async create(invite: string[] = [], seed?: RoomSeed): Promise<boolean> {
     if (!this.usable || this.busy || this.roomId) return false
     const session = this.currentSession(), current = this.currentRoom()
+    const intent = this.playback.intentVersion
     this.busy = true
     try {
       const room = seed
@@ -599,7 +604,7 @@ class RoomLive {
       if (seed && room.rev === 1 && (room.queue.length !== seed.tracks.length || room.pos !== seed.pos ||
           room.queue.some((entry, i) => entry.ref !== seed.tracks[i].ref))) throw new Error('room:queue_incomplete')
       if (seed) this.remember(seed.tracks)
-      this.open(room)
+      this.open(room, intent)
       this.invited = [...invite]
       return true
     } catch (e) {
@@ -697,6 +702,7 @@ class RoomLive {
     ++this.roomEpoch
     const current = this.currentRoom()
     this.roomId = roomId
+    this.joinIntent = this.playback.intentVersion
     this.confirmed = null
     this.pendingPause = null
     this.room = null
@@ -731,7 +737,7 @@ class RoomLive {
 
   private follow(room: Room) {
     // Личная пауза не меняет серверный снимок и не останавливает таймер ведущего.
-    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false } : room)
+    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false } : room, this.joinIntent)
   }
 
   /** Кнопки комнаты и пользовательские команды плеера, включая медиаклавиши. */

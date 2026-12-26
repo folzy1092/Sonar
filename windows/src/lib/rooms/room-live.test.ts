@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   go: vi.fn(),
   finishRoom: vi.fn(),
   follow: vi.fn(),
+  intent: 0,
   stop: vi.fn(),
   resyncNow: vi.fn(),
   /** Карточки треков, которые «знает» кэш (ref → длительность). */
@@ -36,6 +37,7 @@ vi.mock('../api', () => ({
 vi.mock('../../app/router.svelte', () => ({ router: { finishRoom: h.finishRoom, go: (...a: unknown[]) => h.go(...a) } }))
 vi.mock('./room-playback.svelte', () => ({
   RoomPlayback: class {
+    get intentVersion() { return h.intent }
     follow = h.follow
     stop = h.stop
     resyncNow = h.resyncNow
@@ -78,6 +80,7 @@ beforeEach(async () => {
   h.toast.mockReset()
   h.go.mockReset()
   h.finishRoom.mockReset()
+  h.intent = 0
   h.follow.mockReset()
   h.stop.mockReset()
   h.resyncNow.mockReset()
@@ -106,7 +109,7 @@ describe('вход в комнату', () => {
     live({ type: 'room.state', room: room() })
 
     expect(roomLive.room?.id).toBe('r1')
-    expect(h.follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }))
+    expect(h.follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }), 0)
   })
 
   it('чужие комнаты и мусор вместо снимка игнорируются', async () => {
@@ -1113,4 +1116,13 @@ it('Q06 после отзыва гость не может править оче
   edit()
   expect(sent().filter(s => s.type === 'room.op')).toHaveLength(1)
   expect(roomLive.room?.queue).toHaveLength(2)
+})
+
+it('Q07 намерение фиксируется до запроса входа и сохраняется после повтора ответа', async () => {
+  h.intent = 5
+  await roomLive.accept('r1')
+  h.intent = 6
+  live({ type: 'room.state', room: room() })
+  live({ type: 'room.state', room: room({ rev: 2 }) })
+  expect(h.follow.mock.calls.map(([, intent]) => intent)).toEqual([5, 5])
 })
