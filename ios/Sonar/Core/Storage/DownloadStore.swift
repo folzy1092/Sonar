@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking // тесты логики на Linux
 #endif
@@ -46,11 +49,43 @@ extension DownloadFetcher {
     }
 }
 
+/// Одна проверка обычного файла без перехода по символьной ссылке. Один физический файл
+/// может встречаться под несколькими именами, в том числе в разных разделах Хранилища.
+struct AudioFileStamp: Equatable, Sendable {
+    struct ID: Hashable, Sendable {
+        let volume: UInt64
+        let inode: UInt64
+    }
+    let id: ID
+    let bytes: Int64
+    let links: Int
+    let modified: Date
+
+    init?(path: String) {
+        #if canImport(Darwin)
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        id = ID(volume: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino))
+        bytes = info.st_size
+        links = Int(info.st_nlink)
+        modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
+        #else
+        guard let info = try? FileManager.default.attributesOfItem(atPath: path),
+              info[.type] as? FileAttributeType == .typeRegular,
+              let volume = info[.systemNumber] as? NSNumber, let inode = info[.systemFileNumber] as? NSNumber,
+              let size = info[.size] as? NSNumber, let count = info[.referenceCount] as? NSNumber,
+              let date = info[.modificationDate] as? Date else { return nil }
+        id = ID(volume: volume.uint64Value, inode: inode.uint64Value)
+        bytes = size.int64Value
+        links = count.intValue
+        modified = date
+        #endif
+    }
+}
+
 enum DownloadBody {
     static func size(_ file: URL) throws -> Int64 {
-        let info = try FileManager.default.attributesOfItem(atPath: file.path)
-        guard info[.type] as? FileAttributeType == .typeRegular,
-              let bytes = (info[.size] as? NSNumber)?.int64Value, bytes > 0 else {
+        guard let bytes = AudioFileStamp(path: file.path)?.bytes, bytes > 0 else {
             throw URLError(.zeroByteResource)
         }
         return bytes
@@ -105,9 +140,8 @@ final class DownloadStore {
         /// nil у записей, сохраненных до отделения качества SoundCloud от оценки потока.
         var hasCurrentQualityMetadata: Bool?
 
-        func localURL(in directory: URL) -> URL? {
-            let url = directory.appendingPathComponent(file)
-            return (try? DownloadBody.size(url)) == bytes ? url : nil
+        func present(in folder: String) -> Bool {
+            bytes > 0 && !file.contains("/") && !file.utf8.contains(0) && AudioFileStamp(path: folder + file)?.bytes == bytes
         }
     }
 
@@ -156,7 +190,10 @@ final class DownloadStore {
         self.directory = directory ?? base.appendingPathComponent("Sonar/Downloads", isDirectory: true)
         if let data = try? Data(contentsOf: index), let list = try? JSONDecoder().decode([Entry].self, from: data) {
             // файл пропал (чистка, восстановление из бэкапа без загрузок) — трек больше не скачан
-            let present = list.filter { $0.localURL(in: self.directory) != nil }
+            // Один раз получаем путь папки. Сбор URL и словаря атрибутов на каждую строку
+            // занимает несколько секунд при восстановлении десятков тысяч записей.
+            let folder = self.directory.path + "/"
+            let present = list.filter { $0.present(in: folder) }
             downloaded = present.map(\.track)
             entries = Dictionary(present.map { ($0.track.ref, $0) }, uniquingKeysWith: { first, _ in first })
             coverFiles = Set(present.compactMap(\.cover).filter {
@@ -186,7 +223,8 @@ final class DownloadStore {
 
     /// Файл скачанного трека, если он на месте.
     func localURL(_ ref: String) -> URL? {
-        entries[ref]?.localURL(in: directory)
+        guard let entry = entries[ref], entry.present(in: directory.path + "/") else { return nil }
+        return directory.appendingPathComponent(entry.file)
     }
 
     /// One immutable local-file admission snapshot. No URL can be supplied by a playback caller.
