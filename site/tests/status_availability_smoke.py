@@ -13,7 +13,8 @@ DIST = (Path(__file__).resolve().parents[1] / "dist").resolve()
 
 async def check(browser, width):
     page = await browser.new_page(viewport={"width": width, "height": 850}, service_workers="block")
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 12, 31, 23, 50, tzinfo=timezone.utc)
+    await page.clock.set_fixed_time(now)
     ts, day = int(now.timestamp() * 1000), now.date().isoformat()
     good = {"state": "ok", "checked_at": ts, "infra": [{"id": name, "state": "ok"} for name in ("api", "bot")],
             "platforms": [{"id": "genius", "state": "degraded", "ms": None}]}
@@ -133,6 +134,29 @@ async def check(browser, width):
         await expect(legend).to_be_hidden()
         await expect(page.locator("[data-row=apple]")).to_be_hidden()
         await expect(incidents).to_have_text("Нет данных")
+        # Ушли на 16 минут и вернулись после полуночи UTC. Пока оба запроса висят,
+        # прошлый статус уже устарел, а измерение за вчера остаётся во вчерашней колонке.
+        state["history"] = {"days": [{"date": day, "items": {"api": 100}}]}
+        await poll()
+        bars = api.locator(".bar")
+        await expect(bars.last).to_have_attribute("data-state", "ok")
+        later = now + timedelta(minutes=16)
+        await page.clock.set_fixed_time(later)
+        started.clear()
+        release.clear()
+        history_started.clear()
+        history_release.clear()
+        delayed = delay_history = True
+        state["current"] = {**good, "checked_at": int(later.timestamp() * 1000)}
+        await poll()
+        await asyncio.wait_for(asyncio.gather(started.wait(), history_started.wait()), 3)
+        await expect(banner).to_have_attribute("data-state", "none", timeout=2000)
+        await expect(bars.last).to_have_attribute("data-date", later.date().isoformat())
+        await expect(bars.last).to_have_attribute("data-state", "none")
+        await expect(bars.nth(-2)).to_have_attribute("data-state", "ok")
+        release.set()
+        await expect(banner).to_have_attribute("data-state", "ok", timeout=2000)
+        history_release.set()
         # На узком экране уведомление закрывает кнопку повторной попытки в кабинете.
         await page.locator("[data-cookie-ok]").click()
         await page.goto("https://sonar.test/account/")

@@ -79,7 +79,7 @@ function initHints(root: HTMLElement, s: Strings, locale: string): void {
 }
 
 async function getJson(url: string): Promise<unknown> {
-  const res = await fetchSonar(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'application/json' } })
+  const res = await fetchSonar(url, { cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'application/json' } })
   if (!res.ok) throw new SonarHttpError(res.status)
   return res.json()
 }
@@ -238,7 +238,7 @@ export function initStatus(root: HTMLElement): void {
   const api = s.api.replace(/\/+$/, '')
   let request = 0
   let report: StatusReport | null = null
-  let days: readonly HistoryDay[] = []
+  let history = historyWindow(null, Date.now())
   const load = () => {
     const id = ++request
     // У каждого запроса свой результат. Медленная история не задерживает статус и наоборот.
@@ -246,16 +246,23 @@ export function initStatus(root: HTMLElement): void {
       if (id !== request) return
       report = currentSample(parseStatus(value), Date.now())
       renderBanner(root, s, lang, locale, report, error)
-      renderRows(root, s, locale, report, days)
+      renderRows(root, s, locale, report, history.days)
     }
     const showHistory = (value: unknown) => {
       if (id !== request) return
-      const history = historyWindow(value, Date.now())
-      days = history.days
+      history = historyWindow(value, Date.now())
       relabelDays(root, history.dates)
-      renderRows(root, s, locale, report, days)
-      renderIncidents(root, s, locale, days, history.incidents)
+      renderRows(root, s, locale, report, history.days)
+      renderIncidents(root, s, locale, history.days, history.incidents)
     }
+    // После сна вкладки старые замеры и даты могут устареть ещё до первого ответа.
+    const now = Date.now()
+    if (report) {
+      report = currentSample(report, now)
+      renderBanner(root, s, lang, locale, report, null)
+    }
+    if (history.dates.at(-1) !== new Date(now).toISOString().slice(0, 10)) showHistory(history)
+    else if (report) renderRows(root, s, locale, report, history.days)
     void getJson(`${api}/status`).then(showCurrent, (error) => showCurrent(null, error))
     void getJson(`${api}/status/history?days=${HISTORY_DAYS}`).then(showHistory, () => showHistory(null))
   }
