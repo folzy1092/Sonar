@@ -31,6 +31,10 @@ object PlayerTime {
 internal fun splitPlayer(widthDp: Float, heightDp: Float): Boolean =
     widthDp >= 720f || (widthDp >= 560f && widthDp > heightDp)
 
+/** На широком экране обложка уже есть слева. Светлое пятно на второй копии может скрыть текст справа. */
+internal fun playerBackdrop(split: Boolean, separateCover: Boolean, lyricsOpen: Boolean): PlayerBackdropKind =
+    if (split || separateCover || lyricsOpen) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork
+
 internal enum class PlayerFooterLayout { Inline, SeparateFooter, StackedTimes }
 
 /** Leave both marks their full measured width before assigning the center slot. */

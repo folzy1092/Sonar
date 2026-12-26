@@ -29,9 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
@@ -136,8 +136,7 @@ private fun LocalFullPlayerScreen(
 
     val lyricsOpen = lyrics.open
     val grid = LocalTypeGrid.current.enabled
-    val gradient = lyricsOpen || grid
-    val gradientTop = if (grid && !lyricsOpen) playerSurfaceTint(PlayerSurfaceRole.Queue) else Theme.tint
+    val gradientTop = if (lyricsOpen) Theme.tint else playerSurfaceTint(PlayerSurfaceRole.Queue)
     val density = LocalDensity.current
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
@@ -149,19 +148,26 @@ private fun LocalFullPlayerScreen(
         modifier = modifier,
         pull = closeDrag,
         gesture = closeDrag.modifier,
-        backdrop = if (gradient) {
-            Modifier.background(Brush.verticalGradient(0f to gradientTop, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
-        } else {
-            Modifier.background(Color.Black)
-        },
+        backdrop = Modifier.background(
+            Brush.verticalGradient(0f to gradientTop, BACKGROUND_FADE to Theme.background, 1f to Theme.background),
+        ),
     ) {
-        if (!gradient) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
-        // Под отдельной обложкой тот же градиент и тот же материал кнопок, что в режиме текста.
-        ProvidePlayerBackdrop(if (gradient) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork) {
-            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                val split = splitPlayer(maxWidth.value, maxHeight.value)
-                val short = maxHeight < 520.dp || density.fontScale >= 1.35f
-                val compactArt = (maxHeight * 0.36f).coerceIn(148.dp, 300.dp)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Подложка уходит под системные панели, колонки измеряем по месту, оставшемуся между ними.
+            val safe = WindowInsets.safeDrawing
+            val direction = LocalLayoutDirection.current
+            val width = with(density) {
+                (constraints.maxWidth - safe.getLeft(this, direction) - safe.getRight(this, direction)).toDp()
+            }
+            val height = with(density) {
+                (constraints.maxHeight - safe.getTop(this) - safe.getBottom(this)).toDp()
+            }
+            val split = splitPlayer(width.value, height.value)
+            val backdrop = playerBackdrop(split, grid, lyricsOpen)
+            if (backdrop == PlayerBackdropKind.Artwork) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+            ProvidePlayerBackdrop(backdrop) {
+                val short = height < 520.dp || density.fontScale >= 1.35f
+                val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)
                 val artwork: @Composable (Modifier) -> Unit = { size ->
                     if (lyricsOpen) lyricsContent(size) else {
                         val coverEpoch = state.timelineEpoch
@@ -246,7 +252,7 @@ private fun LocalFullPlayerScreen(
                     }
                     Spacer(Modifier.height(BottomGap))
                 }
-                Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().windowInsetsPadding(safe)) {
                     if (lyricsOpen) {
                         PlayerLyricsTopBar(
                             track = track,
