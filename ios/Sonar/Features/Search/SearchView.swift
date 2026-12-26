@@ -40,6 +40,20 @@ struct SearchView: View {
         }
     }
 
+    var body: some View {
+        let owner = RemoteLibraryScope.ownerKey
+        SearchSession(owner: owner).id(owner)
+    }
+}
+
+/// Смена сессии сбрасывает весь результат, включая карточку по ссылке и незавершённое «Играть».
+/// До обновления дерева SwiftUI поздний ответ проверяет владельца прямо на главном акторе.
+private struct SearchSession: View {
+    typealias Kind = SearchView.Kind
+    typealias Source = SearchView.Source
+    let owner: String
+    private var ownsSearch: Bool { owner == RemoteLibraryScope.ownerKey && !Task.isCancelled }
+
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
@@ -95,6 +109,7 @@ struct SearchView: View {
                     CircleButton(icon: sourceIcon, label: "Искать в: \(source.title)") {
                         Task {
                             let connected = await SpotifyCore.shared.account != nil
+                            guard ownsSearch else { return }
                             sourceRaw = source.next(spotifyConnected: connected).rawValue
                             router.say("Ищу в \(source.title)")
                         }
@@ -124,7 +139,7 @@ struct SearchView: View {
                         HintCard(icon: .info, text: error).padding(.top, 10)
                     } else if let link {
                         LinkCard(item: link, open: { open(link) }, play: { play(link) },
-                                 transfer: { importRequest = ImportRequest(link: $0) })
+                                 transfer: { if ownsSearch { importRequest = ImportRequest(link: $0) } })
                             .padding(.top, 6)
                     } else {
                         results
@@ -147,7 +162,7 @@ struct SearchView: View {
         }
         // «Искать вручную» из переноса по ссылке: запрос приходит снаружи, ищем сразу
         .onChange(of: router.searchSeed, initial: true) { _, seed in
-            guard let seed else { return }
+            guard let seed, ownsSearch else { return }
             router.searchSeed = nil
             acceptedQuery = seed
             query = seed
@@ -324,6 +339,7 @@ struct SearchView: View {
     }
 
     private func remember(_ text: String) {
+        guard ownsSearch else { return }
         let item = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !item.isEmpty, !ServiceLink.looksLikeLink(item) else { return }
         var list = history.filter { $0 != item }
@@ -392,6 +408,7 @@ struct SearchView: View {
         ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                 focused = false
+                guard ownsSearch else { return }
                 remember(query)
                 engine.play(tracks, at: index + offset, context: "Поиск", tapped: true)
             }
@@ -406,6 +423,7 @@ struct SearchView: View {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(more.artists, id: \.ref) { artist in
                         Button {
+                            guard ownsSearch else { return }
                             remember(query)
                             router.push(.artist(ref: artist.ref, name: artist.name), on: .search, chrome: chrome)
                         } label: {
@@ -435,6 +453,7 @@ struct SearchView: View {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(albums, id: \.ref) { album in
                         ReleaseCard(album: album) {
+                            guard ownsSearch else { return }
                             remember(query)
                             router.push(.album(ref: album.ref, title: album.title), on: .search, chrome: chrome)
                         }
@@ -453,6 +472,7 @@ struct SearchView: View {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(more.playlists, id: \.ref) { playlist in
                         LibraryTile(title: playlist.title, subtitle: playlist.owner, cover: playlist.coverURL, badge: ServiceRegistry.service(of: playlist.ref)) {
+                            guard ownsSearch else { return }
                             remember(query)
                             router.push(.playlist(playlist), on: .search, chrome: chrome)
                         }
@@ -473,6 +493,7 @@ struct SearchView: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], alignment: .leading, spacing: 22) {
                 ForEach(Array(items.enumerated()), id: \.element.0) { index, item in
                     LibraryTile(title: item.1, subtitle: item.2, cover: item.3, round: item.4) {
+                        guard ownsSearch else { return }
                         remember(query)
                         open(item.0, item.1)
                     }
@@ -504,6 +525,7 @@ struct SearchView: View {
 
     /// «Играть» на карточке ссылки: трек — сразу, альбом, плейлист и исполнитель — их треки с первого.
     private func play(_ item: LinkItem) {
+        guard ownsSearch else { return }
         if case let .track(track) = item {
             engine.play([track], at: 0, context: "Поиск")
             return
@@ -511,7 +533,7 @@ struct SearchView: View {
         // большой плейлист грузится секунды: второй тап не запускает вторую загрузку, новый запрос — отменяет
         guard linkPlay == nil else { return }
         linkPlay = Task {
-            defer { linkPlay = nil }
+            defer { if ownsSearch { linkPlay = nil } }
             do {
                 let list: [Track] = switch item {
                 case let .album(album): try await MusicCore.shared.album(album.ref).tracks
@@ -519,17 +541,18 @@ struct SearchView: View {
                 case let .artist(artist): try await MusicCore.shared.artist(artist.ref).tracks
                 case let .track(track): [track]
                 }
-                guard !Task.isCancelled else { return }
+                guard ownsSearch else { return }
                 guard !list.isEmpty else { return router.say(t("Здесь нет треков")) }
                 engine.play(list, at: 0, context: "Поиск")
             } catch {
-                guard !Task.isCancelled else { return }
+                guard ownsSearch else { return }
                 router.say(t(error.localizedDescription))
             }
         }
     }
 
     private func open(_ item: LinkItem) {
+        guard ownsSearch else { return }
         switch item {
         case let .track(track): engine.play([track], at: 0, context: "Поиск")
         case let .album(album): router.push(.album(ref: album.ref, title: album.title), on: .search, chrome: chrome)
@@ -540,6 +563,7 @@ struct SearchView: View {
 
     /// С задержкой, пока печатают; ссылка — сразу разбирается.
     private func search(immediately: Bool) {
+        guard ownsSearch else { return }
         task?.cancel()
         linkPlay?.cancel()
         linkPlay = nil
@@ -566,13 +590,13 @@ struct SearchView: View {
         let wantsMore = kind != .tracks
         task = Task {
             if !immediately { try? await Task.sleep(for: .milliseconds(350)) }
-            guard !Task.isCancelled else { return }
+            guard ownsSearch else { return }
             loading = true
-            defer { if !Task.isCancelled { loading = false } }
+            defer { if ownsSearch { loading = false } }
             do {
                 if ServiceLink.looksLikeLink(text) {
                     let item = try await MusicCore.shared.resolveLink(text)
-                    guard !Task.isCancelled else { return }
+                    guard ownsSearch else { return }
                     link = item
                     more = SearchResults()
                     if case let .track(track) = item { tracks = [track] } else { tracks = [] }
@@ -581,14 +605,14 @@ struct SearchView: View {
                     async let extra: SearchResults? = wantsMore ? (try? await Self.findMore(text, in: service)) : nil
                     let list = try await found
                     let rest = await extra
-                    guard !Task.isCancelled else { return }
+                    guard ownsSearch else { return }
                     link = nil
                     tracks = list
                     more = rest ?? SearchResults()
                 }
                 error = nil
             } catch {
-                guard !Task.isCancelled else { return }
+                guard ownsSearch else { return }
                 tracks = []
                 more = SearchResults()
                 link = nil
