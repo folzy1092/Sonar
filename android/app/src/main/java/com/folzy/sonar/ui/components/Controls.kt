@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -106,10 +107,11 @@ fun ListenCapsule(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    wrapLabel: Boolean = false,
 ) {
     Row(
         modifier
-            .height(Ctl.l)
+            .then(if (wrapLabel) Modifier.heightIn(min = Ctl.l) else Modifier.height(Ctl.l))
             .graphicsLayer { alpha = if (enabled) 1f else DISABLED_ALPHA }
             .pressable(scale = 0.97f, enabled = enabled, onClick = onClick)
             .background(Theme.accent, CircleShape),
@@ -121,8 +123,10 @@ fun ListenCapsule(
             text = title,
             style = TypeScale.body.style(FontWeight.SemiBold).copy(fontSize = LISTEN_FONT_SP.sp),
             color = Theme.accentInk,
-            maxLines = 1,
-            modifier = Modifier.padding(start = 10.dp),
+            maxLines = if (wrapLabel) 2 else 1,
+            modifier = if (wrapLabel) {
+                Modifier.padding(start = 10.dp, end = Sp.s2, top = Sp.s1, bottom = Sp.s1)
+            } else Modifier.padding(start = 10.dp),
         )
     }
 }

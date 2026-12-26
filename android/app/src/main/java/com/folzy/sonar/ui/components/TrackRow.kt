@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
@@ -36,6 +37,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.format.formatDuration
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Строка трека компактного вида — порт `TrackRow` iPhone (`DesignSystem/Components/TrackRow.swift`): высота от 56,
@@ -69,6 +71,7 @@ val LocalTrackMenu = staticCompositionLocalOf<TrackMenuOpener?> { null }
 
 /**
  * @param playing идёт ли этот трек — название акцентом.
+ * @param dense сетка Главной и очереди с областью нажатия не меньше 48 dp.
  * @param onRemove убрать трек из списка, где он показан (свой плейлист) — пункт «Удалить из плейлиста» в меню.
  */
 @Composable
@@ -77,8 +80,11 @@ fun TrackRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     playing: Boolean = false,
+    dense: Boolean = false,
     onRemove: (() -> Unit)? = null,
 ) {
+    val rowHeight = if (dense) TypeGrid.rowMinHeight else RowMinHeight
+    val multiline = dense && LocalDensity.current.fontScale >= 1.35f
     val removed = isRemoved(track.ref)
     val badge = rememberTrackBadge(track.ref)
     val rowAlpha = rememberRowAlpha(track.ref, track.available)
@@ -88,7 +94,7 @@ fun TrackRow(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = RowMinHeight)
+            .heightIn(min = rowHeight)
             .graphicsLayer { alpha = rowAlpha },
         horizontalArrangement = Arrangement.spacedBy(Sp.s1),
         verticalAlignment = Alignment.CenterVertically,
@@ -96,7 +102,7 @@ fun TrackRow(
         Row(
             Modifier
                 .weight(1f)
-                .heightIn(min = RowMinHeight)
+                .heightIn(min = rowHeight)
                 .pressable(
                     scale = 0.98f,
                     onLongClick = openMenu?.let { open ->
@@ -107,10 +113,10 @@ fun TrackRow(
                     },
                     onClick = onClick,
                 ),
-            horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+            horizontalArrangement = Arrangement.spacedBy(if (dense) TypeGrid.rowGap else Sp.s3),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverImage(track.coverUrl, TrackCoverSide, CoverRadius)
+            CoverImage(track.coverUrl, if (dense) TypeGrid.rowCover else TrackCoverSide, CoverRadius)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TrackBadgeView(badge)
@@ -124,9 +130,9 @@ fun TrackRow(
                     }
                     Text(
                         text = track.title,
-                        style = TypeScale.body.style(FontWeight.Medium),
+                        style = if (dense) TypeGrid.rowTitle else TypeScale.body.style(FontWeight.Medium),
                         color = if (playing) Theme.accent else Theme.text,
-                        maxLines = 1,
+                        maxLines = if (multiline) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -145,7 +151,7 @@ fun TrackRow(
             Text(
                 text = formatDuration(track.durationMs),
                 style = TypeScale.meta.style(mono = true),
-                color = Theme.textTertiary,
+                color = if (dense) Theme.textSecondary else Theme.textTertiary,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = DurationMinWidth),

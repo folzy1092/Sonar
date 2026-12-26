@@ -41,8 +41,10 @@ import com.folzy.sonar.features.player.blend.rememberBlendRemoteOff
 import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -133,6 +135,9 @@ private fun LocalFullPlayerScreen(
     if (track == null) return
 
     val lyricsOpen = lyrics.open
+    val grid = LocalTypeGrid.current.enabled
+    val gradient = lyricsOpen || grid
+    val gradientTop = if (grid && !lyricsOpen) playerSurfaceTint(PlayerSurfaceRole.Queue) else Theme.tint
     val density = LocalDensity.current
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
@@ -144,17 +149,19 @@ private fun LocalFullPlayerScreen(
         modifier = modifier,
         pull = closeDrag,
         gesture = closeDrag.modifier,
-        backdrop = if (lyricsOpen) {
-            Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
+        backdrop = if (gradient) {
+            Modifier.background(Brush.verticalGradient(0f to gradientTop, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
         } else {
             Modifier.background(Color.Black)
         },
     ) {
-        if (!lyricsOpen) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
-        // The text screen has a real theme gradient, not cover art. Draw translucent tint over that gradient.
-        ProvidePlayerBackdrop(if (lyricsOpen) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork) {
+        if (!gradient) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+        // Под отдельной обложкой тот же градиент и тот же материал кнопок, что в режиме текста.
+        ProvidePlayerBackdrop(if (gradient) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork) {
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 val split = splitPlayer(maxWidth.value, maxHeight.value)
+                val short = maxHeight < 520.dp || density.fontScale >= 1.35f
+                val compactArt = (maxHeight * 0.36f).coerceIn(148.dp, 300.dp)
                 val artwork: @Composable (Modifier) -> Unit = { size ->
                     if (lyricsOpen) lyricsContent(size) else {
                         val coverEpoch = state.timelineEpoch
@@ -176,18 +183,20 @@ private fun LocalFullPlayerScreen(
                                 live.current?.ref == track.ref && live.timelineEpoch == coverEpoch
                             },
                             modifier = size.padding(top = CoverTopGap),
-                            showCard = split,
+                            showCard = split || grid,
                         )
                     }
                 }
                 val transport: @Composable () -> Unit = {
                     if (!lyricsOpen) {
-                        PlayerTitleBlock(
-                            track = track,
-                            liked = track.ref in liked,
-                            onToggleLike = player::toggleLike,
-                            modifier = Modifier.padding(horizontal = SideInset, vertical = Sp.s3),
-                        )
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = SideInset, vertical = Sp.s3)) {
+                            PlayerTitleBlock(
+                                track = track,
+                                liked = track.ref in liked,
+                                onToggleLike = player::toggleLike,
+                                titleSize = if (grid) TypeGrid.titleSize(maxWidth.value, density.fontScale) else TitleFit.MAX_SP,
+                            )
+                        }
                     }
                     Column(Modifier.padding(horizontal = SideInset)) {
                         PlayerSlider(
@@ -261,6 +270,12 @@ private fun LocalFullPlayerScreen(
                         Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             artwork(Modifier.weight(1f).fillMaxHeight())
                             Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState())) { transport() }
+                        }
+                    } else if (grid && !lyricsOpen && short) {
+                        // На коротком экране сохраняем место для обложки и даём прокрутить до нижних кнопок.
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            artwork(Modifier.fillMaxWidth().height(compactArt))
+                            transport()
                         }
                     } else {
                         artwork(Modifier.weight(1f).fillMaxWidth())

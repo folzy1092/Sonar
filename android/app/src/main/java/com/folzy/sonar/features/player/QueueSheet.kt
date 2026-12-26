@@ -3,6 +3,7 @@ package com.folzy.sonar.features.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
@@ -48,8 +49,10 @@ import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
 import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Лист очереди — порт `QueueSheet` iPhone (`Features/Player/FullPlayerView.swift`): заголовок — откуда играет,
@@ -69,6 +72,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     val upcoming = state.upcoming
     val current = state.current
     val realMenu = LocalTrackMenu.current
+    val dense = LocalTypeGrid.current.enabled
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = QueueLogic.currentSectionIndex(history.size))
     val historyKeys = QueueLogic.keys(history.map { it.ref }, "h")
     val upcomingKeys = QueueLogic.keys(upcoming.map { it.ref }, "u")
@@ -82,22 +86,26 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
         Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).safeDrawingPadding()) {
             Text(
                 text = PlayerContext.label(state.contextLabel, t("Очередь")),
-                style = TypeScale.sub.style(),
+                style = if (dense) TypeGrid.section else TypeScale.sub.style(),
                 color = Theme.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s2),
             )
-            LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = if (dense) Sp.s3 else 0.dp),
+            ) {
                 if (history.isNotEmpty()) {
                     item(key = "header-history") { SectionTitle(t("Ранее")) }
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
-                        TrackRow(track, onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) }, modifier = Modifier.alpha(HISTORY_ALPHA))
+                        TrackRow(track, dense = dense, onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) }, modifier = Modifier.alpha(HISTORY_ALPHA))
                     }
                 }
                 if (current != null) {
                     item(key = "header-current") { SectionTitle(t("Сейчас играет")) }
-                    item(key = "current") { TrackRow(current, onClick = {}, playing = true) }
+                    item(key = "current") { TrackRow(current, onClick = {}, playing = true, dense = dense) }
                 }
                 if (upcoming.isNotEmpty()) {
                     item(key = "header-upcoming") { SectionTitle(t("Далее")) }
@@ -122,11 +130,14 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
 
 @Composable
 private fun SectionTitle(text: String) {
+    val dense = LocalTypeGrid.current.enabled
     Text(
         text = text,
-        style = TypeScale.small.style(FontWeight.SemiBold),
+        style = if (dense) TypeScale.body.style(FontWeight.Bold) else TypeScale.small.style(FontWeight.SemiBold),
         color = Theme.textSecondary,
-        modifier = Modifier.semantics { heading() }.padding(start = Sp.gutter, end = Sp.gutter, top = Sp.s4, bottom = Sp.s1),
+        modifier = Modifier.semantics { heading() }
+            .padding(horizontal = if (dense) 0.dp else Sp.gutter)
+            .padding(top = if (dense) Sp.s2 else Sp.s4, bottom = Sp.s1),
     )
 }
 
@@ -173,6 +184,7 @@ private fun UpcomingRow(
             CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
                 TrackRow(
                     track,
+                    dense = LocalTypeGrid.current.enabled,
                     onClick = { player.jumpToQueueRow(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch) },
                     modifier = Modifier.semantics {
                         customActions = actions.map { item ->

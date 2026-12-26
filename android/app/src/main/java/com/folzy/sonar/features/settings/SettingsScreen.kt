@@ -44,6 +44,7 @@ import com.folzy.sonar.features.player.blend.TransitionSection
 import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -128,8 +129,21 @@ fun SettingsScreen(
             }
         }
         item { TransitionSection() }
-        if (onOpenAppIcon != null) {
-            item { SettingsCard { LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon) } }
+        item {
+            SettingsSection(title = t("Вид")) {
+                val look = LocalTypeGrid.current
+                ToggleRow(
+                    icon = R.drawable.ic_grid,
+                    title = t("Крупный шрифт и плотная сетка"),
+                    subtitle = t("Предпросмотр на Главной, в плеере и очереди"),
+                    checked = look.enabled,
+                    onChange = look::select,
+                )
+                if (onOpenAppIcon != null) {
+                    RowDivider()
+                    LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon)
+                }
+            }
         }
         item {
             SettingsSection(title = t("Плеер")) {
