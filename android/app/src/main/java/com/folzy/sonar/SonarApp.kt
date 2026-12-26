@@ -133,6 +133,7 @@ import com.folzy.sonar.features.player.blend.BlendDeepLock
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackSnapshotStore
+import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.ServiceRoomPlayer
 import com.folzy.sonar.playback.PlaybackState
@@ -1079,16 +1080,21 @@ class SonarApp : Application() {
         PlaybackService.commands.pause()
     }
 
-    /** Вход из «без аккаунта»: очередь остаётся; снимок `local` стираем (сервис — по порядку со своими записями, здесь — если он не поднят). */
+    /** Если сервис уже закрыт, перенос идёт за его последней записью и до следующего чтения. */
     private fun adoptPlayback() {
-        PlaybackService.commands.adoptAccount()
-        appScope.launch(Dispatchers.IO) { playbackSnapshots.clear(PlaybackService.LOCAL_ACCOUNT) }
+        val id = accountStore.user?.id
+        PlaybackService.commands.adoptAccount {
+            playbackSnapshots.enqueue {
+                if (id != null && PlaybackService.restoreMode(this) != RestoreMode.NONE) {
+                    playbackSnapshots.adoptLocal(id)
+                } else playbackSnapshots.clear(PlaybackService.LOCAL_ACCOUNT)
+            }
+        }
     }
 
-    /** Выход из аккаунта: очередь сервиса и все снимки очереди на диске — прочь (сервис после своих записей чистит ещё раз). */
+    /** Не запускаем вторую очистку параллельно с записью очереди следующего слушателя. */
     private fun forgetPlayback() {
-        PlaybackService.commands.forgetQueue()
-        appScope.launch(Dispatchers.IO) { playbackSnapshots.clearAll() }
+        PlaybackService.commands.forgetQueue { playbackSnapshots.enqueue { playbackSnapshots.clearAll() } }
     }
 
     /**

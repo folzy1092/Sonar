@@ -415,21 +415,21 @@ object PlaybackCommands {
     /** Приложение ушло в фон: снимок очереди — на диск сейчас. Сервис не поднят — ничего (ждать его не нужно). */
     fun flushSnapshot() = poster { service?.flushSnapshot() }
 
-    /** Вход из «без аккаунта»: снимок `local` стереть, очередь дальше писать под новым id. Сервис не поднят — ничего. */
-    fun adoptAccount() {
+    /** Вход из «без аккаунта». Без сервиса переносим уже записанные ячейки в том же порядке. */
+    fun adoptAccount(ifDetached: () -> Unit = {}) {
         val boundary = accountEpoch.incrementAndGet()
         poster {
             discardOlderThan(boundary)
-            service?.adoptAccount()
+            if (boundary == accountGeneration) service?.adoptAccount() ?: ifDetached()
         }
     }
 
-    /** Выход из аккаунта: очередь в памяти и ждущие записи снимка прежнего аккаунта — прочь. Сервис не поднят — ничего. */
-    fun forgetQueue() {
+    /** Выход из аккаунта. Одна очистка после уже поставленных записей, в том числе без сервиса. */
+    fun forgetQueue(ifDetached: () -> Unit = {}) {
         val boundary = accountEpoch.incrementAndGet()
         poster {
             discardOlderThan(boundary)
-            service?.forgetForSignOut()
+            service?.forgetForSignOut() ?: ifDetached()
         }
     }
 

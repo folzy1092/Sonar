@@ -1,8 +1,11 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.core.model.Track
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -98,6 +101,92 @@ class PlaybackSnapshotStoreTest {
         assertEquals("three", load.cur)
         assertEquals("two", load.prev)
         assertEquals(3L, load.curSeq)
+    }
+
+    private fun queue(account: String, seq: Long, pos: Int): PlaybackSnapshot {
+        val a = Track(ref = "sc:1", title = "A", artist = "X", durationMs = 100_000)
+        val b = a.copy(ref = "sc:2", title = "B")
+        return requireNotNull(PlaybackSnapshot.build(
+            account, seq, 50, listOf(a, b, b), listOf(1, 0, 2), pos, 8_100, true, RepeatMode.All, "list",
+            origins = QueueOrigins(manual = setOf(2), automatic = setOf(1)),
+        ))
+    }
+
+    @Test
+    fun interruptedRotationKeepsTheLastCompleteRowAndIgnoresTheTemporaryOne() {
+        val before = queue("a", 200, 1)
+        assertTrue(store.save("a", before.seq, PlaybackSnapshot.encode(before)))
+        val folder = dirOf("a")
+        // Процесс оборвался между переименованиями cur → prev и временного файла → cur.
+        File(folder, "cur.json.tmp").writeText(PlaybackSnapshot.encode(queue("a", 201, 2)))
+        assertTrue(File(folder, "cur.json").renameTo(File(folder, "prev.json")))
+        val again = PlaybackSnapshotStore(File(root, "player"))
+        assertEquals(before, PlaybackSnapshot.pick(again.load("a"), "a").snapshot)
+        assertNull(PlaybackSnapshot.pick(again.load("b"), "b").snapshot)
+        assertFalse(again.save("a", 199, "stale"))
+    }
+
+    @Test
+    fun interruptedGuestAdoptionIsOnlyResumedByItsDestination() {
+        val guest = queue("local", 20, 2)
+        assertTrue(store.save("local", guest.seq, PlaybackSnapshot.encode(guest)))
+        // Процесс оборвался после переноса в папку слушателя и до замены account в теле.
+        val target = dirOf("a")
+        assertTrue(target.mkdirs())
+        assertTrue(dirOf("local").renameTo(File(target, "from-local")))
+        val again = PlaybackSnapshotStore(File(root, "player"))
+        assertFalse(again.hasSnapshot("local"))
+        assertFalse(again.hasSnapshot("b"))
+        assertTrue(again.hasSnapshot("a"))
+        val adopted = requireNotNull(PlaybackSnapshot.pick(again.load("a"), "a").snapshot)
+        assertEquals(guest.copy(account = "a", seq = adopted.seq), adopted)
+        assertTrue(adopted.seq > guest.seq)
+        assertFalse(File(target, "from-local").exists())
+        again.restored("a")
+        assertEquals(adopted, PlaybackSnapshot.pick(again.load("a"), "a").snapshot)
+    }
+
+    @Test
+    fun detachedSignOutAndAdoptionDoNotRunAfterTheNewQueueWrite() {
+        val tasks = ArrayDeque<() -> Unit>()
+        val poster = PlaybackCommands.poster
+        val done = CountDownLatch(1)
+        val old = queue("local", 10, 1)
+        val current = queue("b", 500, 2)
+        try {
+            assertTrue(store.save("local", old.seq, PlaybackSnapshot.encode(old)))
+            PlaybackCommands.poster = { tasks.addLast(it) }
+            PlaybackCommands.adoptAccount { error("Первый вход уже устарел") }
+            PlaybackCommands.forgetQueue { store.enqueue { store.clearAll() } }
+            PlaybackCommands.adoptAccount { store.enqueue { store.adoptLocal("b") } }
+            while (tasks.isNotEmpty()) tasks.removeFirst().invoke()
+            store.enqueue {
+                store.save("b", current.seq, PlaybackSnapshot.encode(current))
+                done.countDown()
+            }
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            assertFalse(store.hasSnapshot("local"))
+            val loaded = store.load("b")
+            assertNull(loaded.prev)
+            assertEquals(current, PlaybackSnapshot.pick(loaded, "b").snapshot)
+        } finally {
+            PlaybackCommands.poster = poster
+        }
+    }
+
+    @Test
+    fun adoptionKeepsPriorPersonalSlotAcrossClockRollbackAndRejectsAnotherOwner() {
+        val old = queue("a", 500, 0)
+        val guest = queue("local", 10, 1)
+        assertTrue(store.save("a", old.seq, PlaybackSnapshot.encode(old)))
+        assertTrue(store.save("local", guest.seq, PlaybackSnapshot.encode(guest)))
+        store.adoptLocal("a")
+        val again = PlaybackSnapshotStore(File(root, "player"))
+        val loaded = again.load("a")
+        assertEquals(guest.copy(account = "a", seq = 501), PlaybackSnapshot.pick(loaded, "a").snapshot)
+        assertEquals(old, PlaybackSnapshot.pick(again.load("a"), "a").snapshot)
+        assertFalse(again.hasSnapshot("local"))
+        assertNull(PlaybackSnapshot.pick(loaded, "b").snapshot)
     }
 
     @Test

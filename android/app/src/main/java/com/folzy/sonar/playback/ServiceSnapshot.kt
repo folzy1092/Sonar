@@ -2,8 +2,6 @@ package com.folzy.sonar.playback
 
 import android.util.Log
 import com.folzy.sonar.core.model.Track
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -35,6 +33,7 @@ internal interface SnapshotHost {
     val ownRepeat: RepeatMode
     val context: String?
     val snapshotAllowed: Boolean
+    val snapshotOwner: String? get() = null
     val wantsToPlay: Boolean
 
     fun snapshotPositionMs(): Long
@@ -73,7 +72,7 @@ internal class ServiceSnapshot(
     )
 
     private val pacer = SnapshotPacer()
-    private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "sonar-snapshot").apply { isDaemon = true } }
+    @Volatile private var closed = false
     private val latest = AtomicReference<Pending?>(null)
 
     /** Растёт при выходе из аккаунта: записи прежнего аккаунта, ещё не дошедшие до диска, отбрасываются. */
@@ -98,7 +97,7 @@ internal class ServiceSnapshot(
         if (!pacer.due(key, playing, at, force)) return
         submit(
             Pending(
-                generation, account(), at, tracks, order, host.pos, host.snapshotPositionMs(),
+                generation, host.snapshotOwner ?: account(), at, tracks, order, host.pos, host.snapshotPositionMs(),
                 host.shuffle, host.ownRepeat, host.context, host.origins,
             ),
         )
@@ -126,20 +125,17 @@ internal class ServiceSnapshot(
     }
 
     /** Поставить задачу на поток записи; `false` — поток закрыт (сервис закрывается). */
-    private fun onIo(task: () -> Unit): Boolean =
-        try {
-            io.execute {
-                try {
-                    task()
-                } catch (e: Exception) {
-                    warn("снимок очереди: ${e.javaClass.simpleName}")
-                }
+    private fun onIo(task: () -> Unit): Boolean {
+        if (closed) return false
+        store.enqueue {
+            try {
+                task()
+            } catch (e: Exception) {
+                warn("снимок очереди: ${e.javaClass.simpleName}")
             }
-            true
-        } catch (_: RejectedExecutionException) {
-            // сервис закрывается — писать уже некому
-            false
         }
+        return true
+    }
 
     /**
      * Запуск сервиса: поднять очередь из снимка (`general.restore`). Диск читает фоновый поток, очередь ставится на главном.
@@ -201,6 +197,7 @@ internal class ServiceSnapshot(
         val load = store.load(id)
         load.curSeq?.let(pacer::seed)
         val picked = PlaybackSnapshot.pick(load, id)
+        picked.snapshot?.seq?.let(pacer::seed)
         if (picked.clear) store.clear(id)
         if (picked.snapshot == null) store.restored(id)
         return picked.snapshot
@@ -230,8 +227,9 @@ internal class ServiceSnapshot(
         generation += 1
         latest.set(null)
         pacer.forget()
+        val transfer = mode() != RestoreMode.NONE && previous == PlaybackService.LOCAL_ACCOUNT
         onIo {
-            store.clear(previous)
+            if (transfer) store.adoptLocal(id) else store.clear(previous)
             store.currentSeq(id)?.let(pacer::seed)
         }
         // Захватываем состояние на главном потоке. Номер выдаст поток записи после seed.
@@ -250,7 +248,7 @@ internal class ServiceSnapshot(
 
     /** Сервис закрывается: поставленные записи дойдут до диска, новых не будет. */
     fun close() {
-        io.shutdown()
+        closed = true
     }
 
     private companion object {

@@ -130,6 +130,7 @@ class PlaybackService : MediaLibraryService() {
     private var queueView: List<Track> = emptyList()
     private val queueLayoutEpoch = PlaybackTimelineEpoch()
     private var playbackOwner = PlaybackCommands.accountGeneration
+    private var playbackAccount: String? = null
     internal var pos = 0
     /** Повтор, который выбрал человек (его видит экран); в комнате не действует — [repeat]. */
     internal var ownRepeat = RepeatMode.Off
@@ -290,6 +291,7 @@ class PlaybackService : MediaLibraryService() {
         // обгоняет снимок, и тот молча пропускается
         snapshots.restoreAtStart {
             playbackOwner = PlaybackCommands.accountGeneration
+            playbackAccount = accountKey()
             PlaybackCommands.attach(this)
         }
     }
@@ -1529,7 +1531,9 @@ class PlaybackService : MediaLibraryService() {
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
         override val snapshotAllowed: Boolean
-            get() = playbackOwner == PlaybackCommands.accountGeneration && shared == null && !recap.isActive && !inRoom
+            get() = playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
+                shared == null && !recap.isActive && !inRoom
+        override val snapshotOwner: String? get() = playbackAccount
         override val wantsToPlay: Boolean get() = isWantingToPlay()
         override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
 
@@ -1599,6 +1603,7 @@ class PlaybackService : MediaLibraryService() {
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
     internal fun adoptAccount() {
         playbackOwner = PlaybackCommands.accountGeneration
+        playbackAccount = accountKey()
         snapshots.adoptFrom(LOCAL_ACCOUNT)
         publish()
     }
@@ -1606,6 +1611,7 @@ class PlaybackService : MediaLibraryService() {
     /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
     internal fun forgetForSignOut() {
         playbackOwner = PlaybackCommands.accountGeneration
+        playbackAccount = accountKey()
         snapshots.forgetForSignOut()
     }
 
