@@ -417,3 +417,66 @@ def test_taste_artist_card_does_not_cache_hidden_playlist_metadata(client, con, 
     assert artist()['ref'] is None and artist()['avatar_url'] is None and 'ref_verified' not in artist(), 'старый кэш процента не раскрывает скрытый плейлист'
     put(con, owner, 'setting', 'privacy.stats', 'nobody')
     assert client.get('/api/users/kostya/taste', headers=headers).json()['artists'] == []
+
+
+def test_preview_uses_only_the_signed_in_profile_and_omits_closed_sections(client, con, users):
+    owner = uid(con, "mira")
+    _profile_setup(con, owner)
+    for section, audience in {"now_playing": "nobody", "stats": "nobody", "likes": "friends",
+                              "playlists": "friends", "friends": "nobody"}.items():
+        put(con, owner, "setting", "privacy." + section, audience)
+    put(con, owner, "playlist", "hidden", {"name": "NeverShare"})
+    put(con, owner, "setting", "privacy.hidden_playlists", ["hidden"])
+    put(con, owner, "setting", "profile.showcase", [{"kind": "playlist", "ref": "hidden", "title": "NeverShare"}])
+    url = "/api/friends/preview/"
+    assert client.get(url+"friend").status_code == 401
+    headers = h(users["mira"][0])
+    assert client.get(url+"self", headers=headers).status_code == 400
+    for mode in ("guest", "friend", "blocked"):
+        response = client.get(url+mode+"?username=lev&viewer_id=lev", headers=headers)
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        profile = response.json()
+        assert "NeverShare" not in response.text
+        if mode == "blocked":
+            assert profile == {"visible": False}
+            continue
+        assert profile["username"] == "mira"
+        assert not profile.keys() & {"private", "friends", "mutual", "top_artists", "top_tracks", "stats",
+                                     "listening_rhythm", "last_played", "now_playing"}
+        if mode == "guest":
+            assert not profile.keys() & {"likes", "playlists", "playlist_count"}
+            assert "zombie" not in response.text
+        else:
+            assert profile["likes"]["count"] == 1
+            befriend(client, users, "mira", "kostya")
+            real = client.get("/api/public/users/mira", headers=h(users["kostya"][0])).json()
+            assert profile["likes"] == real["likes"] and profile["playlist_count"] == real["playlist_count"]
+    assert client.get(url+"guest/likes", headers=headers).status_code == 404
+    assert client.get(url+"blocked/likes", headers=headers).status_code == 400
+    more = client.get(url+"friend/likes", headers=headers)
+    assert more.json()["tracks"][0]["title"] == "zombie" and "no-store" in more.headers["cache-control"]
+    put(con, owner, "setting", "privacy.likes", "nobody")
+    assert client.get(url+"friend/likes", headers=headers).status_code == 404
+    assert "likes" not in client.get(url+"friend", headers=headers).json()
+
+
+def test_taste_requires_both_sides_to_share_each_source_even_after_caching(client, con, users):
+    m, k = uid(con, "mira"), uid(con, "kostya")
+    for user in (m, k):
+        _profile_setup(con, user)
+    befriend(client, users, "mira", "kostya")
+    def pair():
+        return [client.get(f"/api/users/{b}/taste", headers=h(users[a][0]))
+                for a, b in [("mira", "kostya"), ("kostya", "mira")]]
+    assert all(r.json()["percent"] == 85 for r in pair())
+    put(con, m, "setting", "privacy.likes", "nobody")
+    for r in pair():
+        assert r.json()["percent"] == 100 and r.json()["tracks"] == []
+        assert "zombie" not in r.text and "count" not in r.json()
+        assert "no-store" in r.headers["cache-control"]
+    put(con, k, "setting", "privacy.stats", "nobody")
+    assert all(r.status_code == 403 for r in pair())
+    put(con, m, "setting", "privacy.likes", "friends")
+    for r in pair():
+        assert r.json()["percent"] == 22 and r.json()["artists"] == []
+        assert r.json()["tracks"][0]["title"] == "zombie"

@@ -110,12 +110,13 @@ def visible(con: sqlite3.Connection, owner_id: str, viewer_id: str | None, value
 def _visible(owner_id: str, viewer_id: str | None, value, is_friend) -> bool:
     if viewer_id == owner_id:
         return True
+    return visible_to_other(value, lambda: viewer_id is not None and is_friend())
+
+
+def visible_to_other(value, is_friend) -> bool:
+    """Чужой профиль и предпросмотр используют одну политику без подмены id."""
     a = audience(value)
-    if a == EVERYONE:
-        return True
-    if a == FRIENDS:
-        return viewer_id is not None and is_friend()
-    return False
+    return a == EVERYONE or (a == FRIENDS and is_friend())
 
 
 def user_by_name(con: sqlite3.Connection, username: str, with_banned: bool = False) -> sqlite3.Row:

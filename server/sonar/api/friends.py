@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -139,9 +140,35 @@ async def unblock(username: str, request: Request, s: Session = Depends(session)
     return Response(status_code=204)
 
 
+@router.get("/friends/preview/{as_viewer}")
+async def profile_preview(as_viewer: Literal["guest", "friend", "blocked"], request: Request, response: Response,
+                          s: Session = Depends(session)):
+    """Только собственная страница. Клиент не задаёт ни профиль, ни id друга."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if as_viewer == "blocked":
+        return {"visible": False}
+    con = request.app.state.con
+    owner = con.execute("SELECT id, username, display_name, number, created_at FROM users WHERE id = ? AND banned = 0",
+                        (s.user_id,)).fetchone()
+    if owner is None:
+        raise ApiError(404, "not_found", "Такого профиля нет")
+    return public_profile.preview(con, owner, now_ms(), friend=as_viewer == "friend")
+
+
+@router.get("/friends/preview/{as_viewer}/likes")
+async def preview_likes(as_viewer: Literal["guest", "friend"], request: Request, response: Response,
+                        after: int = 0, s: Session = Depends(session)):
+    response.headers["Cache-Control"] = "private, no-store"
+    page = public_profile.likes_page(request.app.state.con, s.user_id, None, after, 50, preview_friend=as_viewer == "friend")
+    if page is None:
+        raise ApiError(404, "not_found", "Такого раздела нет")
+    return page
+
+
 @router.get("/users/{username}/taste")
-async def taste(username: str, request: Request, s: Session = Depends(session)):
-    """«Схожесть»: только другу (`403 not_friends`), себе — `400 self`; учитывает приватность владельца профиля."""
+async def taste(username: str, request: Request, response: Response, s: Session = Depends(session)):
+    """«Схожесть»: только другу (`403 not_friends`), себе — `400 self`; учитывает настройки обоих друзей."""
+    response.headers["Cache-Control"] = "private, no-store"
     con = request.app.state.con
     try:
         owner = F.user_by_name(con, username)
@@ -152,23 +179,31 @@ async def taste(username: str, request: Request, s: Session = Depends(session)):
     if not F.are_friends(con, s.user_id, owner["id"]):
         raise ApiError(403, "not_friends", "Схожесть видят только друзья")
     settings = public_profile._settings(con, owner["id"])
-    stats_open = F.visible(con, owner["id"], s.user_id, settings.get("privacy.stats"))
-    likes_open = F.visible(con, owner["id"], s.user_id, settings.get("privacy.likes"))
+    mine = public_profile._settings(con, s.user_id)
+
+    def shared(section: str) -> bool:
+        key = "privacy." + section
+        return (F.visible(con, owner["id"], s.user_id, settings.get(key))
+                and F.visible(con, s.user_id, owner["id"], mine.get(key)))
+
+    stats_open, likes_open = shared("stats"), shared("likes")
     if not stats_open and not likes_open:
         raise ApiError(403, "private", "Профиль закрыт")
 
     def compute():
-        me = taste_match.side(con, s.user_id, True, True)
+        me = taste_match.side(con, s.user_id, stats_open, likes_open)
         them = taste_match.side(con, owner["id"], stats_open, likes_open)
         return taste_match.match(me, them)
 
     # в ключе кэша — и что открыто: закрыл друг Любимые — старый ответ с общими лайками не отдаём
     result = taste_match.cached((s.user_id, owner["id"], stats_open, likes_open), compute)
     if result is None:
-        return Response(status_code=204)
+        return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
     # Карточки не в часовом кэше схожести: скрытый прямо сейчас плейлист/лайк больше не источник фото и ссылки.
     if stats_open and result["artists"]:
         visible = public_profile.for_viewer(con, owner["id"], s.user_id, settings)
+        if not likes_open:
+            visible["privacy.likes"] = "nobody"
         cards = public_profile.artist_cards(con, owner["id"], [a["name"] for a in result["artists"]], visible)
         result = {**result, "artists": [{**a, **cards.get(a["name"], {})} for a in result["artists"]]}
     return {**result, "user": F.member(con, owner)}
