@@ -43,6 +43,36 @@ final class CoverPaletteTests: XCTestCase {
     }
 
     @MainActor
+    func testRetrySameSourceAfterMissOrWhileCacheReadIsPending() async {
+        let source = URL(fileURLWithPath: "/fixture/retry")
+        let blue = Palette.sample([0, 80, 255, 255])
+        for pending in [false, true] {
+            let loader = CoverPaletteLoader()
+            var displayed: [CoverSample?] = []
+            var finish: CheckedContinuation<CoverSample?, Never>?
+            var old: Task<Void, Never>?
+            await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+                old = loader.follow(source, sample: { _ in
+                    await withCheckedContinuation { reply in
+                        finish = reply
+                        started.resume()
+                    }
+                }, apply: { displayed.append($0) })
+            }
+            if !pending {
+                finish?.resume(returning: nil)
+                await old?.value
+            }
+            let retry = loader.follow(source, retryPending: true, sample: { _ in blue }, apply: { displayed.append($0) })
+            if pending { finish?.resume(returning: nil) }
+            await old?.value
+            await retry?.value
+            XCTAssertEqual(displayed.compactMap { $0 }, [blue])
+            XCTAssertEqual(displayed.last ?? nil, blue)
+        }
+    }
+
+    @MainActor
     func testTenSkipsAndLateReturnToTheSameURL() async {
         let loader = CoverPaletteLoader()
         var requests: [CheckedContinuation<CoverSample?, Never>] = []

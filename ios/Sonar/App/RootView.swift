@@ -350,7 +350,12 @@ struct RootView: View {
         }
         // Автоскачивание Любимых: при запуске, после лайка и когда офлайн выключили (`storage.auto_download_liked`)
         .onChange(of: LibraryStore.shared.liked.count, initial: true) { _, _ in LikedAutoDownload.fill() }
-        .onChange(of: offline.isOn) { _, on in if !on { LikedAutoDownload.fill() } }
+        .onChange(of: offline.isOn) { _, on in
+            if !on {
+                ThemeStore.shared.follow(cover: CoverImage.source(engine.current?.coverURL), retryPending: true)
+                LikedAutoDownload.fill()
+            }
+        }
         .animation(Motion.spring, value: offline.isOn)
         .onChange(of: chrome.tab, initial: true) { _, tab in
             Journal.shared.action(.screen, DiagnosticAction(rawValue: tab.rawValue))

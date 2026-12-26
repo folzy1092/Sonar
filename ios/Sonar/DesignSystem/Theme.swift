@@ -80,8 +80,10 @@ final class ThemeStore {
     private let loader = CoverPaletteLoader()
 
     /// Новая обложка (или nil — ничего не играет).
-    func follow(cover source: URL?) {
-        loader.follow(source, sample: { await Self.sample(of: $0) }) { [weak self] in self?.setCover($0) }
+    func follow(cover source: URL?, retryPending: Bool = false) {
+        loader.follow(source, retryPending: retryPending, sample: { await Self.sample(of: $0) }) { [weak self] in
+            self?.setCover($0)
+        }
     }
 
     /// Настройки Вида поменялись (или системная тема — при «Как в системе»).

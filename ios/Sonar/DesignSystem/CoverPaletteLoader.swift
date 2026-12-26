@@ -9,9 +9,9 @@ final class CoverPaletteLoader {
     private var task: Task<Void, Never>?
 
     @discardableResult
-    func follow(_ source: URL?, sample: @escaping @MainActor (URL) async -> CoverSample?,
+    func follow(_ source: URL?, retryPending: Bool = false, sample: @escaping @MainActor (URL) async -> CoverSample?,
                 apply: @escaping @MainActor (CoverSample?) -> Void) -> Task<Void, Never>? {
-        guard current != source else { return task }
+        guard current != source || (retryPending && task != nil) else { return task }
         current = source
         task?.cancel()
         task = nil
@@ -30,7 +30,11 @@ final class CoverPaletteLoader {
             let result = await sample(source)
             guard !Task.isCancelled, let self, current == source else { return }
             task = nil
-            guard let result else { return }
+            guard let result else {
+                // Например, промах дискового кэша. Ту же ссылку можно запросить после возврата сети.
+                current = nil
+                return
+            }
             if cache.count >= 300 { cache.removeAll(keepingCapacity: true) }
             cache[source] = result
             apply(result)
