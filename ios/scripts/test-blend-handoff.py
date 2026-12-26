@@ -45,11 +45,13 @@ if baseline:
             if currentItem !== before { accepted() }
         }""")
 if staged:
-    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(")]
+    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(",
+                                   "private func preloadTargetMatches(")]
     methods.append("""let stagedRetire = PlaybackStagedRetire<BlendPlayerDeck>()
 var stagedPair:(old:AVPlayerItem,live:AVPlayerItem,generation:Int)?""")
 elif not baseline:
-    methods += [member("private func blendOwner("), member("private func installBlendStandby(")]
+    methods += [member("private func blendOwner("), member("private func installBlendStandby("),
+                member("private func preloadTargetMatches(")]
 swift=r"""
 import Foundation
 @MainActor protocol BlendTimer: AnyObject {func cancel()}
@@ -107,6 +109,9 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var legacySelection:PlaybackLegacyOwnership.Selection? {
    .init(generation:loadToken,slot:active,queue:queue,trackIndex:order[pos],ref:"test")
  }
+ struct Track { let ref = "test" }
+ let tracks = Array(repeating: Track(), count: 4)
+ var loopMode = RepeatMode.off
  var pos=0,queue=12,order=[0,1,2,3],holdsOfflineStop=false
  struct Sleep {var isEndOfTrack=true}
  var sleep:Sleep?
@@ -121,7 +126,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  func after(_ sec:Double,_ f:@escaping @MainActor ()->Void)->BlendTimer{let j=Job(sec,f);jobs.append(j);return j}
  func now()->Double{0}
  func advance(to next:Preload){pos=next.pos;isHLS=false;currentItem=next.item;loadToken+=1;currentTrace=Attempt(id:loadToken,generation:loadToken)}
- func refreshHeldDeckRate(){};func updateFades(){};func preloadTargetMatches(_ p:Int,ref:String)->Bool{true}
+ func refreshHeldDeckRate(){};func updateFades(){}
  func finishPlay(skipped:Bool){};func outputSnapshot(_ s:StaticString){};func blendEvent(_ s:String,_ info:String){}
  func recordFlight(_ trace:Attempt,_ phase:Phase,item:AVPlayerItem,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
  func seed(_ index:Int,hls:Bool)->BlendPlayerDeck{
@@ -133,7 +138,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  }
  func cue(_ gain:Double=1)->BlendPlayerDeck{
    let item=AVPlayerItem(),p=installBlendStandby(item,gain:gain)
-   var row=Preload(pos:pos+1,item:item)
+   var row=Preload(pos:QueueMath.nextPos(pos,length:order.count,repeat:loopMode,manual:false)!,item:item)
    // OWNER
    preloaded=row
    let b=BlendPlayerDeck(item,p)
@@ -236,6 +241,35 @@ swift+=r"""
      print("promote: \(change) -> \(accepted ? "accepted" : "skipped")")
    }
  if !baseline {
+   for slot in 0...1 {
+     for edit in ["move", "remove", "replace", "one", "all", "wrap", "unrelated", "manual"] {
+       let e=Host()
+       if edit=="wrap" { e.pos=3; e.loopMode = .all }
+       let a=e.seed(slot,hls:false), b=e.cue()
+       let before=e.pos, target=e.preloaded!.pos, next=e.order[target]
+       switch edit {
+       case "move": e.order=QueueMath.moveUpcoming(order:e.order,pos:e.pos,offset:1,toEnd:false)
+       case "remove": e.order=QueueMath.removeUpcoming(order:e.order,pos:e.pos,offset:0)
+       case "replace": e.queue+=1
+       case "one": e.loopMode = .one
+       case "all": e.loopMode = .all
+       case "unrelated": e.order=QueueMath.removeUpcoming(order:e.order,pos:e.pos,offset:2)
+       case "manual": e.loadToken+=1
+       default: break
+       }
+       let valid=["wrap","all","unrelated"].contains(edit)
+       var accepted=false
+       e.promote(b,listenedMs:0){accepted=true}
+       ok(accepted == valid && e.pos == (valid ? target : before), "queue edit: \(edit)")
+       if valid {
+         ok(e.order[e.pos]==next && e.player.currentItem===b.item,"same occurrence kept")
+       } else {
+         e.release(b)
+         ok(e.player.currentItem===a.item && a.player.rate==1 && a.player.pauses==0,"old occurrence rejected")
+       }
+     }
+   }
+   print("queue: 8 changes × 2 slots, identical refs")
    let e=Host(),a=e.seed(1,hls:false),b=e.cue()
    a.player.currentItem=nil
    transfer(e,b);e.release(a)
@@ -257,7 +291,7 @@ swift+=r"""
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(swift)
     command=[os.environ.get("SWIFTC","swiftc"),"-swift-version","6","-parse-as-library",str(p)]
-    command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift"))
+    command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift","Queue.swift"))
     if staged: command.append(str(helper))
     exe=str(Path(d)/'run')
     subprocess.run(command+['-o',exe],check=True)
