@@ -17,6 +17,16 @@ struct BlendPhrase: Codable, Hashable, Sendable {
     var kind: PhraseKind
 }
 
+struct BlendSection: Codable, Hashable, Sendable {
+    enum Role: String, Codable, Sendable {
+        case intro, verse, build, chorus, outro, unknown
+        case pause = "break"
+    }
+    var bar: Int
+    var role: Role
+    var confidence: Double
+}
+
 /// Энергия по тактам (0…1) и шестнадцатые с низкой атакой.
 struct BlendBars: Codable, Hashable, Sendable {
     var energy: [Double]
@@ -57,6 +67,7 @@ struct BlendAnalysis: Codable, Hashable, Sendable {
     var loudness: Double
     var bars: BlendBars
     var phrases: [BlendPhrase]
+    var sections: [BlendSection]? = nil
 
     /// Из файла и из очереди принимаем только целую карту именно этого трека.
     func usable(for expected: String) -> Bool {
@@ -67,12 +78,20 @@ struct BlendAnalysis: Codable, Hashable, Sendable {
               (0...1).contains(keyConf), loudness.isFinite, key.map({ (0...23).contains($0) }) ?? true,
               [bars.energy, bars.low, bars.mid, bars.onsets].allSatisfy({ values in
                   values.count == count && values.allSatisfy { (0...1).contains($0) }
-              }), phrases.allSatisfy({ bars.low.indices.contains($0.bar) }) else { return false }
+              }), count == 0 ? phrases.isEmpty : phrases.first?.bar == 0,
+              phrases.indices.allSatisfy({ i in
+                  bars.low.indices.contains(phrases[i].bar) && (i == 0 || phrases[i].bar > phrases[i - 1].bar)
+              }) else { return false }
         if version == 1 {
             return bars.kicks == nil && bars.pulse == nil && bars.accents == nil &&
-                bars.localKey == nil && bars.localKeyConf == nil
+                bars.localKey == nil && bars.localKeyConf == nil && sections == nil
         }
         guard version == blendAnalysisVersion, let kicks = bars.kicks, kicks.count == count else { return false }
+        if let sections {
+            guard sections.count == phrases.count, sections.indices.allSatisfy({ i in
+                sections[i].bar == phrases[i].bar && (0...1).contains(sections[i].confidence)
+            }) else { return false }
+        }
         if bars.pulse != nil || bars.accents != nil {
             guard let pulse = bars.pulse, let accents = bars.accents,
                   pulse.count == count, pulse.allSatisfy({ (-1...100).contains($0) }),

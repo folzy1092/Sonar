@@ -315,6 +315,7 @@ struct BlendPair {
     let b: BlendAnalysis
     let opts: PlanOpts
     let voicesA: [BlendVocalTiming.Span]
+    let lastWordEnd: Double
     let voicesB: [BlendVocalTiming.Span]
     let firstWord: Double?
     let tempoA: Double
@@ -336,6 +337,7 @@ struct BlendPair {
         self.b = b
         self.opts = opts
         voicesA = BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs)
+        lastWordEnd = voicesA.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
         voicesB = BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs)
         firstWord = voicesB.first { $0.role == .main }?.startMs
         tempoA = a.bpm * opts.rateA

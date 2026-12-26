@@ -48,6 +48,9 @@ enum BlendAnalyzer {
         let (key, keyConf) = BlendKey.key(frames, startMs: startMs, endMs: endMs)
         let loudness = try BlendLoudness.loudness(of: mono, check: check)
         try check()
+        let phrases = BlendStructure.phrases(bars, chroma: chroma)
+        let sections = BlendSections.sectionsOf(bars, chroma: chroma, phrases: phrases)
+        try check()
         return BlendAnalysis(
             version: blendAnalysisVersion,
             ref: ref,
@@ -64,7 +67,8 @@ enum BlendAnalyzer {
             keyConf: keyConf,
             loudness: loudness,
             bars: bars,
-            phrases: BlendStructure.phrases(bars, chroma: chroma)
+            phrases: phrases,
+            sections: sections
         )
     }
 }

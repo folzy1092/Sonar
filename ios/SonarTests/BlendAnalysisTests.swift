@@ -218,6 +218,7 @@ final class BlendAnalysisTests: XCTestCase {
         XCTAssertEqual(a.version, 2)
         XCTAssertTrue(a.usable(for: "ym:42"))
         XCTAssertEqual(a.bars.kicks?.count, a.bars.low.count)
+        XCTAssertEqual(a.sections?.map(\.bar), a.phrases.map(\.bar))
         XCTAssertEqual(a.ref, "ym:42")
         XCTAssertEqual(a.durationMs, 20000)
         XCTAssertEqual(a.beatMs, 60000 / a.bpm, accuracy: 0.05)

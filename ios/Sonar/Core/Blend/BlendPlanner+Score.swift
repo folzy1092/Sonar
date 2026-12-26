@@ -183,6 +183,10 @@ extension BlendPlanner {
             .fit: kindFit(kind, facts),
             .rating: 1 + min(0, rating),
         ]
+        if automatic {
+            let factor = BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
+            parts[.cut] = p.lastWordEnd > endAMs ? 0 : (parts[.cut] ?? 0) * factor
+        }
         if tight && kind == .filter { parts[.fit] = 1 }
         if tight && kind == .smooth { parts[.fit] = 0 }
         var result = TransitionPlan(

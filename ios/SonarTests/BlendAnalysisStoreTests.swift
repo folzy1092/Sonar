@@ -76,6 +76,26 @@ final class BlendAnalysisStoreTests: XCTestCase {
         }
     }
 
+    func testOptionalSectionsUseExactlyThePhraseBoundaries() throws {
+        let dir = tempDir()
+        defer { BlendAnalysisFiles.clear(in: dir) }
+        var a = sample("sc:1")
+        XCTAssertTrue(BlendAnalysisFiles.write(a, in: dir))
+        XCTAssertNil(BlendAnalysisFiles.read([a.ref], in: dir)[a.ref]?.sections)
+        let first = BlendSection(bar: 0, role: .verse, confidence: 0.9)
+        let second = BlendSection(bar: 1, role: .pause, confidence: 0.7)
+        a.sections = [first, second]
+        XCTAssertTrue(BlendAnalysisFiles.write(a, in: dir))
+        XCTAssertEqual(BlendAnalysisFiles.read([a.ref], in: dir)[a.ref], a)
+        let file = dir.appendingPathComponent(BlendAnalysisFiles.name(a.ref))
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("\"break\""))
+        for invalid in [[first], [second, first], [first, .init(bar: 1, role: .intro, confidence: 1.01)]] {
+            a.sections = invalid
+            try JSONEncoder().encode(a).write(to: file)
+            XCTAssertTrue(BlendAnalysisFiles.read([a.ref], in: dir).isEmpty)
+        }
+    }
+
     func testForeignRefInFileIgnored() throws {
         let dir = tempDir()
         defer { BlendAnalysisFiles.clear(in: dir) }
