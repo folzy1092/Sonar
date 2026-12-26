@@ -124,8 +124,10 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertEqual(periods(channel: 1), 6)
     }
 
+    private func smooth(_ t: Double) -> Double { t * t * (3 - 2 * t) }
+
     func testContinuousTimeStretchThroughNativeMixer() throws {
-        for initial in [0.935, 0.962, 1.083] {
+        for initial in [0.935, 0.962, 1.035, 1.083] {
             if clock == 0 { try start() }
             let input = make(0)
             input.voice.rate.store(initial, ordering: .releasing)
@@ -152,16 +154,18 @@ final class RenderOutputTests: XCTestCase {
                     }
                     last = x
                 }
-                let rate = initial + (1 - initial) * Double(block) / 200
+                let progress = Double(block) / 200
+                let rate = initial + (1 - initial) * smooth(progress)
                 XCTAssertEqual(input.stream.actualRate.load(ordering: .acquiring), rate, accuracy: 1e-8)
-                let expected = 2400 * initial + Double(block * 480) * (initial + rate) / 2
-                XCTAssertEqual(input.stream.position.load(ordering: .acquiring), expected, accuracy: 0.01)
+                XCTAssertEqual(input.stream.position.load(ordering: .acquiring), expectedMedia(Double(block * 480)), accuracy: 0.01)
             }
-            let curve = try SingleOutputRateTrajectory(outputStart: 0, duration: 96_000, mediaStart: 2400 * initial,
-                                                       from: initial, to: 1)
-            let predicted = try curve.outputFrame(at: 72_000)
-            XCTAssertEqual(Double(try XCTUnwrap(arrival)), predicted, accuracy: 720)
-            print("mark=\(arrival ?? -1) expected=\(predicted)")
+            func expectedMedia(_ outputFrame: Double) -> Double {
+                let x = outputFrame / 96_000
+                return (2400 + outputFrame) * initial + 96_000 * (1 - initial) * (pow(x, 3) - pow(x, 4) / 2)
+            }
+            let measured = expectedMedia(Double(try XCTUnwrap(arrival)))
+            XCTAssertEqual(measured, 72_000, accuracy: 720)
+            print("mark=\(arrival ?? -1) measuredSource=\(measured)")
             print("WSOLA \(initial) crossings=\(crossings) maxStep=\(jump)")
             XCTAssertLessThan(abs(crossings.x - 800), 4)
             XCTAssertLessThan(abs(crossings.y - 1200), 4)
@@ -193,6 +197,46 @@ final class RenderOutputTests: XCTestCase {
         try JSONEncoder().encode([entry]).write(to: dir.appendingPathComponent("downloads.json"))
         let store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: dir)
         return try XCTUnwrap(store.singleOutputAuthorization(ref: ref))
+    }
+
+    func testTwoLocalFilesThroughR128AndEQOnIndependentChannels() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let params = AudioTapParams()
+        var gains = Equalizer.flat
+        gains[4] = 4 // 500 Гц, рядом с частотами обоих каналов фикстуры
+        params.update(gains: gains, eqEnabled: true, normalize: true)
+        let reference = try fixture(dir.appendingPathComponent("A"), frames: 48_000)
+        let incoming = try fixture(dir.appendingPathComponent("B"), frames: 48_000)
+        func install(_ file: RenderStream.File, slot: Int, lufs: Double) async throws -> RenderVoice {
+            let stream = try await RenderStream.prepare(file, seconds: 0)
+            let voice = RenderVoice(leveler: false, params: params)
+            voice.gain.store(Float(Loudness.gain(lufs: lufs, enabled: true)), ordering: .releasing)
+            voice.playing.store(true, ordering: .releasing)
+            output.bus.install(.init(voice, stream), at: slot)
+            return voice
+        }
+        try start()
+        defer { output.stop() }
+        let a = try await install(reference, slot: 0, lufs: -8)
+        _ = try pull(4096)
+        let quiet = try pull(4096)
+        let b = try await install(incoming, slot: 1, lufs: -14)
+        b.fadeIn(frames: 4096)
+        a.fadeOut(frames: 4096)
+        _ = try pull(4096)
+        output.bus.install(nil, at: 0)
+        let loud = try pull(4096)
+        for channel in 0...1 {
+            let first = try XCTUnwrap(quiet.map { abs($0[channel]) }.max())
+            let last = try XCTUnwrap(loud.map { abs($0[channel]) }.max())
+            XCTAssertEqual(first / last, Float(pow(10.0, -6.0 / 20)), accuracy: 0.005)
+            XCTAssertGreaterThan(last, channel == 0 ? 0.25 : 0.14, "полосы EQ подняли уровень")
+            let crossings = (1..<loud.count).filter { loud[$0-1][channel] < 0 && loud[$0][channel] >= 0 }
+            XCTAssertEqual(Double(crossings.count), 4096 * (channel == 0 ? 0.05 : 0.04) / (2 * .pi), accuracy: 1)
+        }
+        XCTAssertEqual(clips, 0)
+        XCTAssertLessThan(maxGap, 3)
     }
 
     func testPauseSeekAndStaleReleaseOnReusedSlot() async throws {
@@ -351,13 +395,18 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertEqual(deck.currentTime, before, accuracy: 1 / 48_000)
         _ = try pull(480)
         let after = current.actualRate.load(ordering: .acquiring)
-        XCTAssertEqual(after, 1 - 0.065 * 960 / 96_000, accuracy: 1e-8)
+        XCTAssertEqual(after, 1 - 0.065 * smooth(960 / 96_000), accuracy: 1e-8)
         XCTAssertGreaterThan(deck.currentTime, before)
         // Explicit user seek remains available and is not constrained by the rolling gate.
         deck.pause()
         let user: Double? = await withCheckedContinuation { c in deck.position(1) { c.resume(returning: $0) } }
         XCTAssertNotNil(user)
         XCTAssertEqual(deck.currentTime, 1, accuracy: 1 / 48_000)
+        XCTAssertEqual(Double(deck.actualRate), after, accuracy: 1e-7)
+        deck.play()
+        _ = try pull(128)
+        XCTAssertEqual(Double(deck.actualRate), after, accuracy: 0.000001)
+        XCTAssertGreaterThan(deck.currentTime, 1)
     }
 
     func testResumeDuringRollingCorrectionKeepsOriginalStreamAndRateRamp() async throws {
@@ -389,7 +438,7 @@ final class RenderOutputTests: XCTestCase {
             let block = try pull(480)
             XCTAssertGreaterThan(deck.currentTime, before)
             XCTAssertEqual(stream.actualRate.load(ordering: .acquiring),
-                           initial + (1 - initial) * 960 / 96_000, accuracy: 1e-8)
+                           initial + (1 - initial) * smooth(960 / 96_000), accuracy: 1e-8)
             XCTAssertGreaterThan(block.map { abs($0.x) }.max() ?? 0, 0.1)
             XCTAssertGreaterThan(block.map { abs($0.y) }.max() ?? 0, 0.05)
             output.release(deck)
