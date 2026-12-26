@@ -103,6 +103,11 @@ def player(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None
     """(сейчас слушает, последнее): играет — трек с позицией на момент снимка (`updated_at`, досчитывает сайт, как
     `/oauth/now`); не играет — последний трек плеера и когда о нём слышали."""
     r = con.execute("SELECT state_json, heartbeat_at FROM player_state WHERE user_id = ?", (user_id,)).fetchone()
+    return player_card(r, now)
+
+
+def player_card(r: sqlite3.Row | None, now: int) -> tuple[dict | None, dict | None]:
+    """Общий формат для профиля и уже прочитанных состояний друзей."""
     if r is None or not r["state_json"]:
         return None, None
     try:

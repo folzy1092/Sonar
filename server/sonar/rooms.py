@@ -402,7 +402,7 @@ def load(con: sqlite3.Connection, room_id: str) -> Room | None:
         queue = con.execute("SELECT q.ref, q.entry_id, q.idx, COALESCE(u.username, '') AS added_by FROM room_queue q"
                             " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
         return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
-                "members": [F.member(con, m) for m in rows],
+                "members": F.members(con, rows),
                 "queue": [{"ref": q["ref"], "added_by": q["added_by"],
                            "entry_id": q["entry_id"] or f'l{q["idx"]}'} for q in queue],
                 "pos": r["pos"], "playing": bool(r["playing"]), "speed": r["speed_hundredths"] / 100,

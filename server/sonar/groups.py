@@ -188,10 +188,8 @@ def _authors(con: sqlite3.Connection, rows, now: int) -> dict[str, dict]:
         return {}
     q = ",".join("?" * len(ids))
     deep = subs.deep_ids(con, ids, now)
-    out = {}
-    for u in con.execute(f"SELECT id, username, display_name FROM users WHERE id IN ({q})", ids):
-        out[u["id"]] = {**F.member(con, u), "deep": u["id"] in deep}
-    return out
+    users = con.execute(f"SELECT id, username, display_name FROM users WHERE id IN ({q})", ids).fetchall()
+    return {u["id"]: {**card, "deep": u["id"] in deep} for u, card in zip(users, F.members(con, users))}
 
 
 def _gone() -> dict:

@@ -48,19 +48,15 @@ def participants(con: sqlite3.Connection, pid: str) -> list[str]:
         "SELECT user_id FROM playlist_collab WHERE playlist_id = ? ORDER BY role = 'owner' DESC, added_at", (pid,))]
 
 
-def _member(con: sqlite3.Connection, user_id: str) -> dict | None:
-    u = F.user_row(con, user_id)
-    return F.member(con, u) if u else None
-
-
 def decorate(con: sqlite3.Connection, pid: str, value: dict) -> dict:
     """Строка плейлиста + состав: `owner`, `collaborators` (у обычного — `null` и `[]`)."""
     ids = participants(con, pid)
     if not ids:
         return {**value, "owner": None, "collaborators": []}
-    owner = _member(con, ids[0])
-    others = [m for m in (_member(con, u) for u in ids[1:]) if m]
-    return {**value, "owner": owner, "collaborators": others}
+    marks = ",".join("?" * len(ids))
+    rows = con.execute(f"SELECT id, username, display_name FROM users WHERE id IN ({marks})", ids).fetchall()
+    cards = {r["id"]: card for r, card in zip(rows, F.members(con, rows))}
+    return {**value, "owner": cards.get(ids[0]), "collaborators": [cards[u] for u in ids[1:] if u in cards]}
 
 
 def _put(con: sqlite3.Connection, user_id: str, kind: str, key: str, value) -> None:

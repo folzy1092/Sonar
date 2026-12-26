@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from . import friends
-from .db import now_ms
+from .db import now_ms, tx
 
 DAY_MS = 86400_000
 MONTH_DAYS = 30
@@ -159,19 +159,34 @@ def deep_ids(con: sqlite3.Connection, user_ids, now: int | None = None) -> set[s
         return set()
     now = now or now_ms()
     q = ",".join("?" * len(ids))
-    out = {r[0] for r in con.execute(f"SELECT DISTINCT user_id FROM subscriptions WHERE user_id IN ({q})"
-                                     " AND started_at <= ? AND ends_at > ?", (*ids, now, now))}
-    rest = [i for i in ids if i not in out]
-    if not rest:
+    with tx(con, immediate=False):
+        out = {r[0] for r in con.execute(f"SELECT DISTINCT user_id FROM subscriptions WHERE user_id IN ({q})"
+                                         " AND started_at <= ? AND ends_at > ?", (*ids, now, now))}
+        rest = [i for i in ids if i not in out]
+        if not rest:
+            return out
+        q = ",".join("?" * len(rest))
+        # Действующий тариф каждого владельца выбираем в том же порядке, что active().
+        seats = {owner: seats_of(plan) for owner, plan in con.execute(
+            "SELECT u.id, (SELECT plan FROM subscriptions WHERE user_id = u.id AND started_at <= ? AND ends_at > ?"
+            " ORDER BY started_at DESC LIMIT 1) FROM users u"
+            f" WHERE u.id IN (SELECT owner_id FROM sub_seats WHERE member_id IN ({q}))",
+            (now, now, *rest),
+        ) if plan is not None}
+        if not seats:
+            return out
+        q = ",".join("?" * len(seats))
+        wanted = set(rest)
+        # Считаем места по всем участникам владельца до фильтра страницы, включая участников с личной подпиской.
+        for owner, member in con.execute(
+            f"SELECT owner_id, member_id FROM sub_seats WHERE owner_id IN ({q}) ORDER BY owner_id, added_at, member_id",
+            tuple(seats),
+        ):
+            if seats[owner] > 0:
+                seats[owner] -= 1
+                if member in wanted:
+                    out.add(member)
         return out
-    q = ",".join("?" * len(rest))
-    owners: dict[str, set[str]] = {}
-    for member, owner in con.execute(f"SELECT member_id, owner_id FROM sub_seats WHERE member_id IN ({q})", rest):
-        if owner not in owners:
-            owners[owner] = valid_seats(con, owner, now)
-        if member in owners[owner]:
-            out.add(member)
-    return out
 
 
 def all_deep_ids(con: sqlite3.Connection, now: int | None = None) -> set[str]:

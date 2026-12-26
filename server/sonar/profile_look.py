@@ -64,7 +64,9 @@ def image(con: sqlite3.Connection, user_id: str, kind: str) -> tuple[bytes, str,
     mark = (user_id, kind, r["rev"], r["n"], r["tail"])
     if mark in _cache:
         return _cache[mark]
-    found = _parse(con, user_id, key, IMAGE_MAX[kind])
+    row = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = ?"
+                      " AND value_json IS NOT NULL", (user_id, key)).fetchone()
+    found = _parse(row["value_json"], IMAGE_MAX[kind]) if row else None
     _remember(mark, found)
     return found
 
@@ -79,13 +81,44 @@ def _remember(mark: tuple, found: tuple[bytes, str, str] | None) -> None:
     _cache_bytes += size
 
 
-def _parse(con: sqlite3.Connection, user_id: str, key: str, limit: int) -> tuple[bytes, str, str] | None:
-    r = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = ?"
-                    " AND value_json IS NOT NULL", (user_id, key)).fetchone()
-    if r is None:
-        return None
+def avatar_urls(con: sqlite3.Connection, names: dict[str, str]) -> dict[str, str | None]:
+    """Только аватары уже отобранных участников. На попаданиях в кэш не копируем base64 в Python."""
+    out = {}
+    ids = list(names)
+    key = IMAGE_KEYS["avatar"]
+    for start in range(0, len(ids), 250):
+        part = ids[start:start + 250]
+        marks = ",".join("?" * len(part))
+        missing = []
+        for uid, rev, length, tail in con.execute(
+            f"SELECT user_id, rev, length(value_json), substr(value_json, -64) FROM sync_rows"
+            f" WHERE type = 'setting' AND key = ? AND user_id IN ({marks}) AND value_json IS NOT NULL",
+            (key, *part),
+        ):
+            mark = (uid, "avatar", rev, length, tail)
+            cached = _cache.get(mark, ...)
+            if cached is not ...:
+                out[uid] = image_url(names[uid], "avatar", cached)
+            else:
+                missing.append(uid)
+        if not missing:
+            continue
+        marks = ",".join("?" * len(missing))
+        # Читаем по одной картинке. Метку берём из той же версии строки, что и сами данные.
+        for uid, rev, raw in con.execute(
+            f"SELECT user_id, rev, value_json FROM sync_rows"
+            f" WHERE type = 'setting' AND key = ? AND user_id IN ({marks}) AND value_json IS NOT NULL",
+            (key, *missing),
+        ):
+            found = _parse(raw, IMAGE_MAX["avatar"])
+            _remember((uid, "avatar", rev, len(raw), raw[-64:]), found)
+            out[uid] = image_url(names[uid], "avatar", found)
+    return out
+
+
+def _parse(raw: str, limit: int) -> tuple[bytes, str, str] | None:
     try:
-        value = json.loads(r["value_json"])
+        value = json.loads(raw)
     except ValueError:
         return None
     m = _IMAGE_RE.fullmatch(value) if isinstance(value, str) and len(value) < limit * 2 else None
@@ -104,7 +137,7 @@ def image_url(username: str | None, kind: str, found: tuple[bytes, str, str] | N
     return f"{SITE}/api/public/users/{username}/{kind}?v={found[2]}" if found and username else None
 
 
-def _settings(con: sqlite3.Connection, user_ids: list[str], keys: tuple[str, ...]) -> dict[str, dict]:
+def read_settings(con: sqlite3.Connection, user_ids: list[str], keys: tuple[str, ...]) -> dict[str, dict]:
     out: dict[str, dict] = {uid: {} for uid in user_ids}
     if not user_ids:
         return out
@@ -137,7 +170,7 @@ def _nick(s: dict) -> dict:
 
 def nick_styles(con: sqlite3.Connection, user_ids: list[str]) -> dict[str, dict]:
     """Стиль ника пачкой — для списков «Вместе»: {user_id: {color?, nick_font?, nick_effect?, nick_color2?}}."""
-    return {uid: _nick(s) for uid, s in _settings(con, user_ids, NICK_KEYS).items()}
+    return {uid: _nick(s) for uid, s in read_settings(con, user_ids, NICK_KEYS).items()}
 
 
 def _link(value) -> dict | None:
@@ -164,7 +197,7 @@ def _text(value, limit: int) -> str:
 
 def look(con: sqlite3.Connection, user_id: str, username: str | None) -> dict:
     """`look`: шапка профиля как у хозяина — стиль ника, цвет, раскладка, статус, «о себе», ссылки, баннер и фон."""
-    s = _settings(con, [user_id], LOOK_KEYS)[user_id]
+    s = read_settings(con, [user_id], LOOK_KEYS)[user_id]
     raw_links = s.get("profile.links")
     links: list[dict] = []
     for item in raw_links if isinstance(raw_links, list) else []:
