@@ -13,6 +13,7 @@ struct SetTimeTrack: Sendable {
     var rate: Double
     var linked = false
     var vocals: BlendVocalTiming?
+    var available = true
 
     /// Отрывок потока не заменяет длительность целой записи. Те же пороги, что в truncated.ts.
     mutating func useFullAnalysis() {
@@ -81,22 +82,31 @@ enum SetBuilderTime {
     /// Сохраняем порядок G04, но не обрываем запись ради цели. После пропуска пересчитываем
     /// следующий стык относительно последнего принятого трека.
     static func build(_ tracks: [SetTimeTrack], curve: SetCurve, length: SetLength,
-                      settings: BlendSettings, crossfadeMs: Double) -> TimedSet? {
+                      settings: BlendSettings, crossfadeMs: Double,
+                      order: [Int]? = nil, preserveOccurrences: Bool = false) -> TimedSet? {
         guard length != .all else { return nil }
         let target = Double(length.rawValue) * 60_000
         var seen = Set<String>()
-        var pool = [String: SetTimeTrack]()
-        var input = [SetInput]()
-        for var track in tracks {
-            guard seen.insert(track.ref).inserted else { continue }
+        var pool = [Int: SetTimeTrack]()
+        var unknown = 0
+        for (slot, var track) in tracks.enumerated() {
+            guard !Task.isCancelled else { return nil }
+            guard track.available, preserveOccurrences || seen.insert(track.ref).inserted else { continue }
             track.useFullAnalysis()
-            guard track.durationMs.isFinite, track.durationMs > 0, (0.5...2).contains(track.rate) else { continue }
-            pool[track.ref] = track
-            let a = track.analysis
-            input.append(.init(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness))
+            guard track.durationMs.isFinite, track.durationMs > 0, (0.5...2).contains(track.rate) else {
+                unknown += 1
+                continue
+            }
+            pool[slot] = track
         }
         guard !Task.isCancelled else { return nil }
-        let ranked = SetBuilder.build(input, curve: curve)
+        let input = tracks.enumerated().map { slot, track in
+            let a = pool[slot]?.analysis
+            return SetInput(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness)
+        }
+        let slots = order?.filter { pool[$0] != nil }
+            ?? SetSlots.order(input, slots: pool.keys.sorted(), pins: [], curve: curve, rebuild: false)
+        let ranked = SetSlots.rank(input, slots: slots)
         var rows = [SetRow]()
         var previous: SetTimeTrack?
         var cursor = 0.0, total = 0.0, dry = 0.0, overlap = 0.0, skipped = 0.0
@@ -104,7 +114,7 @@ enum SetBuilderTime {
         var fallbacks = 0
         for row in ranked.rows {
             guard !Task.isCancelled else { return nil }
-            guard let track = pool[row.ref] else { continue }
+            guard let slot = row.slot, let track = pool[slot] else { continue }
             let own = track.durationMs / track.rate
             let blend = previous.flatMap { transition($0, track, cursor: cursor, settings: settings) }
             var fallback = 0.0
@@ -126,7 +136,7 @@ enum SetBuilderTime {
             } else {
                 jump = false
             }
-            rows.append(.init(ref: row.ref, bpm: row.bpm, key: row.key, analyzed: row.analyzed, jump: jump))
+            rows.append(.init(ref: row.ref, bpm: row.bpm, key: row.key, analyzed: row.analyzed, jump: jump, slot: slot))
             if previous != nil && blend == nil { fallbacks += 1 }
             total += delta
             dry += own
@@ -139,6 +149,6 @@ enum SetBuilderTime {
         guard !Task.isCancelled else { return nil }
         let result = SetResult(rows: rows, jumps: rows.filter(\.jump).count, analyzed: rows.filter(\.analyzed).count)
         return TimedSet(result: result, durationMs: total, remainingMs: target - total, overlapMs: overlap,
-                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: seen.count - pool.count)
+                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: unknown)
     }
 }

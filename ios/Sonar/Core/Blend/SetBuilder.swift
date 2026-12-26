@@ -36,6 +36,8 @@ struct SetRow: Hashable, Sendable {
     let analyzed: Bool
     /// Переход в этот трек из предыдущего — скачок по тональности или темпу.
     let jump: Bool
+    /// Позиция в исходном списке сборщика. Сам алгоритм ранжирования G04 обходит ref один раз.
+    var slot: Int? = nil
 }
 
 struct SetResult: Hashable, Sendable {
