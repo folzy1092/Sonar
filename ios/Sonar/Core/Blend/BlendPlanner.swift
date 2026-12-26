@@ -106,6 +106,8 @@ struct TransitionPlan: Codable, Hashable, Sendable {
     var parts: [ScorePart: Double]
     var timingReason: BlendTimingReason? = nil
     var bassSwapBar: Double? = nil
+    /// Перед главным вокалом не хватает четверти секунды. B входит короткой огибающей.
+    var vocalPickup: Bool? = nil
 }
 
 enum BlendPlanner {
@@ -383,8 +385,8 @@ struct BlendPair {
         voiceB = .init(BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs))
         let first = voiceB.spans.first { $0.role == .main }?.startMs
         firstWord = first
-        // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-        vocalPickup = opts.type == .auto && (first.map { $0 < BlendPlanner.barTime(b, 0) } ?? false)
+        // До первого слова нужно 250 мс на часах. При ускорении B запас в файле больше.
+        vocalPickup = opts.type == .auto && (first.map { $0 - BlendPlanner.barTime(b, 0) < 250 * opts.rateB } ?? false)
         tempoA = a.bpm * opts.rateA
         tempoB = b.bpm * opts.rateB
         beatRatio = BlendPlanner.beatRatioOf(tempoB / tempoA)

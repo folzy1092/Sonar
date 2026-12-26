@@ -46,9 +46,18 @@ extension BlendMix {
         if plan.inAtBar > 0 {
             // Два плотных несовместимых ритма. Низ A уходит до первого удара B.
             let cue = Double(plan.inAtBar)
+            let highPass = [key(cue - beat, hpFrom), key(cue, filterBassHandoffHz, .exp), key(n, filterHpTo, .exp)]
+            if plan.vocalPickup == true {
+                // Синхронизация выключена, общие часы задаёт A. B набирает громкость за 15 мс.
+                let open = 0.015 * plan.tempoA / 240
+                return ([
+                    .gain: [key(cue - beat, 1), key(cue, 0.18), key(cue + beat, 0)],
+                    .hpHz: highPass
+                ], [.gain: [key(cue, 0), key(cue + open, 1, .eq)]])
+            }
             return ([
                 .gain: [key(cue, 1), key(cue + beat, 0.18), key(n, 0)],
-                .hpHz: [key(cue - beat, hpFrom), key(cue, filterBassHandoffHz, .exp), key(n, filterHpTo, .exp)]
+                .hpHz: highPass
             ], [.gain: [key(cue, 0), key(cue + beat, 1, .eq)]])
         }
         // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ

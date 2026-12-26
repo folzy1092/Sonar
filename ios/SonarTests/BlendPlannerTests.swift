@@ -282,4 +282,74 @@ extension BlendPlannerTests {
     func testAutomaticArrangementAcrossDecks() {
         for (title, ok) in BlendArrangementChecks.run() { XCTAssertTrue(ok, title) }
     }
+
+    func testFirstWordAtOrJustAfterDownbeatGetsFastEntryEvenWithoutCut() throws {
+        for (from, to) in [(120.0, 120.0), (100, 71), (71, 100)] {
+            var a = F.track("a", bpm: from, nBars: 26, energy: 0.94)
+            var b = F.track("b", bpm: to, nBars: 32, energy: 0.94)
+            a.version = 2
+            b.version = 2
+            for (firstBeat, word) in [(0.0, 0.0), (370, 0), (370, 200), (370, 369), (370, 370), (370, 371)] {
+                b.firstBeatMs = firstBeat
+                let opts = F.opts {
+                    $0.cutSec = 0
+                    $0.timing = .auto
+                    $0.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: word, endMs: word + 1000, role: .main)])
+                }
+                let plans = plan(a, b, opts)
+                let p = try XCTUnwrap(plans.first)
+                XCTAssertTrue(plans.allSatisfy { $0.vocalPickup == true && $0.kind == .filter && !$0.sync && $0.inMs == 0 })
+                let c = BlendMix.curvesFor(p, nyquist: 24_000)
+                let cue = Double(p.inAtBar)
+                let open = 0.015 * p.tempoA / 240
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue - 0.25).a.gain, 1)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue).a.gain, 0.18, accuracy: 1e-10)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue).a.hpHz, 150, accuracy: 1e-10)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue + 0.25).a.gain, 0)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue).b.gain, 0)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue + open / 2).b.gain, sqrt(0.5), accuracy: 1e-10)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue + open).b.gain, 1, accuracy: 1e-10)
+                var sum = 0.0
+                for ms in 0..<100 {
+                    let gain = BlendMix.paramsAt(c, bar: cue + Double(ms) * p.tempoA / 240_000).b.gain
+                    sum += gain * gain
+                }
+                XCTAssertGreaterThan(sqrt(sum / 100), 0.95)
+            }
+        }
+    }
+
+    func testPickupReservesWallTimeAndLeavesManualOrUncertainEntryAlone() throws {
+        let a = F.track("a", bpm: 120)
+        var b = F.track("b", bpm: 120)
+        b.firstBeatMs = 5370
+        b.startMs = 5000
+        var opts = F.opts {
+            $0.timing = .auto
+            $0.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: 5160, endMs: 7450, role: .main)])
+        }
+        for rate in [0.5, 1.0, 1.25, 2.0] {
+            opts.rateB = rate
+            let p = try XCTUnwrap(plan(a, b, opts).first)
+            XCTAssertEqual(p.inMs, min(b.startMs, 5160 - 250 * rate))
+            XCTAssertEqual(p.vocalPickup, true)
+            XCTAssertEqual(try JSONDecoder().decode(TransitionPlan.self, from: JSONEncoder().encode(p)), p)
+        }
+        opts.rateB = 1
+        opts.vocalsB?.spans[0].startMs = 5620
+        let ordinary = try XCTUnwrap(plan(a, b, opts).first)
+        XCTAssertNil(ordinary.vocalPickup)
+        let legacy = try JSONEncoder().encode(ordinary)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("vocalPickup"))
+        XCTAssertEqual(try JSONDecoder().decode(TransitionPlan.self, from: legacy), ordinary)
+        opts.vocalsB?.spans[0].startMs = 5160
+        for type in BlendType.allCases {
+            opts.type = type
+            if type == .auto { opts.vocalsB?.confidence = 0.2 }
+            else { opts.vocalsB?.confidence = 0.9 }
+            var other = opts
+            other.vocalsB = nil
+            XCTAssertEqual(plan(a, b, opts), plan(a, b, other))
+        }
+    }
 }

@@ -137,7 +137,7 @@ extension BlendPlanner {
         let midA = mean(a.bars.mid, outBar, anchor)
         let midB = mean(b.bars.mid, entry, entry + overlapB)
         let endAMs = barTime(a, anchor)
-        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? 0) - 250)) : barTime(b, entry)
+        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? 0) - 250 * p.opts.rateB)) : barTime(b, entry)
         let automatic = p.opts.type == .auto && p.opts.timing == .auto
         if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
         let tight = p.vocalPickup || (automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry))
@@ -229,6 +229,7 @@ extension BlendPlanner {
         if automatic && sync && kind == .bass {
             result.bassSwapBar = bassTransfer(a, b, out: outBar, entry: entry, bars: shape.bars, ratio: p.beatRatio)
         }
+        if p.vocalPickup { result.vocalPickup = true }
         if automatic && !p.voiceA.spans.isEmpty && !p.voiceB.spans.isEmpty {
             let conflict = vocalOverlap(result, p, cache: &voiceCurves)
             result.parts[.vocal] = 1 / (1 + 2 * conflict)
@@ -279,6 +280,7 @@ extension BlendPlanner {
         let bars: Int
         let join: Int
         let swap: Double?
+        let vocalPickup: Bool
     }
 
     static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair) -> Double {
@@ -302,7 +304,8 @@ extension BlendPlanner {
         var first = pair.voiceB.firstUnfinished(at: plan.inMs)
         guard ai < a.count, first < b.count, a[ai].startMs < plan.outMs + until * barA,
               b[first].startMs < timeB(until) else { return 0 }
-        let id = VocalShape(kind: plan.kind, bars: plan.bars, join: plan.inAtBar, swap: plan.bassSwapBar)
+        let id = VocalShape(kind: plan.kind, bars: plan.bars, join: plan.inAtBar,
+                            swap: plan.bassSwapBar, vocalPickup: plan.vocalPickup == true)
         let curves: BlendCurves
         if let previous = cache[id] {
             curves = previous
