@@ -1,5 +1,7 @@
 // Испанский словарь (pages): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Добавлено вручную': 'Añadido manualmente',
+  'Из списка': 'De la lista',
   '{n} подп.': '{n} seguid.',
   '{service} не подключена': '{service} no está conectada',
   '{service} не подключён': '{service} no está conectado',
