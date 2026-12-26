@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""B08 / TRIAL02 и J08 / Z03 на macOS. Реальные декодер, EQ, R128, DSP и AVAudioEngine.renderOffline.
+Нет симулятора, сетевых сервисов или вывода на динамик. Используем те же XCTest, что в
+SonarTests, с синтетическими WAV. Здесь файловый допуск создаётся на месте, без каталога
+загрузок. Интеграцию каталога и владение декой проверяет полный таргет SonarTests.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import sys
+
+ios = Path(__file__).resolve().parents[1]
+src = ios / 'Sonar'
+playback = src / 'Playback'
+
+
+def between(text, start, end):
+    a = text.index(start)
+    return text[a:text.index(end, a)]
+
+
+def build(folder):
+    files = folder / 'Sources/Sonar'
+    tests = folder / 'Tests/SonarTests'
+    files.mkdir(parents=True)
+    tests.mkdir(parents=True)
+    (folder / 'Package.swift').write_text("""// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
+    targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
+""")
+    for name in ('PlayerDSP AudioTap BlendDeckDSP Space SoundFX SingleOutputLocalDecoder SingleOutputM4AAdmission RenderStream').split():
+        shutil.copyfile(playback / f'{name}.swift', files / f'{name}.swift')
+    for name in ('BlendAnalysis BlendCamelot BlendCurves+Kinds BlendCurves BlendDeckAutomation '
+                 'BlendFixedTempo BlendLoudness BlendPlanner+Score BlendPlanner BlendTempo BlendTimeline '
+                 'BlendTailAnalysis BlendFFT BlendFeatures BlendSettings').split():
+        shutil.copyfile(src / f'Core/Blend/{name}.swift', files / f'{name}.swift')
+    shutil.copyfile(src / 'Core/Models/JSONValue.swift', files / 'JSONValue.swift')
+    headphones = (playback / 'HeadphoneEQ.swift').read_text()
+    (files / 'HeadphoneEQ.swift').write_text(headphones[:headphones.index('struct HeadphoneClient:')])
+    extras = (playback / 'PlayerExtras.swift').read_text()
+    (files / 'Loudness.swift').write_text(extras[:extras.index('extension Fades {')])
+    # Слоты RenderDeck устанавливает контроллер iPhone. Эти тесты устанавливают голоса
+    # прямо в RenderBus, сохраняя настоящий аудиограф от источника до mainMixerNode.
+    output = (playback / 'RenderOutput.swift').read_text()
+    graph = (output[:output.index('    private(set) var slots:')]
+             + between(output, '    init() {\n        let format = AVAudioFormat', '    func install(_ deck: RenderDeck)')
+             + output[output.index('    func start() throws {'):])
+    (files / 'RenderOutput.swift').write_text(graph.replace('        for case let deck? in slots { release(deck) }',''))
+    store = (src / 'Core/Storage/DownloadStore.swift').read_text()
+    auth = between(store, '    struct SingleOutputAuthorization:', '\n    }\n') + '\n    }\n'
+    (files / 'DownloadStore.swift').write_text('import Foundation\nenum DownloadStore {\n' + auth + '''
+    static func fixture(ref: String, url: URL, bytes: Int64) -> SingleOutputAuthorization? {
+        SingleOutputAuthorization(ref: ref, url: url, bytes: bytes)
+    }
+}
+''')
+    original = (ios / 'SonarTests/RenderOutputTests.swift').read_text()
+    fixture = (original[:original.index('        let track = Track(')]
+               + '        let url = dir.appendingPathComponent("fixture.wav")\n'
+               + between(original[original.index('    private func fixture('):], '        let fmt = ', '        let entry = ')
+               + '        return try XCTUnwrap(DownloadStore.fixture(ref: ref, url: url, bytes: Int64(bytes)))\n    }\n\n'
+               + between(original, '    func testTwoLocalFiles', '    func testPauseSeekAndStaleRelease') + '}\n')
+    (tests / 'RenderOutputTests.swift').write_text(fixture)
+
+    # Формат снимка и очередь — те же исходники. Свойство отображения сервиса и
+    # иконки настроек не нужны для записи, восстановления и фильтрации.
+    for n in ["Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore"]:
+        shutil.copyfile(src / f"Playback/{n}.swift", files / f"{n}.swift")
+    track = (src / "Core/Models/Track.swift").read_text().split("struct Album:")[0]
+    track = track.replace("    var service: Service? { Service(ref: ref) }", "")
+    (files / "Track.swift").write_text(track)
+    prefs = (src / "Playback/PlayerPrefs.swift").read_text()
+    choices = prefs.split("enum RestoreMode:", 1)[1].split("    static let key", 1)[0]
+    (files / "RestoreMode.swift").write_text("enum RestoreMode:" + choices.replace(", PlayerChoice", "") + "}\n")
+    swift = (ios / "SonarTests/PlaybackSnapshotTests.swift").read_text().split("@MainActor")[0]
+    (tests / "PlaybackSnapshotTests.swift").write_text(swift)
+    shutil.copyfile(ios / "SonarTests/QueueOccurrenceTests.swift", tests / "QueueOccurrenceTests.swift")
+
+
+if __name__ == '__main__':
+    if sys.platform != 'darwin':
+        sys.exit("Требуется macOS с AVFoundation и Swift 6")
+    with tempfile.TemporaryDirectory(prefix='sonar-render-') as tmp:
+        build(Path(tmp))
+        subprocess.run(['swift', 'test', '--package-path', tmp, '--jobs', '1'], timeout=300, check=True)
