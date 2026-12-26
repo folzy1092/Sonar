@@ -108,6 +108,16 @@ fn owner_tag(key: Option<&str>) -> Option<String> {
   key.filter(|s| !s.is_empty() && *s != "guest").map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
 }
 
+/// Обмен подключениями следует той же локальной области, что и очередь библиотеки.
+pub(crate) fn matching_session(db: &Mutex<Store>) -> Option<String> {
+  PROFILE_REVIEWS.with_runtime_owner(|key, stamp| {
+    let matches = owner_tag(key).is_some_and(|tag| {
+      db.lock().ok().is_some_and(|s| s.sync_owner_matches(&tag).unwrap_or(false))
+    });
+    Ok(matches.then(|| stamp.to_owned()))
+  }).ok().flatten()
+}
+
 pub(crate) fn remember_owner(store: &Mutex<Store>, key: &str) {
   if let Some(tag) = owner_tag(Some(key)) {
     // Первая подтверждённая сессия после обновления. Другой вход не перепривязывает очередь.
@@ -731,7 +741,7 @@ pub async fn background(app: tauri::AppHandle) {
     }
     failed = !exchange(&app, &core, &db.0).await;
     // входы в сервисы — на полном круге, как раньше: и после неудачного обмена, если сессия жива
-    if due_full && configured(&db.0).is_some() {
+    if due_full && matching_session(&db.0).is_some() && configured(&db.0).is_some() {
       match crate::cred_sync::run(&core, &db.0).await {
         Ok(true) => {
           use tauri::Emitter;
@@ -752,9 +762,7 @@ pub async fn background(app: tauri::AppHandle) {
 async fn exchange(app: &tauri::AppHandle, core: &crate::services::Core, db: &Mutex<Store>) -> bool {
   use tauri::Emitter;
   // Пауза до подтверждения владельца не означает отказ сети. Не запускаем probe.
-  let ready = PROFILE_REVIEWS.with_runtime_owner(|key, _| Ok(owner_tag(key)
-    .is_some_and(|tag| db.lock().unwrap().sync_owner_matches(&tag).unwrap_or(false))));
-  if !matches!(ready, Ok(true)) { return false }
+  if matching_session(db).is_none() { return false; }
   match sync_now(core.sonar(), db).await {
     Ok(r) => {
       if r.pulled > 0 {
