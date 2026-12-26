@@ -11,7 +11,7 @@
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
   import { settings } from '../lib/settings.svelte'
-  import { comboFrom, comboLabel, hotkeys } from '../lib/hotkeys.svelte'
+  import { comboFrom, comboLabel, hotkeys, typing } from '../lib/hotkeys.svelte'
   import { jumpGroup, step } from '../lib/quick-core'
   import { QUICK_HINTS } from '../lib/quick-catalog'
   import { quick, type QuickItem } from '../lib/quick.svelte'
@@ -60,7 +60,8 @@
   /** Сочетание быстрого окна — открыть / закрыть. Пока в настройках записывают сочетание — молчим. */
   function onWindowKey(e: KeyboardEvent) {
     const combo = settings.get('hotkeys.quick')
-    if (combo && !hotkeys.suspended && comboFrom(e) === combo) {
+    if (e.isComposing || e.defaultPrevented) return
+    if (combo && !hotkeys.suspended && !typing(e.target) && comboFrom(e) === combo) {
       e.preventDefault()
       e.stopPropagation()
       // зажатое сочетание повторяется — окно не должно мигать
@@ -75,6 +76,13 @@
   }
 
   function onInputKey(e: KeyboardEvent) {
+    if (e.isComposing) return
+    if (e.key === 'Enter' && e.altKey) {
+      e.preventDefault()
+      const item = flat[active]
+      if (item?.action) toggleFavorite(item)
+      return
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       active = Math.max(0, step(active, e.key === 'ArrowDown' ? 1 : -1, flat.length))
@@ -88,6 +96,15 @@
     }
   }
 
+  function toggleFavorite(item: QuickItem) {
+    if (!item.action) return
+    quick.toggleFavorite(item.action)
+    void tick().then(() => {
+      active = indexOf.get(item.key) ?? 0
+      input?.focus({ preventScroll: true })
+    })
+  }
+
   function choose(item: QuickItem, e: MouseEvent) {
     quick.run(item, e.shiftKey)
   }
@@ -97,36 +114,48 @@
 
 {#snippet row(item: QuickItem)}
   {@const i = indexOf.get(item.key) ?? -1}
-  <button
-    class="row"
-    class:on={i === active}
-    data-key={item.key}
-    role="option"
-    aria-selected={i === active}
-    tabindex="-1"
-    onmousemove={() => (active = i)}
-    onclick={(e) => choose(item, e)}
-  >
-    <span class="art" class:round={item.group === 'artists'}>
-      {#if item.cover}
-        <img src={offline.src(item.cover, 40)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(item.cover))} />
-      {:else}
-        <Icon name={item.icon} size={18} />
-      {/if}
-      {#if item.service}<span class="src"><SourceIcon service={item.service} size={12} /></span>{/if}
-    </span>
-    <span class="text">
-      <span class="title">{item.title}</span>
-      {#if item.sub}<span class="sub">{item.sub}</span>{/if}
-    </span>
-    {#if i === active}
-      <span class="hints" in:fade={{ duration: 120 }}>
-        {#each QUICK_HINTS[item.hint] as [key, label] (key)}
-          <span class="hint"><kbd>{key}</kbd> {t(label)}</span>
-        {/each}
+  <div class="entry" role="presentation">
+    <button
+      class="row"
+      id="quick-option-{i}"
+      class:on={i === active}
+      data-key={item.key}
+      role="option"
+      aria-selected={i === active}
+      tabindex="-1"
+      onmousemove={() => (active = i)}
+      onclick={(e) => choose(item, e)}
+    >
+      <span class="art" class:round={item.group === 'artists'}>
+        {#if item.cover}
+          <img src={offline.src(item.cover, 40)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(item.cover))} />
+        {:else}
+          <Icon name={item.icon} size={18} />
+        {/if}
+        {#if item.service}<span class="src"><SourceIcon service={item.service} size={12} /></span>{/if}
       </span>
+      <span class="text">
+        <span class="title">{item.title}</span>
+        {#if item.sub}<span class="sub">{item.sub}</span>{/if}
+      </span>
+      {#if item.shortcut}<kbd class="shortcut">{item.shortcut}</kbd>{/if}
+      {#if i === active && !item.shortcut}
+        <span class="hints" in:fade={{ duration: 120 }}>
+          {#each QUICK_HINTS[item.hint] as [key, label] (key)}
+            <span class="hint"><kbd>{key}</kbd> {t(label)}</span>
+          {/each}
+        </span>
+      {/if}
+    </button>
+    {#if item.action}
+      {@const pinned = quick.favorites.has(item.action)}
+      {@const label = pinned ? t('Убрать из избранных действий') : t('Добавить в избранные действия')}
+      <button class="pin" class:pinned aria-pressed={pinned} aria-label={label} aria-keyshortcuts="Alt+Enter"
+        title={label + ' · Alt+Enter'} tabindex="-1" onclick={() => toggleFavorite(item)}>
+        <Icon name="pin" size={16} />
+      </button>
     {/if}
-  </button>
+  </div>
 {/snippet}
 
 <!-- заголовок и строки — прямые потомки .part, чтобы каскад шёл по строкам, а не группами -->
@@ -154,6 +183,7 @@
           role="combobox"
           aria-expanded="true"
           aria-controls="quick-list"
+          aria-activedescendant={flat[active] ? 'quick-option-' + active : undefined}
         />
         {#if shortcut}<kbd class="combo">{shortcut}</kbd>{/if}
       </label>
@@ -181,6 +211,7 @@
       <footer>
         <span><kbd>↑</kbd><kbd>↓</kbd> {t('выбрать')}</span>
         <span><kbd>Tab</kbd> {t('следующий раздел')}</span>
+        {#if flat[active]?.action}<span><kbd>Alt+Enter</kbd> {t('избранное')}</span>{/if}
         <span><kbd>Esc</kbd> {t('закрыть')}</span>
       </footer>
     </div>
@@ -259,8 +290,24 @@
     font-weight: 600;
     color: var(--text-3);
   }
+  .entry {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .pin {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    color: var(--text-2);
+    border-radius: var(--radius-s);
+  }
+  .pin:hover { background: var(--hover); }
+  .pin.pinned { color: var(--accent); background: var(--plate); }
   .row {
-    width: 100%;
+    min-width: 0;
+    flex: 1;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -329,9 +376,10 @@
     color: var(--text-3);
   }
   .hints {
-    flex: none;
+    flex: 0 1 auto;
     display: flex;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 4px 10px;
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
   }
@@ -351,6 +399,11 @@
   kbd + kbd {
     margin-left: 3px;
   }
+  .shortcut {
+    max-width: 46%;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
   .combo {
     flex: none;
   }
@@ -366,7 +419,8 @@
   footer {
     flex: none;
     display: flex;
-    gap: 16px;
+    gap: 6px 16px;
+    flex-wrap: wrap;
     padding: 9px 16px;
     border-top: 1px solid var(--border);
     font-size: calc(12px * var(--fs, 1));

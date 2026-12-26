@@ -1,6 +1,8 @@
 // Горячие клавиши — чистая часть (тесты в hotkeys.test.ts): действия, сочетание из нажатия, подпись,
 // что регистрировать по всей системе при выбранной области.
 
+import { cyrToEn } from './quick-core'
+
 const MODIFIERS = ['Control', 'Alt', 'Shift', 'Meta', 'AltGraph', 'OS']
 
 /** Где действуют сочетания (Приложение → Клавиши): только в окне Sonar · ещё и пока открыто окно поверх
@@ -55,17 +57,49 @@ export const isLocalAction = (id: string) => LOCAL.has(id)
 /** Только по всей системе. */
 export const isOutsideAction = (id: string) => OUTSIDE.has(id)
 
+const VIRTUAL_PUNCTUATION: Record<string, string> = {
+  ' ': 'Space', '-': 'Minus', '=': 'Equal', '+': 'Equal', '/': 'Slash', ',': 'Comma', '.': 'Period',
+  '[': 'BracketLeft', ']': 'BracketRight', ';': 'Semicolon', "'": 'Quote', '`': 'Backquote', '\\': 'Backslash',
+}
+
+/** Экранная клавиатура иногда отдаёт key без code. Предпочитаем фактическую клавишу,
+ *  при её отсутствии принимаем только однозначно распознанные символы и служебные клавиши. */
+export function keyboardCode(e: Pick<KeyboardEvent, 'key' | 'code'>): string {
+  if (e.code && e.code !== 'Unidentified') return e.code
+  if (/^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown|Enter|Tab|F([1-9]|1[0-9]|2[0-4]))$/.test(e.key)) return e.key
+  if (!e.key || e.key.length !== 1) return ''
+  const key = /[а-яёіїєґ]/i.test(e.key) ? cyrToEn(e.key) : e.key
+  if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase()
+  if (/^[0-9]$/.test(key)) return 'Digit' + key
+  return VIRTUAL_PUNCTUATION[key] ?? ''
+}
+
+export type ShortcutTarget = HotkeyAction | 'quick'
+
+/** Проверять до сохранения, в том числе при восстановлении одной строки. */
+export function conflictingShortcut(map: Readonly<Record<string, string>>, quick: string, target: ShortcutTarget, combo: string) {
+  if (!combo) return null
+  if (target !== 'quick' && combo === quick) return 'Быстрое окно'
+  return HOTKEY_ACTIONS.find(action => action.id !== target && map[action.id] === combo)?.title ?? null
+}
+
+/** Увеличение, уменьшение и сброс масштаба обрабатывает окно до разбора команд. */
+export function reservedScaleShortcut(combo: string) {
+  return /^Ctrl\+(?:Shift\+)?(?:Equal|Minus|Digit0|NumpadAdd|NumpadSubtract|Numpad0)$/.test(combo)
+}
+
 /** Сочетание из нажатия: `Ctrl+Alt+KeyL` (коды клавиш — как у `KeyboardEvent.code`, их же ждёт Rust).
  *  `null` — нажат только модификатор или нет ни одного модификатора. Голую клавишу (`Slash`) берём
  *  только с `bare` — для действий внутри окна. */
 export function comboFrom(e: Pick<KeyboardEvent, 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'key' | 'code'>, bare = false): string | null {
-  if (MODIFIERS.includes(e.key) || !e.code) return null
+  const code = keyboardCode(e)
+  if (MODIFIERS.includes(e.key) || !code) return null
   const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win'].filter(Boolean) as string[]
   if (!mods.length && !bare) return null
-  return [...mods, e.code].join('+')
+  return [...mods, code].join('+')
 }
 
-/** В сочетании есть Ctrl, Alt или Win — такое срабатывает и во время набора текста. */
+/** В сочетании есть Ctrl, Alt или Win — можно зарегистрировать по всей системе. */
 export const hasCommandMod = (combo: string) => /(^|\+)(Ctrl|Alt|Win)\+/.test(combo)
 
 /** Одна клавиша без Ctrl, Alt и Win (пробел, `/`, Shift+… тоже): по всей системе её не ставим — она перехватила

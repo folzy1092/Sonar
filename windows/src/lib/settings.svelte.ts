@@ -343,6 +343,8 @@ export const DEFAULTS = {
   } as Record<string, string>,
   /** Быстрое окно (Ctrl+K) — только внутри окна Sonar, от `hotkeys.scope` не зависит; пусто — выключено. */
   'hotkeys.quick': 'Ctrl+KeyK',
+  /** Только идентификаторы действий, без запросов, имён и истории. */
+  'hotkeys.favorites': [] as string[],
   'system.tray': true,
   /** Новинки исполнителей: колокольчик справа сверху и тост «У … вышел …» (lib/new-releases.svelte.ts). */
   'notify.releases': true,

@@ -4,10 +4,11 @@
 import type { IconName } from '../components/icons'
 import { SUBS, TABS, type SettingsTab } from '../pages/settings-section.svelte'
 
-export type QuickGroupId = 'actions' | 'settings' | 'library' | 'history' | 'tracks' | 'artists'
+export type QuickGroupId = 'favorites' | 'actions' | 'settings' | 'library' | 'history' | 'tracks' | 'artists'
 
 /** Порядок и названия групп (ключи перевода). Tab переходит между ними. */
 export const QUICK_GROUPS: readonly { id: QuickGroupId; title: string }[] = [
+  { id: 'favorites', title: 'Избранные действия' },
   { id: 'actions', title: 'Действия' },
   { id: 'settings', title: 'Настройки' },
   { id: 'library', title: 'Медиатека' },
@@ -38,6 +39,10 @@ export type QuickActionId =
   | 'toggle'
   | 'next'
   | 'prev'
+  | 'queue'
+  | 'lyrics'
+  | 'mute'
+  | 'repeat'
   | 'like'
   | 'shuffle'
   | 'wave'
@@ -74,6 +79,10 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
   { id: 'like', title: 'В Любимые / убрать', keywords: ['лайк', 'нравится', 'like', 'favorite'], icon: 'heart' },
   { id: 'shuffle', title: 'Перемешать', keywords: ['shuffle', 'случайно'], icon: 'shuffle' },
   { id: 'wave', title: 'Sonar Mix', keywords: ['волна', 'wave', 'радио'], icon: 'waveform' },
+  { id: 'queue', title: 'Очередь', keywords: ['очередь', 'queue'], icon: 'queue' },
+  { id: 'lyrics', title: 'Текст песни', keywords: ['слова', 'lyrics'], icon: 'textLines' },
+  { id: 'mute', title: 'Без звука', keywords: ['mute', 'громкость'], icon: 'volumeOff' },
+  { id: 'repeat', title: 'Повтор', keywords: ['repeat'], icon: 'repeat' },
   { id: 'sleep_15', title: 'Таймер сна: 15 минут', keywords: ['sleep', 'timer', 'спать'], icon: 'clock' },
   { id: 'sleep_30', title: 'Таймер сна: 30 минут', keywords: ['sleep', 'timer', 'спать'], icon: 'clock' },
   { id: 'sleep_60', title: 'Таймер сна: 1 час', keywords: ['sleep', 'timer', 'спать'], icon: 'clock' },

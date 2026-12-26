@@ -15,7 +15,7 @@ import { lyrics } from '../lyrics/lyrics.svelte'
 import { router } from '../app/router.svelte'
 import { lyricsAvail, sidePane } from '../app/side-pane.svelte'
 import { settingsPanel } from '../pages/settings-section.svelte'
-import { actionFor, comboFrom, globalMap, hasCommandMod, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
+import { actionFor, comboFrom, globalMap, keyboardCode, SEEK_STEP_SEC, spaceAction, takesText, withCombo, withoutCombo, type HotkeyAction } from './hotkeys-core'
 import { clips } from './clips/session.svelte'
 
 export { comboFrom, comboLabel, HOTKEY_ACTIONS, isLocalAction, isOutsideAction, windowOnly, type HotkeyAction, type HotkeyScope } from './hotkeys-core'
@@ -28,9 +28,10 @@ export function effectiveMap(): Record<string, string> {
   return { ...DEFAULTS['hotkeys.map'], ...settings.get('hotkeys.map') }
 }
 
-/** Фокус в поле ввода — голые клавиши и Shift+… там печатают, а не командуют. */
-function typing(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && takesText(target)
+/** При вводе не отнимаем у редактора даже сочетания с модификаторами. */
+export function typing(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (takesText(target)
+    || !!target.closest('[role="textbox"], [role="searchbox"]'))
 }
 
 /** Локальные меню, окна и их кнопки открытия оставляют пробел для обычного действия элемента.
@@ -53,27 +54,37 @@ class Hotkeys {
   /** Клавиша, нажатие которой стало командой: её отпускание не должно «нажать» кнопку в фокусе (пробел, Enter). */
   private eatUp: string | null = null
   private started = false
+  private editing = $state(false)
+  private revision = 0
 
-  init() {
-    if (this.started || !isTauri) return
+  init(listen: typeof onHotkey | null = isTauri ? onHotkey : null) {
+    if (this.started || !listen) return
     this.started = true
-    onHotkey((a) => this.run(a))
+    // Пока редактируют текст внутри Sonar, снимем и системные сочетания. Иначе
+    // RegisterHotKey поглотит ввод ещё до keydown. При уходе в другое окно вернём их.
+    const focused = () => { this.editing = document.hasFocus() && typing(document.activeElement) }
+    focused()
+    document.addEventListener('focusin', focused)
+    document.addEventListener('focusout', () => queueMicrotask(focused))
+    window.addEventListener('focus', focused)
+    window.addEventListener('blur', () => { this.editing = false })
+    listen(a => {
+      if (!this.suspended && !this.editing && this.global[a] && !this.failed.includes(a)) this.run(a)
+    })
     $effect.root(() => {
       $effect(() => {
         if (!settings.loaded) return
-        const map = this.suspended ? {} : globalMap(effectiveMap(), settings.get('hotkeys.scope'), mini.open || mini.overlayOpen)
+        const map = this.suspended || this.editing ? {} : globalMap(effectiveMap(), settings.get('hotkeys.scope'), mini.open || mini.overlayOpen)
         untrack(() => void this.apply(map))
       })
     })
   }
 
   private async apply(map: Record<string, string>) {
+    const revision = ++this.revision
     this.global = map
-    try {
-      this.failed = await api.setHotkeys(map)
-    } catch {
-      this.failed = []
-    }
+    const failed = await api.setHotkeys(map).catch(() => Object.keys(map))
+    if (revision === this.revision && !this.editing) this.failed = failed
   }
 
   /** Нажатие внутри окна (App.svelte). `true` — нажатие стало командой. */
@@ -81,11 +92,11 @@ class Hotkeys {
     if (this.suspended || e.defaultPrevented || e.isComposing) return false
     const combo = comboFrom(e, true)
     if (!combo || (combo === 'Space' && takesSpace(e.target))) return false
-    if (typing(e.target) && !hasCommandMod(combo)) return false
+    if (typing(e.target)) return false
     const action = actionFor(effectiveMap(), combo)
-    if (!action || this.global[action] === combo) return false
+    if (!action || (this.global[action] === combo && !this.failed.includes(action))) return false
     e.preventDefault()
-    this.eatUp = e.code
+    this.eatUp = keyboardCode(e)
     // зажатая клавиша повторяется: громкость и перемотку — пусть, остальное — один раз
     if (e.repeat && !['volume_up', 'volume_down', 'seek_back', 'seek_fwd'].includes(action)) return true
     this.run(action)
@@ -95,19 +106,19 @@ class Hotkeys {
   /** Голый пробел — «Играть / пауза» где бы ни стоял фокус (App.svelte, фаза захвата — раньше кнопок и строк
    *  списка, которые иначе «нажимаются» пробелом). Не трогаем поля ввода, подтверждения и меню. */
   handleSpace(e: KeyboardEvent): boolean {
-    if (this.suspended || e.isComposing || e.code !== 'Space') return false
+    if (this.suspended || e.isComposing || keyboardCode(e) !== 'Space') return false
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false
     if (takesSpace(e.target)) return false
     e.preventDefault()
     e.stopPropagation()
-    this.eatUp = e.code
+    this.eatUp = keyboardCode(e)
     if (!e.repeat) this.run(spaceAction(effectiveMap()))
     return true
   }
 
   /** Отпускание клавиши-команды (App.svelte): пробел на кнопке в фокусе срабатывает на отпускании — гасим. */
   handleKeyUp(e: KeyboardEvent) {
-    if (e.code !== this.eatUp) return
+    if (keyboardCode(e) !== this.eatUp) return
     this.eatUp = null
     e.preventDefault()
   }
@@ -170,13 +181,6 @@ class Hotkeys {
     // то же сочетание у другого действия (или у быстрого окна) — снимаем там, чтобы не было двух на одно
     settings.set('hotkeys.map', withCombo(effectiveMap(), action, combo))
     if (combo && settings.get('hotkeys.quick') === combo) settings.set('hotkeys.quick', '')
-  }
-
-  /** ↻ у строки: сочетание действия — как с завода (если его не занял кто-то ещё). */
-  reset(action: HotkeyAction) {
-    const combo = DEFAULTS['hotkeys.map'][action]
-    const taken = combo && (settings.get('hotkeys.quick') === combo || Object.entries(effectiveMap()).some(([id, c]) => id !== action && c === combo))
-    this.set(action, taken ? '' : combo)
   }
 
   /** «Вернуть по умолчанию»: сочетания команд — как с завода, кроме совпавшего с быстрым окном. */

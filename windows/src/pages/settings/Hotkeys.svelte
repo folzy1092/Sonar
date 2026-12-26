@@ -23,7 +23,10 @@
   } from '../../lib/hotkeys.svelte'
   import { t } from '../../lib/i18n.svelte'
 
-  type Target = HotkeyAction | 'quick'
+  import { conflictingShortcut, keyboardCode, reservedScaleShortcut, type ShortcutTarget as Target } from '../../lib/hotkeys-core'
+  import { confirm } from '../../lib/confirm.svelte'
+  import { toast } from '../../lib/toast.svelte'
+  import { captureLibraryScope } from '../../lib/library-scope'
 
   const SCOPE_HINTS: Record<HotkeyScope, string> = {
     app: 'Сочетания работают, только пока окно Sonar на экране и в фокусе',
@@ -51,7 +54,7 @@
   })
 
   function capture(e: KeyboardEvent) {
-    if (!listening) return
+    if (!listening || e.isComposing) return
     e.preventDefault()
     e.stopPropagation()
     if (e.key === 'Escape') {
@@ -70,17 +73,36 @@
   /** Пробел и Enter «нажимают» кнопку-колпачок на отпускании — после записи сочетания это снова включило бы запись. */
   let eatUp: string | null = null
   function release(e: KeyboardEvent) {
-    if (e.code !== eatUp) return
+    if (keyboardCode(e) !== eatUp) return
     eatUp = null
     e.preventDefault()
     e.stopPropagation()
   }
 
-  function assign(target: Target, combo: string) {
-    eatUp = combo.split('+').at(-1) ?? null
+  function actionName(target: Target) {
+    return target === 'quick' ? t('Быстрое окно') : t(HOTKEY_ACTIONS.find(a => a.id === target)!.title)
+  }
+
+  async function assign(target: Target, combo: string) {
+    eatUp = listening ? combo.split('+').at(-1) ?? null : null
+    listening = null
+    if (reservedScaleShortcut(combo)) {
+      toast.show(t('Это сочетание меняет масштаб окна'))
+      return
+    }
+    const conflict = conflictingShortcut(map, quickCombo, target, combo)
+    if (conflict) {
+      const current = captureLibraryScope()
+      const approved = await confirm.ask({
+        title: t('Переназначить сочетание {keys}?', { keys: comboLabel(combo).join('+') }),
+        text: t('Команда «{before}» останется без сочетания. Оно перейдёт к «{after}».',
+          { before: t(conflict), after: actionName(target) }),
+        yes: t('Переназначить'), no: t('Отмена'),
+      })
+      if (!approved || !current() || conflict !== conflictingShortcut(map, quickCombo, target, combo)) return
+    }
     if (target === 'quick') hotkeys.setQuick(combo)
     else hotkeys.set(target, combo)
-    listening = null
   }
 
   /** Подсказка под строкой: не встало, или где действие не сработает при выбранной области. */
@@ -121,7 +143,7 @@
       {#each HOTKEY_ACTIONS.filter((a) => a.group === g.id) as a (a.id)}
         {@const combo = map[a.id] ?? ''}
         {@const n = note(a.id)}
-        {@render row(a.id, t(a.title), combo, combo !== DEFAULTS['hotkeys.map'][a.id], n, () => hotkeys.reset(a.id))}
+        {@render row(a.id, t(a.title), combo, combo !== DEFAULTS['hotkeys.map'][a.id], n, () => assign(a.id, DEFAULTS['hotkeys.map'][a.id]))}
       {/each}
       {#if g.id === 'nav'}
         {@render row(
@@ -130,7 +152,7 @@
           quickCombo,
           quickCombo !== DEFAULTS['hotkeys.quick'],
           { text: 'Действия, настройки, плейлисты и поиск треков в одном поле' },
-          () => hotkeys.setQuick(DEFAULTS['hotkeys.quick']),
+          () => assign('quick', DEFAULTS['hotkeys.quick']),
         )}
       {/if}
     </div>
@@ -140,7 +162,7 @@
 <p class="hint">{t('Клик по клавише, затем нажми новую. Esc отменяет, Backspace убирает. Одна клавиша (например, пробел) работает только внутри окна Sonar, по всей системе нужен Ctrl, Alt или Win.')}</p>
 
 {#snippet row(id: Target, title: string, combo: string, dirty: boolean, n: { text: string; bad?: boolean } | null, reset: () => void)}
-  <div class="row">
+  <div class="row" data-hotkey={id}>
     <span class="text">
       <b>{title}</b>
       {#if n}<small class:bad={n.bad} transition:slide={{ duration: 180 }}>{t(n.text)}</small>{/if}

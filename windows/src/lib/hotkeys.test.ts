@@ -47,7 +47,7 @@ describe('горячие клавиши', () => {
     expect(comboLabel('Ctrl+Comma')).toEqual(['Ctrl', ','])
   })
 
-  it('при наборе текста срабатывают только сочетания с Ctrl, Alt или Win', () => {
+  it('для системной регистрации нужен Ctrl, Alt или Win', () => {
     expect(hasCommandMod('Ctrl+KeyL')).toBe(true)
     expect(hasCommandMod('Shift+Alt+KeyL')).toBe(true)
     expect(hasCommandMod('Slash')).toBe(false)

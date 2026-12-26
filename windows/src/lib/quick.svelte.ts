@@ -9,6 +9,8 @@ import { openImport } from './import.svelte'
 import { isCollectionLink } from './import'
 import { connected, serviceOf, type ServiceId } from './services'
 import { settings } from './settings.svelte'
+import { hotkeys, effectiveMap, comboLabel } from './hotkeys.svelte'
+import { spaceAction } from './hotkeys-core'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
 import { account } from './account.svelte'
@@ -40,6 +42,8 @@ export interface QuickItem {
   cover: string | null
   service: ServiceId | null
   hint: QuickHint
+  action?: QuickActionId
+  shortcut?: string
   keepOpen?: boolean
   request?: number
   /** `shift` — Shift+Enter: трек — в очередь, плейлист — играть. */
@@ -107,6 +111,9 @@ function runAction(id: QuickActionId, title: string) {
     toast.show(t(title))
   } else if (theme) {
     settings.set('appearance.mode', theme)
+  } else if (id === 'queue' || id === 'lyrics' || id === 'mute' || id === 'repeat') {
+    if (id === 'queue' || id === 'lyrics') leaveOverlays()
+    hotkeys.run(id)
   } else if (page) {
     go(page)
   } else if (id === 'toggle') {
@@ -129,26 +136,37 @@ function runAction(id: QuickActionId, title: string) {
   else if (id === 'offline') offline.set(!offline.on)
 }
 
-/** Подпись действия по текущему состоянию: офлайн-режим включён — «выключить». */
-function actionLabel(a: (typeof QUICK_ACTIONS)[number]): (typeof QUICK_ACTIONS)[number] {
-  return a.id === 'offline' && offline.on ? { ...a, title: OFFLINE_OFF_TITLE } : a
+/** Название описывает действие именно в этом состоянии. Изначальное название остаётся в поиске. */
+function actionLabel(a: (typeof QUICK_ACTIONS)[number]) {
+  if (a.id === 'offline' && offline.on) return OFFLINE_OFF_TITLE
+  if (a.id === 'toggle' && player.current) return player.playing ? 'Пауза' : 'Играть'
+  if (a.id === 'like' && player.current) return library.isLiked(player.current.ref) ? 'Убрать из Любимых' : 'В Любимые'
+  return a.title
 }
 
 function actionItems(): { item: QuickItem; texts: string[] }[] {
-  const actions = QUICK_ACTIONS.map(actionLabel).map((a) => ({
-    item: {
+  const map = effectiveMap()
+  const current = player.current
+  const actions = QUICK_ACTIONS.map(a => {
+    const title = t(actionLabel(a))
+    const command = a.id === 'go_search' ? 'search' : a.id
+    const combo = map[command] || (spaceAction(map) === command ? 'Space' : '')
+    const track = ['toggle', 'like', 'lyrics', 'repeat', 'sleep_track'].includes(a.id)
+    const item: QuickItem = {
       key: `action:${a.id}`,
-      group: 'actions' as const,
-      title: t(a.title),
-      sub: null,
-      icon: a.icon,
+      group: 'actions',
+      action: a.id,
+      shortcut: comboLabel(combo).join('+'),
+      title,
+      sub: track && current ? [current.title, current.artist].filter(Boolean).join(' · ') : null,
+      icon: a.id === 'toggle' && !player.playing ? 'play' : a.icon,
       cover: null,
       service: null,
-      hint: 'run' as const,
+      hint: 'run',
       run: () => runAction(a.id, a.title),
-    },
-    texts: [t(a.title), a.title, ...a.keywords],
-  }))
+    }
+    return { item, texts: [title, t(a.title), a.title, ...a.keywords] }
+  })
   const moods = WAVE_MODES.map((m) => {
     const title = t(WAVE_MOOD_TITLE, { mode: t(m.title) })
     return {
@@ -321,6 +339,18 @@ class Quick {
   searching = $state(false)
   remoteError = $state<string | null>(null)
 
+  favorites = $derived.by(() => {
+    const ids = settings.get('hotkeys.favorites')
+    return new Set(QUICK_ACTIONS.filter(a => Array.isArray(ids) && ids.includes(a.id)).map(a => a.id))
+  })
+
+  toggleFavorite(id: QuickActionId) {
+    const next = new Set(this.favorites)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    settings.set('hotkeys.favorites', [...next])
+  }
+
   private local = $state(false)
   private seq = $state(0)
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -473,7 +503,7 @@ class Quick {
 
   private build(query: string): QuickSection[] {
     const link = linkOf(query)
-    if (link) return offline.on ? [] : [{ id: 'actions', title: t(QUICK_GROUPS[0].title), items: [linkItem(link)] }]
+    if (link) return offline.on ? [] : [{ id: 'actions', title: t('Действия'), items: [linkItem(link)] }]
     const q = normalize(query)
     const pick = (rows: { item: QuickItem; texts: string[] }[], limit: number, music = false) => {
       // Команды и сочетания не угадываем по опечаткам. В музыке сохраняем поиск по инициалам.
@@ -486,9 +516,15 @@ class Quick {
     const history = offline.only(this.history)
     const historyRows = history.map((tr, i) => ({ ref: tr.ref, item: trackItem('history', history, i), texts: [tr.title, tr.artist, `${tr.title} ${tr.artist}`] }))
     const tracks = this.tracks
+    const actions = actionItems()
+    const byId = new Map(actions.map(({ item }) => [item.action, item]))
+    const idle: QuickActionId[] = player.current
+      ? ['toggle', 'like', 'queue', 'next', 'prev', 'lyrics', 'shuffle', 'wave', 'mute', 'repeat', 'settings', 'go_library']
+      : ['go_search', 'go_library', 'wave', 'go_home', 'settings', 'offline', 'go_friends']
     const items: Record<QuickGroupId, QuickItem[]> = {
-      // без запроса — самые частые действия, без настроений и таймеров
-      actions: pick(q ? actionItems() : actionItems().slice(0, LIMIT_IDLE), limit),
+      favorites: q ? [] : [...this.favorites].map(id => ({ ...byId.get(id)!, group: 'favorites' })),
+      actions: q ? pick(actions, limit) : idle.filter(id => !this.favorites.has(id)
+        && PAGES[id] !== router.page && (id !== 'lyrics' || lyrics.hasText)).slice(0, limit).map(id => byId.get(id)!),
       settings: q ? pick(settingItems(), limit) : [],
       library: pick(libraryItems(), limit, true),
       history: pick(uniqueByRef(q ? orderMatches(historyRows, q, r => r.texts) : historyRows), limit, true),
