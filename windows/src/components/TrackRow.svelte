@@ -35,8 +35,9 @@
     /** Строка своего плейлиста — в меню появится «Убрать из плейлиста». */
     playlistId?: string
     itemId?: string
-    /** Строка «Далее» в очереди плеера (номер в upNext) — в меню «Убрать из очереди». */
-    queueAt?: number
+    /** В очереди у двух копий одного трека разные действия. */
+    queueId?: number
+    removable?: boolean
     /** Совместный плейлист: кто добавил трек — маленький аватар перед ❤. */
     addedBy?: PlaylistMember | null
     /** Пояснение вместо колонки альбома (подборки: почему трек здесь). */
@@ -53,12 +54,12 @@
     onplay: () => void
   }
 
-  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
-  const isCurrent = $derived(player.current?.ref === track.ref)
+  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueId, removable, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
+  const isCurrent = $derived(queueId === undefined ? player.current?.ref === track.ref : player.entryIds[player.order[player.pos]] === queueId)
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
   const liked = $derived(library.isLiked(track.ref))
-  const target = $derived({ track, addedAt, playlistId, itemId, queueAt })
+  const target = $derived({ track, addedAt, playlistId, itemId, upcomingId: removable ? queueId : undefined })
   /** Файл с этого компьютера пропал — серая строка «Файл не найден» и «Найти в сервисах». */
   const missing = $derived(isMissingLocal(track))
   /** Скачивание (`docs/OFFLINE.md` §8.2): в очереди, качается, скачано или не скачалось. */

@@ -747,7 +747,15 @@ class Player {
     this.saveState()
   }
 
-  /** Убрать трек из «Далее» (номер в upNext) — меню трека в очереди. */
+  /** Пока меню открыто, строка могла сдвинуться, уйти в «Ранее» или исчезнуть. */
+  removeUpcomingEntry(id: number) {
+    const index = this.entryIds.indexOf(id)
+    if (index < 0) return
+    const at = this.order.indexOf(index, this.pos + 1)
+    if (at > this.pos) this.removeUpcoming(at - this.pos - 1)
+  }
+
+  /** Убрать трек из «Далее» по текущему номеру в upNext. */
   removeUpcoming(upNextIndex: number) {
     const at = this.pos + 1 + upNextIndex
     const idx = this.order[at]
@@ -824,8 +832,9 @@ class Player {
   }
 
   /** Сыграть трек с позиции `p` в порядке воспроизведения (строки «Ранее» и «Далее» в очереди). */
-  async playPos(p: number) {
+  async playPos(p: number, expectedId?: number) {
     if (!Number.isInteger(p) || p < 0 || p >= this.order.length) return
+    if (expectedId !== undefined && this.entryIds[this.order[p]] !== expectedId) return
     this.touch()
     this.finishPlay(true)
     this.pos = p

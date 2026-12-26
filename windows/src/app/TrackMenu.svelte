@@ -407,10 +407,10 @@
 
     {#if view === 'main'}
       {@render item('playNext', t('Следующим'), () => player.addToQueue([opened.track], true))}
-      {#if opened.queueAt !== undefined}
+      {#if opened.upcomingId !== undefined}
         <!-- трек уже в «Далее» — его можно убрать, а не добавить ещё раз -->
-        {@const at = opened.queueAt}
-        {@render item('trash', t('Убрать из очереди'), () => player.removeUpcoming(at))}
+        {@const id = opened.upcomingId}
+        {@render item('trash', t('Убрать из очереди'), () => player.removeUpcomingEntry(id))}
       {:else}
         {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
       {/if}
