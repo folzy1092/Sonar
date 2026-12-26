@@ -294,6 +294,7 @@ function setup(over: Setup = {}) {
     setEnabled: (v: boolean) => (enabled = v),
     /** Как `remoteFlags.off('blend')` у хоста плеера. */
     setRemotelyOff: (v: boolean) => (remotelyOff = v),
+    upgrade: (ref: string) => { const a = analyses.get(ref)!; analyses.set(ref, { ...a, version: a.version + 1 }) },
     setNext: (ref: string) => (nextRef = ref),
     setVocal: (v: BlendVocalSnapshot | undefined) => { vocal = v },
   }
@@ -915,6 +916,22 @@ describe('musical timing inputs', () => {
     expect(s.log.promoted).toHaveLength(0)
     await s.toPreroll()
     expect(s.ctl.previewChoices()).toEqual([])
+  })
+
+  it('переход на новую карту влияет на план только до подготовки второй деки', async () => {
+    const s = setup()
+    await s.advance(STEP)
+    const old = s.ctl.next
+    expect(old).not.toBeNull()
+    s.upgrade('a')
+    await s.advance(STEP)
+    expect(s.ctl.next).not.toBe(old)
+    await s.toPreroll()
+    const planned = s.ctl.next
+    s.upgrade('b')
+    await s.advance(STEP)
+    expect(s.ctl.next).toBe(planned)
+    expect(s.log.loads).toBe(1)
   })
 
   it('не снимает уже подготовленную B после поздней строки и оценки', async () => {

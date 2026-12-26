@@ -758,7 +758,8 @@ export const api = {
   storageUsage: () => call<StorageUsage>('storage_usage'),
   clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all') => call<void>('clear_storage', { kind }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
-  blendSource: (trackRef: string) => call<BlendSource>('blend_source', { trackRef }),
+  blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
+  blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),
   /** Коррекция наушников AutoEq (сервер, без входа; PACK_2 §2): поиск модели и её фильтры. */
   eqHeadphones: (query: string) => call<{ items: import('../player/headphones').HeadphoneHit[] }>('eq_headphones', { query }),

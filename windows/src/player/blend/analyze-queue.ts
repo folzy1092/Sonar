@@ -15,12 +15,14 @@ export interface AnalyzeDeps {
   /** Готовые анализы из базы — любой версии, отбор здесь. */
   load(refs: string[]): Promise<Record<string, BlendAnalysis>>
   /** Скачать, декодировать и посчитать. */
-  compute(ref: string): Promise<BlendAnalysis>
+  compute(ref: string, signal: AbortSignal): Promise<BlendAnalysis>
   save(a: BlendAnalysis): Promise<void>
 }
 
 interface Job {
   generation: number
+  abort: AbortController
+  pinned: boolean
   ref: string
   priority: AnalyzePriority
   promise: Promise<BlendAnalysis | null>
@@ -62,7 +64,7 @@ export class AnalyzeQueue {
   }
 
   private active(ref: string) {
-    for (const job of this.running) if (job.ref === ref && job.generation === this.generation) return job
+    for (const job of this.running) if (job.ref === ref && !job.abort.signal.aborted && job.generation === this.generation) return job
   }
 
   pending(ref: string): boolean {
@@ -71,19 +73,43 @@ export class AnalyzeQueue {
 
   /** Анализ трека: из памяти, базы или посчитать. `null` — не вышло (причина — `failure`). */
   request(ref: string, priority: AnalyzePriority = 'now'): Promise<BlendAnalysis | null> {
+    return this.enqueue(ref, priority, true)
+  }
+
+  /** При быстром листании отменяем только автоматические запросы без других слушателей. */
+  follow(now?: string, next?: string): void {
+    const wanted = new Set([now, next])
+    for (const job of this.running) {
+      if (!job.pinned && !wanted.has(job.ref)) job.abort.abort()
+    }
+    for (let i = this.waiting.length - 1; i >= 0; i--) {
+      const job = this.waiting[i]
+      if (job.pinned || wanted.has(job.ref)) continue
+      this.waiting.splice(i, 1)
+      job.resolve(null)
+    }
+    for (const ref of wanted) if (ref) void this.enqueue(ref, 'now', false)
+  }
+
+  private enqueue(ref: string, priority: AnalyzePriority, pinned: boolean): Promise<BlendAnalysis | null> {
     const hit = this.ready.get(ref)
     if (hit?.version === ANALYSIS_VERSION) return Promise.resolve(hit)
     if (this.failed.has(ref)) return Promise.resolve(hit ?? null)
     const live = this.active(ref)
-    if (live) return live.promise
+    if (live) {
+      live.pinned ||= pinned
+      if (priority === 'now') live.priority = 'now'
+      return live.promise
+    }
     const queued = this.waiting.find((j) => j.ref === ref)
     if (queued) {
+      queued.pinned ||= pinned
       if (priority === 'now' && queued.priority === 'party') this.promote(queued)
       return queued.promise
     }
     let resolve!: Job['resolve']
     const promise = new Promise<BlendAnalysis | null>((r) => (resolve = r))
-    const job: Job = { ref, priority, promise, resolve, generation: this.generation }
+    const job: Job = { ref, priority, promise, resolve, generation: this.generation, pinned, abort: new AbortController() }
     if (priority === 'now') this.waiting.splice(this.firstParty(), 0, job)
     else this.waiting.push(job)
     this.pump()
@@ -129,6 +155,7 @@ export class AnalyzeQueue {
   /** Хранилище очищено: память тоже. Идущие задачи доработают, но ничего не запишут. */
   reset(): void {
     this.generation++
+    for (const job of this.running) job.abort.abort()
     this.ready.clear()
     this.failed.clear()
     for (const job of this.waiting.splice(0)) job.resolve(null)
@@ -148,7 +175,11 @@ export class AnalyzeQueue {
 
   private pump(): void {
     while (this.running.size < this.concurrency && this.waiting.length > 0) {
-      const job = this.waiting.shift() as Job
+      // До удаления временного файла прежней задачей этот ref занят, даже после abort.
+      const occupied = new Set(Array.from(this.running, job => job.ref))
+      const index = this.waiting.findIndex(j => !occupied.has(j.ref))
+      if (index < 0) break
+      const [job] = this.waiting.splice(index, 1)
       this.running.add(job)
       void this.run(job)
     }
@@ -159,12 +190,12 @@ export class AnalyzeQueue {
     let result: BlendAnalysis | null = null
     let error = 'unknown'
     try {
-      result = await this.obtain(job.ref, gen)
+      result = await this.obtain(job.ref, gen, job.abort.signal)
     } catch (err) {
       error = err instanceof Error ? err.message : String(err)
     }
     this.running.delete(job)
-    const current = gen === this.generation
+    const current = gen === this.generation && !job.abort.signal.aborted
     if (current && result) this.ready.set(job.ref, result)
     else if (current) this.failed.set(job.ref, error)
     job.resolve(current ? result ?? this.ready.get(job.ref) ?? null : null)
@@ -172,8 +203,9 @@ export class AnalyzeQueue {
     this.pump()
   }
 
-  private async obtain(ref: string, gen: number): Promise<BlendAnalysis> {
+  private async obtain(ref: string, gen: number, signal: AbortSignal): Promise<BlendAnalysis> {
     const stored = this.ready.get(ref) ?? (await this.deps.load([ref]))[ref]
+    signal.throwIfAborted()
     if (gen !== this.generation) throw new Error('Анализ отменён')
     if (compatible(stored, ref)) {
       if (stored.version === ANALYSIS_VERSION) return stored
@@ -183,7 +215,8 @@ export class AnalyzeQueue {
         this.onChange()
       }
     }
-    const a = await this.deps.compute(ref)
+    const a = await this.deps.compute(ref, signal)
+    signal.throwIfAborted()
     if (a.ref !== ref || a.version !== ANALYSIS_VERSION) throw new Error('Неизвестная карта трека')
     this.computed++
     if (gen === this.generation) await this.deps.save(a)

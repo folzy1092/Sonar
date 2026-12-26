@@ -146,7 +146,7 @@ class PartyStore {
       this.#scores = new Map()
       this.#scoresFor = optsKey
     }
-    const key = `${curRef}>${next.ref}`
+    const key = JSON.stringify([curRef, a.version, next.ref, next.version])
     const known = this.#scores.get(key)
     if (known !== undefined) return known
     const score = plan(a, next, opts)[0]?.score ?? 0

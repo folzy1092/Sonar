@@ -307,7 +307,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     // После начала загрузки B меняем стык только по команде слушателя.
     if (this.phase === 'prerolling' && this.pair?.key.startsWith(intent)) return true
     const vocalsB = settings.timing?.mode === 'auto' ? this.host.vocals?.(c.b.ref) : undefined
-    const key = intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings, this.host.feedbackRevision?.()])
+    const key = intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings, this.host.feedbackRevision?.(),
+      this.host.analysis(c.a.ref)?.version, this.host.analysis(c.b.ref)?.version])
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null
     if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing !== key)) this.drop()
