@@ -94,8 +94,13 @@ with sync_playwright() as pw:
     print('superseded cards and offline replies ignored, same link explicitly retried once')
 
     field=load('edges')
+    # T01. Сочетание не захватывает ввод, пока владелец печатает в поиске.
+    field.focus()
     page.keyboard.press('Control+k')
     quick=page.get_by_role('combobox')
+    assert field.evaluate('(el)=>document.activeElement===el') and not quick.count()
+    field.blur()
+    page.keyboard.press('Control+k')
     quick.fill('Север')
     hit=page.locator('[data-key="tracks:sc:76"] .title')
     hit.wait_for()
