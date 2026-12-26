@@ -192,7 +192,7 @@ struct PlaylistScreen: View {
         }
     }
 
-    private var page: some View {
+    private var playlistContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 artwork
@@ -250,6 +250,10 @@ struct PlaylistScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+    }
+
+    private var observedPlaylist: some View {
+        playlistContent
         .animation(Motion.spring, value: editing)
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
@@ -264,6 +268,10 @@ struct PlaylistScreen: View {
             // свой плейлист удалили (здесь или синком) — назад
             if gone, case .sonar = source { dismiss() }
         }
+    }
+
+    private var playlistWithAlerts: some View {
+        observedPlaylist
         .alert(t("Переименовать"), isPresented: $renaming) {
             TextField(t("Название"), text: $nameDraft)
             Button(t("Отмена"), role: .cancel) {}
@@ -334,6 +342,10 @@ struct PlaylistScreen: View {
         } message: {
             Text(t("Он пропадёт из твоей медиатеки, а твои треки в нём останутся у остальных."))
         }
+    }
+
+    private var page: some View {
+        playlistWithAlerts
         .sheet(item: Binding(get: { inviteFor.map(InviteTarget.init) }, set: { inviteFor = $0?.id })) { target in
             InviteFriendSheet(playlistID: target.id, already: Set(own?.collaborators ?? [])) { message in
                 inviteFor = nil
