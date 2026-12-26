@@ -279,7 +279,7 @@ private fun RootContent(
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     // AnimatedVisibility сохраняет старую композицию до конца exit. Быстрое повторное
     // открытие из мини-плеера или по ссылке должно получить новый жест с нулевым сдвигом.
-    var playerPresentation by remember { mutableIntStateOf(0) }
+    var playerPresentation by rememberSaveable { mutableIntStateOf(0) }
     fun openPlayer() {
         if (!playerOpen) {
             playerPresentation++

@@ -37,18 +37,20 @@ import com.folzy.sonar.ui.theme.Ctl
  * пересоздаться — без этого лист пропал бы, а результат выбора остался без получателя (пустой файл).
  */
 @Stable
-class ListToolsState(exporting: Boolean = false, finding: Boolean = false, converting: Boolean = false) {
+class ListToolsState(
+    exporting: Boolean = false, finding: Boolean = false, converting: Boolean = false, building: Boolean = false,
+) {
     var exporting by mutableStateOf(exporting)
     var finding by mutableStateOf(finding)
     var converting by mutableStateOf(converting)
 
-    /** Лист «Собрать сет» — не сохраняется: сет живёт в памяти приложения, после пересоздания активности он пуст. */
-    var building by mutableStateOf(false)
+    /** Поворот сохраняет сет в памяти приложения. После выгрузки процесса проверяем наличие треков. */
+    var building by mutableStateOf(building)
 
     companion object {
         val Saver: Saver<ListToolsState, Any> = listSaver(
-            save = { listOf(it.exporting, it.finding, it.converting) },
-            restore = { ListToolsState(exporting = it[0], finding = it[1], converting = it[2]) },
+            save = { listOf(it.exporting, it.finding, it.converting, it.building) },
+            restore = { ListToolsState(exporting = it[0], finding = it[1], converting = it[2], building = it.getOrNull(3) == true) },
         )
     }
 }

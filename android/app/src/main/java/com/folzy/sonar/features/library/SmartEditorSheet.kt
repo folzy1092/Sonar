@@ -35,6 +35,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ import com.folzy.sonar.core.smart.SmartIs
 import com.folzy.sonar.core.smart.SmartMatch
 import com.folzy.sonar.core.smart.SmartOutcome
 import com.folzy.sonar.core.smart.SmartRules
+import com.folzy.sonar.core.smart.SmartRulesJson
 import com.folzy.sonar.core.smart.SmartRunner
 import com.folzy.sonar.core.smart.SmartSort
 import com.folzy.sonar.core.smart.SmartSortBy
@@ -118,6 +121,25 @@ private const val SECONDS_IN_MINUTE = 60.0
 data class SmartDraft(val editing: String?, val name: String, val rules: SmartRules) {
     companion object {
         val blank: SmartDraft get() = SmartDraft(editing = null, name = "", rules = SmartRules.blank)
+
+        /** В Bundle попадают имя и правила, без списка найденных треков. */
+        internal fun encode(draft: SmartDraft) = arrayListOf(
+            draft.editing.orEmpty(), draft.name, SmartRulesJson.encode(draft.rules).toString(),
+        )
+
+        internal fun decodeRules(raw: String): SmartRules? {
+            val json = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw) }.getOrNull() ?: return null
+            return SmartRulesJson.decode(json)
+        }
+
+        internal fun decode(parts: List<String>): SmartDraft? {
+            if (parts.size != 3) return null
+            return SmartDraft(parts[0].takeIf(String::isNotEmpty), parts[1], decodeRules(parts[2]) ?: return null)
+        }
+
+        val saver = Saver<SmartDraft?, ArrayList<String>>(
+            save = { draft -> draft?.let(::encode) }, restore = ::decode,
+        )
     }
 }
 
@@ -137,8 +159,14 @@ private val SortTitles = listOf(
 fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () -> Unit) {
     val store = SonarApp.smart
     val editing = draft.editing
-    var name by remember { mutableStateOf(draft.name) }
-    var rules by remember { mutableStateOf(draft.rules) }
+    var name by rememberSaveable(editing) { mutableStateOf(draft.name) }
+    val rulesSaver = remember {
+        Saver<SmartRules, String>(
+            save = { SmartRulesJson.encode(it).toString() },
+            restore = { SmartDraft.decodeRules(it) },
+        )
+    }
+    var rules by rememberSaveable(editing, stateSaver = rulesSaver) { mutableStateOf(draft.rules) }
     val history by produceState(SmartHistory(emptyList())) { value = withContext(Dispatchers.Default) { SmartRunner.history(SonarApp.playLog) } }
     val liked by SonarApp.library.liked.collectAsState()
     val likedAt by SonarApp.library.likedAt.collectAsState()
@@ -175,6 +203,7 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetMaxWidth = 720.dp,
         containerColor = Theme.background,
     ) {
         Column(Modifier.navigationBarsPadding().imePadding().fillMaxHeight()) {

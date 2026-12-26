@@ -4,7 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,9 +71,10 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetMaxWidth = 680.dp,
         containerColor = playerSurfaceTint(PlayerSurfaceRole.Queue),
     ) {
-        Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).navigationBarsPadding()) {
+        Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).safeDrawingPadding()) {
             Text(
                 text = PlayerContext.label(state.contextLabel, t("Очередь")),
                 style = TypeScale.sub.style(),

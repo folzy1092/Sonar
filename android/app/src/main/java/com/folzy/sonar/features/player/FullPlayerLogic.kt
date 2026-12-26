@@ -27,6 +27,10 @@ object PlayerTime {
 
 }
 
+/** Ширина уже без выреза и навигационной панели. В узкой половине окна оставляем портретную раскладку. */
+internal fun splitPlayer(widthDp: Float, heightDp: Float): Boolean =
+    widthDp >= 720f || (widthDp >= 560f && widthDp > heightDp)
+
 internal enum class PlayerFooterLayout { Inline, SeparateFooter, StackedTimes }
 
 /** Leave both marks their full measured width before assigning the center slot. */

@@ -1,6 +1,8 @@
 package com.folzy.sonar.features.player.blend
 
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,9 +71,10 @@ private const val SECONDARY_HEIGHT_DP = 40
 @Composable
 fun SetBuilderSheet(onDismiss: () -> Unit) {
     val store = SonarApp.blendSets
-    // сет живёт, пока лист открыт (как `.onDisappear { store.close() }`)
-    DisposableEffect(Unit) { onDispose { store.close() } }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
+    val activity = LocalActivity.current
+    // Поворот меняет только окно. Анализ, кривая и порядок остаются у того же стора.
+    DisposableEffect(activity) { onDispose { if (activity?.isChangingConfigurations != true) store.close() } }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetMaxWidth = 720.dp, containerColor = Theme.background) {
         SetBuilderContent(onDismiss)
     }
 }
@@ -94,21 +97,38 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
         Modifier.fillMaxWidth().navigationBarsPadding().padding(start = Sp.gutter, end = Sp.gutter, bottom = Sp.s5),
         verticalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
-        Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BlendLabel(t("Кривая энергии"))
-        Curves(selected = state.curve, onPick = store::setCurve)
-        BlendScreensLogic.cutNote(state.cut, SetBuilder.MAX_TRACKS)?.let {
-            Text(it, style = TypeScale.meta.style(), color = Theme.textTertiary)
-        }
-        if (state.analyzing) {
-            Analyzing(state.done, state.total)
-        } else if (result != null) {
-            BlendScreensLogic.setSummary(result)?.let {
-                Text(it, style = TypeScale.small.style(), color = if (result.jumps > 0) Theme.text else Theme.textSecondary)
+        val header: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BlendLabel(t("Кривая энергии"))
+                Curves(selected = state.curve, onPick = store::setCurve)
+                BlendScreensLogic.cutNote(state.cut, SetBuilder.MAX_TRACKS)?.let {
+                    Text(it, style = TypeScale.meta.style(), color = Theme.textTertiary)
+                }
+                if (state.analyzing) {
+                    Analyzing(state.done, state.total)
+                } else if (result != null) {
+                    BlendScreensLogic.setSummary(result)?.let {
+                        Text(it, style = TypeScale.small.style(), color = if (result.jumps > 0) Theme.text else Theme.textSecondary)
+                    }
+                }
             }
-            val rows = store.rows(result)
-            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = LIST_MAX_HEIGHT_DP.dp)) {
-                itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
+        }
+        // На низком экране заголовок прокручивается вместе с треками, кнопки остаются доступны.
+        val rows = result?.let { store.rows(it) }.orEmpty()
+        BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            if (maxHeight < 400.dp) {
+                LazyColumn {
+                    item(key = "builder-controls") { header() }
+                    itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                    header()
+                    LazyColumn(Modifier.heightIn(max = LIST_MAX_HEIGHT_DP.dp)) {
+                        itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
+                    }
+                }
             }
         }
         if (blendOff) {
