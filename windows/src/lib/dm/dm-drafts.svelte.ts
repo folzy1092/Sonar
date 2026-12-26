@@ -11,7 +11,7 @@ class Draft {
 
   private retry?: { id: string; body: string }
 
-  // Отправка могла дойти до сервера до тайм-аута. Повтор того же содержимого
+  // Сервер мог принять сообщение до тайм-аута. Повтор того же содержимого
   // использует прежний id. После успешной отправки одинаковый текст допустим снова.
   submission(text: string, attachments: DMAttachment[], create: () => string) {
     const body = JSON.stringify([text, attachments, this.replyTo])
