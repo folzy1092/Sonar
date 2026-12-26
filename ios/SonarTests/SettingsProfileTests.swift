@@ -182,6 +182,34 @@ final class SettingsProfileTests: XCTestCase {
         XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
     }
 
+    @MainActor
+    func testV2RoundTripsPresetNamesWithBrackets() throws {
+        let suite = "preset-punctuation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(storage: defaults)
+        let gains = Array(repeating: 2.0, count: 12)
+        let first = EqualizerUserPresets.adding(#"Бас "[, }""#, gains: gains, to: [])
+        let presets = EqualizerUserPresets.adding("Вечер, ]", gains: gains, to: first)
+        XCTAssertEqual(presets.first?.name, "Вечер, ]")
+        let key = EqualizerUserPresets.key
+        store.set(key, .string(EqualizerUserPresets.encode(presets)))
+        let data = try SettingsFileV2.export(store)
+        store.reset()
+        store.apply(try XCTUnwrap(SettingsProfile(file: data)))
+        let imported = EqualizerUserPresets.parse(store.string(key))
+        XCTAssertEqual(imported.map(\.name), ["Вечер, ]", #"Бас "[, }""#])
+        XCTAssertEqual(imported.first?.gains, gains)
+        store.clearProfile()
+        XCTAssertTrue(EqualizerUserPresets.parse(store.string(key)).isEmpty)
+
+        let raw = String(decoding: data, as: UTF8.self)
+        for bad in ["a/b", #"a\\b"#, "a:b", "a@b", #"a\nb"#] {
+            let invalid = raw.replacingOccurrences(of: "Вечер, ]", with: bad)
+            XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
+        }
+    }
+
     func testInvalidV2IsRejectedAsAWhole() {
         for extra in [#""profile.name","x""#, #""appearance.mode","dark""#, #""audio.eq",[1,2]"#,
                       #""audio.eq_enabled",1"#, #""player.surface_opacity",4"#, #""audio.eq",{}"#] {

@@ -154,7 +154,7 @@ enum SettingsFileV2 {
 
     private static func checked(_ presets: [Preset]) -> Bool {
         var names: Set<String> = []
-        let denied = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:@[]{}"))
+        let denied = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:@"))
         return presets.count <= 128 && presets.allSatisfy { p in
             (1...EqualizerUserPresets.maxName).contains(p.name.utf16.count)
                 && p.name == p.name.trimmingCharacters(in: .whitespacesAndNewlines)
