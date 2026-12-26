@@ -119,6 +119,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var showVersions by remember(playlist.id) { mutableStateOf(false) }
     var undoImport by remember(playlist.id) { mutableStateOf<ImportUndo?>(null) }
     val tools = rememberListToolsState()
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
@@ -138,8 +139,10 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
         PopupMenu(
             expanded = menu,
             onDismiss = { menu = false },
-            items = listOf(
+            items = listOfNotNull(
                 MenuItem(t("Переименовать"), onClick = { renaming = true }),
+                if (playlist.owner == null && !playlist.isCollab)
+                    MenuItem(t("Версии плейлиста"), onClick = { showVersions = true }) else null,
                 MenuItem(
                     label = if (playlist.hidden) t("Показать в «Все»") else t("Скрыть из «Все»"),
                     onClick = {
@@ -158,6 +161,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
         )
     }
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo)
+    if (showVersions) PlaylistVersionsSheet(store, playlist, owner) { showVersions = false }
     undoImport?.let { preview ->
         ImportUndoDialog(
             preview,

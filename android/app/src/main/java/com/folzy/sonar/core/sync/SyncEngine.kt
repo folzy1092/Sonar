@@ -49,6 +49,9 @@ interface SyncAdapter {
      */
     fun apply(change: SyncChange, journal: SyncJournalView): Boolean
 
+    /** Локальная правка остаётся приоритетной, входящую альтернативу можно сохранить для сравнения. */
+    fun conflict(change: SyncChange, journal: SyncJournalView) = Unit
+
     /**
      * Применить несколько живых изменений разом (возврат лайков, которые защита от массового удаления не дала снять):
      * адаптер, который умеет, пишет хранилище один раз. Вернёт, сколько строк хранилище приняло.
@@ -472,7 +475,12 @@ class SyncEngine(
             val key = SyncKey(change.type, change.key)
             // новая версия строки снимает старое ожидание картинки (повтор с rev 0 — не новая версия)
             if (change.rev > 0 || change.value is JsonNull) state.clearBlob(key)
-            if (state.isPending(key)) continue
+            if (state.isPending(key)) {
+                if (state.value(key) != change.value && blobRefOf(change) == null) {
+                    adapters.firstOrNull { change.type in it.types }?.conflict(change, state)
+                }
+                continue
+            }
             val stub = blobRefOf(change)
             if (stub != null) {
                 state.setBlob(key, stub) // значение придёт отдельно (`fetchBlobs`), строку не трогаем

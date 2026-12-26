@@ -202,7 +202,7 @@ class SonarApp : Application() {
     val playlists: PlaylistStore by lazy {
         PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also {
             it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) }
-            it.importProfile = { accountStore.user?.id }
+            it.importProfile = { (accountStore.state.value as? AccountState.SignedIn)?.user?.id }
         }
     }
 
