@@ -1,5 +1,7 @@
 // Испанский словарь (pages): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Показать ещё': 'Mostrar más',
+  'Больше результатов нет': 'No hay más resultados',
   '{n} подп.': '{n} seguid.',
   '{service} не подключена': '{service} no está conectada',
   '{service} не подключён': '{service} no está conectado',

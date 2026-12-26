@@ -1,6 +1,6 @@
 <script lang="ts">
   // «Вкладки в заголовке» (tabs.style = titlebar, COMMUNITY Э2): полоса над карточкой — знак, разделы словами,
-  // посередине поле поиска-команд (открывает Ctrl+K), справа настройки, аватар и кнопки окна. Пустое место полосы —
+  // посередине переход к поиску, справа настройки, аватар и кнопки окна. Пустое место полосы —
   // за него окно таскается (двойной клик — развернуть, это делает сам Tauri). Узкое окно — слова сворачиваются в значки.
   import NavIcon from '../components/NavIcon.svelte'
   import Icon from '../components/Icon.svelte'
@@ -10,7 +10,7 @@
   import { router } from './router.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { settings } from '../lib/settings.svelte'
-  import { quick } from '../lib/quick.svelte'
+  import { search } from './search.svelte'
   import { comboLabel } from '../lib/hotkeys-core'
   import { indicator } from '../lib/indicator'
   import { t } from '../lib/i18n.svelte'
@@ -41,9 +41,9 @@
     {/each}
   </nav>
   <div class="mid" data-tauri-drag-region>
-    <button class="find" data-onboard-tip="search" onclick={() => quick.show()}>
+    <button class="find" data-onboard-tip="search" onclick={() => { settingsPanel.close(); router.go('search'); search.focusRequest++ }}>
       <Icon name="search" size={16} />
-      <span class="hint">{t('Трек, исполнитель, команда…')}</span>
+      <span class="hint">{t('Что включить?')}</span>
       {#if keys.length}<span class="keys">{#each keys as k (k)}<kbd>{k}</kbd>{/each}</span>{/if}
     </button>
   </div>

@@ -21,7 +21,7 @@
   // недавнее под пустым полем: открывается кликом по полю, закрывается кликом мимо (или выбором)
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
-  const showRecent = $derived(open && !search.query.trim() && searchHistory.items.length > 0)
+  const showRecent = $derived(!offline.on && open && !search.query.trim() && searchHistory.items.length > 0)
 
   // Серая подсказка-дописывание (lib/autocomplete.ts): слой под полем, Tab / → — принять.
   let input: HTMLInputElement | undefined = $state()
@@ -78,6 +78,13 @@
       dismissedFor = search.query
     } else if (e.key === 'Escape') escape()
   }
+
+  $effect(() => {
+    search.focusRequest
+    input?.focus({ preventScroll: true })
+  })
+
+  $effect(() => searchHistory.syncSession())
 
   onMount(() => {
     const outside = (e: MouseEvent) => {
@@ -151,7 +158,7 @@
         onscroll={syncCaret}
         onfocus={() => {
           focused = true
-          autocompleteSource.ensure()
+          if (!offline.on) autocompleteSource.ensure()
           syncCaret()
         }}
         onblur={() => (focused = false)}
@@ -162,7 +169,7 @@
         }}
         onclick={() => {
           open = true
-          void searchHistory.load()
+          if (!offline.on) void searchHistory.load()
         }}
       />
     </span>

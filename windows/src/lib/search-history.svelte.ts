@@ -1,5 +1,6 @@
 // История поиска (локально, store/search.rs): запросы и открытые из поиска результаты. Показывается
 // под строкой поиска, когда поле пустое; чистится там же и в «Хранилище».
+import { account } from './account.svelte'
 import { api } from './api'
 
 export interface SearchEntry {
@@ -15,26 +16,42 @@ export interface SearchEntry {
 class SearchHistory {
   items = $state<SearchEntry[]>([])
   private loaded = false
+  private generation = 0
+  private session = -1
+
+  syncSession() {
+    if (this.session === account.sessionGeneration) return
+    this.session = account.sessionGeneration
+    this.generation++
+    this.loaded = false
+    this.items = []
+  }
 
   async load(force = false) {
+    this.syncSession()
     if (this.loaded && !force) return
+    const request = ++this.generation
     this.loaded = true
     try {
-      this.items = await api.searchHistory(20)
+      const rows = await api.searchHistory(20)
+      if (request === this.generation && this.session === account.sessionGeneration) this.items = rows
     } catch {
-      this.items = []
+      if (request === this.generation) this.loaded = false
     }
   }
 
   /** Записать и сразу показать наверху (повтор — без дубля, как в базе). */
   add(e: SearchEntry) {
     if (e.kind === 'query' && !e.query.trim()) return
+    this.syncSession()
+    this.generation++
     const same = (x: SearchEntry) => (e.kind === 'query' ? x.kind === 'query' && x.query.toLowerCase() === e.query.trim().toLowerCase() : x.kind === e.kind && x.ref === e.ref)
     this.items = [{ ...e, query: e.query.trim() }, ...this.items.filter((x) => !same(x))].slice(0, 20)
     void api.addSearchHistory(e).catch(() => {})
   }
 
   async clear() {
+    this.generation++
     this.items = []
     await api.clearSearchHistory().catch(() => {})
   }

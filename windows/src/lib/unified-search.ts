@@ -115,11 +115,11 @@ function mergeBy<T>(lists: (T[] | undefined)[], key: (x: T) => string): T[] {
   return out
 }
 
-/** Артисты, альбомы и плейлисты сервисов — тем же порядком; артист и альбом склеиваются по имени. */
+/** Артисты, альбомы и плейлисты сервисов — тем же порядком; одноимённых артистов различаем по ref. */
 export function mergeMore(byService: Partial<Record<ServiceId, SearchMore>>, order: readonly ServiceId[]): SearchMore {
   const lists = order.map((id) => byService[id])
   return {
-    artists: mergeBy<Artist>(lists.map((m) => m?.artists), (a) => normalizeName(a.name)),
+    artists: mergeBy<Artist>(lists.map((m) => m?.artists), (a) => a.ref),
     albums: mergeBy<Album>(lists.map((m) => m?.albums), (a) => `${normalizeName(a.title)}\u0000${mainArtist(a.artist)}`),
     playlists: mergeBy<ServicePlaylist>(lists.map((m) => m?.playlists), (p) => p.ref),
   }

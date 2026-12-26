@@ -1,5 +1,6 @@
 // Немецкий словарь (ctrlk): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Все результаты по «{query}»': 'Alle Ergebnisse für „{query}“',
   'Действия': 'Aktionen',
   'Таймер сна: 15 минут': 'Schlaf-Timer: 15 Minuten',
   'Таймер сна: 30 минут': 'Schlaf-Timer: 30 Minuten',

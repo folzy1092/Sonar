@@ -1,5 +1,7 @@
 // Немецкий словарь (pages): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Показать ещё': 'Mehr anzeigen',
+  'Больше результатов нет': 'Keine weiteren Ergebnisse',
   '{n} подп.': '{n} Follower',
   '{service} не подключена': '{service} ist nicht verbunden',
   '{service} не подключён': '{service} ist nicht verbunden',

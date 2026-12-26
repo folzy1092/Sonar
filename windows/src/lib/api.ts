@@ -207,6 +207,14 @@ export interface SmartPreview {
   error: 'invalid' | 'source_missing' | null
 }
 
+export type SearchItems = SearchMore & { tracks: Track[] }
+export type SearchKind = keyof SearchItems
+export interface SearchPage {
+  items: SearchItems
+  nextCursor: number | null
+  exhausted: boolean
+}
+
 export interface SearchMore {
   artists: Artist[]
   albums: Album[]
@@ -547,6 +555,7 @@ export const api = {
   cancelLogin: () => call<void>('cancel_login'),
   disconnectService: (service: Service) => call<void>('disconnect_service', { service }),
 
+  searchPage: (q: string, kind: SearchKind, cursor: number) => call<SearchPage>('search_page', { q, src: 'sc', kind, cursor }),
   search: (q: string, src: Source, limit = 30) => call<Track[]>('search', { q, src, limit }),
   /** `track` — трек из интерфейса: по нему ищется замена, если свой сервис его не отдаёт. */
   streamUrl: (trackRef: string, track?: Track) => call<StreamUrl>('stream_url', { trackRef, track: track ?? null }),

@@ -1,0 +1,52 @@
+"""R7. Настоящая страница поиска на синтетических страницах, без сети."""
+import os
+from playwright.sync_api import expect, sync_playwright
+
+url = os.getenv("SONAR_FIXTURE", "http://127.0.0.1:5287").rstrip("/") + "/tests/search/preview.html"
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), args=["--disable-gpu", "--no-proxy-server"])
+    page = browser.new_page(viewport={"width": 1280, "height": 720}, locale="ru", reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda err: (errors.append(str(err)), print(err)))
+    page.route("https://**", lambda route: route.abort())
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_function("!!window.fixture", timeout=60000)
+    run = page.evaluate
+
+    def button(label):
+        return page.get_by_role("button", name=label, exact=True)
+
+    run("fixture.search.query = 'onda andar'")
+    button("Треки").click()
+    for i in [30, 60, 90]:
+        expect(page.get_by_text(f"onda andar {i}", exact=True)).to_have_count(1)
+        button("Показать ещё").press("Enter")
+    expect(page.get_by_text("onda andar 87", exact=True)).to_have_count(1)
+    expect(page.get_by_text("onda andar 120", exact=True)).to_have_count(1)
+    expect(button("Показать ещё")).to_have_count(0)
+    run("fixture.back()")
+    expect(page.get_by_text("onda andar 87", exact=True)).to_have_count(1)
+    button("Артисты").click()
+    expect(page.get_by_text("onda andar", exact=True)).to_have_count(2)
+    for n in [24, 35]:
+        if run("document.querySelectorAll('.tile').length") < n:
+            button("Показать ещё").press("Enter")
+        expect(page.get_by_text(f"Artist {n}", exact=True)).to_have_count(1)
+    assert run("fixture.calls.filter(c=>c[1]==='tracks').map(c=>c[2])") == [0,30,60,90]
+    print("ok 87/120, 24/35, same names, keyboard, remount")
+    button("Все").click()
+    run("fixture.search.query = 'ошибка'")
+    expect(button("Повторить")).to_be_visible()
+    expect(page.get_by_text("Artist 3", exact=True)).to_have_count(1)
+    button("Повторить").press("Enter")
+    expect(page.get_by_text("ошибка 1", exact=True)).to_have_count(1)
+    run("fixture.search.query = 'старый'")
+    page.wait_for_function("!!window.release")
+    run("fixture.search.query = ''; window.release()")
+    expect(page.get_by_text("Что включить?", exact=True)).to_be_visible()
+    run("fixture.offline.on = true; fixture.search.query = 'офлайн'")
+    page.wait_for_timeout(1500)
+    assert not run("fixture.calls.some(c=>c[0]==='офлайн') || fixture.written.includes('старый')")
+    assert not errors, errors
+    print("ok independent artists, retry, clear, delayed history, offline")
+    browser.close()

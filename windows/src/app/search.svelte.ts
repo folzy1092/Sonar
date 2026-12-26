@@ -6,6 +6,7 @@ export type { Source }
 export type SearchSource = Source | 'all'
 
 class SearchState {
+  focusRequest = $state(0)
   query = $state('')
   source = $state<SearchSource>('all')
   artistQuery = $state<string | null>(null)

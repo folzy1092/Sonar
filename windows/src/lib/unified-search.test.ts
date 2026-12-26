@@ -34,13 +34,13 @@ describe('unified search', () => {
     expect(merged).toHaveLength(2)
   })
 
-  it('сливает артистов по имени', () => {
+  it('сохраняет одноимённых артистов, удаляет повторы ref', () => {
     const a = (ref: string, name: string) => ({ ref, name, avatar_url: null, followers: null, url: null })
     const m = mergeMore(
-      { sc: { artists: [a('sca:1', 'Artist')], albums: [], playlists: [] }, ym: { artists: [a('yma:1', 'artist'), a('yma:2', 'B')], albums: [], playlists: [] } },
+      { sc: { artists: [a('sca:1', 'Artist'), a('sca:2', 'Artist'), a('sca:1', 'Alias')], albums: [], playlists: [] }, ym: { artists: [a('yma:1', 'artist'), a('yma:2', 'B')], albums: [], playlists: [] } },
       ['ym', 'sc'],
     )
-    expect(m.artists.map((x) => x.ref)).toEqual(['yma:1', 'yma:2'])
+    expect(m.artists.map((x) => x.ref)).toEqual(['yma:1', 'yma:2', 'sca:1', 'sca:2'])
   })
 
   it('узнаёт сервис по ref', () => {

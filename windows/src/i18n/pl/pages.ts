@@ -1,5 +1,7 @@
 // Польский словарь (pages): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Показать ещё': 'Pokaż więcej',
+  'Больше результатов нет': 'Brak dalszych wyników',
   '{n} подп.': '{n} obs.',
   '{service} не подключена': '{service} nie jest połączony',
   '{service} не подключён': '{service} nie jest połączony',
