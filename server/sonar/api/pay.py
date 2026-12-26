@@ -204,6 +204,9 @@ async def verify_checkout_quote(st, order, tid, provider=None):
         except PlategaError:
             receipt = None
         if receipt:
+            # Даже неполный ответ с конечным статусом исключает повтор по старому PENDING.
+            if isinstance(receipt, dict) and receipt.get("status") not in (None, "PENDING"):
+                break
             details = receipt.get("paymentDetails") if isinstance(receipt, dict) else None
             matched = (isinstance(merchant, str) and bool(merchant) and _merchant_matches(provider, receipt, merchant)
                        and payments.sbp_receipt(order, receipt, tid) and receipt.get("status") == "PENDING"

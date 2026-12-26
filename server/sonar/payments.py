@@ -342,13 +342,19 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency,
                 # A concurrent GET saw the transaction leave PENDING before the preflight could
                 # seal its older PENDING snapshot. Invalidate the link, never grant without a quote.
                 if (o.status == "pending" and str(promo_receipt.get("status", "")).upper() != "PENDING"
-                        and status.upper() in ("CANCELED", "EXPIRED", "CONFIRMED", "PARTIALLY_REFUNDED",
+                        and status.upper() in ("CANCELED", "EXPIRED", "FAILED", "CONFIRMED", "PARTIALLY_REFUNDED",
                                                 "REFUNDED", "DISPUTED", "CHARGEBACKED")):
                     _set(con, o.id, "mismatch", now or now_ms())
                     return "quote_unverified"
                 return "noop"
             if quote["quoted_provider_id"] != o.provider_id:
                 return "noop"
+            # После подтверждённого отказа или истечения срока поздний ответ
+            # требует сверки оператором. Уже оплаченный заказ не изменяем.
+            if (o.status in ("pending", "canceled") and status.upper() in ("FAILED", "EXPIRED")
+                    and str(promo_receipt.get("status", "")).upper() == status.upper()):
+                _set(con, o.id, "mismatch", now or now_ms())
+                return "mismatch"
             if status.upper() == "CONFIRMED":
                 if not sbp_receipt(o, promo_receipt, o.provider_id) or promo_receipt.get("status") != "CONFIRMED":
                     return "method_unverified"
