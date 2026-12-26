@@ -183,6 +183,22 @@ final class PlaybackEngine {
         return tracks[order[next]]
     }
 
+    /// Хранилище запрашивает снимок перед предварительным расчётом и перед самой очисткой.
+    /// Вторая физическая дека может всё ещё проигрывать хвост уже ушедшей строки.
+    var protectedCacheKeys: Set<String> {
+        var refs = BlendAnalysisHub.shared.activeRefs
+        for ref in [current?.ref, nextTrackPreview?.ref, preloaded?.ref, blend.current?.from, blend.current?.to] {
+            if let ref { refs.insert(ref) }
+        }
+        var keys = Set(refs.map(TrackCachePlan.key))
+        for item in [player.currentItem, standby.currentItem] {
+            if let url = (item?.asset as? AVURLAsset)?.url, url.isFileURL {
+                keys.insert(url.deletingPathExtension().lastPathComponent)
+            }
+        }
+        return keys
+    }
+
     /// Играет уже трек автоплея («Авто похожие»), а не твоей очереди — плейлист доиграл.
     var isInAuto: Bool {
         order.indices.contains(pos) && autoIndices.contains(order[pos])

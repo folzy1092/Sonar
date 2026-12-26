@@ -32,6 +32,10 @@ let package = Package(name: "SonarDownloadHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     shutil.copyfile(core / "Storage/DownloadStore.swift", src / "DownloadStore.swift")
+    cache = (core / "Storage/TrackCache.swift").read_text()
+    (src / "TrackCache.swift").write_text(cache.split("    static let shared: TrackCache")[0]
+        + section(cache, "    nonisolated let directory:", "extension TrackCache {"))
+    shutil.copyfile(tests / "TrackCacheTests.swift", suite / "TrackCacheTests.swift")
     track = (core / "Models/Track.swift").read_text()
     (src / "Track.swift").write_text(
         track.split("struct Album:")[0].replace("    var service: Service? { Service(ref: ref) }", "")

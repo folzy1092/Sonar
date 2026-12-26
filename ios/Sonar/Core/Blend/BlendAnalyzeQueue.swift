@@ -57,6 +57,7 @@ final class BlendAnalyzeQueue {
     private var failed: [String: String] = [:]
     private var waiting: [Job] = []
     private var running: [String: Job] = [:]
+    var activeRefs: Set<String> { Set(running.keys) }
     /// Растёт на `reset`: задачи старого поколения результат не записывают.
     private var generation = 0
     private var computed = 0

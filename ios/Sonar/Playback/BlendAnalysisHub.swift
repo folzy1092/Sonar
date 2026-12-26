@@ -43,6 +43,8 @@ final class BlendAnalysisHub {
         return queue.stats()
     }
 
+    var activeRefs: Set<String> { queue.activeRefs }
+
     func request(_ ref: String, done: (@MainActor (BlendAnalysis?) -> Void)? = nil) {
         queue.request(ref, priority: .now, done: done)
     }

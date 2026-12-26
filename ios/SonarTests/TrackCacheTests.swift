@@ -127,6 +127,59 @@ final class TrackCacheTests: XCTestCase {
         _ = TrackCache(directory: cache, fetcher: NoFetch())
         XCTAssertFalse(FileManager.default.fileExists(atPath: cache.appendingPathComponent("x.part").path))
     }
+
+    @MainActor
+    func testCleanupDeduplicatesHardLinksAndRechecksPinsAndFileIdentity() async throws {
+        let root = try makeDirectory()
+        let cache = root.appendingPathComponent("TrackCache", isDirectory: true)
+        let downloads = root.appendingPathComponent("Downloads", isDirectory: true)
+        let files = FileManager.default
+        for dir in [cache, downloads] { try files.createDirectory(at: dir, withIntermediateDirectories: true) }
+        for (i, name) in ["current", "next", "analysis", "later", "swap", "free", "pinned"].enumerated() {
+            try write(name + ".mp3", bytes: 100, at: cache, modified: Double(i))
+        }
+        try files.linkItem(at: cache.appendingPathComponent("free.mp3"), to: cache.appendingPathComponent("alias.mp3"))
+        try files.linkItem(at: cache.appendingPathComponent("pinned.mp3"), to: downloads.appendingPathComponent("pinned.mp3"))
+        try files.createSymbolicLink(at: cache.appendingPathComponent("symlink.mp3"),
+                                     withDestinationURL: downloads.appendingPathComponent("pinned.mp3"))
+        var usage = StorageFileMap()
+        XCTAssertEqual(usage.folder(downloads).bytes, 100)
+        XCTAssertEqual(usage.folder(cache).bytes, 600, "две жёсткие ссылки и символьная не прибавляют байты")
+        let pins = TrackCachePins()
+        pins.keys = ["current", "next", "analysis"]
+        let actor = TrackCache(directory: cache, fetcher: NoFetch(), protectedKeys: { pins.keys })
+        XCTAssertNil(actor.localURL("symlink"))
+        try write("loading.part", bytes: 30, at: cache, modified: 10)
+        let before = await actor.usage()
+        XCTAssertEqual(before, TrackCacheUsage(count: 7, bytes: 700))
+        let plan = await actor.preview()
+        XCTAssertEqual(plan.bytes, 300, "later, swap и один физический free")
+        pins.keys.insert("later")
+        let changed = cache.appendingPathComponent("swap.mp3")
+        try Data(repeating: 1, count: 100).write(to: changed, options: .atomic)
+        try write("fresh.mp3", bytes: 90, at: cache, modified: 11)
+        let removed = await actor.clear(plan)
+        XCTAssertEqual(removed, 100)
+        for key in ["current", "next", "analysis", "later", "swap", "pinned"] {
+            XCTAssertNotNil(actor.localURL(key), key)
+        }
+        XCTAssertTrue(files.fileExists(atPath: cache.appendingPathComponent("loading.part").path))
+        XCTAssertTrue(files.fileExists(atPath: cache.appendingPathComponent("fresh.mp3").path))
+        XCTAssertNil(actor.localURL("free"))
+        XCTAssertNil(actor.localURL("alias"))
+        let after = await actor.usage()
+        XCTAssertEqual(after.bytes, before.bytes + 90 - removed)
+        let repeated = await actor.clear(plan)
+        XCTAssertEqual(repeated, 0)
+        await actor.evict(limitBytes: 0)
+        for key in pins.keys { XCTAssertNotNil(actor.localURL(key)) }
+        XCTAssertEqual(try Data(contentsOf: downloads.appendingPathComponent("pinned.mp3")).count, 100)
+    }
+}
+
+@MainActor
+private final class TrackCachePins {
+    var keys: Set<String> = []
 }
 
 /// Без сети: кэш пишется только из `store`, эти тесты его не зовут.
