@@ -31,6 +31,45 @@ class AutoBrowseTreeTest {
     )
 
     @Test
+    fun pauseWhileReadingCarSelectionRejectsBothQueueAndMix() {
+        val tree = AutoBrowseTree(full)
+        for (id in listOf("liked/sc:2", "mix")) {
+            val selected = AutoPlaySelection()
+            PlaybackCommands.pauseRequested()
+            val started = selected.start(tree.playRequest(id)) { error("После паузы не запускать $id") }
+            assertEquals(false, started)
+        }
+    }
+
+    @Test
+    fun newCarSelectionWinsEvenIfOlderLookupReturnsFirst() {
+        val tree = AutoBrowseTree(full)
+        val old = AutoPlaySelection()
+        val current = AutoPlaySelection()
+        assertEquals(false, old.start(tree.playRequest("mix")) { error("Устаревший Mix") })
+        assertTrue(current.start(tree.playRequest("liked/sc:2")) {
+            assertEquals(1, (it as AutoPlay.Queue).index)
+            true
+        })
+    }
+
+    @Test
+    fun accountRoundTripWhileReadingCarSelectionRejectsOldQueue() {
+        val selected = AutoPlaySelection()
+        val original = PlaybackCommands.poster
+        try {
+            PlaybackCommands.poster = { it() }
+            PlaybackCommands.forgetQueue()
+            PlaybackCommands.adoptAccount()
+            assertEquals(false, selected.start(AutoBrowseTree(full).playRequest("liked/sc:2")) {
+                error("Прежний аккаунт")
+            })
+        } finally {
+            PlaybackCommands.poster = original
+        }
+    }
+
+    @Test
     fun rootHoldsMixAndEverySectionWithContent() {
         val tree = AutoBrowseTree(full)
 
