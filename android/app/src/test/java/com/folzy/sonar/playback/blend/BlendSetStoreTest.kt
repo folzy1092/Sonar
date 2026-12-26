@@ -507,17 +507,21 @@ class BlendSetStoreTest {
 
     private val levels = listOf(65, 10, 80, 35, 50, 25, 90, 0, 60, 15, 95, 40, 55, 20, 100, 5, 70, 30)
 
-    private fun energyStore(size: Int = levels.size): BlendSetStore {
+    private fun energyStore(
+        size: Int = levels.size, loudness: (Int) -> Double = { -18.0 + 12 * levels[it] / 100 },
+        bars: (Int) -> Int = { 90 },
+    ): BlendSetStore {
         val access = FakeAccess()
         val store = BlendSetStore(access) { error("draft changed playback") }
-        val selected = tracks(size).map { it.copy(durationMs = 180_000) }
+        val selected = tracks(size).mapIndexed { i, track -> track.copy(durationMs = bars(i) * 2000) }
         store.start(selected, "Сет", ownerGeneration = 4)
         for ((i, track) in selected.withIndex()) {
-            val a = BlendFixtures.track(track.ref, 120.0, nBars = 90, tailMs = 0.0, loudness = -18.0 + 12 * levels[i] / 100)
+            val count = bars(i)
+            val a = BlendFixtures.track(track.ref, 120.0, nBars = count, tailMs = 0.0, loudness = loudness(i))
             access.answers.getValue(track.ref)(a.copy(
-                version = 2, bars = a.bars.copy(kicks = List(90) { 0x1111 }),
+                version = 2, bars = a.bars.copy(kicks = List(count) { 0x1111 }),
                 phrases = listOf(PhraseKind.INTRO, PhraseKind.BODY, PhraseKind.BUILD, PhraseKind.DROP,
-                    PhraseKind.BODY, PhraseKind.OUTRO).mapIndexed { n, kind -> BlendPhrase(n * 16, kind) },
+                    PhraseKind.BODY, PhraseKind.OUTRO).mapIndexed { n, kind -> BlendPhrase(n * 16, kind) }.filter { it.bar < count },
             ))
         }
         return store
@@ -526,6 +530,41 @@ class BlendSetStoreTest {
     private suspend fun BlendSetStore.calculate(linked: Boolean = false): TimedSet {
         forecast(state.value, BlendSettings.defaults, 6.0, linked) { _, _ -> null }
         return requireNotNull(state.value.timed)
+    }
+
+    @Test fun changingLengthDoesNotRebasePinsOnThePreviousManualResult() = runBlocking {
+        val store = energyStore(13, loudness = { it - 18.0 })
+        val source = (0..12).toList()
+        store.setCurve(SetCurve.RISE)
+        store.toggle(0)
+        store.setEnergy(SetEnergy.preset(SetCurve.FALL))
+        assertTrue(store.result()!!.rows.map { it.slot } != source)
+        assertEquals(source, store.state.value.order)
+        store.setMinutes(20)
+        store.setEnergy(SetEnergy.preset(SetCurve.WAVE))
+        assertEquals(0, store.calculate().result.rows.first().slot)
+        assertEquals(source, store.state.value.order)
+        store.setMinutes(0)
+        store.setMinutes(20)
+        assertEquals(0, store.calculate().result.rows.first().slot)
+        assertEquals(source, store.state.value.order)
+    }
+
+    @Test fun alternatingShortAndLongTracksLeaveTheActualRemainder() = runBlocking {
+        val store = energyStore { if (it % 2 == 0) 30 else 180 }
+        store.setMinutes(20)
+        val first = store.calculate()
+        store.setEnergy(SetEnergy.preset(SetCurve.FALL))
+        val changed = store.calculate()
+        for (answer in listOf(first, changed)) {
+            val slots = answer.result.rows.map { requireNotNull(it.slot) }
+            assertEquals(slots.size, slots.distinct().size)
+            assertEquals(slots.sumOf { if (it % 2 == 0) 60_000.0 else 360_000.0 }, answer.dryMs)
+            assertTrue(answer.durationMs in 1.0..1_200_000.0)
+            assertEquals(1_200_000.0 - answer.durationMs, answer.remainingMs)
+        }
+        store.setCurve(SetCurve.WAVE)
+        assertSame(first, store.calculate())
     }
 
     @Test fun manualGoalsUseTheActualG01HorizonBeforeAndAfterPinning() = runBlocking {
