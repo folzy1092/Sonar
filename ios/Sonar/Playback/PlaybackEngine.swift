@@ -147,7 +147,7 @@ final class PlaybackEngine {
     /// Кривая эквалайзера трека со своим звуком (nil — общая `audio.eq`).
     private(set) var trackEq: [Double]?
     /// Треки, дописанные «Авто похожими» (в очереди — отдельным блоком).
-    private(set) var autoRefs: Set<String> = []
+    private(set) var autoIndices: Set<Int> = []
     /// Сейчас играет Sonar Mix или «Волна по треку» — для кнопки ▶/⏸ на Главной.
     private(set) var isWave = false
     /// Играет подборка «Для тебя» (`PlaylistScreen` `.mix`) — имя сохранённой очереди «<подборка> · 1 дек» (COMMUNITY Э10).
@@ -185,7 +185,7 @@ final class PlaybackEngine {
 
     /// Играет уже трек автоплея («Авто похожие»), а не твоей очереди — плейлист доиграл.
     var isInAuto: Bool {
-        current.map { autoRefs.contains($0.ref) } ?? false
+        order.indices.contains(pos) && autoIndices.contains(order[pos])
     }
 
     /// Название источника очереди для плашки: с «Похожее ·», когда играют похожие автоплея.
@@ -717,12 +717,15 @@ final class PlaybackEngine {
     /// Номер очереди: «Авто похожие» не дописывают в очередь, которую уже заменили.
     @ObservationIgnored private var queueId = 0 {
         didSet {
+            stopAutoplayRequest()
             if let tempoRefill, tempoRefill.queue != queueId { clearTempoRefill() }
         }
     }
     /// Ручная правка списка должна пережить запоздавший старт подбора. Обычная догрузка, пауза и seek сюда не входят.
     @ObservationIgnored private var tempoQueueRevision: UInt64 = 0
-    @ObservationIgnored private var autoplayLoading = false
+    @ObservationIgnored private var autoplayTask: Task<Void, Never>?
+    @ObservationIgnored private var autoplayEnabled: Bool?
+    private var autoplayLoading: Bool { autoplayTask != nil }
     /// Очередь, для которой похожих не нашлось, — не долбить сервис, пока она не изменится.
     @ObservationIgnored private var deadQueue = ""
     // Собирается функцией со всеми аргументами явно: Swift 6.1 падал в SILGen на ленивом инициализаторе с умолчаниями
@@ -1083,9 +1086,10 @@ final class PlaybackEngine {
         guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
         if let snapshot = before {
             tracks = snapshot.tracks; order = snapshot.order; pos = snapshot.pos; contextTitle = snapshot.context
-            shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoRefs = Set(snapshot.autoRefs)
+            shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoIndices = snapshot.automatic
             isWave = oldWave; isMix = oldMix; waveSeed = oldSeed; waveReasons = oldReasons
             queueId += 1; deadQueue = ""; lastFailedRef = nil
+            removeFutureAutoplay(restoring: true)
             if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: snapshot.position) }
             load(autoplay: wasPlaying)
         } else { dropQueueInMemory() }
@@ -1124,7 +1128,7 @@ final class PlaybackEngine {
         tracks = list
         contextTitle = context
         queueId += 1
-        autoRefs = []
+        autoIndices = []
         deadQueue = ""
         order = QueueMath.makeOrder(length: list.count, current: index, shuffle: shuffle)
         pos = shuffle ? 0 : index
@@ -1264,7 +1268,7 @@ final class PlaybackEngine {
         contextTitle = title
         queueId = nextQueue
         tempoRefill = (nextQueue, PlaybackSnapshotStore.accountKey(AccountStore.shared.user?.id), refill)
-        autoRefs = []
+        autoIndices = []
         deadQueue = ""
         applyRate(rate, user: false)
         applyTempo()
@@ -2823,7 +2827,7 @@ final class PlaybackEngine {
                 for track in ready {
                     tracks.append(track)
                     order.append(tracks.count - 1)
-                    autoRefs.insert(track.ref)
+                    autoIndices.insert(tracks.count - 1)
                 }
                 return
             }
@@ -2850,19 +2854,19 @@ final class PlaybackEngine {
         }
         guard !isRecapQueue, scopedTempoTarget == nil, SettingsStore.shared.bool("general.similar_autoplay"), loopMode != .one, !autoplayLoading,
               order.count - pos - 1 < Autoplay.left else { return }
-        let queue = order.map { tracks[$0] }
-        let key = "\(queueId):\(queue.count)"
+        let key = "\(queueId):\(order.count)"
         guard key != deadQueue else { return }
-        let seeds = Autoplay.seeds(queue, auto: autoRefs)
+        let seeds = Autoplay.seeds(tracks, order: order, automatic: autoIndices)
         let id = queueId
-        autoplayLoading = true
-        Task {
-            defer { self.autoplayLoading = false }
+        autoplayTask = Task {
+            defer { if !Task.isCancelled { self.autoplayTask = nil } }
             var lists: [[Track]] = []
             for seed in seeds {
+                guard !Task.isCancelled, SettingsStore.shared.bool("general.similar_autoplay") else { return }
                 if let list = try? await MusicCore.shared.similar(to: seed.ref) { lists.append(list) }
             }
-            guard id == self.queueId else { return }
+            guard !Task.isCancelled, id == self.queueId, !OfflineFlag.isOn, !self.inRoom,
+                  SettingsStore.shared.bool("general.similar_autoplay") else { return }
             // ни один сид не ответил — это сеть, а не «похожих нет»: очередь не хороним, повтор — с тика
             guard !lists.isEmpty else { return }
             let prefs = SettingsStore.shared.artistPrefs
@@ -2875,9 +2879,31 @@ final class PlaybackEngine {
             for track in fresh {
                 self.tracks.append(track)
                 self.order.append(self.tracks.count - 1)
-                self.autoRefs.insert(track.ref)
+                self.autoIndices.insert(self.tracks.count - 1)
             }
+            self.saveSnapshot(force: true)
         }
+    }
+
+    private func stopAutoplayRequest() {
+        autoplayTask?.cancel()
+        autoplayTask = nil
+    }
+
+    /// Фильтруем только ещё не сыгранные рекомендации обычной очереди.
+    /// Играющая строка и ручные копии с тем же ref остаются на месте.
+    private func removeFutureAutoplay(restoring: Bool = false) {
+        guard !SettingsStore.shared.bool("general.similar_autoplay"), !inRoom, !isWave,
+              walk == nil, scopedTempoTarget == nil else { return }
+        let kept = QueueAutoplay.withoutUpcoming(order, pos: pos, automatic: autoIndices)
+        guard kept != order else { return }
+        if !restoring {
+            tempoQueueRevision &+= 1
+            dropPreload()
+        }
+        order = kept
+        autoIndices.formIntersection(kept)
+        if !restoring { saveSnapshot(force: true) }
     }
 
     // MARK: - История и сигналы
@@ -3144,11 +3170,11 @@ final class PlaybackEngine {
     /// «Никогда» в меню трека и «Нет» на оттенке «Вкуса» (TASTE_AUTO). Ключи — `ArtistPrefs.key`.
     func dropArtists(_ keys: Set<String>) {
         guard !keys.isEmpty else { return }
-        let hit = { (track: Track) in
-            (self.isWave || self.autoRefs.contains(track.ref)) && track.artistKeys.contains { keys.contains($0) }
+        let hit = { (index: Int) in
+            (self.isWave || self.autoIndices.contains(index)) && self.tracks[index].artistKeys.contains { keys.contains($0) }
         }
         guard order.indices.contains(pos) else { return }
-        let upcoming = order[(pos + 1)...].filter { hit(tracks[$0]) }
+        let upcoming = order[(pos + 1)...].filter(hit)
         if !upcoming.isEmpty {
             let drop = Set(upcoming)
             dropPreload()
@@ -3156,7 +3182,7 @@ final class PlaybackEngine {
             saveSnapshot(force: true)
             if isWave { topUpWave() }
         }
-        if !inRoom, let current, hit(current) { self.next() }
+        if !inRoom, hit(order[pos]) { self.next() }
     }
 
     /// Звонок, Siri, будильник: система уже поставила паузу. После — по `audio.on_interruption`: вернуть
@@ -3273,6 +3299,23 @@ final class PlaybackEngine {
         if let preloaded, preloaded.onStandby != (overlapSec > 0) || (!gapless && overlapSec == 0) { dropPreload() }
         // громкость — вне слежения за настройками (иначе оно подписалось бы на позицию и очередь)
         if wasCrossfade != crossfade || wasNormalize != normalize { Task { self.updateFades() } }
+        let enabled = settings.bool("general.similar_autoplay")
+        if autoplayEnabled != enabled {
+            let changed = autoplayEnabled != nil
+            autoplayEnabled = enabled
+            if !enabled { stopAutoplayRequest() }
+            // Не подписывать observeSettings на изменения очереди и позиции.
+            if changed {
+                Task {
+                    guard self.autoplayEnabled == enabled else { return }
+                    if !enabled { self.removeFutureAutoplay() }
+                    else if self.isPlaying, !self.isWave, self.walk == nil {
+                        self.deadQueue = ""
+                        self.topUpAutoplay()
+                    }
+                }
+            }
+        }
         let offline = settings.bool("storage.wave_offline")
         if offline != waveOffline {
             waveOffline = offline
@@ -3442,9 +3485,10 @@ final class PlaybackEngine {
     /// Что играет сейчас — чтобы вернуть после итогов. Пусто — nil.
     func currentSnapshot() -> PlaybackSnapshot? {
         guard current != nil else { return nil }
+        let indices = autoIndices.isEmpty ? [] : autoIndices.intersection(order).sorted()
         return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
-                                shuffle: shuffle, repeatMode: repeatMode, autoRefs: Array(autoRefs),
-                                source: isWave ? .wave : (isMix ? .mix : .queue))
+                                shuffle: shuffle, repeatMode: repeatMode, autoRefs: indices.map { tracks[$0].ref },
+                                source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices)
     }
 
     /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
@@ -3489,7 +3533,7 @@ final class PlaybackEngine {
         contextTitle = RoomRules.restoredContext(snapshot.context)
         shuffle = snapshot.shuffle
         repeatMode = snapshot.repeatMode
-        autoRefs = Set(snapshot.autoRefs)
+        autoIndices = snapshot.automatic
         queueId += 1
         deadQueue = ""
         if let track = current { pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: snapshot.position) }
@@ -3499,6 +3543,7 @@ final class PlaybackEngine {
             waveSeed = wave.seed
             waveReasons = wave.reasons
         }
+        removeFutureAutoplay(restoring: true)
         load(autoplay: false)
     }
 
@@ -3536,11 +3581,11 @@ final class PlaybackEngine {
     private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode, roomTempo: RoomQueueReturn.Tempo? = nil) {
         let offline = OfflineFlag.isOn
         guard let queue = SnapshotRestore.queue(tracks: saved.tracks, order: saved.order, pos: saved.pos, offline: offline,
-                                                isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
+                                                automatic: saved.automatic, isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
         let candidate = PlaybackSnapshot(tracks: queue.tracks, order: queue.order, pos: queue.pos,
                                      position: queue.moved ? 0 : saved.position, context: saved.context,
                                      shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
-                                     source: saved.source)
+                                     source: saved.source, autoIndices: queue.automatic.sorted())
         guard let snapshot = candidate.restored(mode) else { return }
         tracks = snapshot.tracks
         order = snapshot.order
@@ -3548,11 +3593,12 @@ final class PlaybackEngine {
         contextTitle = RoomRules.restoredContext(snapshot.context)
         shuffle = snapshot.shuffle
         repeatMode = snapshot.repeatMode
-        autoRefs = Set(snapshot.autoRefs)
+        autoIndices = snapshot.automatic
         // волна без новой сессии не продолжается (`SnapshotSource`): поднимается обычной очередью с тем же названием
         isMix = snapshot.source == .mix
         queueId += 1
         if let target = roomTempo?.fixed { fixedTempo = (queueId, target) }
+        removeFutureAutoplay(restoring: true)
         restoredUntouched = true
         if let track = current {
             duration = Double(track.durationMs) / 1000
@@ -3681,7 +3727,7 @@ final class PlaybackEngine {
         position = 0
         duration = 0
         contextTitle = ""
-        autoRefs = []
+        autoIndices = []
         deadQueue = ""
         queueId += 1
         resetListening()

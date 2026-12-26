@@ -63,6 +63,51 @@ final class PlaybackSnapshotTests: XCTestCase {
         XCTAssertEqual(owner.savedStart(ref: ref, seconds: 0)?.target(for: owner), 0)
     }
 
+    func testAutoplayOriginSurvivesDuplicateShuffleRestartAndOfflineRemap() throws {
+        let snap = PlaybackSnapshot(tracks: [track("sc:0"), track("sc:1"), track("sc:1"), track("sc:3")],
+                                    order: [0, 2, 1, 3], pos: 1, position: 9, context: "Тест",
+                                    shuffle: true, repeatMode: .off, autoRefs: ["sc:1", "sc:3"], autoIndices: [1, 3])
+        let raw = try encoded(snap)
+        let back = try XCTUnwrap(SnapshotCodec.parse(raw, account: account))
+        XCTAssertEqual(back.automatic, [1, 3])
+        XCTAssertEqual(back.autoRefs, ["sc:3"], "старый клиент не должен перепутать две копии")
+        XCTAssertEqual(QueueAutoplay.withoutUpcoming(back.order, pos: 0, automatic: back.automatic), [0, 2])
+        XCTAssertEqual(back.trimmed(limit: 2).automatic, [0], "остались ручной индекс 2 и автоматический 1")
+        let offline = try XCTUnwrap(SnapshotRestore.queue(tracks: back.tracks, order: back.order, pos: back.pos,
+                                                         offline: true, automatic: back.automatic) { $0.ref != "sc:0" })
+        XCTAssertEqual(offline.order, [1, 0, 2])
+        XCTAssertEqual(offline.pos, 0)
+        XCTAssertEqual(offline.automatic, [0, 2])
+        XCTAssertEqual(QueueAutoplay.withoutUpcoming(offline.order, pos: offline.pos, automatic: offline.automatic), [1])
+
+        var legacy = try jsonObject(raw)
+        legacy.removeValue(forKey: "autoIndices")
+        legacy["autoRefs"] = ["sc:1", "sc:3"]
+        let old = try XCTUnwrap(SnapshotCodec.parse(try json(legacy), account: account))
+        XCTAssertEqual(old.automatic, [3])
+        XCTAssertTrue(old.trimmed(limit: 1).automatic.isEmpty, "не угадывать по ref после обрезки окна")
+        legacy["autoIndices"] = [Int]()
+        XCTAssertTrue(try XCTUnwrap(SnapshotCodec.parse(try json(legacy), account: account)).automatic.isEmpty)
+        for invalid in [[1, 1], [-1], [4]] {
+            legacy["autoIndices"] = invalid
+            XCTAssertNil(SnapshotCodec.parse(try json(legacy), account: account))
+        }
+
+        let store = tempStore()
+        XCTAssertTrue(try store.save(account: account, seq: 1, body: raw))
+        var advanced = snap
+        advanced.pos = 2
+        advanced.position = 0
+        XCTAssertTrue(try store.save(account: account, seq: 2, body: try encoded(advanced, seq: 2)))
+        let load = store.load(account: account)
+        let live = try XCTUnwrap(SnapshotPick.pick(load, account: account).snapshot)
+        XCTAssertTrue(live.automatic.contains(live.order[live.pos]))
+        let prior = try XCTUnwrap(SnapshotPick.pick(.init(cur: load.cur, prev: load.prev, attempts: 1), account: account).snapshot)
+        XCTAssertFalse(prior.automatic.contains(prior.order[prior.pos]))
+        XCTAssertEqual(prior.position, 9)
+        XCTAssertNil(SnapshotPick.pick(load, account: "u_2").snapshot)
+    }
+
     func testRoundTripKeepsOrderRepeatsAndSource() throws {
         var snap = snapshot()
         // один и тот же трек дважды: два разных места в списке

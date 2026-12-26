@@ -134,3 +134,37 @@ enum QueueMath {
         return out
     }
 }
+
+/// Автоплей принадлежит вхождению в tracks. Порядок можно перемешать или
+/// укоротить, но ни один из его индексов не переиспользуется в этой очереди.
+enum QueueAutoplay {
+    /// До появления индексов снимок хранил только ref. Не угадываем, какую из
+    /// одинаковых строк добавил человек, даже если окно позже станет короче.
+    static func unambiguous(refs: [String], legacy: [String]) -> Set<Int> {
+        guard !legacy.isEmpty else { return [] }
+        let wanted = Set(legacy)
+        var first: [String: Int] = [:]
+        var repeated: Set<String> = []
+        for (i, ref) in refs.enumerated() where wanted.contains(ref) {
+            if first.updateValue(i, forKey: ref) != nil { repeated.insert(ref) }
+        }
+        return Set(first.compactMap { repeated.contains($0.key) ? nil : $0.value })
+    }
+
+    static func withoutUpcoming(_ order: [Int], pos: Int, automatic: Set<Int>) -> [Int] {
+        guard order.indices.contains(pos), !automatic.isEmpty else { return order }
+        return Array(order[...pos]) + order[(pos + 1)...].filter { !automatic.contains($0) }
+    }
+
+    /// Под заголовком «Авто похожие» — только непрерывный хвост. После
+    /// перемешивания отдельные рекомендации могут встречаться и выше.
+    static func tailStart(_ order: ArraySlice<Int>, automatic: Set<Int>) -> Int {
+        let lastManual = order.lastIndex { !automatic.contains($0) }
+        return lastManual.map { $0 - order.startIndex + 1 } ?? 0
+    }
+
+    static func playedBoundary(_ order: ArraySlice<Int>, automatic: Set<Int>) -> Int? {
+        let first = tailStart(order, automatic: automatic)
+        return first > 0 && first < order.count ? first : nil
+    }
+}

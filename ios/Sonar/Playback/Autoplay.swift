@@ -105,23 +105,12 @@ enum Autoplay {
     }
 
     /// Сиды: последний трек очереди и случайный из твоей (не автоплейной) части.
-    static func seeds(_ queue: [Track], auto: Set<String>, random: () -> Double = { Double.random(in: 0 ..< 1) }) -> [Track] {
-        guard let last = queue.last else { return [] }
-        let own = queue.filter { !auto.contains($0.ref) && $0.ref != last.ref }
+    static func seeds(_ tracks: [Track], order: [Int], automatic: Set<Int>,
+                      random: () -> Double = { Double.random(in: 0 ..< 1) }) -> [Track] {
+        guard let index = order.last else { return [] }
+        let last = tracks[index]
+        let own = order.filter { !automatic.contains($0) && tracks[$0].ref != last.ref }
         guard !own.isEmpty else { return [last] }
-        return [last, own[Int(random() * Double(own.count))]]
-    }
-
-    /// Где в «Далее» кончается твоя очередь и начинаются похожие автоплея: номер первого похожего
-    /// (нет похожих — `upcoming.count`). Порт `queueView` ПК: похожие идут сплошным хвостом.
-    static func autoStart(_ upcoming: [Track], auto: Set<String>) -> Int {
-        upcoming.firstIndex { auto.contains($0.ref) } ?? upcoming.count
-    }
-
-    /// Где в уже сыгранном (`history` и текущий последним) пошли похожие: номер первого похожего, но
-    /// только если до него есть что-то твоё — иначе чертой отделять не от чего.
-    static func playedBoundary(_ played: [Track], auto: Set<String>) -> Int? {
-        guard let first = played.firstIndex(where: { auto.contains($0.ref) }), first > 0 else { return nil }
-        return first
+        return [last, tracks[own[Int(random() * Double(own.count))]]]
     }
 }

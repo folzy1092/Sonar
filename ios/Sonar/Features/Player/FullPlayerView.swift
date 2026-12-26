@@ -1697,10 +1697,8 @@ struct QueueSheet: View {
                 let history = engine.history
                 let upcoming = engine.upNext
                 // где кончилась твоя очередь и пошли похожие автоплея (в сыгранном и в «Далее»)
-                let boundary = engine.current.flatMap { current in
-                    Autoplay.playedBoundary(history + [current], auto: engine.autoRefs)
-                }
-                let autoAt = Autoplay.autoStart(upcoming, auto: engine.autoRefs)
+                let boundary = QueueAutoplay.playedBoundary(engine.order.prefix(history.count + 1), automatic: engine.autoIndices)
+                let autoAt = QueueAutoplay.tailStart(engine.order.suffix(upcoming.count), automatic: engine.autoIndices)
                 List {
                     if let savedQueue {
                         Button {
@@ -1725,12 +1723,12 @@ struct QueueSheet: View {
                             ForEach(Array(history.enumerated()), id: \.offset) { index, track in
                                 if index == boundary { autoLine }
                                 if let selection = engine.historySelection(at: index), !engine.inRoom {
-                                    Button { engine.jump(toHistory: selection) } label: { row(track).opacity(0.8) }
+                                    Button { engine.jump(toHistory: selection) } label: { row(track, automatic: automatic(at: index)).opacity(0.8) }
                                         .buttonStyle(.plain)
                                         .disabled(engine.playbackBlocked)
                                         .listRowInsets(trackInsets)
                                 } else {
-                                    row(track).opacity(0.55).listRowInsets(trackInsets)
+                                    row(track, automatic: automatic(at: index)).opacity(0.55).listRowInsets(trackInsets)
                                 }
                             }
                         } header: {
@@ -1740,13 +1738,13 @@ struct QueueSheet: View {
                     if let current = engine.current {
                         Section("Сейчас играет") {
                             if boundary == history.count { autoLine }
-                            row(current, playing: true).id("current").listRowInsets(trackInsets)
+                            row(current, playing: true, automatic: engine.isInAuto).id("current").listRowInsets(trackInsets)
                         }
                     }
                     if autoAt > 0 {
                         Section("Далее") {
                             ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
-                                upcomingRow(track, offset: index)
+                                upcomingRow(track, offset: index, automatic: automatic(at: engine.pos + 1 + index))
                                     .coverPrefetch(Array(upcoming), from: index)
                             }
                         }
@@ -1808,8 +1806,12 @@ struct QueueSheet: View {
             .listRowBackground(Color.clear)
     }
 
-    private func upcomingRow(_ track: Track, offset: Int) -> some View {
-        Button { engine.jump(toUpcoming: offset) } label: { row(track) }
+    private func automatic(at position: Int) -> Bool {
+        engine.order.indices.contains(position) && engine.autoIndices.contains(engine.order[position])
+    }
+
+    private func upcomingRow(_ track: Track, offset: Int, automatic: Bool = false) -> some View {
+        Button { engine.jump(toUpcoming: offset) } label: { row(track, automatic: automatic) }
             .buttonStyle(.plain)
             .trackSwipe(.queue, track: track, handle: { action in swiped(action, track: track, offset: offset) })
             .listRowInsets(trackInsets)
@@ -1838,9 +1840,9 @@ struct QueueSheet: View {
         largeType ? EdgeInsets(top: 0, leading: Sp.gutter, bottom: 0, trailing: Sp.gutter) : nil
     }
 
-    private func row(_ track: Track, playing: Bool = false) -> some View {
+    private func row(_ track: Track, playing: Bool = false, automatic: Bool = false) -> some View {
         QueueTrackRow(track: track, extended: QueueView.current(settings) == .extended,
-                      current: playing, running: playing && engine.isPlaying, largeType: largeType)
+                      current: playing, running: playing && engine.isPlaying, largeType: largeType, automatic: automatic)
     }
 }
 
@@ -1881,6 +1883,7 @@ struct QueueTrackRow: View {
     let current: Bool
     let running: Bool
     let largeType: Bool
+    var automatic = false
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
@@ -1897,6 +1900,13 @@ struct QueueTrackRow: View {
                     .font(largeType ? .headline : .system(size: 15, weight: .medium))
                     .foregroundStyle(current ? Theme.accent : Theme.text)
                     .lineLimit(largeType && textSize.isAccessibilitySize ? 2 : 1)
+                // Перемешивание и «Следующим» могут разорвать хвост рекомендаций.
+                // Для таких строк и истории показываем причину прямо в строке.
+                if automatic {
+                    Text(t("Авто похожие"))
+                        .sonarFont(.meta, weight: .semibold)
+                        .foregroundStyle(Theme.accent)
+                }
                 Text(track.artist)
                     .font(largeType ? .subheadline : .system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
