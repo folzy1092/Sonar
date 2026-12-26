@@ -237,27 +237,30 @@ final class PlaybackEngine {
     @ObservationIgnored private var active = 0
     private var player: AVQueuePlayer { decks[active] }
     private var standby: AVQueuePlayer { decks[1 - active] }
-    /// Дек, который слышно: при сведении — тот, что громче (экран блокировки, FIXES Э5б §4).
+    /// Дек, который слышно: при сведении — тот, что громче. Подпись трека на пульте переключается только при передаче.
     fileprivate var audibleDeck: AVQueuePlayer {
         guard blend.isActive, standby.timeControlStatus == .playing, standby.volume > player.volume else { return player }
         return standby
     }
-    fileprivate var audibleIsCurrent: Bool { audibleDeck === player }
 
-    /// Оба транспорта публикуют время фактической деки.
+    /// До передачи системный пульт управляет A, даже если B уже громче.
+    /// После передачи публикуем B с её собственным временем, включая cue.
     fileprivate var playbackPresentation: PlaybackPresentationSnapshot {
+        let autoplay = loadIntent.autoplay && !sessionActivation.interrupted
         if let deck = rendered {
-            return .init(transport: !isPlaying ? .paused : deck.fresh ? .playing : .buffering,
-                         hasOwner: output?.slots[deck.slot] === deck, failed: deck.stream.failed.load(ordering: .acquiring),
-                         elapsed: deck.currentTime, heardRate: deck.actualRate, targetRate: effectiveRate)
+            let value = PlaybackPresentationSnapshot(
+                transport: !isPlaying || deck.isPaused ? .paused : deck.fresh ? .playing : .buffering,
+                hasOwner: output?.slots[deck.slot] === deck && deck.file.ref == current?.ref,
+                failed: deck.stream.failed.load(ordering: .acquiring),
+                elapsed: deck.currentTime, heardRate: deck.actualRate, targetRate: effectiveRate)
+            return value.selected(autoplay: autoplay, seeking: deck.seeking, fallback: position)
         }
-        let deck = audibleDeck
-        let deckTime = deck.currentTime().seconds
-        let item = deck.currentItem
-        return .init(transport: LockScreenClock.transport(deck.timeControlStatus),
-                     hasOwner: item != nil, failed: item.map { $0.status == .failed } ?? true,
-                     elapsed: audibleIsCurrent || !deckTime.isFinite ? position : deckTime,
-                     heardRate: heardRate, targetRate: effectiveRate)
+        let item = player.currentItem
+        let value = PlaybackPresentationSnapshot(
+            transport: LockScreenClock.transport(player.timeControlStatus),
+            hasOwner: item != nil && item === currentItem, failed: item?.status == .failed,
+            elapsed: item?.currentTime().seconds ?? .nan, heardRate: player.rate, targetRate: effectiveRate)
+        return value.selected(autoplay: autoplay, seeking: outputSeekPending != nil, fallback: position)
     }
     @ObservationIgnored private var currentItem: AVPlayerItem?
     /// Настоящая длина YouTube-трека, когда AVPlayer насчитал вдвое больше (`GVideo.trusted`); дальше неё — тишина.
@@ -481,6 +484,9 @@ final class PlaybackEngine {
                       let current = self.currentItem, ObjectIdentifier(current) == owner,
                       self.decks[slot].currentItem === current else { return }
                 self.outputSeekPending = nil
+                let actual = current.currentTime().seconds
+                if actual.isFinite, actual >= 0 { self.position = actual }
+                self.nowPlaying.update()
                 // Finished OR cancelled: only evidence captured after this callback can describe current output.
                 self.armOutputWatch()
             }
@@ -1396,6 +1402,7 @@ final class PlaybackEngine {
         player.pause()
         // возврат скорости после сведения — сейчас и тихо: дек уже стоит, «Играть» поедет на цели; паузу не снимает
         rateReturn.settle()
+        nowPlaying.update()
     }
 
     /// Remote ownership includes a local Play request which is still resolving.
@@ -2211,7 +2218,7 @@ final class PlaybackEngine {
         stopOutgoing()
         fadeIn = nil
         // звук — стоп сразу, но сам элемент снимаем, только когда есть ссылка на новый (Б1): пока ссылки нет,
-        // на экране блокировки — прежняя обложка, а фоновая задача держит процесс, пока идёт запрос
+        // фоновая задача держит процесс, а пульт уже показывает выбранную строку
         player.pause()
         isPlaying = false
         preloadFailure = nil
@@ -2709,7 +2716,7 @@ final class PlaybackEngine {
         resetListening()
         // The DJ incoming item is already rolling, sometimes tens of seconds in. Publish
         // its own clock to Now Playing and sync on the first frame; never seek the item.
-        let incomingTime = next.forBlend ? next.item.currentTime().seconds : 0
+        let incomingTime = next.item.currentTime().seconds
         position = incomingTime.isFinite ? max(0, incomingTime) : 0
         quality = next.quality
         if let ref = current?.ref { announce(next.via, ref: ref) }
@@ -2719,9 +2726,9 @@ final class PlaybackEngine {
             endCap = nil
             endCapHit = false
             applyTrackSound(for: track.ref)
-            nowPlaying.update(artworkFor: track)
         }
         attach(next.item)
+        if let current { nowPlaying.update(artworkFor: current) }
         rememberPrimaryAtHandoff()
         armOutputWatch()
         flightStarted = (trace.id, BlendClock.now(), 0)
@@ -4361,7 +4368,9 @@ extension PlaybackEngine: BlendHost {
 final class NowPlaying {
     private unowned let engine: PlaybackEngine
     private var artwork: MPMediaItemArtwork?
-    private var artworkRef: String?
+    private var artworkRequest: PlaybackArtworkRequest?
+    private var artworkTask: Task<Void, Never>?
+    private let covers = URLSession(configuration: Net.configuration())
 
     init(engine: PlaybackEngine) {
         self.engine = engine
@@ -4430,6 +4439,8 @@ final class NowPlaying {
 
     func update() {
         guard let track = engine.current else {
+            resetArtwork()
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
@@ -4449,7 +4460,7 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.inRoom ? engine.displayRate : observation.targetRate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
-        // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)
+        if artworkRequest?.matches(ref: track.ref, url: track.coverURL) != true { resetArtwork() }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -4458,22 +4469,34 @@ final class NowPlaying {
     /// процесс посреди загрузки и на экране блокировки останется пусто (Б1).
     /// force — обложку только что добили (`TrackBackfill`), скачать заново.
     func update(artworkFor track: Track, force: Bool = false) {
-        update()
-        guard force || artworkRef != track.ref else { return }
-        artworkRef = track.ref
-        guard let url = track.coverURL.flatMap(URL.init(string:)) else {
-            artwork = nil
+        guard engine.current?.ref == track.ref, engine.current?.coverURL == track.coverURL else { return }
+        guard force || artworkRequest?.matches(ref: track.ref, url: track.coverURL) != true else {
             update()
             return
         }
-        let hold = BackgroundHold.shared.begin("artwork")
-        Task {
+        resetArtwork()
+        let request = PlaybackArtworkRequest(ref: track.ref, url: track.coverURL)
+        artworkRequest = request
+        update()
+        guard let url = track.coverURL.flatMap(URL.init(string:)) else { return }
+        let covers = covers
+        artworkTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let hold = BackgroundHold.shared.begin("artwork")
             defer { BackgroundHold.shared.end(hold) }
-            let data = try? await URLSession.shared.data(from: url).0
-            guard self.artworkRef == track.ref else { return }
+            let data = try? await covers.data(from: url).0
+            guard !Task.isCancelled, let self, self.artworkRequest == request,
+                  let current = self.engine.current, request.matches(ref: current.ref, url: current.coverURL) else { return }
             self.artwork = data.flatMap(UIImage.init(data:)).map(Self.artwork)
             self.update()
         }
+    }
+
+    private func resetArtwork() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        artworkRequest = nil
+        artwork = nil
     }
 
     /// Вне главного актора: iOS просит картинку с любого потока, а замыкание с главного актора упало бы

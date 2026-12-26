@@ -29,3 +29,26 @@ struct PlaybackPresentationSnapshot: Sendable, Equatable {
             : fallback.isFinite && fallback >= 0 ? fallback : 0
     }
 }
+
+extension PlaybackPresentationSnapshot {
+    /// Название, позиция и темп принадлежат одному треку. Перемотка
+    /// удерживает выбранную позицию до ответа именно этого транспорта.
+    func selected(autoplay: Bool, seeking: Bool, fallback: Double) -> Self {
+        let status: Transport = !autoplay ? .paused : seeking ? .buffering : transport
+        return Self(transport: status, hasOwner: hasOwner, failed: failed,
+                    elapsed: seeking || !hasOwner || failed ? fallback : elapsed,
+                    heardRate: heardRate, targetRate: targetRate)
+    }
+}
+
+/// Смена строки, новая обложка того же ref и принудительная перезагрузка
+/// отменяют предыдущий запрос, даже когда порядок переключений был A → B → A.
+struct PlaybackArtworkRequest: Equatable, Sendable {
+    let ref: String
+    let url: String?
+    private let id = UUID()
+
+    func matches(ref: String, url: String?) -> Bool {
+        self.ref == ref && self.url == url
+    }
+}
