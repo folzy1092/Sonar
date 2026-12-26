@@ -53,6 +53,25 @@ impl Core {
     Ok(status(&Some(stored)))
   }
 
+  /// При обмене проверяем полученный ключ в отдельном кэше. Если за время /me
+  /// сменился аккаунт Sonar, текущий ключ и токен на устройстве останутся как были.
+  pub(super) async fn apply_spotify_synced(&self, raw: &str, session: &crate::cred_sync::Session<'_>) -> Result<()> {
+    let sp_dc = spotify::normalize_sp_dc(raw).ok_or_else(|| anyhow!("Вставь значение cookie sp_dc с open.spotify.com"))?;
+    let creds = spotify::Creds { sp_dc };
+    let fresh = tokio::sync::Mutex::new(None);
+    let account = Spotify { http: &self.http(), creds: &creds, secret: &self.sp_totp, cache: &fresh }.account().await?;
+    let stored = Stored { creds, account, reauth_required: false };
+    let mut guard = self.sp.write().await;
+    let mut token = self.sp_token.lock().await;
+    crate::cred_sync::commit(Some(session), || {
+      secrets::save(ServiceId::Sp.key(), &stored)?;
+      *guard = Some(stored);
+      *token = fresh.into_inner();
+      self.forget_streams();
+      Ok(())
+    })
+  }
+
   pub(super) async fn starter_sp_likes(&self, limit: usize) -> Result<Vec<Track>> {
     let s = self.sp_stored().await?;
     Spotify { http: &self.http(), creds: &s.creds, secret: &self.sp_totp, cache: &self.sp_token }.likes_first(limit).await

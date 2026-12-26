@@ -652,6 +652,17 @@ async fn profile_request(
   request_at(core,db,method,path,body,auth,TIMEOUT,Some(stamp)).await.map_err(CallError::into_front)
 }
 
+/// Адрес и поколение авторизации относятся к тому же входу, с которым начат обмен.
+/// Штатный request_at проверяет их повторно после чтения локального входа.
+pub(crate) async fn credential_request(
+  core: &Core, db: &Mutex<Store>, method: reqwest::Method, body: Option<Value>, expected: &str,
+) -> Res<Value> {
+  let stamp = PROFILE_REVIEWS.with_expected_owner(expected, |_| {
+    Ok(ProfileAuthStamp { namespace: base(db), generation: SESSION_CACHE.state().generation })
+  }).map_err(|_| "Сессия сменилась — повтори".to_owned())?;
+  profile_request(core, db, method, "services/credentials", body, true, &stamp).await
+}
+
 async fn request_at(
   core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,timeout:Duration,
   stamp:Option<&ProfileAuthStamp>,

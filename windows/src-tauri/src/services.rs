@@ -1,6 +1,7 @@
 //! Общее ядро: HTTP-клиент, ключи сервисов, кэш ссылок на поток.
 //! Команды интерфейса и локальный аудио-сервер ходят в сервисы только через него.
 
+use crate::cred_sync::{commit as commit_credentials, Session as SyncSession};
 use crate::providers::registry::{by_key, parse_ref, split_ref, RefKind, ServiceId, ServiceInfo, REGISTRY};
 use crate::providers::{
   soundcloud, spotify, yandex, youtube, Account, Album, AlbumPage, Artist, ArtistPage, ArtistTrack, SearchResults, ServicePlaylist, Source, Track,
@@ -471,6 +472,10 @@ impl Core {
   }
 
   pub async fn connect_soundcloud(&self, creds: soundcloud::Creds) -> Result<ServiceStatus> {
+    self.connect_soundcloud_for(creds, None).await
+  }
+
+  async fn connect_soundcloud_for(&self, creds: soundcloud::Creds, session: Option<&SyncSession<'_>>) -> Result<ServiceStatus> {
     if creds.client_id.trim().len() < 20 {
       bail!("client_id SoundCloud — строка из 32 символов");
     }
@@ -480,34 +485,44 @@ impl Core {
     }
     let stored = Stored { creds, account, reauth_required: false };
     let mut guard = self.sc.write().await;
-    secrets::save(ServiceId::Sc.key(), &stored)?;
-    *guard = Some(stored.clone());
-    self.sc_epoch.fetch_add(1, Ordering::AcqRel);
-    self.sc_raw.lock().unwrap().clear();
-    self.sc_stale.store(false, Ordering::Relaxed);
-    *self.sc_retry_at.lock().unwrap() = None;
-    *self.sc_profile_verified_at.lock().unwrap() = None;
-    self.streams.lock().unwrap().clear();
-    Ok(status(&Some(stored)))
+    commit_credentials(session, || {
+      secrets::save(ServiceId::Sc.key(), &stored)?;
+      *guard = Some(stored.clone());
+      self.sc_epoch.fetch_add(1, Ordering::AcqRel);
+      self.sc_raw.lock().unwrap().clear();
+      self.sc_stale.store(false, Ordering::Relaxed);
+      *self.sc_retry_at.lock().unwrap() = None;
+      *self.sc_profile_verified_at.lock().unwrap() = None;
+      self.streams.lock().unwrap().clear();
+      Ok(status(&Some(stored)))
+    })
   }
 
-  pub async fn connect_yandex(&self, creds: yandex::Creds) -> Result<ServiceStatus> {
+  async fn verified_yandex(&self, creds: yandex::Creds) -> Result<Stored<yandex::Creds>> {
     if creds.token.trim().is_empty() {
       bail!("Вставь токен Яндекс Музыки");
     }
     let account = yandex::Yandex { http: &self.http(), creds: &creds }.account().await?;
-    let stored = Stored { creds, account, reauth_required: false };
+    Ok(Stored { creds, account, reauth_required: false })
+  }
+
+  pub async fn connect_yandex(&self, creds: yandex::Creds) -> Result<ServiceStatus> {
+    let stored = self.verified_yandex(creds).await?;
     secrets::save(ServiceId::Ym.key(), &stored)?;
     *self.ym.write().await = Some(stored.clone());
     self.streams.lock().unwrap().clear();
     Ok(status(&Some(stored)))
   }
 
-  /// YouTube Music по cookie браузера: проверить вход (`account_menu`) и сохранить в keyring.
-  pub async fn connect_youtube(&self, cookie: &str) -> Result<ServiceStatus> {
+  async fn verified_youtube(&self, cookie: &str) -> Result<Stored<youtube::Creds>> {
     let creds = youtube::Creds { cookie: youtube::auth::normalize_cookie(cookie)? };
     let account = youtube::YouTube { http: &self.http(), creds: Some(&creds) }.account().await?;
-    let stored = Stored { creds, account, reauth_required: false };
+    Ok(Stored { creds, account, reauth_required: false })
+  }
+
+  /// YouTube Music по cookie браузера: проверить вход (`account_menu`) и сохранить в keyring.
+  pub async fn connect_youtube(&self, cookie: &str) -> Result<ServiceStatus> {
+    let stored = self.verified_youtube(cookie).await?;
     secrets::save(ServiceId::Yt.key(), &stored)?;
     *self.yt.write().await = Some(stored.clone());
     Ok(status(&Some(stored)))
@@ -542,17 +557,37 @@ impl Core {
     out
   }
 
-  /// Вход, пришедший с другого устройства: тот же путь, что ручной вход (проверка аккаунта и keyring).
-  pub async fn apply_creds(&self, service: &str, f: &BTreeMap<String, String>) -> Result<()> {
+  /// Для входа с другого устройства проверяем аккаунт как при ручном подключении.
+  /// После сети и ожидания блокировки повторно проверяем поколение перед самой записью.
+  pub(crate) async fn apply_creds(&self, service: &str, f: &BTreeMap<String, String>, session: &SyncSession<'_>) -> Result<()> {
     let get = |k: &str| f.get(k).cloned().unwrap_or_default();
     match by_key(service).map(|i| i.id) {
-      Some(ServiceId::Sc) => self.connect_soundcloud(soundcloud::Creds { client_id: get("client_id"), oauth_token: f.get("oauth_token").cloned() }).await?,
-      Some(ServiceId::Ym) => self.connect_yandex(yandex::Creds { token: get("token") }).await?,
-      Some(ServiceId::Yt) => self.connect_youtube(&get("cookie")).await?,
-      Some(ServiceId::Sp) => self.connect_spotify(&get("sp_dc")).await?,
+      Some(ServiceId::Sc) => {
+        let creds = soundcloud::Creds { client_id: get("client_id"), oauth_token: f.get("oauth_token").cloned() };
+        self.connect_soundcloud_for(creds, Some(session)).await.map(|_| ())
+      }
+      Some(ServiceId::Ym) => {
+        let stored = self.verified_yandex(yandex::Creds { token: get("token") }).await?;
+        let mut guard = self.ym.write().await;
+        commit_credentials(Some(session), || {
+          secrets::save(ServiceId::Ym.key(), &stored)?;
+          *guard = Some(stored);
+          self.forget_streams();
+          Ok(())
+        })
+      }
+      Some(ServiceId::Yt) => {
+        let stored = self.verified_youtube(&get("cookie")).await?;
+        let mut guard = self.yt.write().await;
+        commit_credentials(Some(session), || {
+          secrets::save(ServiceId::Yt.key(), &stored)?;
+          *guard = Some(stored);
+          Ok(())
+        })
+      }
+      Some(ServiceId::Sp) => self.apply_spotify_synced(&get("sp_dc"), session).await,
       _ => bail!("неизвестный сервис {service}"),
-    };
-    Ok(())
+    }
   }
 
   /// Сменилось качество потока — старые ссылки больше не годятся.
@@ -565,24 +600,63 @@ impl Core {
   }
 
   pub(crate) async fn disconnect_with(&self, service: &str, erase: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+    self.disconnect_checked(service, erase, None).await
+  }
+
+  pub(crate) async fn disconnect_synced(&self, service: &str, session: &SyncSession<'_>) -> Result<()> {
+    self.disconnect_checked(service, secrets::delete, Some(session)).await
+  }
+
+  async fn disconnect_checked(
+    &self, service: &str, erase: impl FnOnce(&str) -> Result<()>, session: Option<&SyncSession<'_>>,
+  ) -> Result<()> {
     let Some(info) = by_key(service) else { bail!("неизвестный сервис {service}") };
     match info.id {
       ServiceId::Sc => {
         let mut guard = self.sc.write().await;
-        *guard = None;
-        self.sc_epoch.fetch_add(1, Ordering::AcqRel);
-        self.sc_raw.lock().unwrap().clear();
-        self.streams.lock().unwrap().clear();
-        self.sc_stale.store(false, Ordering::Release);
-        *self.sc_retry_at.lock().unwrap() = None;
-        *self.sc_profile_verified_at.lock().unwrap() = None;
+        commit_credentials(session, || {
+          *guard = None;
+          self.sc_epoch.fetch_add(1, Ordering::AcqRel);
+          self.sc_raw.lock().unwrap().clear();
+          self.forget_streams();
+          self.sc_stale.store(false, Ordering::Release);
+          *self.sc_retry_at.lock().unwrap() = None;
+          *self.sc_profile_verified_at.lock().unwrap() = None;
+          if session.is_none() { drop(guard); }
+          erase(info.key)
+        })
       }
-      ServiceId::Ym => *self.ym.write().await = None,
-      ServiceId::Yt => *self.yt.write().await = None,
-      ServiceId::Sp => self.forget_spotify().await,
+      ServiceId::Ym => {
+        let mut guard = self.ym.write().await;
+        commit_credentials(session, || {
+          *guard = None;
+          if session.is_none() { drop(guard); }
+          erase(info.key)
+        })
+      }
+      ServiceId::Yt => {
+        let mut guard = self.yt.write().await;
+        commit_credentials(session, || {
+          *guard = None;
+          if session.is_none() { drop(guard); }
+          erase(info.key)
+        })
+      }
+      ServiceId::Sp if session.is_none() => {
+        self.forget_spotify().await;
+        erase(info.key)
+      }
+      ServiceId::Sp => {
+        let mut guard = self.sp.write().await;
+        let mut token = self.sp_token.lock().await;
+        commit_credentials(session, || {
+          *guard = None;
+          *token = None;
+          erase(info.key)
+        })
+      }
       _ => bail!("неизвестный сервис {service}"),
     }
-    erase(info.key)
   }
 
   /// Клиент сервиса по id; убранный сервис (VK) — «недоступен», чтобы трек ушёл в резерв.
@@ -724,6 +798,7 @@ impl Core {
 
   async fn sc_fix<T, F, Fut>(&self, failed: soundcloud::Creds, err: anyhow::Error, f: &F, epoch: u64) -> Result<T>
   where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    let session = SyncSession::observe(&crate::settings_profile::PROFILE_REVIEWS)?;
     let _one = self.sc_repair.lock().await;
     self.check_sc_epoch(epoch)?;
     let Some(stored) = self.sc.read().await.clone() else { return Err(err) };
@@ -770,42 +845,60 @@ impl Core {
       &failed, refusal, &verify,
       || soundcloud::public_client_id(&self.http()),
       || async move { match hooks { Some(h) => (h.relogin)(old_token).await, None => sc_repair::Silent::WindowFailed } },
-      || async move { match hooks { Some(h) => (h.server)().await, None => Ok(None) } },
+      || async {
+        session.check()?;
+        let found = match hooks { Some(h) => (h.server)().await, None => Ok(None) };
+        session.check()?;
+        found
+      },
     ).await;
     self.check_sc_epoch(epoch)?;
+    session.check()?;
     for note in &out.notes { crate::crashlog::write("info", note); }
     if let Some((creds, fix)) = out.save {
       let mut guard = self.sc.write().await;
       self.check_sc_epoch(epoch)?;
       let Some(current) = guard.as_mut() else { return Err(err) };
       let next = Stored { creds: creds.clone(), account: current.account.clone(), reauth_required: false };
-      secrets::save(ServiceId::Sc.key(), &next)?;
-      *current = next;
-      self.sc_raw.lock().unwrap().clear();
-      *self.sc_retry_at.lock().unwrap() = None;
-      *self.sc_profile_verified_at.lock().unwrap() = Some(Instant::now());
-      self.streams.lock().unwrap().clear();
+      commit_credentials((fix == sc_repair::Fix::Server).then_some(&session), || {
+        secrets::save(ServiceId::Sc.key(), &next)?;
+        *current = next;
+        self.sc_raw.lock().unwrap().clear();
+        *self.sc_retry_at.lock().unwrap() = None;
+        *self.sc_profile_verified_at.lock().unwrap() = Some(Instant::now());
+        self.streams.lock().unwrap().clear();
+        Ok(())
+      })?;
       crate::crashlog::write("info", fix.journal());
       drop(guard);
+      if fix == sc_repair::Fix::Server { session.check()?; }
       let result = f(creds).await;
       self.check_sc_epoch(epoch)?;
+      if fix == sc_repair::Fix::Server { session.check()?; }
       return result;
     }
     if out.relogin {
       let mut guard = self.sc.write().await;
       self.check_sc_epoch(epoch)?;
-      if let Some(stored) = guard.as_mut() {
-        stored.reauth_required = true;
-        if secrets::save(ServiceId::Sc.key(), stored).is_err() {
-          crate::crashlog::write("warn", "SoundCloud: не сохранился статус входа");
+      commit_credentials(Some(&session), || {
+        if let Some(stored) = guard.as_mut() {
+          stored.reauth_required = true;
+          if secrets::save(ServiceId::Sc.key(), stored).is_err() {
+            crate::crashlog::write("warn", "SoundCloud: не сохранился статус входа");
+          }
         }
-      }
-      crate::crashlog::write("warn", sc_repair::JOURNAL_RELOGIN);
-      self.sc_stale.store(true, Ordering::Release);
-      *self.sc_profile_verified_at.lock().unwrap() = None;
+        crate::crashlog::write("warn", sc_repair::JOURNAL_RELOGIN);
+        self.sc_stale.store(true, Ordering::Release);
+        *self.sc_profile_verified_at.lock().unwrap() = None;
+        Ok(())
+      })?;
+      drop(guard);
       if let Some(h) = hooks { (h.notice)(); }
     }
-    *self.sc_retry_at.lock().unwrap() = Some(Instant::now());
+    commit_credentials(Some(&session), || {
+      *self.sc_retry_at.lock().unwrap() = Some(Instant::now());
+      Ok(())
+    })?;
     Err(out.result.err().unwrap_or_else(sc_repair::retry_error))
   }
 
@@ -1167,6 +1260,32 @@ pub fn yt_high(v: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn pending_synced_disconnect_leaves_the_new_session_and_storage_intact() {
+    use crate::settings_profile_v2_scope::{Owner, Reviews};
+    let reviews = Reviews::default();
+    let owner = Owner::Account { namespace: "https://example.invalid".into(), id: "a".into() };
+    reviews.change(owner.clone()).unwrap();
+    let session = SyncSession::observe(&reviews).unwrap();
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "fixture".into(), oauth_token: None });
+    let held = core.sc.read().await;
+    let mut erased = false;
+    let (result, _) = tokio::join!(biased;
+      core.disconnect_checked("soundcloud", |_| { erased = true; Ok(()) }, Some(&session)),
+      async {
+        reviews.change(Owner::Guest).unwrap();
+        reviews.change(owner).unwrap();
+        drop(held);
+      }
+    );
+    assert!(result.is_err());
+    assert!(!erased);
+    assert!(core.status().await.soundcloud.connected);
+    core.disconnect_with("soundcloud", |_| { erased = true; Ok(()) }).await.unwrap();
+    assert!(erased);
+    assert!(!core.status().await.soundcloud.connected);
+  }
 
   fn err_text<T>(r: Result<T>) -> String {
     match r {
