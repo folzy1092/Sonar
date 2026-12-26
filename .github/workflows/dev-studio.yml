@@ -60,9 +60,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           result=0
-          for scenario in track_handoff list_network track_lyrics_keyboard track_embed; do
+          for scenario in track_handoff list_network track_lyrics_keyboard track_embed support_reply_race; do
             python -u "tests/${scenario}_smoke.py" || result=1
           done
+          python -u tests/transition_smoke.py ../evidence/site || result=1
           exit "$result"
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
