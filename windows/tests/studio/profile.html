@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Чьими глазами</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount, tick } from 'svelte'
+const calls = []
+let fail = false, hold = false, release
+mockIPC(async (cmd, args) => {
+  if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd !== 'account_api') return null
+  calls.push(args.path)
+  if (fail) throw new Error('test offline')
+  const value = await window.testProfile(args.method, args.path)
+  if (hold && args.path.endsWith('/friend')) await new Promise(r => release = r)
+  return value
+}, { shouldMockEvents: true })
+const { settings } = await import('../../src/lib/settings.svelte')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { offline } = await import('../../src/lib/offline.svelte')
+const { account } = await import('../../src/lib/account.svelte')
+const { default: Profile } = await import('../../src/pages/ProfilePage.svelte')
+await settings.load()
+theme.init()
+function enter(signed) {
+  account.sessionGeneration++
+  account.user = signed ? {id:'fixture',username:'studio',display_name:'Студия'} : null
+  account.signedIn = signed
+}
+enter(true)
+mount(Profile,{target:document.querySelector('main')})
+window.check = {
+  calls, enter,
+  pause () { hold = true },
+  paused: () => !!release,
+  release () { hold = false; release(); release = undefined },
+  fail (v) { fail = v },
+  offline (v) { offline.on = v },
+  async lang(l,s) {
+    document.documentElement.lang = l
+    settings.set('general.language',l)
+    settings.set('appearance.font_size',s)
+    await tick()
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+  },
+}
+</script>
+<style>
+body { overflow:auto }
+main { max-width: 1040px; padding: 16px; color: var(--text); margin:auto; box-sizing:border-box }
+</style>
+</html>

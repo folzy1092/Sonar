@@ -78,6 +78,9 @@
 </div>
 
 <style>
+  .preview :global(.empty > *) {
+    max-inline-size: 100%;
+  }
   .status {
     display: grid;
     justify-items: center;
@@ -118,6 +121,7 @@
     background: var(--accent);
   }
   .preview {
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     gap: 28px;
