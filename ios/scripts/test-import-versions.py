@@ -29,7 +29,8 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ("Models/ServiceRegistry", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
-                 "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint"):
+                 "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
+                 "Import/ImportUndo", "Library/PlaylistEditPlan", "Storage/PlaylistStore"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
     track = (core / "Models/Track.swift").read_text()
@@ -47,15 +48,21 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     model = section(model, "@MainActor\n@Observable", "/// Запрос на экран импорта:")
     (src / "ImportModel.swift").write_text("import Foundation\nimport Observation\n" +
         model.replace(section(model, "    static let shared = ImportModel(", "    /// Есть что показать"), "").replace(" = CoreImportBackend()", ""))
-    storage = (core / "Storage/PlaylistStore.swift").read_text()
-    (src / "PlaylistStore.swift").write_text(
-        storage.split("    func recommendationPlaylist(")[0] +
-        section(storage, "    func create(name:", "    func rename(") +
-        section(storage, "    private func save()", "    /// Пришло с другого устройства:") + "}\n")
     (src / "LocalProfile.swift").write_text("""
 struct RemoteLibraryScope: Equatable {
     static func capture(soundCloud: Bool) -> Self? { Self() }
     func isCurrent() -> Bool { true }
+}
+enum ListeningOwner: Equatable {
+    case guest
+    static let current = Self.guest
+    var accountKey: String? { nil }
+}
+@MainActor final class ListShareLive {
+    static let shared = ListShareLive()
+    func edited(_ id: String) {}
+    func forget(_ id: String) {}
+    func flushPending() {}
 }
 enum OfflineFlag { static let isOn = false }
 enum SonarDeep {
@@ -66,6 +73,7 @@ enum SonarDeep {
 }
 enum Covers { static func collage(_ tracks: [Track]) -> [String] { [] } }
 func t(_ text: String, _ values: [String: String] = [:]) -> String { text }
+func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one }
 """)
     support = (tests / "TestSupport.swift").read_text()
     (suite / "TestSupport.swift").write_text(support.split("/// Сервисы без сети:")[0])

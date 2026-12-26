@@ -613,6 +613,99 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(ImportReport.page(total: 0, offset: 20), 0..<0)
     }
 
+    func testUndoTargetsOneImportAndKeepsSubsequentEditsAfterReopen() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let stub = Stub()
+        let link = "scpl:1"
+        let tracks = (0..<6).map { makeTrack("sc:\($0)", "A") }
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        let model = ImportModel(backend: stub)
+        model.start(link)
+        try await waitUntil { !model.running }
+        let first = try XCTUnwrap(model.create(name: "Одинаковый", in: store))
+        let stale = try XCTUnwrap(store.importUndo(first))
+        XCTAssertEqual(stale.receipt.run, model.runID)
+        model.start(link)
+        try await waitUntil { !model.running }
+        let second = try XCTUnwrap(model.create(name: "Одинаковый", in: store))
+        XCTAssertNotEqual(first, second)
+        let manual = makeTrack("ym:99", "B")
+        store.rename(first, to: "Переименован")
+        store.setHidden(first, true)
+        store.remove([tracks[1].ref], from: first)
+        XCTAssertEqual(store.add([manual, tracks[1]], to: first, atStart: true), 2)
+        var edit = try XCTUnwrap(store.playlist(first)?.tracks)
+        edit[3].title = "Моя правка"
+        edit.swapAt(4, 5)
+        store.applyEditedTracks(edit, in: first)
+        let restored = PlaylistStore(file: url)
+        let plan = try XCTUnwrap(restored.importUndo(first))
+        XCTAssertFalse(plan.deletePlaylist)
+        XCTAssertEqual(plan.conflicts, [tracks[1], edit[3], tracks[4], tracks[3]])
+        XCTAssertFalse(restored.undoImport(stale))
+        var changes = 0
+        restored.onChange = { changes += 1 }
+        XCTAssertTrue(restored.undoImport(plan))
+        XCTAssertFalse(restored.undoImport(plan))
+        let result = try XCTUnwrap(restored.playlist(first))
+        XCTAssertTrue(result.hidden)
+        XCTAssertNil(result.sourceRef)
+        XCTAssertEqual(result.name, "Переименован")
+        XCTAssertEqual(result.tracks, [manual, tracks[1], edit[3], tracks[4], tracks[3]])
+        XCTAssertEqual(restored.playlist(second)?.tracks, tracks)
+        XCTAssertNil(restored.importUndo(first))
+        let clean = try XCTUnwrap(restored.importUndo(second))
+        XCTAssertTrue(clean.deletePlaylist)
+        XCTAssertTrue(restored.undoImport(clean))
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(PlaylistStore(file: url).playlists, [result])
+    }
+
+    func testUndoFailsClosedOnChangedSyncAndKeepsEditedCopy() throws {
+        let url = tempDirectory().appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let tracks = [makeTrack("sc:1", "A"), makeTrack("sc:2", "B")]
+        let id = try XCTUnwrap(store.create(name: "Перенос", tracks: tracks, sourceRef: "scpl:1", importRun: UUID()))
+        let stale = try XCTUnwrap(store.importUndo(id))
+        var synced = stale.playlist
+        synced.tracks[0].title = "Другая версия"
+        store.applySynced(upsert: [synced])
+        XCTAssertFalse(store.undoImport(stale))
+        let fresh = try XCTUnwrap(store.importUndo(id))
+        XCTAssertEqual(fresh.conflicts, [synced.tracks[0]])
+        XCTAssertTrue(store.undoImport(fresh))
+        XCTAssertEqual(store.playlist(id)?.tracks, [synced.tracks[0]])
+        let plain = try XCTUnwrap(store.create(name: "Копия", tracks: tracks, sourceRef: "scpl:1"))
+        XCTAssertNil(store.importUndo(plain))
+    }
+
+    func testUndoDoesNotPublishOnFailedWriteOrCollaborativeList() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let id = try XCTUnwrap(store.create(name: "Перенос", tracks: [makeTrack("sc:1", "A")],
+                                            sourceRef: "scpl:1", importRun: UUID()))
+        let request = try XCTUnwrap(store.importUndo(id))
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var writes = 0
+        store.onChange = { writes += 1 }
+        XCTAssertFalse(store.undoImport(request))
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(store.importUndo(id), request)
+        try FileManager.default.removeItem(at: url)
+        var joined = request.playlist
+        joined.collaborators = ["второй"]
+        store.applySynced(upsert: [joined])
+        XCTAssertNil(store.importUndo(id))
+        XCTAssertFalse(store.undoImport(request))
+        XCTAssertEqual(store.playlist(id), joined)
+    }
+
     func testManualVersionIsBoundToRunAndSavedOnce() async throws {
         let stub = Stub()
         let automatic = makeTrack("ym:9", "Artist", title: "Song")
