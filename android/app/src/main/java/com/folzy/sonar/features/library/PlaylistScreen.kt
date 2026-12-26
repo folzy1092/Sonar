@@ -105,7 +105,7 @@ fun PlaylistScreen(
                 // свой плейлист: «⋯» с правками и инструментами списка
                 TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo)
                 // чужой (совместный, где ты участник) и офлайн: правок нет, экспорт — как на iPhone; дубли — не в офлайне
-                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo)
+                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = allTracks)
             }
         },
     )

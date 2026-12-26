@@ -131,12 +131,14 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
     }
     val result = if (state.analyzing) null else store.result()
     val visible = result ?: state.pending?.result
-    val issue = state.issue(result, source(), shuffled) { !offline || SonarApp.offline.isAvailable(it) }
-    val ready = result != null && issue != SetIssue.ORDER
+    val review = rememberSetFileReview(state, result, offline, source)
+    val issue = state.issue(result, source(), shuffled, offline) { review?.allows(it) == true }
+    val ready = result != null && issue != SetIssue.ORDER && review?.busy != true
     fun valid(play: Boolean): Boolean {
         if (state !== store.state.value) return false
-        val latest = state.issue(result, source(), PlaybackService.state.value.shuffle) { ref ->
-            !SonarApp.offline.isOn || SonarApp.offline.isAvailable(ref)
+        if (offline != SonarApp.offline.isOn) return false
+        val latest = state.issue(result, source(), PlaybackService.state.value.shuffle, offline) { ref ->
+            review?.allows(ref) == true
         }
         if (latest == null || !play && latest != SetIssue.ORDER) return true
         Toast.makeText(context, t(latest.message), Toast.LENGTH_SHORT).show()
@@ -227,19 +229,32 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                                     style = TypeScale.meta.style(), color = Theme.textSecondary)
                             }
                         }
+                        val checkHere = review != null && review.report == null
+                        if (review != null && checkHere) {
+                            BlendPill(
+                                t("Проверить офлайн"), selected = false, enabled = ready,
+                                modifier = Modifier.weight(1f).heightIn(min = ACTION_HEIGHT_DP.dp),
+                            ) { review.check() }
+                        }
                         if (visible.analyzed >= 2) {
                             BlendPill(
                                 t("Пересобрать"), selected = false, enabled = store.canRebuild(),
-                                modifier = Modifier.widthIn(max = rebuildMaxWidth).heightIn(min = ACTION_HEIGHT_DP.dp),
+                                modifier = (if (checkHere) Modifier.weight(1f) else Modifier.widthIn(max = rebuildMaxWidth))
+                                    .heightIn(min = ACTION_HEIGHT_DP.dp),
                             ) { if (state === store.state.value) store.rebuild() }
                         }
                     }
+                    if (review != null && issue != SetIssue.ORDER) SetOfflinePanel(review, rebuildMaxWidth)
                 }
             }
         }
         val footer: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
-                if (issue != null) {
+                if (issue == SetIssue.UNAVAILABLE && offline) {
+                    if (review?.report != null) {
+                        Text(t("Недоступно в офлайне"), style = TypeScale.small.style(), color = Theme.text)
+                    }
+                } else if (issue != null) {
                     Text(t(issue.message), style = TypeScale.small.style(), color = Theme.text)
                 } else if (blendOff) {
                     Text(BlendScreensLogic.remoteOffNote(), style = TypeScale.meta.style(), color = Theme.textTertiary)
@@ -255,10 +270,12 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                     ready = ready,
                     canPlay = ready && issue == null && !blendOff && !blendLocked,
                     onPlay = {
-                        SonarApp.account.withCurrentOwner(state.ownerGeneration) {
-                            if (valid(play = true)) store.play(SonarApp.blendBridge)
+                        review?.beforePlay {
+                            SonarApp.account.withCurrentOwner(state.ownerGeneration) {
+                                if (valid(play = true)) store.play(SonarApp.blendBridge)
+                            }
+                            if (store.state.value.session != state.session) onDismiss()
                         }
-                        if (store.state.value.session != state.session) onDismiss()
                     },
                     onCancel = onDismiss,
                     onSave = save@{

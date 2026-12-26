@@ -69,7 +69,7 @@ fun LikedScreen(
         removable = !offline,
         actions = { DownloadAllButton(tracks) },
         headerMenu = { showUndo ->
-            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo)
+            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo, setTracks = allTracks)
         },
     )
 }

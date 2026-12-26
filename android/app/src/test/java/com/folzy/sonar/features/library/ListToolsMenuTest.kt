@@ -28,6 +28,16 @@ class ListToolsMenuTest {
     }
 
     @Test
+    fun onlyTheOfflineSetUsesTheSourceBeforeHidingMissingTracks() {
+        val pair = listOf(track(1), track(2))
+        fun menu(shown: List<Track>) = listToolsItems(
+            ListToolsState(), "Список", shown, dupes = null, setTracks = pair,
+        ).map { it.label }
+        assertEquals(listOf("Собрать сет"), menu(emptyList()))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт"), menu(pair.take(1)))
+    }
+
+    @Test
     fun setSheetIsNotSavedAcrossActivityRecreation() {
         val state = ListToolsState(exporting = true)
         state.building = true

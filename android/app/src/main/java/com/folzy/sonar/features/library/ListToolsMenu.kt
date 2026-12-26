@@ -80,12 +80,13 @@ fun rememberListToolsState(): ListToolsState = rememberSaveable(saver = ListTool
  */
 fun listToolsItems(
     state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?, ownerGeneration: Long = 0,
+    setTracks: List<Track> = tracks,
 ): List<MenuItem> = buildList {
     if (tracks.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { state.converting = true }))
-    if (tracks.size >= 2) {
+    if (setTracks.size >= 2) {
         add(MenuItem(t("Собрать сет"), onClick = {
             if (ownerGeneration == SonarApp.account.ownerGeneration.value) {
-                SonarApp.blendSets.start(tracks, name, ownerGeneration)
+                SonarApp.blendSets.start(setTracks, name, ownerGeneration)
                 state.showSet(SonarApp.blendSets.state.value.session)
             }
         }))
@@ -99,7 +100,10 @@ fun listToolsItems(
  * отдать плашку «Отменить» после «Убрать отмеченные» (экран списка).
  */
 @Composable
-fun ListToolsSheets(state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit) {
+fun ListToolsSheets(
+    state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit,
+    setTracks: List<Track> = tracks,
+) {
     // искать дубли негде (офлайн, чужой список) — открытый лист, в том числе восстановленный, закрываем
     LaunchedEffect(dupes == null) { if (dupes == null) state.finding = false }
     if (state.finding && dupes != null) DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false })
@@ -112,7 +116,7 @@ fun ListToolsSheets(state: ListToolsState, name: String, tracks: List<Track>, du
                 when (dupes) {
                     is DupesSource.Playlist -> SonarApp.playlists.playlist(dupes.id)?.tracks.orEmpty()
                     DupesSource.Liked -> SonarApp.library.liked.value
-                    null -> tracks
+                    null -> setTracks
                 }
             },
             onDismiss = { if (session == state.session) state.showSet(null) },
@@ -139,15 +143,18 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () ->
 
 /** Отдельное «⋯» списка (Любимые, плейлист сервиса, Скачанное); пусто — кнопки нет. [showUndo] нужен только там, где есть [dupes]. */
 @Composable
-fun ListToolsMenu(name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit = {}) {
+fun ListToolsMenu(
+    name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit = {},
+    setTracks: List<Track> = tracks,
+) {
     val state = rememberListToolsState()
     var open by remember { mutableStateOf(false) }
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
-    val items = listToolsItems(state, name, tracks, dupes, owner)
+    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks)
     if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)
     }
-    ListToolsSheets(state, name, tracks, dupes, showUndo)
+    ListToolsSheets(state, name, tracks, dupes, showUndo, setTracks)
 }
