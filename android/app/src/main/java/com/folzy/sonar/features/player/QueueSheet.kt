@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -101,6 +102,11 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetMaxWidth = 680.dp,
         containerColor = playerSurfaceTint(PlayerSurfaceRole.Queue),
+        // Диалог иначе берёт системные значки из темы Android, даже при тёмной очереди Sonar.
+        properties = ModalBottomSheetProperties(
+            isAppearanceLightStatusBars = Theme.tokens.light,
+            isAppearanceLightNavigationBars = Theme.tokens.light,
+        ),
     ) {
         Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).safeDrawingPadding()) {
             Text(
