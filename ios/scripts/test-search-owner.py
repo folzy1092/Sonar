@@ -20,6 +20,10 @@ def declaration(name):
 
 binding = source[source.index("extension SearchHistory {"):source.index("\n}",source.index("extension SearchHistory {"))+2]
 binding = binding.replace("defaults: .standard", "defaults: SearchFixture.defaults")
+route = (root / 'Sonar/App/Router.swift').read_text()
+router = route[route.index("    private(set) var searchSeed:"):route.index("    /// Открыт полный плеер.",route.index("    private(set) var searchSeed:"))]
+assert "router.takeSearch(seed)" in source
+assert "guard model.hasLiveImport, !OfflineMode.shared.isOn" in (root / 'Sonar/Features/Library/ImportScreen.swift').read_text()
 assert "LibraryStore.shared.liked" not in source and "PlayHistory.shared.recent" not in source
 storage = (root / 'Sonar/Features/Settings/System/StorageSettingsView.swift').read_text()
 assert "SearchHistory.shared.clear(owner: owner)" in storage and '@AppStorage("search.history")' not in storage
@@ -43,8 +47,12 @@ func song(_ ref:String,_ title:String?=nil) -> Track {
 }
 enum LinkItem { case track(Track), album(Track), playlist(Track), artist(Track) }
 @MainActor final class OfflineMode {
+    static let shared=OfflineMode()
     var isOn=false, revision:UInt64=0
     func set(_ on:Bool) { if on != isOn {revision += 1;isOn=on} }
+}
+@MainActor final class Router {
+''' + router + r'''
 }
 struct Snapshot: Sendable {
     let refs:Set<String>
@@ -147,6 +155,19 @@ func t(_ s:String)->String{s}
         let again=Session(owner:"A|3")
         precondition(again.history==["Север"])
         print("PASS search history and suggestion scoped to active verified account, offline hint disabled")
+        let router=Router()
+        router.requestSearch("A")
+        let original=router.searchSeed!
+        RemoteLibraryScope.ownerKey="B|4"
+        precondition(router.takeSearch(original)==nil && router.searchSeed==nil)
+        router.requestSearch("B")
+        let online=router.searchSeed!
+        OfflineMode.shared.set(true);OfflineMode.shared.set(false)
+        precondition(router.takeSearch(online)==nil && router.searchSeed==nil)
+        router.requestSearch("current")
+        let currentSeed=router.searchSeed!
+        precondition(router.takeSearch(currentSeed)=="current" && router.searchSeed==nil)
+        print("PASS delayed search seed ignored across account or mode changes, accepted once in same session")
         for next in ["B|2","A|3"] {
             for query in ["query","https://soundcloud.com/fixture/track","play"] {
                 for fail in [false,true] {
@@ -240,7 +261,7 @@ with tempfile.TemporaryDirectory() as tmp:
     program = Path(tmp) / 'Probe.swift'
     program.write_text(swift)
     exe = Path(tmp) / 'probe'
-    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory']
+    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory', 'Search/SearchSeed']
     subprocess.run([os.environ.get('SWIFTC','swiftc'),'-swift-version','6','-parse-as-library',
                     *[str(root / 'Sonar/Core' / (name+'.swift')) for name in files],
                     str(program),'-o',str(exe)],check=True)

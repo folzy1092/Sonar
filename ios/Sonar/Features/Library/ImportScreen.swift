@@ -574,7 +574,8 @@ struct ImportScreen: View {
 
     /// «Искать вручную»: запрос «исполнитель название» — в поиск, лист закрывается.
     private func searchManually(_ track: Track) {
-        router.searchSeed = PlaylistImport.manualQuery(track)
+        guard model.hasLiveImport, !OfflineMode.shared.isOn else { return }
+        router.requestSearch(PlaylistImport.manualQuery(track))
         dismiss()
         chrome.select(.search)
     }

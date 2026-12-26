@@ -3,6 +3,21 @@ import XCTest
 @testable import Sonar
 
 final class SearchHistoryTests: XCTestCase {
+    func testPendingSearchRequiresTheSameSessionAndUnchangedMode() {
+        let seed = SearchSeed(text: "Север", owner: "A|1", offlineRevision: 9)
+        for (owner, revision) in [("B|2", 9), ("A|3", 9), ("A|1", 10), ("A|1", 11)] {
+            var pending: SearchSeed? = seed
+            XCTAssertNil(SearchSeed.consume(seed, pending: &pending, owner: owner, offlineRevision: UInt64(revision)))
+            XCTAssertNil(pending)
+        }
+        let newer = SearchSeed(text: "Север", owner: "A|1", offlineRevision: 9)
+        var pending: SearchSeed? = newer
+        XCTAssertNil(SearchSeed.consume(seed, pending: &pending, owner: "A|1", offlineRevision: 9))
+        XCTAssertEqual(pending, newer)
+        XCTAssertEqual(SearchSeed.consume(newer, pending: &pending, owner: "A|1", offlineRevision: 9), "Север")
+        XCTAssertNil(SearchSeed.consume(newer, pending: &pending, owner: "A|1", offlineRevision: 9))
+    }
+
     @MainActor
     func testAccountSwitchGuestUnknownOldValuesAndClearing() async throws {
         let suite = "sonar.tests.search.\(UUID())"

@@ -168,9 +168,8 @@ private struct SearchSession: View {
         .pageBackground()
         // «Искать вручную» из переноса по ссылке: запрос приходит снаружи, ищем сразу
         .onChange(of: router.searchSeed, initial: true) { _, seed in
-            guard let seed, ownsSearch else { return }
-            router.searchSeed = nil
-            enter(seed, immediately: true)
+            guard let seed, ownsSearch, let text = router.takeSearch(seed) else { return }
+            enter(text, immediately: true)
         }
         .importSheet($importRequest)
         .onChange(of: sourceRaw) { search(immediately: true) }
