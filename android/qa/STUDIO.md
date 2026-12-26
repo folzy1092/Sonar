@@ -170,3 +170,24 @@ capture_energy() { adb exec-out uiautomator dump /dev/tty > "$proof/$1.xml"; }
 - Сними `capture_energy converted`, нажми «Найти на SoundCloud», дождись «Нашлось 18 из 18» и сними `capture_energy found`.
 - До «Слушать» проверь отсутствие `PlaybackService` в `adb shell dumpsys activity services com.folzy.sonar`. После нажатия должна появиться служба. Открой плеер и проверь движение счётчика и состояние PLAYING процесса Sonar в `adb shell dumpsys media_session`. Не сохраняй полный системный дамп.
 - Сними `capture_energy queue` в начале «Далее» и `capture_energy queue-end` в конце списка с перекрытием видимых треков. Останови плеер. Команда `python3 -B android/qa/studio_energy.py "$proof" --conversion` в дополнение к кривой сверит сервис, число совпадений и порядок 18 треков. Проверка службы и времени остаётся отдельной.
+
+### G05 · размер локального файла, замена и отмена
+
+На отдельный чистый эмулятор SonarStudio* с параметрами G01 установи debug APK. До первого запуска выбери этот профиль вместо обычного. Оставь авиарежим включённым, Wi-Fi и передачу мобильных данных выключенными. Профиль создаёт 18 синтетических файлов во временной папке. Четвёртый укорачивается вдвое ещё до установки. В индексе остаётся полный размер, все 16 треков «Вечера» имеют карту. Из двух запасных файлов за пределами исходного списка карта есть только у «Тихой пристани».
+
+```sh
+python3 -B android/qa/studio_set.py --dry-run --offline
+python3 -B android/qa/studio_set.py --install "$ANDROID_SERIAL" --offline
+adb shell cmd locale set-app-locales com.folzy.sonar --user 0 --locales ru-RU
+adb shell am start -W -n com.folzy.sonar/.SonarActivity
+proof=$(mktemp -d)
+capture_offline() { adb exec-out uiautomator dump /dev/tty > "$proof/$1.xml"; }
+sample_offline() { python3 -B android/qa/studio_offline_set.py "$proof" --sample "$ANDROID_SERIAL" --name "$1"; }
+sample_offline original
+```
+
+1. В «Вечере» открой «Собрать сет» → «20 мин». На панели офлайн-проверки дождись результата. Выполни `capture_offline missing`, затем прокрути список до конца и выполни `capture_offline missing-rows`, когда видны семь кнопок закрепления. Должны быть доступны шесть файлов с семью готовыми картами. Проверь название неполной загрузки и предложение заменить её.
+2. Закрепи «Свет в окне». Сними список командой `capture_offline pinned-rows`, а панель с пояснением причины запрета командой `capture_offline pinned`. До открепления этой записи действия «Заменить» быть не должно.
+3. Открепи четвёртое место и нажми «Заменить». На панели нажми «Проверить офлайн». Дождись результата. Сними `capture_offline swapped`, `capture_offline swapped-rows` и `sample_offline swapped`.
+4. Нажми «Отменить» у предложенной замены. Повтори снимки `capture_offline undone`, `capture_offline undone-rows` и `sample_offline undone`. Команда `python3 -B android/qa/studio_offline_set.py "$proof"` проверяет резервный трек, все семь мест, округление размера и возврат исходного состояния. Размеры читаются только с тестового профиля с маркером G05. Хранить деревья и снимки нужно вне git.
+5. Дополнительно снова выбери замену и нажми «Играть со сведением». В начале очереди «Далее» выполни `capture_offline queue`. Выбери четвёртый трек и проверь, что «Тихая пристань» стала текущей записью и время идёт. Поставь на паузу и выполни `sample_offline played`. Вариант `python3 -B android/qa/studio_offline_set.py "$proof" --play` сверяет также все семь позиций очереди и состав профиля после игры. Движение времени сверяй по записи экрана отдельно.
