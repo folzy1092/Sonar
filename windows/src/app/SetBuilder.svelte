@@ -122,7 +122,7 @@
                 · {t('Темп {time}', { time: signed(timed.tempoMs) })}
               {/if}
               · {t('Без переходов {time}', { time: clock(timed.dryMs) + ' (' + signed(timed.dryMs - timed.durationMs) + ')' })}</small>
-            {#if over !== null && over < timed.remainingMs && timed.nextMs}
+            {#if over !== null && over > 0 && timed.nextMs}
               <small>{t('Ещё один трек даст {time}, на {extra} дольше цели.', { time: clock(timed.nextMs), extra: clock(over) })}</small>
             {/if}
             {#if timed.fallbacks}<small>{t('Запасных переходов: {n}', { n: timed.fallbacks })}</small>{/if}

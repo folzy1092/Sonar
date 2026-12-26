@@ -57,6 +57,7 @@ with sync_playwright() as pw:
     timed = target(1)
     assert timed['durationMs'] == 1140000 and timed['skippedMs'] == 24000
     assert timed['nextMs'] == 1300000 and timed['overlapMs'] == 96000
+    assert 'Ещё один трек даст 21:40, на 1:40 дольше цели.' in dialog.locator('.time').inner_text()
     assert shot('classic') == 7
     timed = target(3)
     assert shot('ninety') == 33
