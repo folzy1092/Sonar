@@ -632,6 +632,8 @@ it('один поздний фильтр отображается раз, даж
   const choices = plan(a,b,options)
   const filters = choices.filter(p => p.kind === 'filter')
   expect(filters).toHaveLength(1)
+  expect(filters[0].vocalPickup).toBe(true)
+  expect(filters[0].score).toBeCloseTo(.7419, 5)
   expect(filters[0]).toMatchObject({bars:2, inAtBar:1, outMs:148800, endAMs:153600, inMs:0})
   expect(plan(a,b,{...options,type:'filter'})[0].bars).toBe(4)
 })

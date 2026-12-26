@@ -79,6 +79,8 @@ class BlendAdaptiveLengthTest {
         assertEquals(148800.0, filter.outMs)
         assertEquals(153600.0, filter.endAMs)
         assertEquals(0.0, filter.inMs)
+        assertEquals(true, filter.vocalPickup)
+        assertEquals(0.7419, filter.score, 1e-5)
         assertEquals(4, BlendPlanner.plan(a, b, dense.copy(type = BlendType.FILTER)).first().bars)
     }
 }

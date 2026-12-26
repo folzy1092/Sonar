@@ -144,7 +144,18 @@ final class BlendLengthTests: XCTestCase {
         XCTAssertEqual(best.outMs, 148_800)
         XCTAssertEqual(best.endAMs, 153_600)
         XCTAssertEqual(best.inMs, 0)
-        XCTAssertEqual(best.score, 0.7151, accuracy: 0.00001)
+        // Тот же стык с прежней огибающей остаётся контрольной точкой.
+        XCTAssertEqual(best.vocalPickup, true)
+        var regular = best
+        regular.vocalPickup = nil
+        let pair = BlendPair(a, b, opts: dense)
+        let oldOverlap = BlendPlanner.vocalOverlap(regular, pair)
+        let newOverlap = BlendPlanner.vocalOverlap(best, pair)
+        XCTAssertLessThan(newOverlap, oldOverlap)
+        regular.parts[.vocal] = 1 / (1 + 2 * oldOverlap)
+        let control = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (regular.parts[$1] ?? 0) }
+        XCTAssertEqual(BlendMath.round(control / BlendPlanner.weightSum, 4), 0.7151, accuracy: 0.00001)
+        XCTAssertEqual(best.score, 0.7419, accuracy: 0.00001)
         dense.type = .filter
         XCTAssertEqual(BlendPlanner.plan(a, b, opts: dense).first?.bars, 4)
     }
