@@ -133,13 +133,15 @@ export class Effects {
     this.spaceLoading = true
     loadSpaceModule(this.ctx)
       .then(() => {
-        const node = new AudioWorkletNode(this.ctx, 'sonar-space', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] })
+        const node = new AudioWorkletNode(this.ctx, 'sonar-space', {
+          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+          processorOptions: this.spaceWant ?? undefined,
+        })
         // выключенный узел — точная копия входа, поэтому подмена без щелчка
         this.input.connect(node)
         node.connect(this.post)
         this.input.disconnect(this.post)
         this.space = node
-        if (this.spaceWant) node.port.postMessage(this.spaceWant)
       })
       .catch(() => {})
       .finally(() => {

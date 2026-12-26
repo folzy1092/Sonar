@@ -101,7 +101,7 @@ export const SPACE_WORKLET = `
 const TAU = Math.PI * 2
 const KEYS = ['rate', 'amp', 'circle', 'side', 'depth', 'height', 'echo', 'drift']
 class SonarSpace extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super()
     this.size = 16384
     this.mask = this.size - 1
@@ -123,12 +123,14 @@ class SonarSpace extends AudioWorkletProcessor {
     this.lpA = 1 - Math.exp(-TAU * 1800 / sampleRate)
     this.itd = 0.00066 * sampleRate
     this.echoDelay = 0.023 * sampleRate
-    this.port.onmessage = (e) => {
-      const m = e.data || {}
-      if (m.p) for (const k of KEYS) if (typeof m.p[k] === 'number') this.tgt[k] = m.p[k]
-      this.mixTgt = m.on ? 1 : 0
-      if (m.on && this.mix === 0) this.reset()
-    }
+    // В OfflineAudioContext сообщение порта может прийти уже после рендера.
+    this.port.onmessage = e => this.configure(e.data || {})
+    if (options && options.processorOptions) this.configure(options.processorOptions)
+  }
+  configure(m) {
+    if (m.p) for (const k of KEYS) if (typeof m.p[k] === 'number') this.tgt[k] = m.p[k]
+    this.mixTgt = m.on ? 1 : 0
+    if (m.on && this.mix === 0) this.reset()
   }
   reset() {
     this.buf.fill(0)
