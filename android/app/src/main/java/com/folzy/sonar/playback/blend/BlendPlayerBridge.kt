@@ -7,6 +7,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.playback.SoundPrefs
 
@@ -40,7 +41,12 @@ internal class BlendPlayerBridge(
 
     override fun removeUpcoming(index: Int) = PlaybackCommands.removeUpcoming(index)
 
-    override fun play(list: List<Track>, at: Int, context: String) = PlaybackCommands.play(list, at, context)
+    override fun play(list: List<Track>, at: Int, context: String) {
+        if (at !in list.indices) return
+        // У сета может быть первый запуск звука в этом окне. Без подключения команда останется ждать в очереди.
+        PlayerController.ensureService()
+        PlaybackCommands.play(list, at, context)
+    }
 
     companion object {
         private const val MS_PER_SEC = 1000.0
