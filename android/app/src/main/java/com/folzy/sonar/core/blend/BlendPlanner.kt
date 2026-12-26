@@ -345,6 +345,7 @@ object BlendPlanner {
 /** Всё, что считается один раз на пару треков. */
 class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) {
     val voicesA = BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs)
+    val lastWordEnd = voicesA.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
     val voicesB = BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs)
     val firstWord = voicesB.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     val tempoA: Double = a.bpm * opts.rateA

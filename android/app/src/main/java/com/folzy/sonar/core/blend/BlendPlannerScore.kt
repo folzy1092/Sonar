@@ -184,6 +184,10 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         },
         ScorePart.RATING to 1 + min(0.0, rating),
     )
+    if (auto) {
+        parts[ScorePart.CUT] = if (p.lastWordEnd > endAMs) 0.0
+            else parts.getValue(ScorePart.CUT) * BlendSections.cutFactor(a.sections, anchor, nA)
+    }
     val result = TransitionPlan(
         kind = kind,
         sync = sync,

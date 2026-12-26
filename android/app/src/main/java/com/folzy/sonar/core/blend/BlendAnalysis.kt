@@ -74,6 +74,7 @@ data class BlendAnalysis(
     val loudness: Double,
     val bars: BlendBars,
     val phrases: List<BlendPhrase>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sections: List<BlendSection>? = null,
 ) {
     fun toJson(): String = BlendJson.encodeToString(serializer(), this)
 
@@ -89,6 +90,14 @@ data class BlendAnalysis(
                 xs.size != count || xs.any { it !in 0.0..1.0 }
             } || phrases.any { it.bar < 0 }) return false
         val masks = bars.kicks
+        if (sections != null) {
+            if (version != BLEND_ANALYSIS_VERSION || sections.size != phrases.size ||
+                (count > 0 && sections.firstOrNull()?.bar != 0) || sections.indices.any { i ->
+                    val section = sections[i]
+                    section.confidence !in 0.0..1.0 || section.bar != phrases[i].bar ||
+                        section.bar !in 0 until count || (i > 0 && section.bar <= sections[i - 1].bar)
+                }) return false
+        }
         val pulse = bars.pulse
         val accents = bars.accents
         if (pulse != null || accents != null) {

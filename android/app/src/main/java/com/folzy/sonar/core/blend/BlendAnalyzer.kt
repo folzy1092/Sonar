@@ -37,6 +37,7 @@ object BlendAnalyzer {
         val starts = BlendStructure.barStarts(grid, downbeat, silence.endMs)
         val barData = BlendStructure.barFeatures(frames, starts, BEATS_PER_BAR.toDouble() * grid.beatMs)
         val tonality = BlendKey.key(frames, silence.startMs, silence.endMs)
+        val phrases = BlendStructure.phrases(barData.bars, barData.chroma)
         return BlendAnalysis(
             version = BLEND_ANALYSIS_VERSION,
             ref = ref,
@@ -53,7 +54,8 @@ object BlendAnalyzer {
             keyConf = tonality.keyConf,
             loudness = BlendLoudness.loudness(mono, checkActive),
             bars = barData.bars,
-            phrases = BlendStructure.phrases(barData.bars, barData.chroma),
+            phrases = phrases,
+            sections = BlendSections.sectionsOf(barData.bars, barData.chroma, phrases),
         )
     }
 }
