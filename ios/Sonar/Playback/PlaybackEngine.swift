@@ -778,6 +778,7 @@ final class PlaybackEngine {
     /// playing/waiting observation for this load only; it never overrides an explicit pause or an ended queue.
     @ObservationIgnored private var lastPlayingGeneration: Int?
     @ObservationIgnored private var interruptionOwner: Int?
+    @ObservationIgnored private var privateBeforeInterruption = false
     /// До звонка играло — после звонка можно вернуть.
     @ObservationIgnored private var playingBeforeInterruption = false
     /// Позиция снимка или повтора привязана к записи очереди до следующей загрузки.
@@ -3215,6 +3216,7 @@ final class PlaybackEngine {
             }
             if !sessionActivation.interrupted {
                 interruptionOwner = loadToken
+                privateBeforeInterruption = currentRouteIsPrivate()
                 // A native gapless handoff can advance to the known successor before the
                 // delayed end of A and system pause notification reach the main actor.
                 let ownsNative = currentItem != nil && player.currentItem.map { native in
@@ -3238,9 +3240,14 @@ final class PlaybackEngine {
             // Explicit Play or a media reset can already have superseded this interruption.
             guard sessionActivation.interrupted else { return }
             sessionActivation.endedInterruption()
-            defer { playingBeforeInterruption = false; interruptionOwner = nil }
+            defer { playingBeforeInterruption = false; interruptionOwner = nil; privateBeforeInterruption = false }
             guard interruptionOwner == loadToken else { return }
-            guard resume, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop,
+            // Во время звонка смена категории может заменить A2DP на динамик без
+            // oldDeviceUnavailable. Если наушники вернулись к концу звонка, продолжаем как обычно.
+            let switchedToSpeaker = privateBeforeInterruption && AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+                $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver
+            }
+            guard resume, !switchedToSpeaker, playingBeforeInterruption, loadIntent.autoplay, !playbackBlocked, !holdsOfflineStop,
                   !PlaybackRenderAccess.blocksLocalStart(remoteActive: RemoteControl.shared.isActive, inRoom: inRoom) else {
                 // Both an async resolver and the end notification of an already attached item
                 // consult this intent. Neither is permission to play the successor after a call.
@@ -4832,7 +4839,11 @@ private extension PlaybackEngine {
     }
 
     func rememberRoute() {
-        privateRoute = AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+        privateRoute = currentRouteIsPrivate()
+    }
+
+    func currentRouteIsPrivate() -> Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
             [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
         }
     }

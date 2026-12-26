@@ -35,6 +35,9 @@ handler()
 for signature in ('    func renderRouteChanged(', '    func pause()'):
     start=s.index(signature)
     methods.append(s[start:s.index('\n    }',start)+6].replace('func pause()', 'func pauseEngine()'))
+if '    func currentRouteIsPrivate()' in s:
+    start=s.index('    func currentRouteIsPrivate()')
+    methods.append(s[start:s.index('\n    }',start)+6])
 output=(r/'ios/Sonar/Playback/RenderOutput.swift').read_text()
 start=output.index('    enum Action {')
 action=output[start:output.index('\n    }',output.index('    static func routeAction(',start))+6]
@@ -121,12 +124,15 @@ struct Lease {var isActive=false}
 struct RateReturn {func settle(){};func cancel(){}}
 enum AVAudioSession {
  enum InterruptionType {case began,ended}
- enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable}
- enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP}
+ enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable,categoryChange}
+ enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP,bluetoothLE,bluetoothHFP,headphones}
  struct Output {var portType=Port.bluetoothA2DP}
  struct Route {var outputs=[Output()]}
  struct Session {var currentRoute=Route()}
- static func sharedInstance()->Session{.init()}
+ @MainActor static var ports:[Port] = [.bluetoothA2DP]
+ @MainActor static func sharedInstance()->Session{
+   Session(currentRoute:Route(outputs:ports.map{Output(portType:$0)}))
+ }
 }
 struct RenderOutput {
  ACTION
@@ -176,6 +182,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
  let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
  var lastPlayingGeneration:Int?, interruptionOwner:Int?
+ var privateBeforeInterruption=false
  var naturalEndGate=PlaybackNaturalEndGate(), currentTrace:Trace?, outputTask:Int?, snapshotCount=0
  func stopOutgoing() {outgoing=nil}
  func armOutputWatch(){};func stopOutputWatch(){};func logMarkedAction(_ action:StaticString){}
@@ -296,6 +303,32 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
               e.loadIntent.autoplay==shouldPlay && e.player.starts==(shouldPlay ? 1 : 0))
        }
      }
+   }
+   for manual in [false,true] {
+     for restored in [false,true] {
+       let e=Engine()
+       AVAudioSession.ports=[.bluetoothA2DP]
+       e.emitControl(.playing)
+       e.beginInterruption()
+       AVAudioSession.ports=[.builtInSpeaker]
+       e.route(.categoryChange)
+       e.beginInterruption()
+       if manual {e.pause()}
+       if restored {
+         AVAudioSession.ports=[.bluetoothA2DP]
+         e.route(.newDeviceAvailable)
+       }
+       e.endInterruption(allow:true); e.endInterruption(allow:true)
+       let play = restored && !manual
+       test("A2DP to speaker without unplug event, returned=\(restored), manual=\(manual)",
+            e.loadIntent.autoplay==play && e.player.starts==(play ? 1 : 0))
+     }
+   }
+   do {
+     AVAudioSession.ports=[.builtInSpeaker]
+     let e=Engine();e.emitControl(.playing);e.beginInterruption();e.endInterruption(allow:true)
+     test("speaker playback before the call may resume on speaker", e.player.starts==1 && e.loadIntent.autoplay)
+     AVAudioSession.ports=[.bluetoothA2DP]
    }
    do { let e=Engine(),a=e.currentItem!;InterruptionMode.selected = .pause
      e.beginInterruption();e.endInterruption(allow:true);e.emitEnded(a)
