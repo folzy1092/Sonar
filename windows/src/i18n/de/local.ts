@@ -1,5 +1,6 @@
 // Немецкий словарь (local): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.': 'Die Titel aus „{folder}“ werden aus der Mediathek entfernt. Die Dateien bleiben auf dem Laufwerk.',
   'На этом компьютере': 'Auf diesem Computer',
   'Все файлы': 'Alle Dateien',
   'Файлы': 'Dateien',

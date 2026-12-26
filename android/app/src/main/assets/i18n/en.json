@@ -3298,6 +3298,7 @@
  "Треки будут играть следующими": "Tracks will play next",
  "Треки добавлены в очередь": "Tracks added to queue",
  "Треки звучали одновременно": "Tracks overlapped",
+ "Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.": "Tracks from “{folder}” will leave your library. Files will stay on disk.",
  "Треки из комнаты": "Tracks from the room",
  "Треки останутся в Любимых и сервисах — удалится только список": "Tracks stay in Liked and the services — only the list is deleted",
  "Треки от друзей": "Tracks from friends",

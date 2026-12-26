@@ -564,6 +564,12 @@ class Settings {
     return true
   }
 
+  async saveMusicFolders(folders: string[]) {
+    const key = 'storage.music_folders'
+    await api.setSetting(key, folders)
+    this.values = { ...this.values, [key]: folders }
+  }
+
   set<K extends SettingKey>(key: K, value: Value<K>, source: 'user' | 'system' = 'user') {
     if (source === 'user' && this.editProfileOverride(key, value)) return
     if (!this.loaded) this.early[key] = value

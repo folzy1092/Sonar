@@ -296,6 +296,36 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "Создаёт 50 тысяч файлов в отдельном временном каталоге"]
+  fn recover_fifty_thousand_downloads() {
+    use std::{fs, time::{Instant, SystemTime}};
+    let dir = std::env::temp_dir().join(format!("sonar-restore-{}-{}", std::process::id(),
+      SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let mut s = Store::memory().unwrap();
+    let mut tracks = Vec::with_capacity(50_000);
+    for i in 0..50_000 {
+      tracks.push(track(&format!("sc:{i}"), "Локальная запись"));
+      fs::write(dir.join(format!("sc_{i}.audio")), b"abc").unwrap();
+    }
+    s.upsert_tracks(&tracks).unwrap();
+    fs::write(dir.join("incomplete.part"), b"abc").unwrap();
+    let start = Instant::now();
+    let files = crate::track_cache::disk_files_in(&dir).unwrap();
+    assert_eq!(files.len(), 50_000);
+    assert!(s.offline_reconcile(&files, key, KIND_PINNED).unwrap());
+    assert_eq!(s.offline_pinned_refs().unwrap().len(), 50_000);
+    eprintln!("O08 50000 файлов, восстановление {:?}",start.elapsed());
+    assert!(!s.offline_reconcile(&files, key, KIND_PINNED).unwrap());
+    fs::remove_file(dir.join("sc_9.audio")).unwrap();
+    fs::write(dir.join("sc_10.audio"), b"").unwrap();
+    let files = crate::track_cache::disk_files_in(&dir).unwrap();
+    assert!(s.offline_reconcile(&files, key, KIND_PINNED).unwrap());
+    assert_eq!(s.offline_pinned_refs().unwrap().len(), 49_998);
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
   fn reconcile_drops_missing_and_adopts_old_files() {
     let mut s = Store::memory().unwrap();
     s.upsert_tracks(&[track("sc:1", "старый файл"), track("sc:2", "пропал")]).unwrap();

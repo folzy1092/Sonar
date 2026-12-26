@@ -189,6 +189,34 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun recoverDownloadIndexFromDirectory() {
+        assertTrue(directory.mkdirs())
+        // SONAR_LARGE_STORE=1 — отдельный прогон с 50 тысячами файлов.
+        val count = if (System.getenv("SONAR_LARGE_STORE") == "1") 50_000 else 50
+        val entries = List(count) { i ->
+            val file = File(directory, "sc_$i.mp3")
+            file.writeText("ID3")
+            DownloadStore.Entry(track("sc:$i"), file.name, "mp3", 3)
+        }
+        File(directory, DownloadStore.INDEX_NAME).writeText(com.folzy.sonar.core.model.SonarJson.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(DownloadStore.Entry.serializer()), entries))
+        val partial = File(directory, "unfinished.part")
+        partial.writeText("x")
+        val start = System.nanoTime()
+        val initial = store(FakeFetcher())
+        assertEquals(count, initial.downloaded.value.size)
+        assertFalse(partial.exists())
+        println("O08 records=$count elapsedMs=" + (System.nanoTime() - start) / 1_000_000)
+        File(directory, "sc_8.mp3").delete()
+        File(directory, "sc_9.mp3").writeText("I")
+        val restored = store(FakeFetcher())
+        assertEquals(count - 2, restored.downloaded.value.size)
+        assertNotNull(restored.localFile("sc:${count - 1}"))
+        assertFalse(restored.isDownloaded("sc:8"))
+        assertFalse(restored.isDownloaded("sc:9"))
+    }
+
+    @Test
     fun missingFileDropsTrackOnReload() {
         val first = store(FakeFetcher())
         first.download(track("sc:1"))

@@ -2897,6 +2897,7 @@ extension I18n {
         "Треки будут играть следующими": "Utwory zagrają jako następne",
         "Треки добавлены в очередь": "Utwory dodano do kolejki",
         "Треки звучали одновременно": "Utwory nakładały się",
+        "Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.": "Utwory z folderu „{folder}” znikną z biblioteki. Pliki pozostaną na dysku.",
         "Треки из комнаты": "Utwory z pokoju",
         "Треки от друзей": "Utwory od znajomych",
         "Треки плейлиста": "Utwory z playlisty",

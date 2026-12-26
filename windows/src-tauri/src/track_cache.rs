@@ -69,16 +69,20 @@ fn dir_of(pinned: bool) -> Option<&'static PathBuf> {
 }
 
 /// Готовые файлы по имени: (размер, тип) — для сверки индекса при запуске.
-pub fn disk_files(pinned: bool) -> HashMap<String, (u64, String)> {
-  let Some(dir) = dir_of(pinned) else { return HashMap::new() };
-  entries(dir)
+pub fn disk_files(pinned: bool) -> std::io::Result<HashMap<String, (u64, String)>> {
+  let dir = dir_of(pinned).ok_or(std::io::ErrorKind::NotFound)?;
+  disk_files_in(dir)
+}
+
+pub(crate) fn disk_files_in(dir: &Path) -> std::io::Result<HashMap<String, (u64, String)>> {
+  Ok(try_entries(dir)?
     .into_iter()
     .filter_map(|(p, len, _)| {
       let name = p.file_name()?.to_string_lossy().into_owned();
       let mime = fs::read_to_string(p.with_extension("mime")).unwrap_or_else(|_| "audio/mpeg".into());
       Some((name, (len, mime.trim().to_owned())))
     })
-    .collect()
+    .collect())
 }
 
 /// Создать папку и убрать недописанные файлы прошлого запуска.
@@ -496,19 +500,22 @@ pub fn release(track_ref: &str) {
 
 /// Файлы кэша: (путь, размер, время изменения).
 fn entries(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+  try_entries(dir).unwrap_or_default()
+}
+
+// Неполный снимок каталога не даёт права удалять записи индекса.
+fn try_entries(dir: &Path) -> std::io::Result<Vec<(PathBuf, u64, SystemTime)>> {
   let mut out = Vec::new();
-  if let Ok(rd) = fs::read_dir(dir) {
-    for e in rd.flatten() {
-      let p = e.path();
-      if p.extension().is_some_and(|x| x == "audio") {
-        if let Ok(m) = e.metadata() {
-          if !m.is_file() || m.len() == 0 { continue; }
-          out.push((p, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        }
-      }
+  for entry in fs::read_dir(dir)? {
+    let entry = entry?;
+    let p = entry.path();
+    if p.extension().is_some_and(|x| x == "audio") {
+      let m = entry.metadata()?;
+      if !m.is_file() || m.len() == 0 { continue; }
+      out.push((p, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
     }
   }
-  out
+  Ok(out)
 }
 
 fn cache_room_in(dir: &Path, limit: u64) -> u64 {
@@ -599,6 +606,15 @@ pub fn hls_parts(playlist: &str, base: &url::Url) -> Option<(Option<String>, Vec
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn missing_volume_is_not_an_empty_volume() {
+    let dir = std::env::temp_dir().join(format!("sonar-volume-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    assert!(disk_files_in(&dir).unwrap().is_empty());
+    fs::remove_dir(&dir).unwrap();
+    assert!(disk_files_in(&dir).is_err());
+  }
 
   #[test]
   fn ranges() {

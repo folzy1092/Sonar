@@ -45,6 +45,23 @@ with sync_playwright() as pw:
     page.keyboard.press('Enter')
     two.wait_for(state='detached',timeout=6000)
     assert page.evaluate('links') == [['local:a','local:2'],['local:a','local:1']]
+    page.evaluate("""() => {
+      window.savedFolders=[]
+      listFixture.api.setSetting=async (k,v)=>{ if(k==='storage.music_folders') savedFolders.push(v) }
+      listFixture.api.localRescan=async()=>({total:0,added:0,removed:1,updated:0,missing:0})
+    }""")
+    remove=page.get_by_role('button',name='Убрать папку',exact=True).first
+    remove.click()
+    dialog=page.get_by_role('alertdialog')
+    assert 'Demo' in dialog.inner_text()
+    page.keyboard.press('Escape')
+    dialog.wait_for(state='detached')
+    assert page.evaluate('savedFolders') == []
+    remove.click()
+    dialog.get_by_role('button',name='Убрать папку').click()
+    page.wait_for_function('savedFolders.length > 0')
+    assert page.evaluate('savedFolders') == [[]]
+    remove.wait_for(state='detached')
     assert not errors,errors
     browser.close()
-    print('M07 OK')
+    print('M07 O08 OK')

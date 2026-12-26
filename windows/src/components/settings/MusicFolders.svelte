@@ -12,6 +12,7 @@
   import { api, errorText, onLocalFilesChanged, type LocalChoice, type LocalSummary } from '../../lib/api'
   import { addFolder, removeFolder } from '../../lib/local'
   import { t, tn } from '../../lib/i18n.svelte'
+  import { confirm } from '../../lib/confirm.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { router } from '../../app/router.svelte'
   import { settingsPanel } from '../../pages/settings-section.svelte'
@@ -58,10 +59,9 @@
 
   /** Сохранить список и пересканировать: строки убранной папки уходят, новой — появляются. */
   async function save(next: string[]) {
-    settings.set(KEY, next)
     busy = true
     try {
-      await api.setSetting(KEY, next)
+      await settings.saveMusicFolders(next)
       await rescan()
     } catch (e) {
       toast.show(errorText(e))
@@ -83,6 +83,23 @@
     } finally {
       busy = false
     }
+  }
+
+  let disposed = false
+  onDestroy(() => { disposed = true })
+
+  async function askRemove(dir: string) {
+    if (busy) return
+    const owner = settings.verifiedProfileStamp()
+    const agreed = await confirm.ask({
+      title: t('Убрать папку'),
+      text: t('Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.', { folder: dir }),
+      yes: t('Убрать папку'),
+      no: t('Отмена'),
+      danger: true,
+    })
+    if (!agreed || disposed || busy || owner !== settings.verifiedProfileStamp() || !folders.includes(dir)) return
+    await save(removeFolder(folders, dir))
   }
 
   async function pick() {
@@ -126,7 +143,7 @@
       <div class="folder">
         <Icon name="library" size={16} />
         <span class="path" title={dir}>{dir}</span>
-        <button class="sq" aria-label={t('Убрать папку')} title={t('Убрать папку')} disabled={busy} onclick={() => save(removeFolder(folders, dir))}>
+        <button class="sq" aria-label={t('Убрать папку')} title={t('Убрать папку')} disabled={busy} onclick={() => askRemove(dir)}>
           <Icon name="minus" size={15} />
         </button>
       </div>

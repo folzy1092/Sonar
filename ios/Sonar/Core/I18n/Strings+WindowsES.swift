@@ -2897,6 +2897,7 @@ extension I18n {
         "Треки будут играть следующими": "Las pistas sonarán a continuación",
         "Треки добавлены в очередь": "Pistas añadidas a la cola",
         "Треки звучали одновременно": "Los temas se solaparon",
+        "Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.": "Se quitarán de la biblioteca las pistas de «{folder}». Los archivos seguirán en el disco.",
         "Треки из комнаты": "Canciones de la sala",
         "Треки от друзей": "Pistas de amigos",
         "Треки плейлиста": "Pistas de la playlist",

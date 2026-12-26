@@ -1,5 +1,6 @@
 // Испанский словарь (local): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.': 'Se quitarán de la biblioteca las pistas de «{folder}». Los archivos seguirán en el disco.',
   'На этом компьютере': 'En este ordenador',
   'Все файлы': 'Todos los archivos',
   'Файлы': 'Archivos',

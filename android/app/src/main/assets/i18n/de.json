@@ -3298,6 +3298,7 @@
  "Треки будут играть следующими": "Die Titel laufen als Nächstes",
  "Треки добавлены в очередь": "Titel zur Warteschlange hinzugefügt",
  "Треки звучали одновременно": "Titel überlappten sich",
+ "Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.": "Die Titel aus „{folder}“ werden aus der Mediathek entfernt. Die Dateien bleiben auf dem Laufwerk.",
  "Треки из комнаты": "Titel aus dem Raum",
  "Треки останутся в Любимых и сервисах — удалится только список": "Titel bleiben in den Favoriten und Diensten – nur die Liste wird gelöscht",
  "Треки от друзей": "Titel von Freunden",

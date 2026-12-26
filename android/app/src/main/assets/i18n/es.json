@@ -3298,6 +3298,7 @@
  "Треки будут играть следующими": "Las pistas sonarán a continuación",
  "Треки добавлены в очередь": "Pistas añadidas a la cola",
  "Треки звучали одновременно": "Los temas se solaparon",
+ "Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.": "Se quitarán de la biblioteca las pistas de «{folder}». Los archivos seguirán en el disco.",
  "Треки из комнаты": "Canciones de la sala",
  "Треки останутся в Любимых и сервисах — удалится только список": "Las pistas se quedan en Me gusta y en los servicios: solo se borra la lista",
  "Треки от друзей": "Pistas de amigos",
