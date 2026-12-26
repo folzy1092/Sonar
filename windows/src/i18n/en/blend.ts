@@ -69,7 +69,7 @@ export default {
   '«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.': 'Use “Play next” to pick a track. Sonar takes over after it plays.',
   'Для сета выключи перемешивание.': 'Turn off shuffle to start a set.',
   'Sonar подберёт следующий трек из очереди. Текущий доиграет.': 'Sonar picks the next track from your queue. The current track keeps playing.',
-  'Добавь ещё один доступный трек в очередь.': 'Add another playable track to the queue.',
+  'Запусти плейлист хотя бы с двумя доступными треками.': 'Start a playlist with at least two playable tracks.',
   'Свести в сет': 'Blend into a set',
   'Сет: {name}': 'Set: {name}',
   'остальное по ходу': 'the rest as we go',

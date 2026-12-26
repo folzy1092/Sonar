@@ -69,7 +69,7 @@ export default {
   '«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.': 'Elige una pista con «A continuación». Después, Sonar vuelve a elegir.',
   'Для сета выключи перемешивание.': 'Desactiva la reproducción aleatoria para iniciar una sesión.',
   'Sonar подберёт следующий трек из очереди. Текущий доиграет.': 'Sonar elegirá la siguiente pista de la cola. La actual seguirá sonando.',
-  'Добавь ещё один доступный трек в очередь.': 'Añade otra pista disponible a la cola.',
+  'Запусти плейлист хотя бы с двумя доступными треками.': 'Reproduce una lista con al menos dos pistas disponibles.',
   'Свести в сет': 'Mezclar en una sesión',
   'Сет: {name}': 'Sesión: {name}',
   'остальное по ходу': 'lo demás, sobre la marcha',

@@ -69,7 +69,7 @@ export default {
   '«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.': 'Wybierz utwór opcją „Jako następny”. Potem znów wybiera Sonar.',
   'Для сета выключи перемешивание.': 'Wyłącz odtwarzanie losowe, aby rozpocząć set.',
   'Sonar подберёт следующий трек из очереди. Текущий доиграет.': 'Sonar wybierze następny utwór z kolejki. Bieżący utwór będzie nadal grał.',
-  'Добавь ещё один доступный трек в очередь.': 'Dodaj do kolejki jeszcze jeden dostępny utwór.',
+  'Запусти плейлист хотя бы с двумя доступными треками.': 'Włącz playlistę z co najmniej dwoma dostępnymi utworami.',
   'Свести в сет': 'Zmiksuj w set',
   'Сет: {name}': 'Set: {name}',
   'остальное по ходу': 'reszta na bieżąco',

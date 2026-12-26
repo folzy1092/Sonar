@@ -151,7 +151,10 @@ with sync_playwright() as pw:
     assert not state()["active"]
     load("list=1",False)
     assert action.is_disabled()
-    assert "доступный трек" in dialog.inner_text()
+    assert "с двумя доступными треками" in dialog.inner_text()
+    run("live.add([2,3])")
+    assert expect("123")["manual"] == [False,True,True]
+    assert action.is_disabled() and "Запусти плейлист" in dialog.inner_text()
     load("room",False)
     assert not action.count()
     for lang, w, h in [("ru",1280,720),("de",320,640),("en",390,760),("pl",1920,1080),
