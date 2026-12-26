@@ -22,6 +22,8 @@ def fixture(context, first):
 
     def serve(route):
         url = urlparse(route.request.url)
+        if url.hostname in ("w.soundcloud.com", "www.youtube-nocookie.com"):
+            return route.fulfill(content_type="text/html", body="<p>Mock provider</p>")
         if url.hostname != "sonar.test":
             return route.abort()
         if url.path == API_PATH:
@@ -94,11 +96,54 @@ def run(browser, first, mobile=False):
         context.close()
 
 
+def playback(browser):
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        fixture(context, 200)
+        page = context.new_page()
+        page.goto(f"{ORIGIN}/en/p/{CODE}")
+        play = page.locator("[data-listen]")
+        frame = page.locator("[data-frame] iframe")
+        expect(play).to_be_visible()
+        expect(frame).to_have_count(0)
+        play.click()
+        expect(frame).to_have_count(1)
+        assert "w.soundcloud.com" in frame.get_attribute("src")
+        sc = page.frame_locator("[data-frame] iframe").locator("p")
+        sc.evaluate("() => parent.postMessage({method:'play'}, '*')")
+        expect(play).to_have_text("Pause")
+        sc.evaluate("() => parent.postMessage({method:'finish'}, '*')")
+        expect(frame).to_have_count(0)
+        expect(page.locator("[data-playlist-player]")).to_be_hidden()
+        play.click()
+        sc.evaluate("() => parent.postMessage({method:'error'}, '*')")
+        expect(page.locator("[data-notice]")).to_be_visible()
+        expect(frame).to_have_count(0)
+        expect(page.locator("[data-service]")).to_be_visible()
+        snapshot["tracks"].extend([
+            {"ref": "yt:abcdefghijk", "title": "Video", "artist": "Test"},
+            {"ref": "ym:345", "title": "External", "artist": "Test"},
+        ])
+        page.reload()
+        play.click()
+        sc.evaluate("() => parent.postMessage({method:'finish'}, '*')")
+        expect(frame).to_have_count(1)
+        assert "youtube-nocookie.com" in frame.get_attribute("src")
+        page.locator("[data-next]").click()
+        expect(frame).to_have_count(0)
+        expect(page.locator("[data-service]")).to_have_attribute("href", "https://music.yandex.ru/track/345")
+        expect(page.locator("[data-next]")).to_be_disabled()
+    finally:
+        del snapshot["tracks"][1:]
+        context.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), headless=True)
         for outcome in (503, 429, 404, 400, "malformed", "offline", "stall"):
             run(browser, outcome)
         run(browser, 503, mobile=True)
+        playback(browser)
         browser.close()
         print("PASS: /p/ 400/404, 429/503, offline, malformed, bounded stall/retry, iPhone-UA handoff link")

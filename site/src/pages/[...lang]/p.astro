@@ -15,6 +15,10 @@ const strings = {
   lang,
   eyebrow: { playlist: t('Плейлист в Sonar'), album: t('Альбом в Sonar') },
   by: { playlist: t('{nick} делится плейлистом'), album: t('{nick} делится альбомом') },
+  play: t('Слушать здесь'),
+  pause: t('Пауза'),
+  unavailable: t('Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.'),
+  timeout: t('Не получилось. Попробуй ещё раз'),
   tracksForms: t('трек|трека|треков'),
   partial: t('здесь первые {n}'),
 }
@@ -62,7 +66,8 @@ const strings = {
           <p class="artist" data-artist hidden></p>
           <p class="count muted" data-count></p>
           <div class="actions">
-            <a class="btn btn--primary btn--big" data-open hidden>{t('Открыть в Sonar')}</a>
+            <button type="button" class="btn btn--primary btn--big" data-listen>{t('Слушать здесь')}</button>
+            <a class="btn btn--big" data-open hidden>{t('Открыть в Sonar')}</a>
             <a class="btn btn--big" href={href(lang, '/download')}>
               <Icon name="mc:download-2-line" size={20} />
               <span>{t('Скачать')}</span>
@@ -70,6 +75,17 @@ const strings = {
           </div>
         </div>
       </header>
+
+      <section class="card playlist-player" data-playlist-player hidden>
+        <p aria-live="polite" data-playing></p>
+        <div data-frame></div>
+        <p role="status" data-notice></p>
+        <div class="actions">
+          <button type="button" class="btn" data-next>{t('Далее')}</button>
+          <a class="btn" data-track-page>{t('Открыть трек')}</a>
+          <a class="btn" data-service target="_blank" rel="noopener noreferrer">{t('Открыть в сервисе')}</a>
+        </div>
+      </section>
 
       <section class="tracks card" data-reveal aria-labelledby="tracks-h">
         <h2 class="sec-title" id="tracks-h">{t('Треки')}</h2>
@@ -98,6 +114,11 @@ const strings = {
 </script>
 
 <style>
+  .playlist-player { padding: 18px; margin-block: 16px; overflow-wrap: anywhere; }
+  .playlist-player [data-frame] :global(iframe) { display: block; width: 100%; border: 0; margin-block: 12px; }
+  .playlist-player [data-frame] :global(iframe[data-video]) { aspect-ratio: 16/9; height: auto; min-height: 200px; }
+  .playlist-player .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .playlist-player [data-notice]:not(:empty) { margin-block: 12px; }
   .backdrop {
     position: absolute;
     inset: 0 0 auto;
