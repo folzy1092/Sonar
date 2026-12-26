@@ -223,6 +223,16 @@
     settings.set('audio.blend', v)
   }
 
+  const setHint = $derived.by(() => {
+    if (party.active) return t('«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.')
+    if (deepLocked(mySubscription())) return deepReason()
+    if (player.shuffle) return t('Для сета выключи перемешивание.')
+    if (player.repeat === 'one') return t('Повтор трека: сведение не работает')
+    return party.eligible
+      ? t('Sonar подберёт следующий трек из очереди. Текущий доиграет.')
+      : t('Добавь ещё один доступный трек в очередь.')
+  })
+
   function toTransition() {
     const ms = player.blend.previewAtMs()
     if (ms != null) player.seek(ms)
@@ -427,6 +437,15 @@
             </button>
           </div>
         </div>
+      {/if}
+      {#if !isRoomContext(player.context) && (party.active || (a && !player.sharedSessionProtected))}
+        <button class="act press party-action" disabled={!party.active && !party.eligible}
+          aria-describedby="{uid}-party"
+          onclick={() => party.active ? party.end() : party.start()}>
+          <Icon name="waveform" size={16} />
+          {party.active ? t('Закончить сет') : t('Свести в сет')}
+        </button>
+        <p id="{uid}-party" class="about">{setHint}</p>
       {/if}
       {#if pairNotes.count}
         <button class="more press" onclick={clearNotes}>{t('Очистить уточнения переходов')}</button>
@@ -777,6 +796,7 @@
       background var(--fast) var(--ease),
       opacity var(--normal) var(--ease);
   }
+  .party-action { width: 100%; margin-top: var(--sp-3); overflow-wrap: anywhere; }
   .details .act {
     min-width: 0;
     overflow-wrap: anywhere;

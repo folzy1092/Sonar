@@ -138,9 +138,9 @@ class BlendAnalysisStore {
   }
 
   /** Сет: поднять готовое из базы, остальное — в хвост очереди. */
-  async party(refs: string[]): Promise<void> {
+  async party(refs: string[], current: (ref: string) => boolean): Promise<void> {
     await this.queue.warm(refs)
-    for (const ref of refs) void this.queue.request(ref, 'party')
+    for (const ref of refs) if (current(ref)) void this.queue.request(ref, 'party')
   }
 
   /** «Очистить» в Хранилище: база уже пустая — память тоже. */

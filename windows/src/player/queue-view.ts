@@ -96,7 +96,7 @@ export interface ItemsOptions {
   autoOn: boolean
   /** Сколько треков после текущего показать (своя очередь + похожие); нет — все. */
   limit?: number
-  /** Сет (контекст `party:`): следующий подбирается по ходу, похожих нет. */
+  /** Сет (контекст `party:`): следующий подбирается по ходу, новые похожие не добавляются. */
   party?: boolean
 }
 
@@ -126,7 +126,14 @@ export function queueItems(view: QueueView, { autoSection, autoOn, limit = Infin
   out.push({ kind: 'head', key: 'h-next', section: 'next' })
   out.push(...trackItems(view.own.slice(0, limit), 'next'))
   if (view.own.length > limit) return [...out, { kind: 'more', key: 'more' }]
-  if (party) return [...out, { kind: 'party', key: 'party' }]
+  if (party) {
+    // Похожие, которые уже стояли в конце до включения сета, по-прежнему
+    // могут заиграть. Они видны с прежними метками, новый подбор выключен.
+    const room = limit - view.own.length
+    out.push(...trackItems(view.auto.slice(0, room), 'auto'))
+    if (view.auto.length > room) return [...out, { kind: 'more', key: 'more' }]
+    return [...out, { kind: 'party', key: 'party' }]
+  }
   if (!view.own.length && !view.auto.length && !autoOn) out.push({ kind: 'empty', key: 'empty' })
   if (autoSection) {
     const room = limit - view.own.length

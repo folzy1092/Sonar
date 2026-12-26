@@ -16,6 +16,7 @@ import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
+import { partyNext } from './blend/party-next'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
@@ -796,6 +797,16 @@ class Player {
     const pos = this.pos
     const list = this.tracks.slice()
     const ids = this.syncedIds()
+    if (next && !auto && !atTail && isPartyContext(this.context)) {
+      const hold = this.protectPartyNext
+      const edit = partyNext(list, order, pos, this.manualIndices, this.autoIndices, tracks, hold)
+      this.manualIndices = edit.marked
+      if (edit.added.length) this.tracks = [...list, ...edit.added]
+      this.entryIds = [...ids, ...this.freshIds(edit.added.length)]
+      this.order = edit.order
+      this.saveState()
+      return
+    }
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
     // Mix и режим темпа считают стык по хвосту очереди, включая восстановленные отметки автоплея.
     const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoIndices.has(i))
@@ -815,8 +826,41 @@ class Player {
     this.saveState()
   }
 
+  /** Принимаем B до конца передачи дек. В promoting она уже текущая. */
+  private get protectPartyNext() {
+    return isPartyContext(this.context) && (this.blend.phase === 'prerolling' || this.blend.phase === 'running')
+  }
+
+  partyEntryHeld(at: number, id?: number) {
+    if (!this.protectPartyNext) return false
+    const head = this.order[this.pos + 1]
+    return head !== undefined && (id === undefined ? at === 0 : id === this.entryIds[head])
+  }
+
+  /** В меню очереди уже есть точное место. Вне сета сохраняем прежнее добавление. */
+  playNextFromMenu(track: Track, id?: number) {
+    if (id === undefined) return this.addToQueue([track], true)
+    const i = upcomingIndex(this.order, this.pos, this.entryIds, id)
+    if (i === undefined || this.tracks[i].ref !== track.ref || this.partyEntryHeld(0, id)) return
+    if (!isPartyContext(this.context)) return this.addToQueue([track], true)
+    if (!offline.allows(this.tracks[i])) return
+    const at = this.pos + (this.protectPartyNext ? 2 : 1)
+    const order = this.order.filter(index => index !== i)
+    order.splice(at, 0, i)
+    this.touch()
+    if (this.autoIndices.has(i)) {
+      const auto = new Set(this.autoIndices)
+      auto.delete(i)
+      this.autoIndices = auto
+    }
+    this.manualIndices = new Set(this.manualIndices).add(i)
+    this.order = order
+    this.saveState()
+  }
+
   /** Убрать трек из «Далее» (номер в upNext) — меню трека в очереди. */
   removeUpcoming(upNextIndex: number, id?: number) {
+    if (this.partyEntryHeld(upNextIndex, id)) return
     const idx = id === undefined ? this.order[this.pos + 1 + upNextIndex]
       : upcomingIndex(this.order, this.pos, this.entryIds, id)
     if (idx === undefined) return
@@ -844,7 +888,7 @@ class Player {
   /** `byUser` — действие пользователя: снимает «не слать серверу после восстановления». Автоматическая чистка
    *  (уход в офлайн) флаг не трогает. */
   private dropUpNextImpl(keep: number, drop: (t: Track, index: number) => boolean, byUser: boolean): Track[] {
-    const dropped = this.dropEntries(drop, keep)
+    const dropped = this.dropEntries(drop, byUser && this.protectPartyNext ? Math.max(keep, 1) : keep)
     if (dropped.length) {
       if (byUser) this.touch()
       this.saveState()
