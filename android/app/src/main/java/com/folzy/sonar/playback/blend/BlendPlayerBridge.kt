@@ -8,6 +8,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.SoundPrefs
+import com.folzy.sonar.playback.UpcomingRowTarget
 
 // Мост «сет и «Свести в сет» ↔ плеер приложения»: то, что на iPhone делает сам `PlaybackEngine` (он и есть
 // `BlendPartyEngine` и `BlendSetPlayer`). Здесь — читает `PlaybackService.state` и настройки, ставит очередь командами
@@ -33,7 +34,11 @@ internal class BlendPlayerBridge(
 
     override fun enqueue(track: Track) = PlaybackCommands.addToQueue(track)
 
-    override fun removeUpcoming(index: Int) = PlaybackCommands.removeUpcoming(index)
+    override fun removeUpcoming(index: Int) {
+        val shown = state
+        if (index !in shown.upcoming.indices) return
+        PlaybackCommands.removeUpcoming(UpcomingRowTarget(shown.pos + 1 + index, shown.queueLayoutEpoch))
+    }
 
     override fun play(list: List<Track>, at: Int, context: String) = PlaybackCommands.play(list, at, context)
 

@@ -82,7 +82,7 @@ import kotlinx.coroutines.launch
  *    пока играет).
  * 3. Управлять — `PlaybackService.commands.play(tracks, index, context)`, `toggle()`, `next()`, `previous()`,
  *    `seek(ms)`, `setRepeat(mode)`, `setShuffle(on)`; очередь — `jumpTo(pos)`, `playNext(track)`, `addToQueue(track)`,
- *    `removeUpcoming(offset)`, `moveUpcoming(offset, toEnd)`. Скорость, тон и эквалайзер — через `SoundPrefs`.
+ *    `removeUpcoming(row)`, `moveUpcoming(row, toEnd)`. Скорость, тон и эквалайзер — через `SoundPrefs`.
  * 4. Подключить до первого `play`: `PlaybackService.resolve` (резерв `playable`), `isLiked` / `toggleLike` (хранилище
  *    лайков для ♥ в уведомлении); лайки поменялись в приложении — `commands.refreshLike()`.
  *
@@ -863,12 +863,14 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun endRecap() = recap.end()
 
-    internal fun removeUpcoming(offset: Int) {
+    internal fun removeUpcoming(row: UpcomingRowTarget) {
+        val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
         touched()
         editQueue { it.removeUpcoming(offset) }
     }
 
-    internal fun moveUpcoming(offset: Int, toEnd: Boolean) {
+    internal fun moveUpcoming(row: UpcomingRowTarget, toEnd: Boolean) {
+        val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
         touched()
         editQueue { it.moveUpcoming(offset, toEnd) }
     }

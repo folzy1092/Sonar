@@ -189,7 +189,7 @@ class PlaybackForwardTest {
         PlaybackCommands.setShuffle(true)
         assertEquals(before, PlaybackCommands.tempoQueueRevision())
         PlaybackCommands.playNext(a)
-        PlaybackCommands.removeUpcoming(0)
+        PlaybackCommands.removeUpcoming(UpcomingRowTarget(1, 7L))
         assertEquals(before + 2, PlaybackCommands.tempoQueueRevision())
         assertEquals(6, pending.size) // ни одна команда ещё не дошла до сервиса
     }
