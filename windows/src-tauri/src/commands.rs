@@ -1374,9 +1374,18 @@ const REPOSTS_LIMIT: u32 = 50;
 /// Синхронизация сейчас (API.md §6): отправить своё, забрать с других устройств. Без входа — ошибка
 /// «Войди в аккаунт Sonar».
 #[tauri::command]
-pub async fn sync_now(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<crate::sync::SyncReport> {
+pub async fn sync_now(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: State<'_, Db>,
+                      only: Option<crate::sync::QueueKind>, session: Option<String>) -> Res<crate::sync::SyncReport> {
+  use tauri::Emitter;
   crate::offline::guard()?;
-  crate::sync::sync_now(&core.http(), &db.0).await.map_err(err)
+  let result = crate::sync::sync_requested(core.sonar(), &db.0, only, session.as_deref()).await.map_err(err)?;
+  if result.pulled > 0 { let _ = app.emit("sync-applied", result.pulled); }
+  Ok(result)
+}
+
+#[tauri::command(async)]
+pub fn sync_status(db: State<'_, Db>) -> Res<crate::sync::SyncStatus> {
+  crate::sync::status(&db.0).map_err(err)
 }
 
 /// Отчёт прошлого запуска (было падение или ошибки) — для плашки «Sonar закрылся с ошибкой».

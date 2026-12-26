@@ -524,6 +524,7 @@ fn signed_in(db:&Mutex<Store>, stamp:&ProfileAuthStamp, session:&str, user:&Valu
     crate::cred_sync::reset();
     let _=crate::secrets::save(USER,user);
     let owner=remember_profile_owner(&stamp.namespace,session,user);
+    if let Ok(key)=owner.store_key() { crate::sync::remember_owner(db,&key); }
     crate::live::wake();
     (Some(owner),Ok(()))
   })
@@ -534,6 +535,7 @@ fn accept_profile_user(db:&Mutex<Store>,stamp:&ProfileAuthStamp,user:Value)->Res
     if !stamp.current(db) { return (None,Err("Сессия сменилась — повтори".into())) }
     let Local::Present(token)=local_session() else { return (None,Err("Сессия сменилась — повтори".into())) };
     let owner=remember_profile_owner(&stamp.namespace,&token,&user);
+    if let Ok(key)=owner.store_key() { crate::sync::remember_owner(db,&key); }
     let _=crate::secrets::save(USER,&user);
     (Some(owner),Ok(user))
   })
@@ -741,6 +743,7 @@ pub fn account_status(db: State<'_, Db>) -> AccountStatus {
     let owner=resolve_profile_owner(&server,&local,binding);
     let cached=if signed {crate::secrets::load(USER)}else{None};
     let (owner,user)=matching_profile_user(owner,cached);
+    if let Ok(key)=owner.store_key() { crate::sync::remember_owner(&db.0,&key); }
     (Some(owner),AccountStatus {server,signed_in:signed,user})
   })
 }

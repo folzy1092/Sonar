@@ -59,6 +59,7 @@ pub trait Transport {
   fn with_current<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
     f()
   }
+  fn image_session(&self) -> Option<&str> { None }
   /// `allow_mass_delete` — пользователь явно снимает много лайков: сервер применит удаление, а не откатит его.
   async fn push(&self, ops: &[Op], allow_mass_delete: bool) -> Result<PushReply>;
   async fn pull(&self, since: i64) -> Result<PullReply>;
@@ -81,12 +82,81 @@ pub struct SyncReport {
   pub pushed: usize,
   pub pulled: usize,
   pub plays: usize,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub remaining: Option<usize>,
+  pub more: bool,
 }
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueKind { Library, Plays, Images }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+  state: &'static str,
+  last_success_ms: Option<i64>,
+  library: usize,
+  plays: usize,
+  images: usize,
+  session: String,
+}
+
+// В sync_state хранится только локальная отметка области из нативного профиля.
+// В интерфейс попадает лишь номер поколения, без адреса сервера и id пользователя.
+fn owner_tag(key: Option<&str>) -> Option<String> {
+  key.filter(|s| !s.is_empty() && *s != "guest").map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
+}
+
+pub(crate) fn remember_owner(store: &Mutex<Store>, key: &str) {
+  if let Some(tag) = owner_tag(Some(key)) {
+    // Первая подтверждённая сессия после обновления. Другой вход не перепривязывает очередь.
+    if let Ok(db) = store.lock() {
+      let _ = db.bind_sync_owner(&tag);
+    }
+  }
+}
+
+fn current_status(db: &Store, key: Option<&str>, session: &str) -> Result<SyncStatus> {
+  let mut status = SyncStatus {
+    state: "unavailable", last_success_ms: None, library: 0, plays: 0, images: 0, session: session.to_owned(),
+  };
+  let Some(tag) = owner_tag(key) else { return Ok(status) };
+  if !db.sync_owner_matches(&tag)? {
+    status.state = "other_owner";
+    return Ok(status)
+  }
+  status.state = "ready";
+  status.last_success_ms = db.sync_last_success()?;
+  (status.library, status.plays, status.images) = db.sync_queue_sizes()?;
+  Ok(status)
+}
+
+pub fn status(db: &Mutex<Store>) -> Result<SyncStatus> {
+  PROFILE_REVIEWS.with_runtime_owner(|key, stamp| Ok(current_status(&db.lock().unwrap(), key, stamp)))
+    .map_err(|_| anyhow::anyhow!("недоступно состояние сессии"))?
+}
+
 
 /// Один полный обмен: отправить всё своё (пачками), отправить прослушивания, забрать чужое.
 /// База блокируется только на чтение и запись, не на время сети.
 pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncReport> {
+  sync_category(db, t, None).await
+}
+
+async fn sync_category(db: &Mutex<Store>, t: &impl Transport, only: Option<QueueKind>) -> Result<SyncReport> {
   let mut report = SyncReport::default();
+  if only == Some(QueueKind::Images) {
+    report.pulled = retry_blobs(db, t).await?;
+    return Ok(report)
+  }
+  if only != Some(QueueKind::Plays) { push_changes(db, t, &mut report).await?; }
+  if only != Some(QueueKind::Library) { send_plays(db, t, &mut report).await?; }
+  if only != Some(QueueKind::Plays) { pull_changes(db, t, &mut report).await?; }
+  Ok(report)
+}
+
+async fn push_changes(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncReport) -> Result<()> {
   loop {
     let plan = t.with_current(|| db.lock().unwrap().pending_ops(PUSH_BATCH))?;
     if plan.ops.is_empty() {
@@ -117,6 +187,10 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
       break;
     }
   }
+  Ok(())
+}
+
+async fn send_plays(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncReport) -> Result<()> {
   while t.sends_plays() {
     let plays = t.with_current(|| db.lock().unwrap().plays_to_upload(PLAYS_BATCH))?;
     if plays.is_empty() {
@@ -135,8 +209,13 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
       break;
     }
   }
+  Ok(())
+}
+
+async fn pull_changes(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncReport) -> Result<()> {
   let since = t.with_current(|| db.lock().unwrap().pulled_rev())?;
   let reply = t.pull(since).await?;
+  report.more = reply.more;
   t.with_current(|| {
     let mut store = db.lock().unwrap();
     // Другой обмен мог уже применить часть этой страницы. Ревизия растёт на сервере,
@@ -159,7 +238,7 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
     }
     Ok(())
   })?;
-  Ok(report)
+  Ok(())
 }
 
 /// Режет список на пачки: тело запроса (`base` байт служебной обвязки + элементы) не больше `limit` байт,
@@ -320,12 +399,29 @@ async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownload
   applied
 }
 
+/// У автоматического и ручного повтора один буфер и один лимит ошибок на сеанс.
+/// Во время загрузки занят только этот буфер, остальные очереди и вход не ждут.
+async fn retry_blobs(db: &Mutex<Store>, t: &impl Transport) -> Result<usize> {
+  static DOWNLOADS: LazyLock<tokio::sync::Mutex<(String, BlobDownloads)>> = LazyLock::new(Default::default);
+  let Some(session) = t.image_session() else {
+    return Ok(fetch_blobs(db, t, &BlobDownloads::default()).await)
+  };
+  let mut current = DOWNLOADS.lock().await;
+  t.with_current(|| Ok(()))?;
+  if current.0 != session {
+    *current = (session.to_owned(), BlobDownloads::default());
+  }
+  let n = fetch_blobs(db, t, &current.1).await;
+  let result = t.with_current(|| Ok(n));
+  if result.is_err() { *current = Default::default(); }
+  result
+}
+
 /// Докачка картинок отдельной задачей после обмена: не держит ни pull, ни push. Одна за раз.
 fn spawn_blobs(app: &tauri::AppHandle) {
   use std::sync::atomic::{AtomicBool, Ordering};
   use tauri::{Emitter, Manager};
   static RUNNING: AtomicBool = AtomicBool::new(false);
-  static DOWNLOADS: LazyLock<Mutex<(String, BlobDownloads)>> = LazyLock::new(Mutex::default);
   let has = app.try_state::<crate::commands::Db>().is_some_and(|db| !db.0.lock().unwrap().pending_blobs().is_empty());
   if !has || RUNNING.swap(true, Ordering::SeqCst) {
     return;
@@ -333,18 +429,12 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   let app = app.clone();
   tauri::async_runtime::spawn(async move {
     if let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) {
-      if !crate::offline::is_on() && let Ok(t) = Http::connected(core.sonar(), &db.0) {
-        // Одна фоновая задача. Буферы и счётчики ошибок пригодны лишь для того же входа.
-        let (stamp, old) = std::mem::take(&mut *DOWNLOADS.lock().unwrap());
-        let cache = if stamp == t.session { old } else { BlobDownloads::default() };
-        let n = fetch_blobs(&db.0, &t, &cache).await;
-        let _ = t.with_current(|| {
-          *DOWNLOADS.lock().unwrap() = (t.session.clone(), cache);
-          Ok(())
-        });
-        if n > 0 {
-          let _ = app.emit("sync-applied", n);
-        }
+      if !crate::offline::is_on()
+        && let Ok(t) = Http::connected(core.sonar(), &db.0)
+        && let Ok(n) = retry_blobs(&db.0, &t).await
+        && n > 0
+      {
+        let _ = app.emit("sync-applied", n);
       }
     }
     RUNNING.store(false, Ordering::SeqCst);
@@ -371,16 +461,21 @@ pub struct Http<'a> {
 impl<'a> Http<'a> {
   fn connected(http: &'a reqwest::Client, db: &Mutex<Store>) -> Result<Self> {
     // Адрес, учётные данные и поколение читаются под одним замком входа и выхода.
-    let (access, session) = PROFILE_REVIEWS.with_runtime_owner(|_, stamp| Ok((access(db), stamp.to_owned())))
-      .map_err(|_| anyhow::anyhow!("недоступно состояние сессии"))?;
-    match access {
-      Access::Ready { base, token } => Ok(Self { http, base, token, session }),
-      other => bail!("{}", other.refusal().unwrap_or_default()),
-    }
+    PROFILE_REVIEWS.with_runtime_owner(|key, stamp| Ok((|| {
+      let (base, token) = match access(db) {
+        Access::Ready { base, token } => (base, token),
+        other => bail!("{}", other.refusal().unwrap_or_default()),
+      };
+      let tag = owner_tag(key).ok_or_else(|| anyhow::anyhow!("ожидание подтверждения аккаунта"))?;
+      db.lock().unwrap().bind_sync_owner(&tag)?;
+      Ok(Self { http, base, token, session: stamp.to_owned() })
+    })())).map_err(|_| anyhow::anyhow!("недоступно состояние сессии"))?
   }
 }
 
 impl Transport for Http<'_> {
+  fn image_session(&self) -> Option<&str> { Some(&self.session) }
+
   fn with_current<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
     PROFILE_REVIEWS.with_runtime_owner(|_, current| {
       Ok(if self.session == current { f() } else { Err(anyhow::anyhow!("сессия сменилась")) })
@@ -517,10 +612,38 @@ pub(crate) fn configured(db: &Mutex<Store>) -> Option<(String, String)> {
 
 /// Обмен сейчас (команда `sync_now`): не вошли в аккаунт или Windows не отдал вход — понятная ошибка.
 pub async fn sync_now(http: &reqwest::Client, db: &Mutex<Store>) -> Result<SyncReport> {
+  sync_requested(http, db, None, None).await
+}
+
+fn check_request(only: Option<QueueKind>, expected: Option<&str>, actual: &str) -> Result<()> {
+  if (only.is_some() && expected.is_none()) || expected.is_some_and(|s| s != actual) {
+    bail!("сессия сменилась")
+  }
+  Ok(())
+}
+
+pub async fn sync_requested(http: &reqwest::Client, db: &Mutex<Store>, only: Option<QueueKind>, expected: Option<&str>) -> Result<SyncReport> {
   let t = Http::connected(http, db)?;
-  // Без входа ПК менялся с хабом в локальной сети — курсоры того обмена серверу не подходят.
-  t.with_current(|| db.lock().unwrap().sync_target("server"))?;
-  sync_once(db, &t).await
+  check_request(only, expected, &t.session)?;
+  // Прослушивания и изображения не меняют ревизии медиатеки.
+  if only.is_none() || only == Some(QueueKind::Library) {
+    t.with_current(|| db.lock().unwrap().sync_target("server"))?;
+  }
+  let mut report = sync_category(db, &t, only).await?;
+  t.with_current(|| {
+    let db = db.lock().unwrap();
+    if only.is_none() && !report.more { db.sync_success(crate::store::now_ms())?; }
+    if only.is_some() || expected.is_some() {
+      let (library, plays, images) = db.sync_queue_sizes()?;
+      report.remaining = Some(match only {
+        Some(QueueKind::Images) => images,
+        Some(QueueKind::Plays) => plays,
+        Some(QueueKind::Library) => library,
+        None => images + plays + library,
+      });
+    }
+    Ok(report)
+  })
 }
 
 /// Не чаще раза в `every`: пропуски фонового обмена из-за сбоя keyring пишем в журнал по разу в минуту, не каждые 5 с.
@@ -628,6 +751,10 @@ pub async fn background(app: tauri::AppHandle) {
 /// Один обмен с сервером. `false` — не вышло (журнал, проверка «заблокирован / сессии нет»).
 async fn exchange(app: &tauri::AppHandle, core: &crate::services::Core, db: &Mutex<Store>) -> bool {
   use tauri::Emitter;
+  // Пауза до подтверждения владельца не означает отказ сети. Не запускаем probe.
+  let ready = PROFILE_REVIEWS.with_runtime_owner(|key, _| Ok(owner_tag(key)
+    .is_some_and(|tag| db.lock().unwrap().sync_owner_matches(&tag).unwrap_or(false))));
+  if !matches!(ready, Ok(true)) { return false }
   match sync_now(core.sonar(), db).await {
     Ok(r) => {
       if r.pulled > 0 {
@@ -1010,6 +1137,94 @@ mod tests {
     block(fetch_blobs(&db, &Partial(false.into()), &parts));
     assert!(parts.parts.lock().unwrap().is_empty());
     assert_eq!(db.lock().unwrap().pending_blobs().len(), 1);
+  }
+
+  fn waiting_queues() -> Mutex<Store> {
+    let db = store_with_likes(&[]);
+    let t = Flags::default();
+    t.pulled.lock().unwrap().push(stub("profile.banner", "cc", 3000, 2));
+    block(sync_once(&db, &t)).unwrap();
+    {
+      let store = db.lock().unwrap();
+      store.set_like("sc:1", true).unwrap();
+      store.set_setting("player.volume", &serde_json::json!(0.7)).unwrap();
+      store.set_setting("wave.mode", &serde_json::json!("fun")).unwrap();
+      store.add_play(&Play { ref_: "sc:1".into(), artist: "A".into(), context: None, played_at: now_ms(), listened_ms: 90_000 }).unwrap();
+    }
+    db
+  }
+
+  #[test]
+  fn queue_status_never_serializes_row_data_or_owner() {
+    let db = waiting_queues();
+    remember_owner(&db, "owner-A");
+    let store = db.lock().unwrap();
+    store.sync_success(456).unwrap();
+    let status = current_status(&store, Some("owner-A"), "v2-7").unwrap();
+    assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!({
+      "state":"ready","lastSuccessMs":456,"library":2,"plays":1,"images":1,"session":"v2-7",
+    }));
+    for (key, expected) in [(None, "unavailable"), (Some("guest"), "unavailable"), (Some("owner-B"), "other_owner")] {
+      let hidden = current_status(&store, key, "v2-8").unwrap();
+      assert_eq!(hidden.state, expected);
+      assert_eq!((hidden.library, hidden.plays, hidden.images, hidden.last_success_ms), (0, 0, 0, None));
+    }
+  }
+
+  #[test]
+  fn queue_retries_are_local_to_the_selected_category() {
+    for (kind, remaining) in [
+      (QueueKind::Library, (0, 1, 1)), (QueueKind::Plays, (2, 0, 1)), (QueueKind::Images, (2, 1, 0)),
+    ] {
+      let db = waiting_queues();
+      let remote = MemoryServer::default();
+      let report = block(sync_category(&db, &remote, Some(kind))).unwrap();
+      let s = db.lock().unwrap();
+      assert_eq!(s.sync_queue_sizes().unwrap(), remaining);
+      assert_eq!(s.sync_last_success().unwrap(), None);
+      assert_eq!(report.pushed, if kind == QueueKind::Library { 2 } else { 0 });
+      assert_eq!(report.plays, usize::from(kind == QueueKind::Plays));
+      assert_eq!(remote.inner.lock().unwrap().plays, report.plays);
+    }
+  }
+
+  #[test]
+  fn postponed_queue_retry_requires_the_exact_session_even_if_owner_came_back() {
+    for kind in [QueueKind::Library, QueueKind::Plays, QueueKind::Images] {
+      assert!(check_request(Some(kind), None, "v2-3").is_err());
+      assert!(check_request(Some(kind), Some("v2-1"), "v2-3").is_err());
+      assert!(check_request(Some(kind), Some("v2-3"), "v2-3").is_ok());
+    }
+    assert!(check_request(None, Some("v2-1"), "v2-3").is_err());
+    assert!(check_request(None, None, "v2-3").is_ok());
+  }
+
+  #[test]
+  fn persisted_server_queue_keeps_owner_and_revisions_across_reopen() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("sonar-owner-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("test.sqlite");
+    {
+      let mut s = Store::open(&path).unwrap();
+      s.sync_target("server").unwrap();
+      s.set_like("sc:1", true).unwrap();
+      s.set_pulled_rev(150).unwrap();
+      s.add_play(&Play { ref_: "sc:1".into(), artist: "A".into(), context: None, played_at: now_ms(), listened_ms: 90_000 }).unwrap();
+      let db = Mutex::new(s);
+      remember_owner(&db, "owner-A");
+    }
+    {
+      let db = Mutex::new(Store::open(&path).unwrap());
+      remember_owner(&db, "owner-B");
+      let s = db.lock().unwrap();
+      assert!(s.bind_sync_owner(&owner_tag(Some("owner-B")).unwrap()).is_err());
+      assert_eq!(s.pulled_rev().unwrap(), 150);
+      assert_eq!(current_status(&s, Some("owner-B"), "b").unwrap().state, "other_owner");
+      s.bind_sync_owner(&owner_tag(Some("owner-A")).unwrap()).unwrap();
+      assert_eq!(s.sync_queue_sizes().unwrap(), (1, 1, 0));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]

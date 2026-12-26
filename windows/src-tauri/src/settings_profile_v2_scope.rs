@@ -15,7 +15,7 @@ pub(crate) enum Owner {
 }
 
 impl Owner {
-  fn store_key(&self) -> Result<String,ProfileError> {
+  pub(crate) fn store_key(&self) -> Result<String,ProfileError> {
     match self {
       Self::Unknown => Err(ProfileError::Unavailable),
       Self::Guest => Ok("guest".into()),

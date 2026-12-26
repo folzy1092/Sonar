@@ -383,6 +383,7 @@ pub fn run() {
       commands::check_services,
       commands::services_list,
       commands::sync_now,
+      commands::sync_status,
       commands::artist_tracks,
       commands::artist_reposts,
       commands::artist_similar,

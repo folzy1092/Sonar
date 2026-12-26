@@ -173,6 +173,47 @@ impl Store {
     Ok(self.state(key)?.and_then(|v| v.parse().ok()).unwrap_or(0))
   }
 
+  // В этой базе ровно одна локальная медиатека. Смена адресата не является согласием
+  // перенести в него старую очередь, историю и картинки. Привязка не меняет ни одной строки.
+  pub(crate) fn sync_owner_matches(&self, owner: &str) -> Result<bool> {
+    Ok(!owner.is_empty() && self.state("library_owner_v1")?.is_none_or(|saved| saved == owner))
+  }
+
+  pub(crate) fn bind_sync_owner(&self, owner: &str) -> Result<()> {
+    if owner.is_empty() { anyhow::bail!("ожидание входа") }
+    self.db.execute("INSERT OR IGNORE INTO sync_state(key,value) VALUES('library_owner_v1',?1)", [owner])?;
+    if !self.sync_owner_matches(owner)? { anyhow::bail!("медиатека другого аккаунта") }
+    Ok(())
+  }
+
+  pub(crate) fn sync_success(&self, at: i64) -> Result<()> {
+    self.set_state("server_success_ms", &at.to_string())
+  }
+
+  pub(crate) fn sync_last_success(&self) -> Result<Option<i64>> {
+    Ok(self.state("server_success_ms")?.and_then(|v| v.parse().ok()))
+  }
+
+  /// Без формирования карточек и JSON тел. Те же семь видов строк, что в pending_ops.
+  pub(crate) fn sync_queue_sizes(&self) -> Result<(usize, usize, usize)> {
+    let since = self.pushed_rev()?;
+    let mut library: usize = self.db.query_row(
+      "SELECT (SELECT COUNT(*) FROM likes WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM playlists WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM playlist_items i JOIN playlists p ON p.id = i.playlist_id WHERE p.user_id = ?1 AND i.rev > ?2)
+        + (SELECT COUNT(*) FROM dislikes WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM track_prefs WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM wave_events WHERE user_id = ?1 AND rev > ?2)",
+      params![LOCAL_USER, since], |r| r.get::<_, i64>(0))? as usize;
+    let mut st = self.db.prepare("SELECT key FROM settings WHERE user_id = ?1 AND rev > ?2")?;
+    for key in st.query_map(params![LOCAL_USER, since], |r| r.get::<_, String>(0))? {
+      library += usize::from(setting_syncs(&key?));
+    }
+    let plays = self.db.query_row("SELECT COUNT(*) FROM plays WHERE user_id = ?1 AND id > ?2",
+                                params![LOCAL_USER, self.state_i64("plays_uploaded_id")?], |r| r.get::<_, i64>(0))? as usize;
+    Ok((library, plays, self.pending_blobs().len()))
+  }
+
   /// Отметить «открыл плеер» (`app_open.rs`): при запуске и раз в час, пока работает.
   pub fn note_app_open(&self, now: i64) -> Result<()> {
     let last = self.state_i64("app_open_last")?;

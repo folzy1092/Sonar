@@ -515,7 +515,16 @@ export const api = {
   reportSendNow: () => call<string>('report_send_now'),
   reportDismiss: () => call<void>('report_dismiss'),
   logFrontend: (level: 'error' | 'warn' | 'info', message: string) => call<void>('log_frontend', { level, message }),
-  syncNow: () => call<{ pushed: number; pulled: number; plays: number }>('sync_now'),
+  syncStatus: () => call<{
+    state: 'ready' | 'other_owner' | 'unavailable'
+    lastSuccessMs: number | null
+    library: number
+    plays: number
+    images: number
+    session: string
+  }>('sync_status'),
+  syncNow: (only?: 'library' | 'plays' | 'images', session?: string) =>
+    call<{ pushed: number; pulled: number; plays: number; remaining?: number; more?: boolean }>('sync_now', { only, session }),
   connectSoundcloud: (clientId: string, oauthToken: string | null) =>
     call<ServiceStatus>('connect_soundcloud', { clientId, oauthToken }),
   connectYandex: (token: string) => call<ServiceStatus>('connect_yandex', { token }),
