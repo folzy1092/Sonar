@@ -99,7 +99,7 @@ def studio_emulator(serial, shell):
     return name.startswith('SonarStudio')
 
 
-def install(serial, *, blend90=False):
+def install(serial, *, blend90=False, prepare=None):
     def adb(*args, data=None):
         return sp.run(['adb', '-s', serial, *args], check=True, input=data, stdout=sp.PIPE).stdout.decode().strip()
 
@@ -116,7 +116,11 @@ def install(serial, *, blend90=False):
     check_empty()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        make_fixture(root, blend90=blend90)
+        if prepare is None:
+            make_fixture(root, blend90=blend90)
+            name = 'Studio 90' if blend90 else 'Studio 48'
+        else:
+            name = prepare(root)
         # tar в Android 8 пытается назначить владельца с хоста даже при распаковке без root.
         uid = int(adb('shell', 'run-as', APP, 'id', '-u'))
         gid = int(adb('shell', 'run-as', APP, 'id', '-g'))
@@ -128,8 +132,8 @@ def install(serial, *, blend90=False):
 
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as archive:
-            for name in ('files', 'shared_prefs'):
-                archive.add(root / name, arcname=name, filter=app_owner)
+            for directory in ('files', 'shared_prefs'):
+                archive.add(root / directory, arcname=directory, filter=app_owner)
         check_empty()
         # exec-in завершает процесс на хосте раньше распаковки. shell -T ждёт код возврата tar.
         adb('shell', '-T', 'run-as', APP, 'tar', 'xf', '-', data=buf.getvalue())
@@ -137,7 +141,6 @@ def install(serial, *, blend90=False):
         expected = {path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()}
         if not expected.issubset(installed.splitlines()):
             raise SystemExit('Не все файлы профиля установлены')
-        name = 'Studio 90' if blend90 else 'Studio 48'
         print(f'Готово. 48 локальных файлов, 6 альбомов, Любимые, {name}. Запускай Sonar.')
 
 
