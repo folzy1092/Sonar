@@ -49,7 +49,7 @@ jobs:
           curl --retry 15 --retry-connrefused --retry-delay 1 -fsS -o /dev/null http://127.0.0.1:5274/tests/studio/screens.html
           python tests/studio/screens.py ../evidence/screens
           node tests/studio/album.mjs ../evidence/screens
-          python -u tests/studio/queue.py
+          python -u tests/studio/queue_actions.py
           python -u tests/studio/layout.py ../evidence/layout
       - name: Проверки ссылок на тестовых данных
         if: ${{ !cancelled() }}
