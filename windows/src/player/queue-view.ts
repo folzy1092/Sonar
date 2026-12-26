@@ -34,16 +34,17 @@ export interface QueueSource {
   /** id элементов очереди, параллельно `tracks`; длина не совпала — id по индексу трека. */
   ids: number[]
   autoRefs: Set<string>
+  autoIndices?: ReadonlySet<number>
   earlierSize?: number
 }
 
 /** Разложить очередь по разделам. Похожие автоплея начинаются с первого такого трека после текущего. */
-export function queueView({ tracks, order, pos, ids, autoRefs, earlierSize = EARLIER_SIZE }: QueueSource): QueueView {
+export function queueView({ tracks, order, pos, ids, autoRefs, autoIndices, earlierSize = EARLIER_SIZE }: QueueSource): QueueView {
   const idOf = (i: number) => (ids.length === tracks.length ? ids[i] : i)
   const entry = (p: number): QueueEntry | null => {
     const i = order[p]
     const track = i === undefined ? undefined : tracks[i]
-    return track ? { id: idOf(i), track, pos: p, auto: autoRefs.has(track.ref) } : null
+    return track ? { id: idOf(i), track, pos: p, auto: autoIndices?.has(i) ?? autoRefs.has(track.ref) } : null
   }
   const range = (from: number, to: number) => {
     const out: QueueEntry[] = []
@@ -54,7 +55,7 @@ export function queueView({ tracks, order, pos, ids, autoRefs, earlierSize = EAR
     return out
   }
   const next = range(pos + 1, order.length)
-  const autoAt = next.findIndex((e) => autoRefs.has(e.track.ref))
+  const autoAt = next.findIndex((e) => e.auto)
   return {
     earlier: earlierSize > 0 ? range(pos - earlierSize, pos) : [],
     current: entry(pos),

@@ -28,6 +28,7 @@ export interface SnapshotBody {
   context: string | null
   context_title: string | null
   auto?: string[]
+  auto_indices?: number[]
 }
 
 /** Ответ `player_snapshot_load`: ячейки с битой контрольной суммой Rust уже отдал как null, `attempts` — до увеличения. */
@@ -54,6 +55,7 @@ export interface SnapshotInput {
   context: string | null
   contextTitle: string | null
   autoRefs: Iterable<string>
+  autoIndices?: ReadonlySet<number>
 }
 
 /** Параметры адреса вроде токена или подписи — в снимок не идут. */
@@ -144,6 +146,13 @@ export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
   }
   if (!isIdentity(newOrder)) body.shuffle_order = newOrder
   if (auto.length) body.auto = auto
+  if (input.autoIndices) {
+    body.auto_indices = []
+    for (const i of input.autoIndices) {
+      const k = remap.get(i)
+      if (k !== undefined) body.auto_indices.push(k)
+    }
+  }
   return body
 }
 
@@ -237,6 +246,13 @@ export function parseSnapshot(raw: string | null | undefined, account: string): 
   }
   if (order) body.shuffle_order = order as number[]
   if (auto) body.auto = auto as string[]
+  const indices = data.auto_indices
+  if (indices !== undefined) {
+    if (!Array.isArray(indices) || indices.length > tracks.length ||
+        indices.some(i => !Number.isInteger(i) || i < 0 || i >= tracks.length) ||
+        new Set(indices).size !== indices.length) return null
+    body.auto_indices = indices
+  }
   return body
 }
 

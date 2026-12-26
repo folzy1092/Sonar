@@ -37,7 +37,7 @@ import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
-import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
+import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
@@ -103,6 +103,7 @@ export interface QueueSnapshot {
   positionMs: number
   context: string | null
   contextTitle: string | null
+  autoIndices: Set<number>
   autoRefs: Set<string>
 }
 
@@ -170,9 +171,16 @@ class Player {
   current = $derived<Track | null>(this.tracks[this.order[this.pos]] ?? null)
   /** Треки, которые дописал автоплей похожих (`autoplay.svelte.ts`), — в «Далее» они идут
    *  отдельным блоком под тумблером, свои «В очередь» встают перед ними. Новая очередь — пусто. */
-  autoRefs = $state(new Set<string>())
+  autoIndices = $state(new Set<number>())
+  /** Обратная совместимость и подбор похожих. Не исключать ручные повторы из числа исходных треков. */
+  autoRefs = $derived.by(() => {
+    const refs = new Set<string>()
+    for (const i of this.autoIndices) if (this.tracks[i]) refs.add(this.tracks[i].ref)
+    if (refs.size) this.tracks.forEach((t, i) => { if (!this.autoIndices.has(i)) refs.delete(t.ref) })
+    return refs
+  })
   /** Сейчас играет трек автоплея, а не твоей очереди — плейлист доиграл. */
-  inAuto = $derived(!!this.current && this.autoRefs.has(this.current.ref))
+  inAuto = $derived(!!this.current && this.autoIndices.has(this.order[this.pos]))
 
   /** «Далее» — треки после текущего в порядке воспроизведения. */
   upNext = $derived(this.order.slice(this.pos + 1).map((i) => this.tracks[i]))
@@ -620,7 +628,7 @@ class Player {
     if (this.fixedTempo?.scope !== context) this.fixedTempo = null
     this.context = context
     this.contextTitle = title
-    this.autoRefs = new Set()
+    this.autoIndices = new Set()
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
@@ -726,7 +734,7 @@ class Player {
     this.pos = 0
     this.context = scope
     this.contextTitle = title
-    this.autoRefs = new Set()
+    this.autoIndices = new Set()
     this.applySpeed(true)
     this.saveState()
     return true
@@ -754,7 +762,7 @@ class Player {
     const ids = this.syncedIds()
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
     // Mix и режим темпа считают стык по хвосту очереди, включая восстановленные отметки автоплея.
-    const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoRefs.has(list[i]?.ref))
+    const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoIndices.has(i))
     let at = firstAuto
     for (const t of next ? [...tracks].reverse() : tracks) {
       list.push(t)
@@ -762,7 +770,7 @@ class Player {
       if (at >= 0) order = enqueueAt(order, at++, list.length - 1)
       else order = enqueue(order, pos, list.length - 1, next)
     }
-    if (auto) this.autoRefs = new Set([...this.autoRefs, ...tracks.map((t) => t.ref)])
+    if (auto) this.autoIndices = new Set([...this.autoIndices, ...tracks.map((_, i) => this.tracks.length + i)])
     this.tracks = list
     this.entryIds = ids
     this.order = order
@@ -781,11 +789,11 @@ class Player {
 
   /** Убрать из «Далее» похожие автоплея (тумблер выключили). Текущий и сыгранные остаются. */
   dropAuto() {
-    const auto = this.autoRefs
+    const auto = this.autoIndices
     if (!auto.size) return
     this.touch()
-    this.dropEntries((t) => auto.has(t.ref))
-    this.autoRefs = new Set()
+    this.dropEntries((_, i) => auto.has(i))
+    this.autoIndices = new Set()
     this.saveState()
   }
 
@@ -834,6 +842,8 @@ class Player {
     const rows = this.tracks.map((tr, i) => ({ tr, i, id: ids[i] }))
     const out = dropUpcoming(rows, this.order, this.pos, (x) => drop(x.tr, x.i), keep)
     if (!out.dropped.length) return []
+    const auto = this.autoIndices
+    this.autoIndices = new Set(out.tracks.flatMap((x, i) => auto.has(x.i) ? [i] : []))
     this.tracks = out.tracks.map((x) => x.tr)
     this.entryIds = out.tracks.map((x) => x.id)
     this.order = out.order
@@ -1081,6 +1091,7 @@ class Player {
       positionMs: this.positionMs,
       context: this.context,
       contextTitle: this.contextTitle,
+      autoIndices: new Set(this.autoIndices),
       autoRefs: new Set(this.autoRefs),
     }
   }
@@ -1102,7 +1113,7 @@ class Player {
       if (this.fixedTempo?.scope !== snap.context) this.fixedTempo = null
       this.context = snap.context
       this.contextTitle = snap.contextTitle
-      this.autoRefs = new Set(snap.autoRefs)
+      this.autoIndices = new Set(snap.autoIndices)
       await this.load(false, snap.positionMs)
     } finally {
       this.setRecapFade(1)
@@ -1699,7 +1710,7 @@ class Player {
     // длительность плеера — для «сейчас играет», если в кэше трека 0
     void api.savePlayerState(this.state(), this.durationMs).catch(() => {})
     // порядок и отметки автоплея — локально, отдельной настройкой (на сервер не уходит); пишем, только если изменились
-    const extra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    const extra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices))
     if (extra !== this.lastExtra) {
       this.lastExtra = extra
       void api.setSetting(QUEUE_EXTRA_KEY, JSON.parse(extra)).catch(() => {})
@@ -1790,6 +1801,7 @@ class Player {
       context: this.context,
       contextTitle: this.contextTitle,
       autoRefs: this.autoRefs,
+      autoIndices: this.autoIndices,
     })
   }
 
@@ -1879,7 +1891,7 @@ class Player {
     this.order = []
     this.entryIds = []
     this.pos = 0
-    this.autoRefs = new Set()
+    this.autoIndices = new Set()
     this.context = null
     this.contextTitle = null
     this.lastExtra = ''
@@ -1980,8 +1992,11 @@ class Player {
     this.contextTitle = body.context_title
     this.repeat = body.repeat
     this.shuffle = body.shuffle
-    this.autoRefs = only ? new Set() : new Set(body.auto ?? [])
-    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    // parseSnapshot создаёт отдельный объект для каждого вхождения. В офлайне часть строк отфильтрована.
+    const saved = body.auto_indices ?? [...uniqueAutoIndices(body.tracks.map(t => t.ref), body.auto ?? [])]
+    const auto = new Set(saved.map(i => body.tracks[i]))
+    this.autoIndices = only ? new Set() : new Set(q.tracks.flatMap((t, i) => auto.has(t) ? [i] : []))
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices))
     this.durationMs = this.tracks[this.order[this.pos]]?.duration_ms ?? 0
     this.place(q.moved ? 0 : body.position_ms)
     this.restoredUntouched = true
@@ -2010,8 +2025,8 @@ class Player {
     const q = restoreQueue(tracks, state.queue, state.queue_index, state.shuffle, mode === 'track' ? null : extra)
     this.order = q.order
     this.pos = q.pos
-    this.autoRefs = q.autoRefs
-    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    this.autoIndices = q.autoIndices
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices))
     this.durationMs = tracks[index].duration_ms
     this.place(found >= 0 ? state.position_ms : 0)
     this.restoredUntouched = true

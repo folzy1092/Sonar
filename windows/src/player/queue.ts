@@ -47,11 +47,32 @@ export function prevPos(pos: number, _length: number, _repeat: Repeat): number {
 export interface QueueExtra {
   order: number[]
   auto: string[]
+  /** Настройка и player_state могут приходить по отдельности. Сверяем и индекс, и ref. */
+  auto_entries?: [number, string][]
 }
 
 export const QUEUE_EXTRA_KEY = 'player.queue_extra'
 
-export const queueExtra = (order: number[], autoRefs: Iterable<string>): QueueExtra => ({ order: [...order], auto: [...autoRefs] })
+/** Для старых версий сохраняем только однозначные ref. Иначе выключение автоплея удалит ручной дубль. */
+export function uniqueAutoIndices(refs: readonly string[], auto: Iterable<string>): Set<number> {
+  const candidates = new Set(auto)
+  const seen = new Map<string, number>()
+  refs.forEach((ref, i) => {
+    if (candidates.has(ref)) seen.set(ref, seen.has(ref) ? -1 : i)
+  })
+  return new Set([...seen.values()].filter(i => i >= 0))
+}
+
+export function queueExtra(
+  order: number[], autoRefs: Iterable<string>, tracks?: readonly { ref: string }[], indices?: ReadonlySet<number>,
+): QueueExtra {
+  const extra: QueueExtra = { order: [...order], auto: [...autoRefs] }
+  if (tracks && indices) {
+    extra.auto_entries = []
+    for (const i of indices) if (tracks[i]) extra.auto_entries.push([i, tracks[i].ref])
+  }
+  return extra
+}
 
 /**
  * Сохранённое → порядок, позиция и отметки автоплея для восстановленных `tracks`.
@@ -66,7 +87,7 @@ export function restoreQueue(
   shuffle: boolean,
   extra: Partial<QueueExtra> | null | undefined,
   rand = Math.random,
-): { order: number[]; pos: number; autoRefs: Set<string> } {
+): { order: number[]; pos: number; autoRefs: Set<string>; autoIndices: Set<number> } {
   // Карточки приходят в сохранённом порядке за вычетом отсутствующих ref.
   // Даже без queue_extra индекс из player_state различает два вхождения одной песни.
   const map = new Map<number, number>()
@@ -82,6 +103,7 @@ export function restoreQueue(
     order: makeOrder(tracks.length, current, shuffle, rand),
     pos: shuffle ? 0 : current,
     autoRefs: new Set<string>(),
+    autoIndices: new Set<number>(),
   })
   if (mapped === undefined || !Array.isArray(extra?.order) || extra.order.length !== queue.length) return fallback()
   const order: number[] = []
@@ -92,9 +114,21 @@ export function restoreQueue(
   if (order.length !== tracks.length || new Set(order).size !== order.length) return fallback()
   const pos = order.indexOf(current)
   if (pos < 0) return fallback()
-  const have = new Set(tracks.map((t) => t.ref))
-  const autoRefs = new Set((Array.isArray(extra.auto) ? extra.auto : []).filter((r) => have.has(r)))
-  return { order, pos, autoRefs }
+  const autoIndices = new Set<number>()
+  if (extra.auto_entries === undefined) {
+    for (const i of uniqueAutoIndices(queue, Array.isArray(extra.auto) ? extra.auto : [])) {
+      const k = map.get(i)
+      if (k !== undefined) autoIndices.add(k)
+    }
+  } else if (Array.isArray(extra.auto_entries)) {
+    for (const pair of extra.auto_entries) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue
+      const k = map.get(pair[0])
+      if (k !== undefined && tracks[k].ref === pair[1]) autoIndices.add(k)
+    }
+  }
+  const autoRefs = new Set([...autoIndices].map(i => tracks[i].ref))
+  return { order, pos, autoRefs, autoIndices }
 }
 
 /** Засчитать прослушивание: дослушал хотя бы до min(30 с, половины трека) — SPEC §3.8. */
