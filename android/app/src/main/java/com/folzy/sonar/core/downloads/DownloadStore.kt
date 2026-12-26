@@ -196,7 +196,7 @@ class DownloadStore(
             directory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
             coversDirectory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
             // файл пропал (чистка, восстановление без загрузок) — трек больше не скачан
-            val present = readIndex().filter { File(directory, it.file).exists() }
+            val present = readIndex().filter { readableFile(it) != null }
             val covers = present.mapNotNull { it.cover }.filter { File(coversDirectory, it).exists() }
             synchronized(lock) {
                 downloadedList = present.map { it.track }
@@ -250,6 +250,10 @@ class DownloadStore(
     /** Сверяем и после загрузки индекса. Укороченный файл не должен перекрывать целый из кэша волны. */
     fun localFile(ref: String): File? {
         val entry = synchronized(lock) { entries[ref] } ?: return null
+        return readableFile(entry)
+    }
+
+    private fun readableFile(entry: Entry): File? {
         return File(directory, entry.file).takeIf {
             entry.bytes > 0 && it.extension != PART_EXTENSION && it.isFile && it.canRead() && it.length() == entry.bytes
         }
@@ -512,21 +516,30 @@ class DownloadStore(
         // расширение — по содержимому: FLAC Яндекса бывает и в MP4-контейнере, а плеер узнаёт формат по первым байтам
         val head = ByteArray(SNIFF_BYTES)
         val read = part.inputStream().use { it.read(head).coerceAtLeast(0) }
-        val name = fileName(ref, sniffExtension(head.copyOf(read)) ?: fallbackExtension)
-        val target = File(directory, name)
-        Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        beforeCommit?.invoke(ref)
-        synchronized(lock) {
-            if (cancelled.remove(ref)) {
-                target.delete()
-                return false
+        if (read == 0) throw IOException("empty_download")
+        val ext = sniffExtension(head.copyOf(read)) ?: fallbackExtension
+        val preferred = File(directory, fileName(ref, ext))
+        // Не заменяем существующий файл до записи нового индекса.
+        val target = if (preferred.exists()) File(directory, "${java.util.UUID.randomUUID()}.$ext") else preferred
+        Files.move(part.toPath(), target.toPath())
+        var committed = false
+        try {
+            beforeCommit?.invoke(ref)
+            synchronized(lock) {
+                if (cancelled.remove(ref)) return false
+                val candidate = Entry(track, target.name, quality, target.length())
+                if (readableFile(candidate) == null) throw IOException("incomplete_download")
+                val next = listOf(track) + downloadedList.filter { it.ref != ref }
+                writeIndex(next.mapNotNull { if (it.ref == ref) candidate else entries[it.ref] })
+                committed = true
+                entries[ref] = candidate
+                downloadedList = next
+                publish()
             }
-            entries[ref] = Entry(track, name, quality, target.length())
-            downloadedList = listOf(track) + downloadedList.filter { it.ref != ref }
-            persist()
-            publish()
+            return true
+        } finally {
+            if (!committed) target.delete()
         }
-        return true
     }
 
     // MARK: - Удаление
@@ -628,12 +641,20 @@ class DownloadStore(
     private fun persist() {
         val list = downloadedList.mapNotNull { entries[it.ref] }
         try {
-            directory.mkdirs()
-            val temp = File(directory, "$INDEX_NAME.tmp")
+            writeIndex(list)
+        } catch (_: IOException) {
+            // Обновление обложек или удаление повторит запись при следующем изменении.
+        }
+    }
+
+    private fun writeIndex(list: List<Entry>) {
+        directory.mkdirs()
+        val temp = File(directory, "$INDEX_NAME.tmp")
+        try {
             temp.writeText(SonarJson.encodeToString(ListSerializer(Entry.serializer()), list))
             Files.move(temp.toPath(), index.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: IOException) {
-            // не записался — в следующий раз перезапишем; файлы лежат на месте
+        } finally {
+            if (temp.isFile) temp.delete()
         }
     }
 

@@ -151,6 +151,42 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun emptyAudioNeverBecomesReady() {
+        val store = store(FakeFetcher(body = byteArrayOf()))
+        store.download(track("sc:1"))
+        poll { !store.isQueued("sc:1") }
+        assertFalse(store.isDownloaded("sc:1"))
+        assertTrue(store.isFailed("sc:1"))
+        assertTrue(store(FakeFetcher()).downloaded.value.isEmpty())
+    }
+
+    @Test
+    fun failedIndexWriteKeepsExistingCopyAndDropsCandidate() {
+        val store = store(FakeFetcher())
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+        val first = assertNotNull(store.localFile("sc:1")).readBytes()
+        // Системный отказ записи временного индекса без заполнения диска.
+        val blocked = File(directory, DownloadStore.INDEX_NAME + ".tmp")
+        assertTrue(blocked.mkdir())
+        store.download(track("sc:2"))
+        poll { !store.isQueued("sc:2") }
+        assertFalse(store.isDownloaded("sc:2"))
+        assertFalse(File(directory, "sc_2.mp3").exists())
+        assertTrue(store.isFailed("sc:2"))
+        assertTrue(first.contentEquals(store(FakeFetcher()).localFile("sc:1")!!.readBytes()))
+    }
+
+    @Test
+    fun truncatedAudioIsNotRestoredFromIndex() {
+        val original = store(FakeFetcher())
+        original.download(track("sc:1"))
+        poll { original.isDownloaded("sc:1") }
+        original.localFile("sc:1")!!.writeText("I")
+        assertFalse(store(FakeFetcher()).isDownloaded("sc:1"))
+    }
+
+    @Test
     fun missingFileDropsTrackOnReload() {
         val first = store(FakeFetcher())
         first.download(track("sc:1"))
