@@ -241,6 +241,75 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(near?.track?.ref, "sc:4")
     }
 
+    func testImportVersionsBeforeTitleCleanup() async {
+        let long = "Everything We Shared Underneath The Northern Lights"
+        let different = [
+            ("Colours (Clean)", "Colours"), ("Colours (Clean)", "Colours (Explicit)"),
+            ("Colours", "Colours (Explicit)"), ("Live", ""),
+            ("\(long) (Radio Edit)", "\(long) (Edit)"),
+            ("\(long) (Live at Oslo)", "\(long) (Live at Oslu)"),
+            ("\(long) (Лайв 2025)", "\(long) (Лайв 2026)"),
+            ("\(long) (Alan Remix)", "\(long) (Alex Remix)"),
+        ]
+        let same = [
+            ("Live", "LIVE"), ("Colours (Clean)", "Colours [CLEAN]"),
+            ("\(long) [RadioEdit]", "\(long) (Radio Edit)"),
+            ("\(long) (Live at Oslo)", "\(long) [LIVE AT OSLO]"),
+            ("\(long) (Alan Remix)", "\(long) [ALAN REMIX]"),
+        ]
+        let stub = Stub()
+        for (left, right) in different + same {
+            let original = makeTrack(spotifyRef, "A", title: left, durationMs: 180_000)
+            let alternative = makeTrack("ym:1", "A", title: right, durationMs: 180_000)
+            let matches = same.contains { $0 == (left, right) }
+            stub.results[.ym] = [alternative]
+            let step = await ImportMatcher.match(original, index: 0, order: [.ym], backend: stub)
+            XCTAssertEqual(step?.status, matches ? .found : .missing, "\(left) / \(right)")
+            XCTAssertEqual(TrackMatch.sameTrack(original, alternative), matches, "\(left) / \(right)")
+        }
+    }
+
+    func testExplicitMismatchFallsThroughAndManualChoiceIsPerOccurrence() async throws {
+        let stub = Stub()
+        let original = makeTrack(spotifyRef, "A", title: "Colours", durationMs: 180_000)
+        let plain = makeTrack("ym:2", "A", title: "Colours", durationMs: 180_000)
+        var explicit = makeTrack("sc:1", "A", title: "Colours", durationMs: 180_000)
+        explicit.explicit = true
+        var hidden = explicit
+        hidden.ref = "sc:3"
+        hidden.available = false
+        stub.results[.sc] = [hidden, explicit, explicit]
+        stub.results[.ym] = [plain]
+        let first = await ImportMatcher.match(original, index: 0, order: [.sc, .ym], backend: stub)
+        let second = await ImportMatcher.match(original, index: 1, order: [.sc], backend: stub)
+        XCTAssertEqual(first?.track, plain)
+        XCTAssertEqual(first?.alternatives, [explicit])
+        XCTAssertEqual(second?.status, .missing)
+        XCTAssertEqual(TrackMatch.from(original).best([explicit]), explicit, "резерв отдельно от импорта")
+
+        let base = ImportState.empty.applying(.head(importHead, [original, original]))
+            .applying(.step(try XCTUnwrap(first))).applying(.step(try XCTUnwrap(second)))
+        XCTAssertEqual(PlaylistImport.summary(base).missing, [1])
+        XCTAssertEqual(base.choosing(hidden.ref, at: 0), base)
+        XCTAssertEqual(base.choosing(explicit.ref, at: 42), base)
+        let selected = base.choosing(explicit.ref, at: 1)
+        XCTAssertEqual(selected.steps, base.steps)
+        XCTAssertEqual(selected.manual, [1: explicit])
+        XCTAssertEqual(PlaylistImport.importTracks(selected), [plain, explicit])
+        XCTAssertTrue(PlaylistImport.summary(selected).missing.isEmpty)
+        XCTAssertEqual(selected.choosing(nil, at: 1), base)
+        XCTAssertEqual(base.choosing(explicit.ref, at: 0).resolvedStep(at: 0)?.track, explicit)
+        XCTAssertTrue(selected.applying(.head(importHead, [original])).manual.isEmpty)
+    }
+
+    func testManualAlternativesAreBoundedAndDoNotRequestAnotherPage() async {
+        let stub = Stub()
+        stub.results[.ym] = (0..<40).map { makeTrack("ym:\($0)", "Artist", title: "Song (Remix)") }
+        let step = await ImportMatcher.match(wanted(), index: 0, order: [.ym], backend: stub)
+        XCTAssertEqual(step?.alternatives.count, PlaylistImport.searchLimit)
+        XCTAssertEqual(stub.searches, [.ym])
+    }
+
     func testMatchAllReportsEveryTrackWithinLimit() async {
         let stub = Stub()
         stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]

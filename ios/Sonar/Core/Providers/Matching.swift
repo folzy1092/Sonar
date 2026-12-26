@@ -18,19 +18,28 @@ struct TrackMatch: Sendable {
 
     static let versionWords: Set<String> = [
         "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-        "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
+        "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая", "clean", "explicit",
     ]
     static let word = Pattern(#"[\p{L}\p{N}]+"#)
     static let artistSplit = Pattern(#"(?i)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+"#)
 
     static func versions(_ s: String) -> Set<String> {
-        Set(word.findAll(s.lowercased()).map { token in
+        // До очистки названия: keywordTitle убирает скобки вместе с пометкой версии.
+        let tokens = word.findAll(s.lowercased())
+        var result = Set<String>()
+        for (i, token) in tokens.enumerated() {
             switch token {
-            case "spedup": "sped"
-            case "speedup": "speed"
-            default: token
+            case "spedup": result.insert("sped")
+            case "speedup": result.insert("speed")
+            case "radioedit": result.formUnion(["edit", "radioedit"])
+            case "edit":
+                result.insert("edit")
+                if i > 0, tokens[i - 1] == "radio" { result.insert("radioedit") }
+            default:
+                if versionWords.contains(token) { result.insert(token) }
             }
-        }).intersection(versionWords)
+        }
+        return result
     }
 
     static func artistNames(_ s: String) -> [String] {
@@ -117,12 +126,12 @@ struct TrackMatch: Sendable {
         let theirs = Set(names.filter { !$0.isEmpty })
         guard !theirs.isDisjoint(with: wanted), Self.versions(candidate.title) == versions else { return nil }
         foundTitles.removeAll { $0.isEmpty }
-        // У двух ремиксов может отличаться всего пара букв в имени автора.
-        // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
-        let remix = ["remix", "rmx", "ремикс"]
-        if !versions.isDisjoint(with: remix) {
+        // Исполнитель ремикса и место концерта могут отличаться всего парой букв.
+        // Если очистка сняла целиком блок версии, одного названия оригинала недостаточно.
+        let strict = versions.intersection(["remix", "rmx", "ремикс", "live", "лайв"])
+        if !strict.isEmpty {
             let exact = foundTitles.contains { found in
-                remix.contains { found.contains($0) } && titles.contains { TrackText.norm($0) == found }
+                strict.allSatisfy { found.contains($0) } && titles.contains { TrackText.norm($0) == found }
             }
             return exact ? 1 : nil
         }

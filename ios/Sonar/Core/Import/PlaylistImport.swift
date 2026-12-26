@@ -46,6 +46,8 @@ struct ImportStep: Sendable, Equatable {
     var status: ImportStatus
     /// Что попадёт в плейлист: сам трек (`kept`) или найденная пара (`found`).
     var track: Track?
+    /// Другие доступные треки из уже полученной выдачи. Выбор пользователя не меняет этот шаг.
+    var alternatives: [Track] = []
 }
 
 /// События потока прогресса (`import:progress` на ПК).
@@ -63,8 +65,32 @@ struct ImportState: Sendable, Equatable {
     var head: ImportHead?
     var tracks: [Track] = []
     var steps: [ImportStep?] = []
+    /// Две строки с одинаковым ref могут требовать разных версий. Новая шапка сбрасывает решения.
+    private(set) var manual: [Int: Track] = [:]
 
     static let empty = ImportState()
+
+    nonisolated func choosing(_ ref: String?, at index: Int) -> ImportState {
+        guard steps.indices.contains(index), let step = steps[index], step.status != .kept else { return self }
+        var next = self
+        if let ref {
+            guard let choice = step.alternatives.first(where: { $0.ref == ref && $0.available }) else { return self }
+            next.manual[index] = choice
+        } else {
+            next.manual[index] = nil
+        }
+        return next
+    }
+
+    /// Строка, сводка и сохранение применяют одно и то же решение.
+    nonisolated func resolvedStep(at index: Int) -> ImportStep? {
+        guard steps.indices.contains(index), var step = steps[index] else { return nil }
+        if let choice = manual[index] {
+            step.status = .found
+            step.track = choice
+        }
+        return step
+    }
 
     /// Новое состояние после события (`applyProgress`).
     nonisolated func applying(_ event: ImportEvent) -> ImportState {
@@ -243,7 +269,7 @@ enum PlaylistImport {
     // MARK: - Сводка и результат (`lib/import.ts`)
 
     nonisolated static func summary(_ state: ImportState) -> ImportSummary {
-        let steps = state.steps.compactMap { $0 }
+        let steps = state.steps.indices.compactMap { state.resolvedStep(at: $0) }
         let missing = steps.filter { $0.status == .missing }.map(\.index).sorted()
         return ImportSummary(checked: steps.count, matched: steps.count - missing.count, total: state.tracks.count,
                              missing: missing, done: state.head != nil && steps.count == state.tracks.count)
@@ -252,7 +278,7 @@ enum PlaylistImport {
     /// Треки нового плейлиста: по порядку источника, без повторов (две строки могли найти один трек).
     nonisolated static func importTracks(_ state: ImportState) -> [Track] {
         var seen = Set<String>()
-        return state.steps.compactMap { $0?.track }.filter { seen.insert($0.ref).inserted }
+        return state.steps.indices.compactMap { state.resolvedStep(at: $0)?.track }.filter { seen.insert($0.ref).inserted }
     }
 
     /// Источник отдал не все треки: сколько не прочиталось (на iPhone источники отдают всё — обычно 0).

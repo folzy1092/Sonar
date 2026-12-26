@@ -32,26 +32,33 @@ enum ImportMatcher {
         if Task.isCancelled { return nil }
         if keepsOwn(track.ref) { return ImportStep(index: index, status: .kept, track: track) }
         let wanted = TrackMatch.from(track)
+        var alternatives: [Track] = []
+        var seen = Set<String>()
         for service in services(for: track, order: order) {
             if Task.isCancelled { return nil }
             do {
-                if let found = try await twin(wanted, in: service, backend: backend) {
-                    return ImportStep(index: index, status: .found, track: found)
+                for query in wanted.queries {
+                    if Task.isCancelled { return nil }
+                    let results = try await backend.search(query, in: service)
+                    if Task.isCancelled { return nil }
+                    // Флаг explicit сверяем только при автоматическом переносе. В резерве
+                    // часть сервисов не отдаёт признак, и это не должно обрывать звук.
+                    let found = wanted.best(results.filter { $0.explicit == track.explicit }, reuploads: service == .sc)
+                    for item in results where alternatives.count < PlaylistImport.searchLimit {
+                        if item.available, item.ref != found?.ref, keepsOwn(item.ref), seen.insert(item.ref).inserted {
+                            alternatives.append(item)
+                        }
+                    }
+                    if let found {
+                        alternatives.removeAll { $0.ref == found.ref }
+                        return ImportStep(index: index, status: .found, track: found, alternatives: alternatives)
+                    }
                 }
             } catch {
                 if Task.isCancelled { return nil }
                 CrashLog.warn("[import] поиск в \(ServiceRegistry.info(service).name): \(error.localizedDescription)")
             }
         }
-        return ImportStep(index: index, status: .missing, track: nil)
-    }
-
-    /// Тот же трек в выдаче сервиса (не больше двух запросов, `TrackMatch.queries`).
-    nonisolated static func twin(_ wanted: TrackMatch, in service: ServiceID, backend: any ImportBackend) async throws -> Track? {
-        for query in wanted.queries {
-            let found = try await backend.search(query, in: service)
-            if let match = wanted.best(found, reuploads: service == .sc) { return match }
-        }
-        return nil
+        return ImportStep(index: index, status: .missing, track: nil, alternatives: alternatives)
     }
 }
