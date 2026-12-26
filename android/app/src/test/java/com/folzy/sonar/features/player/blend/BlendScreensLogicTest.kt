@@ -15,6 +15,16 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class BlendScreensLogicTest {
+    @Test
+    fun blendChoicesKeepWholeRowsInsideSheetAndAtDoubleFont() {
+        assertEquals(3, blendColumns(288f, 1f, 6))
+        assertEquals(2, blendColumns(252f, 1f, 6))
+        assertEquals(2, blendColumns(288f, 1f, 4))
+        assertEquals(1, blendColumns(288f, 2f, 6))
+        assertEquals(1, blendColumns(288f, 2f, 3))
+        assertEquals(4, blendColumns(480f, 1f, 4))
+    }
+
     private val plan = BlendView.PlanCard(
         kind = BlendKind.BASS, sync = true, sec = 8.0, rank = 1, total = 3, outMs = 185_000.0, inMs = 4_000.0,
         tempoA = 128, tempoB = 126, keyA = "8A", keyB = "9A", endAMs = 193_000.0, overlapMs = 6_000.0, reason = null,

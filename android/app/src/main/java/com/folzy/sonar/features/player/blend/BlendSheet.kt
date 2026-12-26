@@ -59,7 +59,6 @@ import com.folzy.sonar.ui.theme.TypeScale
 // потоки HLS (признака `isHLS` у плеера нет).
 
 private const val CUT_RULER_HEIGHT_DP = 50
-private const val TYPE_COLUMNS = 3
 private const val RATE_BUTTON_DP = 40
 private const val RATE_ICON_DP = 18
 private const val RATE_ALPHA = 0.08f
@@ -241,24 +240,10 @@ private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
     var cutDrag by remember { mutableStateOf<Double?>(null) }
     BlendCard {
         BlendLabel(t("Сведение::Вид"))
-        for (row in BlendPrefs.types.chunked(TYPE_COLUMNS)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                for (type in row) {
-                    BlendPill(BlendScreensLogic.kindName(type), selected = current.type == type, modifier = Modifier.weight(1f)) {
-                        editor.setType(type.raw)
-                    }
-                }
-            }
-        }
+        BlendChoices(BlendPrefs.types, BlendScreensLogic::kindName, { it == current.type }) { editor.setType(it.raw) }
         Text(BlendScreensLogic.kindAbout(current.type), style = TypeScale.small.style(), color = Theme.textSecondary)
         BlendLabel(t("Длина"))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-            for (sec in BlendPrefs.lengths) {
-                BlendPill(BlendScreensLogic.lengthName(sec), selected = current.lengthSec == sec, modifier = Modifier.weight(1f)) {
-                    editor.setLength(sec.toInt())
-                }
-            }
-        }
+        BlendChoices(BlendPrefs.lengths, BlendScreensLogic::lengthName, { it == current.lengthSec }) { editor.setLength(it.toInt()) }
         BlendLabel(t("Момент перехода"))
         val timing = current.timing
         val mode = when (timing) {
@@ -266,13 +251,10 @@ private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
             BlendTiming.CutLimit -> "cutLimit"
             is BlendTiming.StartBefore -> "startBefore"
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-            for ((id, title) in listOf("auto" to "Авто", "startBefore" to "Начать за…", "cutLimit" to "Пропустить до…")) {
-                BlendPill(t(title), selected = mode == id, modifier = Modifier.weight(1f)) {
-                    cutDrag = null
-                    editor.setTiming(id)
-                }
-            }
+        val modes = listOf("auto" to "Авто", "startBefore" to "Начать за…", "cutLimit" to "Пропустить до…")
+        BlendChoices(modes, { t(it.second) }, { it.first == mode }) {
+            cutDrag = null
+            editor.setTiming(it.first)
         }
         if (timing is BlendTiming.StartBefore) {
             CutRuler(timing.seconds, cutDrag ?: timing.seconds, { cutDrag = it }, { editor.setStart(it.toInt()) }, manual = true)

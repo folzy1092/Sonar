@@ -169,11 +169,7 @@ private const val LIST_MAX_HEIGHT_DP = 420
 
 @Composable
 private fun Curves(selected: SetCurve, onPick: (SetCurve) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s1)) {
-        for (curve in SetCurve.entries) {
-            BlendPill(t(curve.title), selected = selected == curve, modifier = Modifier.weight(1f)) { onPick(curve) }
-        }
-    }
+    BlendChoices(SetCurve.entries, { t(it.title) }, { it == selected }, onPick)
 }
 
 @Composable
