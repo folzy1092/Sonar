@@ -20,9 +20,13 @@ def sample(graphics, memory, media):
         if part.split(maxsplit=1)[:1] != [APP]:
             continue
         state = re.search(r'state=PlaybackState\s*\{state=([A-Z_]+)', part)
+        speed = re.search(r'\bspeed=(-?\d+(?:\.\d+)?)', part)
         sessions.append({
             'active': bool(re.search(r'\bactive=true', part, re.IGNORECASE)),
             'state': state[1] if state else None,
+            # Позиция относится ко времени updated (elapsedRealtime), а не к моменту dumpsys.
+            'updated_elapsed_ms': read(part, r'\bupdated=(\d+)'),
+            'speed': float(speed[1]) if speed else None,
             'position_ms': read(part, r'\bposition=(\d+)'),
         })
     return {

@@ -12,17 +12,23 @@ class WatchTest(unittest.TestCase):
             state=PlaybackState {state=PLAYING(3), position=98765}
             package=com.folzy.sonar
             active=true
-            state=PlaybackState {state=PAUSED(2), position=1225, buffered position=2305}
+            state=PlaybackState {state=PAUSED(2), position=1225, buffered position=2305, speed=0.0, updated=98756}
             metadata: description=Name
             package=com.folzy.sonar.other
             state=PlaybackState {state=NONE(0), position=0}
         """
         stats = studio_watch.sample(gfx, mem, sessions)
-        self.assertEqual([dict(state="PAUSED", active=True, position_ms=1225)], stats["sessions"])
+        self.assertEqual([dict(state="PAUSED", active=True, position_ms=1225, speed=0.0, updated_elapsed_ms=98756)], stats["sessions"])
         self.assertEqual(23, stats["frame_p95_ms"])
         self.assertEqual(3, stats["janky_frames"])
         self.assertEqual(23000, stats["pss_kb"])
         self.assertNotIn('Name', str(stats))
+
+    def test_playing_at_speed(self):
+        media = "package=com.folzy.sonar\nstate=PlaybackState {state=PLAYING(3), speed=1.25}"
+        session, = studio_watch.sample("", "", media)['sessions']
+        self.assertEqual(session['speed'], 1.25)
+        self.assertIsNone(session['updated_elapsed_ms'])
 
     def test_missing_measurement_is_not_zero(self):
         stats = studio_watch.sample("", "", "  package=")
