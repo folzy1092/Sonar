@@ -36,23 +36,47 @@ def _publish(request: Request, thread_id: str, event: dict, sender: str | None =
     hook = getattr(request.app.state, "on_dm", None)
     if hook is None:
         return
-    msg = event["message"]
-    me = F.user_row(con, sender)
     for uid in who:
         if uid == sender or hub.online(uid):
             continue
-        key = (thread_id, uid)
-        last = _pushed.get(key)
-        # не `get(key, 0)`: monotonic считается от загрузки машины, на свежем контейнере он меньше PUSH_GAP_S
-        if last is not None and time.monotonic() - last < PUSH_GAP_S:
-            continue
         to = F.user_row(con, uid)
-        if to is None or not to["tg_id"] or me is None or F.setting(con, uid, "notify.messages", True) is False:
+        if to is None or not to["tg_id"] or F.setting(con, uid, "notify.messages", True) is False:
             continue
-        _pushed[key] = time.monotonic()
-        if len(_pushed) > 5000:
-            _pushed.clear()
-        _keep(request, hook(to["tg_id"], me["username"], me["display_name"], msg))
+        _keep(request, _deliver_notice(request.app.state, thread_id, sender, uid, to["tg_id"], event["message"]["id"]))
+
+
+async def _deliver_notice(state, tid: str, sender: str, uid: str, tg_id: int, mid: str) -> None:
+    """К началу фоновой задачи могли прочитать, исправить или удалить сообщение."""
+    hook = getattr(state, "on_dm", None)
+    if hook is None or state.hub.online(uid):
+        return
+    key = (tid, uid)
+    now = time.monotonic()
+    last = _pushed.get(key)
+    if last is not None and now - last < PUSH_GAP_S:
+        return
+    con = state.con
+    row = con.execute(
+        "SELECT t.room_id, u.username, u.display_name FROM dm_messages m"
+        " JOIN dm_threads t ON t.id = m.thread_id"
+        " JOIN dm_members recipient ON recipient.thread_id = m.thread_id AND recipient.user_id = ?"
+        " JOIN users r ON r.id = recipient.user_id AND r.tg_id = ? AND r.banned = 0"
+        " JOIN users u ON u.id = m.from_id AND u.banned = 0"
+        " WHERE m.id = ? AND m.thread_id = ? AND m.from_id = ? AND m.deleted = 0"
+        " AND m.sent_at > recipient.read_at", (uid, tg_id, mid, tid, sender),
+    ).fetchone()
+    if row is None or F.setting(con, uid, "notify.messages", True) is False:
+        return
+    if not row["room_id"] and not dm.can_write(con, sender, uid):
+        return
+    msg = dm.get_message(con, mid)
+    if msg is None or msg["deleted"]:
+        return
+    # Сохраняем интервал только для уведомлений, переданных в транспорт.
+    if len(_pushed) >= 5000 and key not in _pushed:
+        del _pushed[min(_pushed, key=_pushed.get)]
+    _pushed[key] = now
+    await hook(tg_id, row["username"], row["display_name"], msg)
 
 
 @router.get("/dm/threads")

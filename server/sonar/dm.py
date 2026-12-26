@@ -76,22 +76,23 @@ def can_write(con: sqlite3.Connection, from_id: str, to_id: str) -> bool:
 
 def thread_with(con: sqlite3.Connection, me: str, username: str) -> str:
     """Личный тред с другом (есть — тот же, нет — создаётся). Не друг или закрыл сообщения — 403."""
-    try:
-        peer = F.user_by_name(con, username)["id"]
-    except F.FriendError:
-        raise DMError(404, "not_found", "Такого пользователя нет") from None
-    if peer == me:
-        raise DMError(400, "self", "Себе не написать")
-    if not can_write(con, me, peer):
-        raise DMError(403, "not_allowed", "Писать можно только другу, который не закрыл сообщения")
-    r = con.execute("SELECT t.id FROM dm_threads t JOIN dm_members a ON a.thread_id = t.id AND a.user_id = ?"
-                    " JOIN dm_members b ON b.thread_id = t.id AND b.user_id = ? WHERE t.room_id IS NULL"
-                    " AND (SELECT COUNT(*) FROM dm_members m WHERE m.thread_id = t.id) = 2", (me, peer)).fetchone()
-    if r:
-        return r["id"]
-    tid = "t_" + secrets.token_urlsafe(9)
-    now = now_ms()
+    # Решение о создании принимаем под той же блокировкой, что и запись участников.
     with tx(con):
+        try:
+            peer = F.user_by_name(con, username)["id"]
+        except F.FriendError:
+            raise DMError(404, "not_found", "Такого пользователя нет") from None
+        if peer == me:
+            raise DMError(400, "self", "Себе не написать")
+        if not can_write(con, me, peer):
+            raise DMError(403, "not_allowed", "Писать можно только другу, который не закрыл сообщения")
+        r = con.execute("SELECT t.id FROM dm_threads t JOIN dm_members a ON a.thread_id = t.id AND a.user_id = ?"
+                        " JOIN dm_members b ON b.thread_id = t.id AND b.user_id = ? WHERE t.room_id IS NULL"
+                        " AND (SELECT COUNT(*) FROM dm_members m WHERE m.thread_id = t.id) = 2", (me, peer)).fetchone()
+        if r:
+            return r["id"]
+        tid = "t_" + secrets.token_urlsafe(9)
+        now = now_ms()
         con.execute("INSERT INTO dm_threads (id, room_id, created_at) VALUES (?, NULL, ?)", (tid, now))
         con.executemany("INSERT INTO dm_members (thread_id, user_id, read_at) VALUES (?,?,0)", [(tid, me), (tid, peer)])
     return tid
@@ -169,29 +170,29 @@ def message_page(con: sqlite3.Connection, me: str, thread_id: str, before: int |
 
 def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int | None = None) -> tuple[dict, bool]:
     """→ (сообщение, новое ли). Повтор с тем же `id` — то же сообщение, `False`."""
-    _member_of(con, thread_id, me)
-    mid = body.get("id")
-    if isinstance(mid, str) and _ID.fullmatch(mid):
-        old = get_message(con, mid)
-        if old is not None:
-            if old["thread_id"] != thread_id:
-                raise DMError(409, "id_taken", "Такой id уже занят")
-            return old, False
-    else:
-        mid = "m_" + secrets.token_urlsafe(12)
-    text = clean_text(body.get("text"))
-    raw = body.get("attachments") or []
-    if not isinstance(raw, list) or len(raw) > ATTACH_MAX:
-        raise DMError(400, "too_many_attachments", f"Не больше {ATTACH_MAX} вложений")
-    atts = [a for a in (clean_attachment(x) for x in raw) if a]
-    if not text and not atts:
-        raise DMError(400, "empty", "Пустое сообщение")
-    _may_write(con, me, thread_id)
-    reply = body.get("reply_to") if isinstance(body.get("reply_to"), str) else None
-    if reply and con.execute("SELECT 1 FROM dm_messages WHERE id = ? AND thread_id = ?", (reply, thread_id)).fetchone() is None:
-        reply = None
-    now = now or now_ms()
     with tx(con):
+        _member_of(con, thread_id, me)
+        mid = body.get("id")
+        if isinstance(mid, str) and _ID.fullmatch(mid):
+            old = con.execute("SELECT * FROM dm_messages WHERE id = ?", (mid,)).fetchone()
+            if old is not None:
+                if old["thread_id"] != thread_id or old["from_id"] != me:
+                    raise DMError(409, "id_taken", "Такой id уже занят")
+                return _message(con, old), False
+        else:
+            mid = "m_" + secrets.token_urlsafe(12)
+        text = clean_text(body.get("text"))
+        raw = body.get("attachments") or []
+        if not isinstance(raw, list) or len(raw) > ATTACH_MAX:
+            raise DMError(400, "too_many_attachments", f"Не больше {ATTACH_MAX} вложений")
+        atts = [a for a in (clean_attachment(x) for x in raw) if a]
+        if not text and not atts:
+            raise DMError(400, "empty", "Пустое сообщение")
+        _may_write(con, me, thread_id)
+        reply = body.get("reply_to") if isinstance(body.get("reply_to"), str) else None
+        if reply and con.execute("SELECT 1 FROM dm_messages WHERE id = ? AND thread_id = ?", (reply, thread_id)).fetchone() is None:
+            reply = None
+        now = now or now_ms()
         # `read_at` у всех версий клиента — одна миллисекунда, не пара (время, id).
         # Новый входящий не должен совпасть с уже выданной отметкой даже при остановившихся часах.
         last, receipt = con.execute(
@@ -203,8 +204,9 @@ def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int 
                     " VALUES (?,?,?,?,?,?,NULL,0)", (mid, thread_id, me, text, reply, now))
         con.executemany("INSERT INTO dm_attachments (message_id, idx, kind, data) VALUES (?,?,?,?)",
                         [(mid, i, a["kind"], json.dumps(a, ensure_ascii=False)) for i, a in enumerate(atts)])
+        message = get_message(con, mid)
     maybe_prune(con)
-    return get_message(con, mid), True
+    return message, True
 
 
 def _may_write(con: sqlite3.Connection, me: str, thread_id: str) -> None:
