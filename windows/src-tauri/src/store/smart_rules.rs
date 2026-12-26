@@ -6,7 +6,7 @@
 use crate::providers::registry::{parse_ref, service_of, RefKind};
 use crate::providers::Track;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const DAY: i64 = 86_400_000;
 /// Версия схемы правил: другая — плейлист показывается с ошибкой, а не считается наугад.
@@ -91,6 +91,8 @@ pub enum Condition {
   /// Свой тег настроения трека (`track_moods::MOOD_KEYS`, меню трека → «Настроение»). Жанр не в счёт:
   /// тег ставит человек, и плейлист «Бег» — это ровно то, что он отметил.
   Mood { op: Is, value: String },
+  /// Хотя бы одно прослушивание и ни одного пропуска в локальной истории.
+  NoSkips,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -129,7 +131,10 @@ pub struct Candidate {
 
 /// История прослушиваний: ref → моменты прослушиваний (мс), по возрастанию.
 #[derive(Debug, Default, Clone)]
-pub struct History(HashMap<String, Vec<i64>>);
+pub struct History {
+  plays: HashMap<String, Vec<i64>>,
+  skipped: HashSet<String>,
+}
 
 impl History {
   pub fn from_rows(rows: impl IntoIterator<Item = (String, i64)>) -> Self {
@@ -140,12 +145,17 @@ impl History {
     for list in map.values_mut() {
       list.sort_unstable();
     }
-    Self(map)
+    Self { plays: map, skipped: HashSet::new() }
+  }
+
+  pub fn with_skips(mut self, skipped: HashSet<String>) -> Self {
+    self.skipped = skipped;
+    self
   }
 
   /// Прослушиваний с момента `since` (включительно); `None` — за всё время.
   pub fn count(&self, r: &str, since: Option<i64>) -> usize {
-    let Some(list) = self.0.get(r) else { return 0 };
+    let Some(list) = self.plays.get(r) else { return 0 };
     match since {
       None => list.len(),
       Some(from) => list.len() - list.partition_point(|&t| t < from),
@@ -153,12 +163,12 @@ impl History {
   }
 
   pub fn last(&self, r: &str) -> Option<i64> {
-    self.0.get(r).and_then(|l| l.last().copied())
+    self.plays.get(r).and_then(|l| l.last().copied())
   }
 
   /// Все прослушанные ref: (ref, первое, последнее прослушивание).
   pub fn refs(&self) -> impl Iterator<Item = (&str, i64, i64)> {
-    self.0.iter().filter_map(|(r, l)| Some((r.as_str(), *l.first()?, *l.last()?)))
+    self.plays.iter().filter_map(|(r, l)| Some((r.as_str(), *l.first()?, *l.last()?)))
   }
 }
 
@@ -236,6 +246,7 @@ fn check(c: &Condition, cand: &Candidate, history: &History, now: i64) -> bool {
     Condition::Service { op, value } => (service_str(r) == Some(value.trim())) == (*op == Is::Is),
     Condition::Artist { op, value } => artist_matches(&cand.track, value) == (*op == Is::Is),
     Condition::Duration { op, value } => compare(*op, cand.track.duration_ms / 1000, u64::from(*value)),
+    Condition::NoSkips => history.last(r).is_some() && !history.skipped.contains(r),
     Condition::Mood { op, value } => cand.moods.iter().any(|m| m == value) == (*op == Is::Is),
   }
 }
@@ -328,6 +339,28 @@ mod tests {
 
   fn history(rows: &[(&str, i64)]) -> History {
     History::from_rows(rows.iter().map(|(r, days_ago)| (r.to_string(), NOW - days_ago * DAY)))
+  }
+
+  #[test]
+  fn history_templates_distinguish_utc_boundary_empty_and_skipped() {
+    let forgotten = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"plays","op":"gte","value":1},{"field":"last_played","op":"before","days":60}]}"#);
+    let unplayed = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"plays","op":"lte","value":0}]}"#);
+    let clean = rules(r#"{"v":1,"source":{"kind":"played"},"conditions":[{"field":"no_skips"}]}"#);
+    let list = vec![cand("sc:1", 2), cand("sc:2", 1), cand("sc:3", 0)];
+    // 2025-03-30 03:00 +02:00 = 01:00 UTC. Окно — ровно 60 суток, в том числе при переводе часов.
+    let now = 1_743_296_400_000;
+    let edge = now - 60 * DAY;
+    let history = History::from_rows([("sc:1".into(), edge - 1), ("sc:2".into(), edge)])
+      .with_skips(HashSet::from(["sc:1".into()]));
+    let run = |rule: &Rules, h: &History| evaluate(rule, list.clone(), h, now);
+    assert_eq!(refs(&run(&forgotten, &history)), ["sc:1"]);
+    assert_eq!(refs(&run(&unplayed, &history)), ["sc:3"]);
+    assert_eq!(refs(&run(&clean, &history)), ["sc:2"]);
+    let empty = History::default();
+    assert!(run(&forgotten, &empty).is_empty());
+    assert!(run(&clean, &empty).is_empty());
+    assert_eq!(refs(&run(&unplayed, &empty)), ["sc:1", "sc:2", "sc:3"]);
+    assert_eq!(serde_json::to_value(&clean).unwrap()["conditions"][0], serde_json::json!({"field":"no_skips"}));
   }
 
   #[test]

@@ -53,11 +53,14 @@ struct Row {
 }
 
 impl Store {
-  /// История прослушиваний одним запросом — общая для всех умных плейлистов.
+  /// Одна история прослушиваний и пропусков на все умные плейлисты.
   fn smart_history(&self) -> Result<History> {
     let mut st = self.db.prepare("SELECT ref, played_at FROM plays WHERE user_id = ?1")?;
     let rows = st.query_map([LOCAL_USER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-    Ok(History::from_rows(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    let history = History::from_rows(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+    let mut skips = self.db.prepare("SELECT DISTINCT ref FROM skips WHERE user_id = ?1")?;
+    let skipped = skips.query_map([LOCAL_USER], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(history.with_skips(skipped))
   }
 
   /// Кандидаты из источника правил; `None` — исходного плейлиста нет.
@@ -275,6 +278,19 @@ mod tests {
     }
     s.add_play(&Play { ref_: "ym:3".into(), artist: "A".into(), context: None, played_at: now_ms(), listened_ms: 1 }).unwrap();
     s
+  }
+
+  #[test]
+  fn no_skips_preview_matches_reopened_playlist_after_new_skip() {
+    let mut store = seeded();
+    let r = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"no_skips"}]}"#);
+    let id = store.create_smart_playlist("Без пропусков", &r).unwrap();
+    let before = store.smart_playlist(&id).unwrap().unwrap();
+    assert_eq!(before.track_count, 1);
+    assert_eq!(before.tracks.unwrap()[0].item_id, "sc:2");
+    store.add_skip("sc:2", "A", 1000).unwrap();
+    assert_eq!(store.smart_playlist(&id).unwrap().unwrap().track_count, 0);
+    assert_eq!(store.smart_preview(&r).unwrap().track_count, 0);
   }
 
   #[test]
