@@ -6,6 +6,8 @@
   import SetEnergyEditor from './SetEnergyEditor.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
+  import { offline } from '../lib/offline.svelte'
+  import { bytesText } from '../lib/downloads-core'
   import { t, tn } from '../lib/i18n.svelte'
   import { indicator } from '../lib/indicator'
   import { cascade } from '../lib/cascade'
@@ -24,7 +26,11 @@
   const result = $derived(setBuilder.result)
   const timed = $derived(setBuilder.timed)
   const locked = $derived(setBuilder.validating || setBuilder.busy)
-  const enabled = $derived(!!result?.rows.length && !locked)
+  const enabled = $derived(!!result?.rows.length && !locked && !setBuilder.checking)
+  const report = $derived(setBuilder.report)
+  const missing = $derived(report?.missing[0])
+  const unavailable = $derived(offline.on && (!report || report.ready < report.total))
+  const offlineBytes = $derived(!report?.bytes ? t('{n} МБ', { n: 0 }) : bytesText(report.bytes))
   const over = $derived(timed?.nextMs ? timed.nextMs - setBuilder.minutes * 60_000 : null)
   const clock = (ms: number) => formatTime(Math.round(Math.abs(ms) / 1000) * 1000)
   const signed = (ms: number) => (ms < 0 ? '−' : '+') + clock(ms)
@@ -32,6 +38,7 @@
   const blendOff = $derived(remoteFlags.off('blend'))
   const blendLocked = $derived(deepLocked(mySubscription()))
   const blendNote = $props.id()
+  const offlineNote = blendNote + '-offline'
   const pct = $derived(setBuilder.total ? (setBuilder.done / setBuilder.total) * 100 : 0)
 
   const summary = $derived.by(() => {
@@ -152,6 +159,11 @@
           <span class="summary" class:rough={result.jumps > 0}>
             {summary}{#if setBuilder.pins.size} · {t('Закреплено {n}', { n: setBuilder.pins.size })}{/if}
           </span>
+          <button class="btn ghost check-files" disabled={!enabled} aria-busy={setBuilder.checking}
+            onclick={() => void setBuilder.checkFiles(true)}>
+            <Icon name={report && !missing ? 'check' : 'cloudDown'} size={15} />
+            {t('Проверить офлайн')}
+          </button>
           {#if setBuilder.canRebuild}
             <button class="btn ghost rebuild" disabled={locked} onclick={() => setBuilder.rebuild()}>
               <Icon name="refresh" size={15} />{t('Пересобрать')}
@@ -159,6 +171,38 @@
           {/if}
         </div>
 
+        {#if setBuilder.checking || report || setBuilder.swap || unavailable}
+          <div id={offlineNote} class="availability" role="status">
+            <div class="status-lines">
+              {#if setBuilder.checking}
+                <span>{t('Проверяю…')}</span>
+              {:else if report}
+                <span>{t('Офлайн: {ready} из {total} · {size}', { ready: report.ready, total: report.total, size: offlineBytes })}
+                  · {t('С анализом: {count} из {total}', { count: report.analyzed, total: report.total })}</span>
+                {#if missing}
+                  <span>{t('Нет на устройстве: {title}', { title: missing.track.title })}</span>
+                  {#if report.offer}
+                    <b>{t('Вместо него: {title}', { title: report.offer.track.title })}</b>
+                  {:else if report.missing.length === 1 && !setBuilder.swap}
+                    <span>{setBuilder.pins.has(missing.slot) ? t('Сначала открепи этот трек.') : t('На устройстве нет подходящей замены.')}</span>
+                  {/if}
+                {/if}
+              {:else if unavailable}
+                <span>{t('Недоступно в офлайне')}</span>
+              {/if}
+              {#if setBuilder.swap}
+                <b>{t('Вместо него: {title}', { title: setBuilder.swap.track.title })}</b>
+                {#if setBuilder.pins.has(setBuilder.swap.slot)}<span>{t('Сначала открепи этот трек.')}</span>{/if}
+              {/if}
+            </div>
+            {#if setBuilder.swap}
+              <button class="btn ghost undo-change" disabled={!enabled || setBuilder.pins.has(setBuilder.swap.slot)}
+                onclick={() => void setBuilder.changeFile(true)}>{t('Вернуть')}</button>
+            {:else if report?.offer}
+              <button class="btn ghost replace" disabled={!enabled} onclick={() => void setBuilder.changeFile()}>{t('Заменить')}</button>
+            {/if}
+          </div>
+        {/if}
         {#if setBuilder.notice}<p class="summary" role="status">{setBuilder.notice}</p>{/if}
         <ol class="rows" use:cascade={setBuilder.curve}>
           {#each setBuilder.rows as row, i (row.slot)}
@@ -203,8 +247,8 @@
         <button class="btn ghost" disabled={!enabled} onclick={() => void setBuilder.save()}>
           <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
-        <button class="btn main" disabled={!enabled || blendOff || blendLocked || setBuilder.shuffled}
-          aria-describedby={blendOff || blendLocked || setBuilder.shuffled ? blendNote : undefined} onclick={() => void setBuilder.play()}>
+        <button class="btn main" disabled={!enabled || blendOff || blendLocked || setBuilder.shuffled || unavailable}
+          aria-describedby={blendOff || blendLocked || setBuilder.shuffled ? blendNote : unavailable ? offlineNote : undefined} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>
@@ -220,7 +264,20 @@
     flex-wrap: wrap;
     gap: var(--sp-2);
   }
-  .build .rebuild {
+  .availability {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    color: var(--text-2);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+    font-variant-numeric: tabular-nums;
+  }
+  .status-lines { display: grid; gap: var(--sp-1); min-width: 0; flex: 1 1 285px; overflow-wrap: anywhere; }
+  .status-lines b, .status-lines span:first-child { color: var(--text); }
+  .build .check-files { margin-inline-start: auto; }
+  .build .rebuild, .build .check-files, .availability .btn {
     height: var(--ctl-s);
     padding-inline: var(--sp-3);
     font-size: calc(var(--fs-2) * var(--fs, 1));
@@ -511,6 +568,8 @@
     .pills button { padding-inline: var(--sp-2); }
   }
   @media (max-width: 520px) {
+    .build .check-files { margin-inline-start: 0; }
+    .build:has(.check-files) .summary { flex-basis: 100%; }
     .energy .energy-title { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
     .pills {
       display: grid;
@@ -534,6 +593,13 @@
   }
   @media (max-width: 380px), (max-width: 520px) and (max-height: 730px) {
     .sheet:has(.editing) .rows { overflow: visible; flex-shrink: 0; }
+  }
+  @media (max-width: 520px), (max-height: 740px) {
+    .sheet:has(.availability) { gap: var(--sp-2); max-height: calc(100vh - 24px); overflow-y: auto; }
+    .sheet:has(.availability) > :not(.rows) { flex-shrink: 0; }
+  }
+  @media (max-width: 520px) and (max-height: 790px), (max-height: 680px) {
+    .sheet:has(.availability) .rows { overflow: visible; flex-shrink: 0; }
   }
   @media (max-height: 620px) {
     .rows { overflow: visible; flex-shrink: 0; }

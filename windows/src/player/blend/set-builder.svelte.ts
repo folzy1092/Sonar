@@ -5,12 +5,13 @@
 
 import { api, type Track, type TrackSound } from '../../lib/api'
 import { onLibraryScopeChange } from '../../lib/library-scope'
-import { playableQueue } from '../../lib/local'
+import { isMissingLocal, playableQueue } from '../../lib/local'
 import { offline } from '../../lib/offline.svelte'
 import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
 import { admittedSlots, anchorFits, energyOrder, gapOrder, rankInOrder } from './set-builder-slots'
+import { fileReport, replacement, type Replacement, type SetReport } from './set-builder-offline'
 import type { SetEnergy } from './set-builder-energy'
 import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
@@ -83,10 +84,19 @@ class SetBuilderStore {
   failed = $state(false)
   notice = $state('')
   excluded = $state(0)
+  checking = $state(false)
+  report = $state.raw<SetReport | null>(null)
+  swap = $state.raw<Replacement | null>(null)
+  #probe = 0
+  #monitor = false
 
   constructor() {
     onLibraryScopeChange(() => this.close())
-    offline.onChange(() => { if (this.minutes) this.close() })
+    offline.onChange(on => {
+      if (!this.open) return
+      this.#resetReport()
+      if (on && !this.validating) void this.checkFiles()
+    })
   }
 
   readonly total = $derived(this.open?.tracks.length ?? 0)
@@ -95,13 +105,13 @@ class SetBuilderStore {
   readonly rows = $derived.by<SetView[]>(() => {
     const open = this.open
     if (!open || !this.result) return []
-    return this.result.rows.map(({ ref: slot, ...row }) => ({ ...row, slot, track: open.tracks[Number(slot)] }))
+    return this.result.rows.map(({ ref: slot, ...row }) => ({ ...row, slot, track: this.swap?.slot === slot ? this.swap.track : open.tracks[Number(slot)] }))
   })
   readonly timed = $derived.by<TimedSet | null>(() => {
     const timed = this.#preview?.timed
     const open = this.open
     if (!open || this.busy || !this.result || !timed) return null
-    return { ...timed, rows: timed.rows.map(row => ({ ...row, ref: open.tracks[Number(row.ref)].ref })) }
+    return { ...timed, rows: timed.rows.map(row => ({ ...row, ref: this.swap?.slot === row.ref ? this.swap.track.ref : open.tracks[Number(row.ref)].ref })) }
   })
   readonly canRebuild = $derived.by(() => {
     let free = 0
@@ -120,6 +130,8 @@ class SetBuilderStore {
     else pins.add(slot)
     this.notice = ''
     this.pins = pins
+    this.#resetReport()
+    if (offline.on || this.#monitor) void this.checkFiles()
   }
 
   rebuild() {
@@ -176,8 +188,76 @@ class SetBuilderStore {
     this.select(this.minutes, curve, false, null)
   }
 
-  select(minutes: SetLength, curve = this.curve, rebuild = false, energy = this.energy) {
+  #resetReport() {
+    this.#probe++
+    this.report = null
+    this.checking = false
+  }
+
+  async checkFiles(explicit = false) {
+    const open = this.open
+    const rows = this.rows
+    if (!open || !rows.length || this.validating || this.busy || this.analyzing) return
+    if (explicit) this.#monitor = true
+    const probe = ++this.#probe
+    const stamp = this.#owner
+    const current = () => probe === this.#probe && stamp === importStamp()
+    this.checking = true
+    this.report = null
+    if (explicit) this.notice = ''
+    try {
+      if (!stamp || !current()) throw new Error('session')
+      const files = await api.offlineSetFiles(rows.map(r => r.track.ref), stamp)
+      if (!current()) return
+      const report = fileReport(rows, files, this.#found)
+      const missing = report.missing[0]
+      if (report.missing.length === 1 && !this.swap && !this.pins.has(missing.slot)) {
+        report.offer = await replacement(missing, open.tracks, stamp, current)
+      }
+      if (current()) this.report = report
+    } catch {
+      if (probe === this.#probe) this.notice = t('Проверь файлы ещё раз.')
+    } finally {
+      if (probe === this.#probe) this.checking = false
+    }
+  }
+
+  async changeFile(undo = false) {
+    const change = undo ? this.swap : this.report?.offer
+    if (!change || !this.open || this.busy || this.validating || this.checking || this.analyzing) return
+    if (this.pins.has(change.slot)) {
+      this.notice = t('Сначала открепи этот трек.')
+      return
+    }
+    if (!undo) {
+      const probe = ++this.#probe
+      this.checking = true
+      try {
+        const refs = [...this.open.tracks.map(t => t.ref), change.track.ref]
+        const files = await api.offlineSetFiles(refs, this.#owner)
+        if (probe !== this.#probe) return
+        const target = files.at(-1)
+        if (this.#owner !== importStamp() || files.length !== refs.length || !target || target.bytes <= 0 ||
+            files[Number(change.slot)] || files.slice(0, -1).some(f => f?.file === target.file)) {
+          throw new Error('changed')
+        }
+      } catch {
+        if (probe === this.#probe) {
+          this.notice = t('Проверь файлы ещё раз.')
+          this.report = null
+        }
+        return
+      } finally {
+        if (probe === this.#probe) this.checking = false
+      }
+    }
+    this.select(this.minutes, this.curve, false, this.energy, undo ? null : change)
+  }
+
+  select(minutes: SetLength, curve = this.curve, rebuild = false, energy = this.energy, swap = this.swap) {
     if (this.validating || !this.open) return
+    this.#resetReport()
+    const changing = swap !== this.swap
     const revision = ++this.#revision
     this.curve = curve
     this.energy = energy
@@ -185,14 +265,18 @@ class SetBuilderStore {
     this.notice = ''
     this.failed = false
     if (this.analyzing) return
-    const { tracks } = this.open
+    const tracks = this.open.tracks.map((track, i) => swap?.slot === String(i) ? swap.track : track)
+    const analysis = (ref: string) => swap?.track.ref === ref ? swap.analysis : this.#found.get(ref)
     const current = () => revision === this.#revision
     const previous = this.#preview
     const before = previous?.result.rows.map(row => row.ref) ?? []
-    const input = tracks.map((tr, i) => inputOf(String(i), this.#found.get(tr.ref)))
+    const input = tracks.map((tr, i) => inputOf(String(i), analysis(tr.ref)))
     const pins = this.pins
     let order: string[] | undefined
-    if (previous?.energy && energy && !rebuild && curve === previous.curve) {
+    if (changing) {
+      // Примеряем одну замену на прежних местах. Автоподбор не может выкинуть соседа.
+      order = before
+    } else if (previous?.energy && energy && !rebuild && curve === previous.curve) {
       // Перемещение узла не даёт предыдущей ручной кривой изменить базовую длину.
       if (previous.pins === pins) order = previous.order
       else if (pins.size) order = [...before, ...input.map(row => row.ref).filter(id => !before.includes(id))]
@@ -204,18 +288,32 @@ class SetBuilderStore {
         ...buildSet(rest, curve).rows.map(row => row.ref),
       ]
     }
-    const edit = energy ? { points: energy, pins, before: order ?? [], rebuild } : undefined
+    const edit = energy && !changing ? { points: energy, pins, before: order ?? [], rebuild } : undefined
     const accept = (result: SetResult, timed: TimedSet | null) => {
       if (!current()) return
       this.busy = false
+      if (changing && (result.rows.length !== before.length || result.rows.some((row, i) => row.ref !== before[i]))) {
+        this.notice = t('Замена не помещается в сет. Выбери другую длину.')
+        if (offline.on || this.#monitor) void this.checkFiles()
+        return
+      }
       if (previous && !anchorFits(before, result.rows.map(row => row.ref), this.pins)) {
         this.minutes = previous.minutes
         this.curve = previous.curve
         this.energy = previous.energy
         this.notice = t('Закреплённые места не помещаются. Оставили прежний порядок.')
+        if (offline.on || this.#monitor) void this.checkFiles()
         return
       }
-      this.#preview = { result, timed, minutes, curve, energy, order, pins }
+      if (changing) {
+        if (this.swap) this.#found.delete(this.swap.track.ref)
+        this.swap = swap
+        if (swap) this.#found.set(swap.track.ref, swap.analysis)
+        this.#profiles = null
+        this.#baselines.clear()
+      }
+      this.#preview = { result, timed, minutes, curve, energy, order: changing ? undefined : order, pins: changing ? new Set<string>() : pins }
+      if (offline.on || this.#monitor) void this.checkFiles()
     }
     if (!minutes) {
       const selected = edit ? energyOrder(input, curve, edit, input.length) : order
@@ -223,10 +321,10 @@ class SetBuilderStore {
       return
     }
     this.busy = true
-    const profiles = this.#profiles ??= this.#loadProfiles(tracks, this.#seq)
+    const profiles = changing ? this.#loadProfiles(tracks, this.#seq)
+      : this.#profiles ??= this.#loadProfiles(tracks, this.#seq)
     void profiles.then(async sounds => {
       if (!current()) return
-      const playable = new Set(playableQueue(tracks, 0, offline.allows).tracks)
       const prefs = currentBlendSettings()
       const cf = Number(settings.get('audio.crossfade'))
       const rows = tracks.map((track, i) => {
@@ -238,14 +336,14 @@ class SetBuilderStore {
           ? { rate: tempo.rate, linked: tempo.linked } : undefined
         return {
           ref: String(i), durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
-          analysis: this.#found.get(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
+          analysis: analysis(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
         }
-      }).filter((_, i) => playable.has(tracks[i]))
+      })
       const crossfadeMs = Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000
       const key = JSON.stringify([curve, order, prefs, crossfadeMs, pairNotes.version,
         rows.map(({ ref, durationMs, rate, linked, first, vocals }) => [ref, durationMs, rate, linked, first, vocals])])
       const timed = await timeSet(rows, curve, minutes, {
-        settings: prefs, current, order, crossfadeMs, energy: edit, base: { key, cache: this.#baselines },
+        settings: prefs, current, order, crossfadeMs, energy: edit, base: changing ? undefined : { key, cache: this.#baselines },
         feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
       })
       accept(timed, timed)
@@ -253,11 +351,12 @@ class SetBuilderStore {
       if (current()) {
         this.#profiles = null
         this.busy = false
-        if (previous && (this.pins.size || energy || previous.energy)) {
+        if (previous && (changing || this.pins.size || energy || previous.energy)) {
           this.minutes = previous.minutes
           this.curve = previous.curve
           this.energy = previous.energy
           this.notice = t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')
+          if (offline.on || this.#monitor) void this.checkFiles()
         } else this.failed = true
       }
     })
@@ -275,6 +374,9 @@ class SetBuilderStore {
   }
 
   close() {
+    this.#resetReport()
+    this.#monitor = false
+    this.swap = null
     this.#seq++
     this.#owner = ''
     this.#revision++
@@ -302,14 +404,16 @@ class SetBuilderStore {
    * квота, позиция в своём плейлисте, владелец или сам открытый сет. */
   async #checked(play: boolean) {
     const open = this.open
-    const list = this.ordered()
-    if (!open || !list.length || this.busy || this.validating) return
+    let list = this.ordered()
+    if (!open || !list.length || this.busy || this.validating || this.checking) return
     const seq = this.#seq
     const intent = player.intentGeneration
     this.validating = true
     try {
       if (open.playlist && myQuotasOn()) {
-        const admitted = await this.#admitted(list, open.playlist).catch(() => null)
+        // Допуск проверяется у исходных вхождений, в том числе у заменённого.
+        const source = this.rows.map(row => open.tracks[Number(row.slot)])
+        const admitted = await this.#admitted(source, open.playlist).catch(() => null)
         if (seq !== this.#seq) return
         if (!admitted) {
           this.notice = t('Не удалось проверить порядок плейлиста. Открой его заново.')
@@ -329,10 +433,29 @@ class SetBuilderStore {
         if (saved && seq === this.#seq) this.close()
         return
       }
+      if (offline.on || this.swap || this.report) {
+        const files = await api.offlineSetFiles(list.map(t => t.ref), this.#owner).catch(() => null)
+        if (seq !== this.#seq) return
+        if (!files || files.length !== list.length || this.#owner !== importStamp()) {
+          this.notice = t('Проверь файлы ещё раз.')
+          this.report = null
+          return
+        }
+        const checked = fileReport(this.rows, files, this.#found)
+        // Подключённый заново диск: карточка в открытом плейлисте ещё может быть серой.
+        // Меняем только снимок для этой очереди и только после проверки текущего файла.
+        list = list.map((track, i) => isMissingLocal(track) && files[i] ? { ...track, available: true } : track)
+        const staleSwap = this.swap && checked.missing.some(row => row.slot === this.swap?.slot)
+        if (staleSwap || (offline.on && checked.missing.length)) {
+          this.report = checked
+          this.notice = t('Проверь файлы ещё раз.')
+          return
+        }
+      }
       // Пока читался плейлист, пользователь мог вручную сменить очередь или поставить паузу.
       if (intent !== player.intentGeneration || remoteFlags.off('blend') || this.shuffled) return
       if (deepLocked(mySubscription())) return toast.show(deepReason())
-      if (this.pins.size && playableQueue(list, 0, offline.allows).tracks.length !== list.length) {
+      if ((offline.on || this.swap || this.pins.size) && playableQueue(list, 0, offline.allows).tracks.length !== list.length) {
         this.notice = t('Не все треки доступны. Собери сет заново.')
         return
       }
