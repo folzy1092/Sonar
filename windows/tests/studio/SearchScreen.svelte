@@ -80,6 +80,8 @@
       api.offlineTracks = async () => { metrics.pool++; return tracks }
     },
     setQuery(q) { search.query = q },
+    setOffline(value) { offline.apply(value) },
+    away() { router.go('home') },
     get queue() { return player.order.slice(1).map(i => player.tracks[i].ref) },
     release: () => held.splice(0).forEach(f => f()),
     account: () => accountScopeChanged(true),

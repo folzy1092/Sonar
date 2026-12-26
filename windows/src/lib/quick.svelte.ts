@@ -326,8 +326,8 @@ class Quick {
       this.query = ''
       this.history = []
     })
-    offline.onChange(() => {
-      if (this.open) this.setQuery(this.query)
+    offline.onChange(on => {
+      if (on && this.open) this.setQuery(this.query)
     })
   }
 
@@ -396,14 +396,17 @@ class Quick {
     if (query.length < REMOTE_MIN_CHARS) return
     const my = this.seq
     this.searching = true
-    this.timer = setTimeout(() => void this.searchRemote(query, my), REMOTE_DELAY_MS)
+    // Выход из офлайна во время задержки ввода не меняет адресата запроса.
+    const local = offline.on
+    this.timer = setTimeout(() => void this.searchRemote(query, my, local), REMOTE_DELAY_MS)
   }
 
-  private async searchRemote(q: string, my: number) {
+  private async searchRemote(q: string, my: number, local: boolean) {
+    if (my !== this.seq) return
     try {
-      if (offline.on) {
+      if (local || offline.on) {
         const rows = await offline.pool()
-        const current = () => my === this.seq && offline.on
+        const current = () => my === this.seq
         const hits = await searchOfflineAsync(rows, q, MAX_TRACKS, current)
         if (hits && current()) this.tracks = hits
         return

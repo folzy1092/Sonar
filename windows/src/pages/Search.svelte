@@ -42,7 +42,8 @@
     if (!artistLookup && search.artistQuery !== null) search.artistQuery = null
   })
   /** Какая вкладка на деле: в офлайне вкладок нет — только треки целиком. */
-  const view = $derived(offline.on ? 'Треки' : tab)
+  const localOnly = $derived(search.localOnly)
+  const view = $derived(localOnly ? 'Треки' : tab)
   const sourceName = $derived(search.source === 'all' ? t('подключённых сервисах') : t(byId(search.source)?.nameIn ?? 'Яндекс Музыке'))
 
   let results = $state<Track[]>([])
@@ -69,7 +70,7 @@
   // Полный список нужен только если буквальный поиск по файлам не нашёл точного имени.
   // Один снимок на экран. При пересканировании или смене сессии старые файлы не используем.
   let files: Promise<Track[]> | null = null
-  const position = $derived(search.position(offline.on))
+  const position = $derived(search.position(localOnly))
   // После очистки поля даже тот же текст задаёт новый поиск, без старой прокрутки.
   $effect(() => { void position })
   const navigation = $derived({ place: position, tracks: [...localHits, ...results], extra: more })
@@ -99,7 +100,7 @@
   /** Вставили ссылку — вместо поиска карточка того, что за ней (SearchLink). */
   // в офлайне ссылку не открыть — ищем её текст среди своего, как обычный запрос
   // ссылка Sonar на плейлист / альбом — сразу на его страницу (один раз на код: «Назад» сюда не уводит снова)
-  const listCode = $derived(artistLookup ? null : listShareCode(search.query))
+  const listCode = $derived(artistLookup || localOnly ? null : listShareCode(search.query))
   $effect(() => {
     if (!listCode) {
       openedListCode = null
@@ -109,13 +110,13 @@
     openedListCode = listCode
     router.go('shared', listCode)
   })
-  const link = $derived(!artistLookup && !offline.on && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
+  const link = $derived(!artistLookup && !localOnly && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
 
   // Офлайн ждём 160 мс, перед обращением к провайдерам 350 мс; устаревшие ответы отбрасываются.
   $effect(() => {
     const q = search.query.trim()
     const src = search.source
-    const off = offline.on
+    const off = localOnly
     // Ни одна строка прежнего запроса не должна оставаться доступной по новому тексту.
     results = []
     localHits = []
@@ -242,7 +243,7 @@
     localHits = []
     more = { artists: [], albums: [], playlists: [] }
     try {
-      const active = () => my === seq && offline.on
+      const active = () => my === seq && localOnly
       const found = await searchOfflineAsync(await offline.pool(), q, OFFLINE_LIMIT, active)
       if (found && active()) results = found
     } catch (e) {
@@ -275,7 +276,12 @@
   {/if}
 {/snippet}
 
-{#if !link && !offline.on}
+{#if localOnly && !offline.on}
+  <div class="chips reconnect">
+    <span>{t('Доступно офлайн')}</span>
+    <button class="chip" onclick={() => search.submit()}>{t('Найти в сервисах')}</button>
+  </div>
+{:else if !link && !localOnly}
   <div class="chips" use:indicator={{ key: tab, kind: 'pill' }}>
     {#each SEARCH_TABS as tb (tb)}
       <button class="chip" class:on={tab === tb} onclick={() => (search.tab = tb)}>{t(tb)}</button>
@@ -283,17 +289,17 @@
   </div>
 {/if}
 
-{#if unresponsiveNote && !link && !offline.on && !error && search.query.trim()}
+{#if unresponsiveNote && !link && !localOnly && !error && search.query.trim()}
   <p class="degraded">{unresponsiveNote}</p>
 {/if}
 
 {#if link}
   <SearchLink url={link} />
-{:else if offline.on && (!search.query.trim() || (!loading && !results.length))}
+{:else if localOnly && !error && (!search.query.trim() || (!loading && !results.length))}
   <EmptyState
     icon="wifiOff"
     title={search.query.trim() ? t('Ничего не нашлось') : t('Офлайн-режим')}
-    text={t('В офлайне ищем только среди скачанного и локального.')}
+    text={offline.on ? t('В офлайне ищем только среди скачанного и локального.') : t('Доступно офлайн')}
   />
 {:else if !search.query.trim()}
   <EmptyState icon="search" title={t('Что включить?')} text={t('Ищи треки в SoundCloud и Яндекс Музыке — или вставь ссылку на трек, альбом или плейлист.')} />
@@ -387,6 +393,11 @@
   .chips {
     display: flex;
     gap: 8px;
+  }
+  .reconnect {
+    align-items: center;
+    flex-wrap: wrap;
+    color: var(--text-2);
   }
   .chip {
     height: 34px;

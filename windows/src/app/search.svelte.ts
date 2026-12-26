@@ -1,5 +1,6 @@
 // Состояние строки поиска: запрос и выбранный источник.
 import { onImportScopeChange } from '../lib/import-scope'
+import { offline } from '../lib/offline.svelte'
 import type { Source } from '../lib/api'
 
 export type { Source }
@@ -15,7 +16,24 @@ export interface SearchPosition {
 }
 
 class SearchState {
-  query = $state('')
+  private text = $state('')
+  private local = $state(false)
+
+  // При возврате на страницу помним, в каком режиме был введён запрос.
+  // Возврат сети сам по себе не разрешает отправлять текст или разбирать ссылку.
+  get query() { return this.text }
+  set query(value: string) {
+    this.text = value
+    this.local = !!value.trim() && offline.on
+  }
+  get localOnly() { return this.local || offline.on }
+
+  submit(source = this.source) {
+    if (offline.on) return
+    this.source = source
+    this.local = false
+  }
+
   source = $state<SearchSource>('all')
   artistQuery = $state<string | null>(null)
   tab = $state<(typeof SEARCH_TABS)[number]>('Все')

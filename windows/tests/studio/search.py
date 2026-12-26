@@ -31,6 +31,14 @@ with sync_playwright() as pw:
         if picture:
             page.screenshot(path=out/(picture+'.png'), animations='disabled')
 
+    def wait_request(query, source=None):
+        for _ in range(120):
+            if any(op == 'search' and q == query and (source is None or src == source)
+                   for op, q, src in page.evaluate('audit.read')):
+                return
+            page.wait_for_timeout(50)
+        raise AssertionError('сервис не получил явный запрос')
+
     def slow_query(query='медленно'):
         initial = len(page.evaluate('audit.read'))
         field.fill(query)
@@ -54,6 +62,33 @@ with sync_playwright() as pw:
     check('руддщ', 'Hello')
     assert page.evaluate('audit.read') == []
     print('offline 6/6, 0 provider calls')
+    page.evaluate('audit.setOffline(false)')
+    page.wait_for_timeout(630)
+    assert page.evaluate('audit.read') == [], page.evaluate('audit.read')
+    assert page.locator('.list .row .title').first.inner_text() == 'Hello'
+    page.screenshot(path=out/'reconnect.png', animations='disabled')
+    field.press('Enter')
+    wait_request('руддщ')
+    page.evaluate('audit.setOffline(true)')
+    field.fill('авроар')
+    page.evaluate('audit.away()')
+    page.evaluate('audit.setOffline(false)')
+    page.get_by_role('button',name='Назад').click()
+    page.locator('.list .row .title').first.wait_for()
+    page.wait_for_timeout(600)
+    assert not any(q == 'авроар' for _,q,_ in page.evaluate('audit.read'))
+    page.get_by_role('radio',name='SoundCloud').click()
+    wait_request('авроар', 'sc')
+    print('offline query held across reconnect and navigation until Enter or source selection')
+    field=load('offline')
+    field.fill('sonar://playlist/ABC1234')
+    page.evaluate('audit.setOffline(false)')
+    page.get_by_role('button',name='Найти в сервисах').wait_for()
+    page.wait_for_timeout(500)
+    assert page.evaluate('audit.read') == [] and field.is_visible()
+    page.get_by_role('button',name='Найти в сервисах').click()
+    page.get_by_role('button',name='Назад').wait_for()
+    print('explicit action required to open offline link')
     field=load()
     check('serebro', 'serebro')
     page.locator('header .tail').get_by_text('Tab').wait_for()

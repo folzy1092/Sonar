@@ -77,6 +77,7 @@
       e.preventDefault()
       void accept(d.value)
     } else if (d.kind === 'search') {
+      search.submit()
       open = false
       if (d.value.trim() && router.page !== 'search') router.go('search')
     } else if (d.kind === 'dismiss') {
@@ -219,22 +220,22 @@
     <div class="sources" role="radiogroup" aria-label={t('Источник поиска')}>
       <button
         class="src all"
-        class:on={search.source === 'all'}
+        class:on={!search.localOnly && search.source === 'all'}
         role="radio"
-        aria-checked={search.source === 'all'}
+        aria-checked={!search.localOnly && search.source === 'all'}
         title={t('Все сервисы сразу')}
-        onclick={() => (search.source = 'all')}
+        onclick={() => search.submit('all')}
       >
         {t('поиск::Все')}
       </button>
       {#each sources as s (s.id)}
         <button
           class="src"
-          class:on={search.source === s.id}
+          class:on={!search.localOnly && search.source === s.id}
           role="radio"
-          aria-checked={search.source === s.id}
+          aria-checked={!search.localOnly && search.source === s.id}
           title={t(s.title)}
-          onclick={() => (search.source = s.id)}
+          onclick={() => search.submit(s.id)}
         >
           <SourceIcon service={s.id} size={16} plain />
         </button>

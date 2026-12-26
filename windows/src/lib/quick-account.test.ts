@@ -90,3 +90,18 @@ it('принятая подсказка инициирует один исход
   await vi.advanceTimersByTimeAsync(270)
   expect(vi.mocked(api.search).mock.calls.map(args => args[0])).toEqual(['авроар'])
 })
+
+it.each([80, 320])('возврат сети через %i мс не отправляет запрос Ctrl+K из офлайна', async delay => {
+  offline.on = true
+  vi.spyOn(offline, 'pool').mockResolvedValue([track('local:1')])
+  quick.setQuery('авроар')
+  await vi.advanceTimersByTimeAsync(delay)
+  offline['apply'](false)
+  await vi.advanceTimersByTimeAsync(700)
+  expect(api.servicesList).not.toHaveBeenCalled()
+  expect(api.search).not.toHaveBeenCalled()
+  expect(quick.tracks.map(t => t.ref)).toEqual(['local:1'])
+  quick.setQuery('аврора')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(api.search).toHaveBeenCalled()
+})
