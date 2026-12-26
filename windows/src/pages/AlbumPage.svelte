@@ -144,7 +144,7 @@
     <RefreshButton onrefresh={refresh} />
   </div>
 
-  <div class="list">
+  <div data-library-rows class="list">
     {#each tracks as tr, i (tr.ref + i)}
       <div in:freshIn={{ fresh, key: tr.ref + i }}>
         <TrackRow track={tr} index={i} variant="album" onplay={() => player.playList(tracks, i, context, al.title)} />

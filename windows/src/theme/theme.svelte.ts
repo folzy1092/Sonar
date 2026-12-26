@@ -1,3 +1,4 @@
+import { setLibraryDensity } from './library-density'
 import { surfaceMaterial, surfaceOpacity } from './player-material'
 // Тема под обложку (SPEC §4.4, `appearance.cover_theme`): цвет текущей обложки → акцент, фон и
 // текст на акценте. Обложка идёт через локальный `/cover` (CORS и кэш на диске), цвета меняются
@@ -257,6 +258,7 @@ class Theme {
       $effect(() => {
         document.documentElement.toggleAttribute('data-studio-layout', settings.get('appearance.studio_layout') === true)
       })
+      $effect(() => setLibraryDensity(document.documentElement, settings.get('appearance.library_density')))
       // язык документа — для переносов, чтения с экрана и шрифтов
       $effect(() => {
         document.documentElement.lang = settings.get('general.language')

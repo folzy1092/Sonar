@@ -92,7 +92,7 @@
 {/if}
 
 <ScrollStick target={tracksEl} />
-<div class="tracks" bind:this={tracksEl} aria-busy={canShow && list.busy}>
+<div data-library-rows class="tracks" bind:this={tracksEl} aria-busy={canShow && list.busy}>
   {#if offline.on}
     <EmptyState icon="wifiOff" title={t('Нужна сеть')} text={t('Друзья живут на сервере: выключи офлайн-режим, чтобы их увидеть.')} />
   {:else if !account.signedIn}

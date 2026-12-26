@@ -1,0 +1,27 @@
+/* Только коллекции. Поиск и очередь сохраняют свой размер и материал. */
+[data-library-rows] {
+  --library-row-height: 56px;
+  --library-row-pad: 6px;
+  --library-row-gap: 14px;
+  --library-title: calc(var(--fs-2) * var(--fs, 1));
+  --library-note: calc((var(--fs-meta) + 1px) * var(--fs, 1));
+  --library-detail: calc(var(--fs-meta) * var(--fs, 1));
+  --library-action: clamp(var(--ctl-s), calc(var(--ctl-s) * var(--fs, 1)), var(--ctl-m));
+  --library-icon: clamp(var(--ic-s), calc(var(--ic-s) * var(--fs, 1)), var(--ic-l));
+  --library-ink: var(--text-2);
+  --library-hover: var(--hover);
+  --library-plate: var(--plate);
+  --library-outline: var(--card-line);
+}
+[data-library-density='compact'] [data-library-rows] {
+  --library-row-height: var(--ctl-l);
+  --library-row-pad: var(--sp-1);
+  --library-row-gap: var(--sp-3);
+  --library-cover: var(--ctl-m);
+}
+[data-library-density='spacious'] [data-library-rows] {
+  --library-row-height: 68px;
+  --library-row-pad: var(--sp-2);
+  --library-row-gap: var(--sp-4);
+  --library-cover: 52px;
+}

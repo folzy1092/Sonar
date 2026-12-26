@@ -129,6 +129,7 @@ export const DEFAULTS = {
   'appearance.font': 'Manrope Variable' as string,
   /** Размер шрифта: 16 — как задумано, остальные — множитель n / 16 ко всему тексту. */
   'appearance.font_size': 16 as number,
+  'appearance.library_density': 'normal' as import('../theme/library-density').LibraryDensity,
   /** Жирность обычного текста; заголовки и выделенное — как в вёрстке. */
   'appearance.font_weight': 'auto' as 'auto' | '400' | '500' | '600' | '700',
   'appearance.corner_radius': 'soft' as 'none' | 'soft' | 'rounded' | 'pill',

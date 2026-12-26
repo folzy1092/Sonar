@@ -9,12 +9,13 @@
   interface Props {
     url: string | null | undefined
     size: number
+    layoutSize?: string
     radius?: string
     /** Значок источника в углу: сервис по ref трека (lib/services). */
     source?: string | null
   }
 
-  let { url, size, radius = 'var(--radius-s)', source = null }: Props = $props()
+  let { url, size, layoutSize, radius = 'var(--radius-s)', source = null }: Props = $props()
   let failed = $state(false)
   const src = $derived(refKind(source) === 'track' ? serviceOf(source) : null)
 
@@ -24,7 +25,7 @@
   })
 </script>
 
-<div class="cover" style:width="{size}px" style:height="{size}px" style:border-radius={radius}>
+<div class="cover" style:width={layoutSize ?? size + 'px'} style:height={layoutSize ?? size + 'px'} style:border-radius={radius}>
   <!-- смена обложки — кроссфейд: старая гаснет, новая проявляется, когда загрузится -->
   {#key url && !failed ? url : ''}
     {#if url && !failed}

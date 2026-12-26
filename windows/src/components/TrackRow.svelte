@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../theme/library.css'
   // Строка трека (pc/Screenshot_28): обложка со значком источника, название, исполнители
   // (ссылки на их страницы), прослушивания, значки, ❤, длительность, ⋮. Правый клик — то же меню трека.
   import Cover from './Cover.svelte'
@@ -107,6 +108,7 @@
 
 <div
   class="row {variant}"
+  data-track-row
   class:current={isCurrent}
   class:off={!track.available && !missing}
   class:missing
@@ -140,7 +142,8 @@
   {/if}
   {#if variant !== 'album'}
     <span class="art">
-      <Cover url={track.cover_url} size={variant === 'list' ? 44 : 42} source={track.ref} />
+      <Cover url={track.cover_url} size={variant === 'list' ? 44 : 42}
+        layoutSize={variant === 'list' ? 'var(--library-cover, 44px)' : 'var(--library-cover, 42px)'} source={track.ref} />
       <span class="hover-play"><Icon name={isCurrent && player.playing ? 'pause' : 'play'} size={16} filled /></span>
     </span>
   {/if}
@@ -258,12 +261,12 @@
     container: track-table / inline-size;
   }
   :global(.track-table) .row.list {
-    --leading: [art] 44px;
+    --leading: [art] var(--library-cover, 44px);
     --actions: calc(140px + 9em);
     grid-template-columns: var(--leading) [meta] minmax(0, 3fr) [note] minmax(0, 2fr) [end] var(--actions);
   }
   :global(.track-table) .row.selecting {
-    --leading: 22px [art] 44px;
+    --leading: 22px [art] var(--library-cover, 44px);
   }
   :global(.track-table) .list .end {
     display: grid;
@@ -672,5 +675,47 @@
   .ic {
     display: grid;
     place-items: center;
+  }
+  :global([data-library-rows]) .row {
+    column-gap: var(--library-row-gap);
+    min-height: var(--library-row-height);
+    padding-block: var(--library-row-pad);
+    font-size: var(--library-title);
+  }
+  :global([data-library-rows]) .row:hover { background: var(--library-hover) }
+  :global([data-library-rows]) .row :is(.artist, .album, .dur) {
+    color: var(--library-ink);
+    font-size: var(--library-note);
+  }
+  :global([data-library-rows]) .row :is(.stat, .plays, .pill) { font-size: var(--library-detail) }
+  :global([data-library-rows]) .row .pill {
+    height: auto;
+    min-height: 24px;
+    background: var(--library-plate);
+    border-color: var(--library-outline);
+  }
+  :global([data-library-rows]) .row :is(.like, .dots) {
+    width: var(--library-action);
+    height: var(--library-action);
+    opacity: 1;
+  }
+  :global([data-library-rows]) .row.list .end {
+    grid-template-columns: calc(16px + 5.3em) minmax(0, 1fr) var(--library-action) max(36px, 6ch) var(--library-action);
+  }
+  :global([data-library-rows]) .row :is(.like, .dots) :global(svg) {
+    width: var(--library-icon);
+    height: var(--library-icon);
+  }
+  /* При крупном тексте 30em наступают раньше, чем узкий порог в пикселях. */
+  @container track-table (max-width: 30em) {
+    :global([data-library-rows]) .row.list {
+      grid-template-columns: var(--leading) [meta] minmax(0, 1fr);
+      row-gap: var(--sp-1);
+    }
+    :global([data-library-rows]) .row.list .art { grid-column: art; grid-row: 1 / 3 }
+    :global([data-library-rows]) .row.list .pick { grid-column: 1; grid-row: 1 / 3 }
+    :global([data-library-rows]) .row.list .meta { grid-column: meta; grid-row: 1 }
+    :global([data-library-rows]) .row.list .album { grid-column: meta; grid-row: 2 }
+    :global([data-library-rows]) .row.list .end { grid-column: 1 / -1; grid-row: 3 }
   }
 </style>

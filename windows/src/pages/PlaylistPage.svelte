@@ -488,7 +488,7 @@
 <!-- прокручиваются только треки, шапка и кнопки стоят на месте; где ты в списке — показывает
      горизонтальная «палочка» под кнопками (вертикальной полосы справа нет) -->
 <ScrollStick target={tracksEl} />
-<div class="tracks" id="tracks" bind:this={tracksEl}>
+<div data-library-rows class="tracks" id="tracks" bind:this={tracksEl}>
   {#if kind === 'service' && offline.on && !items.length}
     <EmptyState icon="wifiOff" title={t('Недоступно в офлайне')} text={t('Плейлисты сервисов открываются только с сетью.')} />
   {:else if error}

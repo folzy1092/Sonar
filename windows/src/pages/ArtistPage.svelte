@@ -301,7 +301,7 @@
       </div>
     {/if}
     {#key `${sortId}${asc}`}
-      <div>
+      <div data-library-rows>
         {#each shown as tr, i (tr.ref)}
           {@const s = statOf(tr)}
           <div in:freshIn={{ fresh, key: tr.ref }}>
@@ -341,7 +341,7 @@
         <h2>{t('Репосты')}</h2>
         <span class="by" title={repostTitle}><Icon name="repeat" size={13} />{a.name}</span>
       </div>
-      <div>
+      <div data-library-rows>
         {#each repostsShown as tr, i (tr.ref)}
           <TrackRow track={tr} onplay={() => player.playList(reposts, i, repostCtx, repostTitle)} />
         {/each}

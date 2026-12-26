@@ -173,7 +173,7 @@
 </CollectionHeader>
 
 <ScrollStick target={tracksEl} />
-<div class="tracks" bind:this={tracksEl}>
+<div data-library-rows class="tracks" bind:this={tracksEl}>
   {#if loading}
     <div class="skeleton">{#each { length: 8 } as _, i (i)}<div class="sk"></div>{/each}</div>
   {:else if !items.length}

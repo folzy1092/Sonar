@@ -3,6 +3,7 @@
   // «Aa + название» в 4 колонки — без прокрутки вбок. Длинная группа показывает первые 16 и «Ещё N».
   // «Свой» — файл шрифта с компьютера (theme/custom-font.ts). Ниже — размер и жирность.
   import Icon from '../../components/Icon.svelte'
+  import { libraryDensity } from '../../theme/library-density'
   import Choice from '../../components/settings/Choice.svelte'
   import { indicator } from '../../lib/indicator'
   import { cascadeAll } from '../../lib/cascade'
@@ -92,6 +93,18 @@
   value={settings.get('appearance.font_size')}
   options={[12, 14, 16, 18, 20].map((n) => ({ id: n, label: String(n), sub: n === 16 ? t('Авто') : undefined }))}
   onchange={(v) => settings.set('appearance.font_size', v)}
+/>
+<Choice
+  title={t('Плотность списка')}
+  wide
+  fill
+  value={libraryDensity(settings.get('appearance.library_density'))}
+  options={[
+    { id: 'compact', label: t('Компактно') },
+    { id: 'normal', label: t('Обычно') },
+    { id: 'spacious', label: t('Свободно') },
+  ]}
+  onchange={(v) => settings.set('appearance.library_density', v)}
 />
 <style>
   .block {

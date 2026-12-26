@@ -1,6 +1,7 @@
 // Один граф модулей приложения и проверок. После обновления Vite импорт из
 // браузера по голому пути может создать вторую копию модели вместо модели App.
 import './screens'
+import { settingsPanel } from '../../src/pages/settings-section.svelte'
 import { api } from '../../src/lib/api'
 import { library } from '../../src/lib/library.svelte'
 import { router } from '../../src/app/router.svelte'
@@ -9,4 +10,4 @@ import { playlistMenu } from '../../src/lib/playlist-menu.svelte'
 import { offline } from '../../src/lib/offline.svelte'
 import { smartLists } from '../../src/lib/smart-lists.svelte'
 import { blankRules } from '../../src/lib/smart'
-Object.assign(window, { listFixture: { api, library, router, invalidateImportScope, playlistMenu, offline, smartLists, blankRules } })
+Object.assign(window, { listFixture: { settingsPanel, api, library, router, invalidateImportScope, playlistMenu, offline, smartLists, blankRules } })
