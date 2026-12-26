@@ -239,3 +239,22 @@ def test_invalid_ci_value_failed_send_is_not_repeated_or_logged(con, caplog):
     assert not run(lg.once_invalid_ci_value("fake10char"))
     assert not run(lg.once_invalid_ci_value("fake10char"))
     assert len(bot.options)==1 and "fake10char" not in caplog.text
+
+
+def test_bot_error_keeps_type_without_exception_payload(con, caplog):
+    class Broken(FakeBot):
+        async def send_message(self, **params):
+            raise RuntimeError("DM_SENTINEL from remote transport")
+
+    bot = FakeBot()
+    group = LogGroup(bot, con, -100)
+    try:
+        raise FileNotFoundError("/Users/PATH_SENTINEL/source")
+    except OSError as cause:
+        outer = ValueError('{"message":"DM_SENTINEL", "authorization":"Bearer TOKEN_SENTINEL"}')
+        outer.__cause__ = cause
+    run(group.error("Ошибка в боте", outer))
+    run(group.error("Ошибка в боте", "Bearer TOKEN_SENTINEL"))
+    run(LogGroup(Broken(), con, -100).error("Ошибка", outer))
+    assert "ValueError" in bot.sent[0][1]
+    assert "SENTINEL" not in repr(bot.sent) + caplog.text
