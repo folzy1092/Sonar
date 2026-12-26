@@ -246,10 +246,30 @@ enum SettingsFileV2 {
         }
     }
 
+    // JSONDecoder допускает запятую перед «]». Проверяем только синтаксис массива,
+    // пропуская содержимое строк, включая экранированные кавычки в названиях стилей.
+    private static func hasTrailingComma(_ raw: String) -> Bool {
+        var scalars = raw.unicodeScalars.makeIterator()
+        var afterComma = false
+        while let token = scalars.next() {
+            switch token {
+            case " ", "\t", "\r", "\n": continue
+            case "\"":
+                while let character = scalars.next(), character != "\"" {
+                    if character == "\\" { _ = scalars.next() }
+                }
+            case "]" where afterComma: return true
+            default: break
+            }
+            afterComma = token == ","
+        }
+        return false
+    }
+
     static func decode(_ data: Data) -> [String: SettingValue]? {
         guard data.count <= limit, !data.starts(with: [0xef, 0xbb, 0xbf]), !data.contains(0),
               let raw = String(data: data, encoding: .utf8),
-              raw.range(of: #",\s*\]"#, options: .regularExpression) == nil else { return nil }
+              !hasTrailingComma(raw) else { return nil }
         guard let values = try? JSONDecoder().decode(File.self, from: data).values else { return nil }
         return normalizeSurfaceAliases(values)
     }

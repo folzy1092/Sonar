@@ -162,6 +162,26 @@ final class SettingsProfileTests: XCTestCase {
         XCTAssertThrowsError(try SettingsFileV2.export(store))
     }
 
+    @MainActor
+    func testV2AllowsCommaAndClosingBracketInQuotedStyleNameOnly() throws {
+        let suite = "style-punctuation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(storage: defaults)
+        let style = CustomStyle(id: "abc123", name: #"Вечер ", ]"#, axes: .classic)
+        store.set(CustomStyles.key, .string(CustomStyles.encode([style])))
+        let data = try SettingsFileV2.export(store)
+        store.reset()
+        let profile = try XCTUnwrap(SettingsProfile(file: data))
+        store.apply(profile)
+        XCTAssertEqual(CustomStyles.load(store), [style])
+        store.clearProfile()
+        XCTAssertTrue(CustomStyles.load(store).isEmpty)
+
+        let invalid = #"["sonarprefs",2,"ios",[["wave.mode","own"], ]]"#
+        XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
+    }
+
     func testInvalidV2IsRejectedAsAWhole() {
         for extra in [#""profile.name","x""#, #""appearance.mode","dark""#, #""audio.eq",[1,2]"#,
                       #""audio.eq_enabled",1"#, #""player.surface_opacity",4"#, #""audio.eq",{}"#] {
