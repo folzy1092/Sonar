@@ -596,7 +596,9 @@ class Player {
     }
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
-    if (this.fixedTempo?.scope !== context) this.fixedTempo = null
+    // Временная очередь проверки источника не завершает прежний подбор.
+    // При отказе restoreQueue вернёт его контекст, если пользователь сам не вышел.
+    if (!prepared && this.fixedTempo?.scope !== context) this.fixedTempo = null
     this.context = context
     this.contextTitle = title
     this.autoRefs = new Set()

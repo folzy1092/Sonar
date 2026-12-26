@@ -100,3 +100,24 @@ it.each(['accepted', 'refused', 'cancelled'])('tempo from B during A with prepar
     player.endFixedTempo()
   }
 })
+
+it.each([false, true])('возвращает прежний подбор после отказа нового источника с учётом ручного выхода %s', async exit => {
+  player.context = 'tempo:original'
+  player['fixedTempo'] = { scope: player.context, target: { bpm: 145 } as never }
+  player['audio'] = { readyState: 4 } as HTMLAudioElement
+  vi.spyOn(player as unknown as { load: (play: boolean) => Promise<void> }, 'load').mockImplementation(async play => {
+    if (!play) return
+    if (exit) player.endFixedTempo()
+    player.error = 'decoder error'
+  })
+  try {
+    const result = await player.launchFixedTempo(tr('sc:99'), [tr('sc:3')], 'tempo:next', 'Tempo', undefined,
+      { stream, latest: () => true })
+    expect(result).toBe(false)
+    expect(player.context).toBe('tempo:original')
+    expect(player.fixedTempoActive).toBe(!exit)
+    expect(player.fixedTempoPlaying).toBe(exit ? null : 145)
+  } finally {
+    player.endFixedTempo()
+  }
+})
