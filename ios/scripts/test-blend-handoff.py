@@ -5,7 +5,23 @@ Pass another checkout as argv[1] for before/after. Not an AVFoundation or acoust
 from pathlib import Path
 import tempfile, subprocess, os, sys
 root = Path(__file__).resolve().parents[2]
-# Supply an extracted ios-build-2118 tree to replay the same chain before the fix.
+# --compare читает только файлы Playback из Git, не меняет ветки и не запускает старые сборки.
+if sys.argv[1:] == ["--compare"]:
+    for label, commit in (("1533", "e5bbf310c7c15fc6f9818ffa60bed62024cd7590"),
+                          ("2118", "7a46444183faa7a0af089c2ed13d1d3c848af704")):
+        print(f"=== {label} {commit} ===", flush=True)
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)/"ios/Sonar/Playback"
+            directory.mkdir(parents=True)
+            files = ["PlaybackEngine.swift"]
+            if label == "2118":
+                files.append("PlaybackStagedRetire.swift")
+            for name in files:
+                (directory/name).write_bytes(subprocess.check_output(
+                    ["git", "show", f"{commit}:ios/Sonar/Playback/{name}"], cwd=root))
+            subprocess.run([sys.executable, __file__, d], check=True)
+    print("=== working tree ===", flush=True)
+    sys.argv = sys.argv[:1]
 baseline = len(sys.argv)>1
 playback = (Path(sys.argv[1]).resolve() if baseline else root) / "ios/Sonar/Playback"
 src = (playback / "PlaybackEngine.swift").read_text()
@@ -14,16 +30,25 @@ def member(needle):
     return src[start:src.index("\n    }",start)+6]
 methods=[member(s) for s in ("func promote(_ deck:","func release(_ deck:")]
 helper=playback/"PlaybackStagedRetire.swift"
+staged = baseline and helper.exists()
 if baseline:
-    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(")]
     load=member("func load(_ ref:")
     install=load[load.index("let standby = self.standby"):load.index("self.preloaded = Preloaded")]
     methods.append("func installBlendStandby(_ item: AVPlayerItem,gain:Double)->AVQueuePlayer {\n"
                    + install + load.split("deck.baseGain = Loudness.gain",1)[1].split("\n",1)[1]
-                   .split("Journal.shared.trace",1)[0].replace("deck.baseGain","gain")+"return standby\n}")
+                   .split("Journal.shared.trace",1)[0].split("done(deck)",1)[0].replace("deck.baseGain","gain")+"return standby\n}")
+    if not staged:
+        # В 1533 нет обратного вызова принятия. Определяем его по смене текущего item.
+        methods.append("""func promote(_ d:any BlendDeckControl,listenedMs:Double,accepted:()->Void) {
+            let before=currentItem
+            promote(d,listenedMs:listenedMs)
+            if currentItem !== before { accepted() }
+        }""")
+if staged:
+    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(")]
     methods.append("""let stagedRetire = PlaybackStagedRetire<BlendPlayerDeck>()
 var stagedPair:(old:AVPlayerItem,live:AVPlayerItem,generation:Int)?""")
-else:
+elif not baseline:
     methods += [member("private func blendOwner("), member("private func installBlendStandby(")]
 swift=r"""
 import Foundation
@@ -124,6 +149,7 @@ swift+=r"""
 @main enum Test {
  @MainActor static func main(){
  let baseline=CommandLine.arguments.contains("--baseline")
+ let staged=CommandLine.arguments.contains("--staged")
  var n=0
  func ok(_ test:Bool,_ msg:String){n+=1;precondition(test,msg)}
  func transfer(_ e:Host,_ b:BlendPlayerDeck){
@@ -151,27 +177,44 @@ swift+=r"""
      transfer(e,third)
      ok(e.pos==2 && e.active==slot && e.loadToken==4,"second handoff in same queue and slots")
      e.release(second) // controller's release after the natural curve / tail
-     if baseline {
+     // TRIAL01. Запускаем таймеры, которые поставил сам хост, к отметкам после передачи.
+     let parked=second.player.writes
+     if staged {
        ok(e.jobs.map(\.at)==[0.75,2] && second.player.rate==1 && second.player.volume==0,"2118 park before timers")
-       e.jobs[0].f();ok(second.player.rate==0 && second.player.removes==0,"2118 pause")
-       e.jobs[1].f()
+
      } else {
        ok(e.jobs.isEmpty && second.player.writes==["pause","stop","detach"],"retire after fade in one pass")
      }
+     var timeline = ["421=\(parked)"]
+     for ms in [1174,2427,23135] {
+       let before=second.player.writes.count
+       for job in e.jobs where !job.cancelled && 421+Int(job.at*1000)<=ms {job.cancel();job.f()}
+       let delta=Array(second.player.writes.dropFirst(before))
+       let want = !staged || ms==23135 ? [] : (ms==1174 ? ["pause"] : ["stop","detach"])
+       ok(delta==want && third.player.writes.isEmpty,"unexpected command at \(ms) ms")
+       timeline.append("\(ms)=\(delta)")
+     }
      ok(second.player.removes==1 && second.stops==1,"one teardown")
-     e.release(first);e.release(second);e.release(third)
+     if !baseline || staged {e.release(first);e.release(second)}
+     // Сравнить реакцию на отложенный release уже принятой деки. 1533 сбрасывал её DSP.
+     e.release(third)
+     if baseline && !staged {
+       ok(third.stops==1 && third.player.writes==["stop"],"1533 release resets the live DSP")
+     } else {
      ok(e.player.currentItem===third.item && third.player.rate==1 && third.player.volume==1 && third.player.writes.isEmpty,
         "stale and duplicate releases leave B alone")
      ok(third.item.position.seconds==9.504 && third.stops==0 && e.blendDecks[ObjectIdentifier(third.item)]===third,"no implicit seek or live DSP reset")
-     print("slot \(slot), HLS=\(hls), reused=\(third.player===first.player), insertGain=\(third.player.insertedAt!), A=\(second.player.writes), B=\(third.player.writes)")
+     }
+     print("slot \(slot), HLS=\(hls), reused=\(third.player===first.player), insertGain=\(third.player.insertedAt!), old(ms)=\(timeline), lateReleaseLive=\(third.player.writes)")
    }
  }
- if !baseline {
-   for change in ["plan","generation","queue","sameRef","logical","native","interruption","sleep","offline","pause","wrapper","slot"] {
+ for change in ["plan","generation","queue","sameRef","logical","native","interruption","sleep","offline","pause","wrapper","slot"] {
      let e=Host(),a=e.seed(0,hls:false),b=e.cue()
      let alias=BlendPlayerDeck(b.item,b.player)
-     e.release(alias)
-     ok(e.preloaded?.item===b.item && alias.stops==0,"stale wrapper cannot clear B")
+     if !baseline {
+       e.release(alias)
+       ok(e.preloaded?.item===b.item && alias.stops==0,"stale wrapper cannot clear B")
+     }
      switch change {
      case "plan":e.blend.generation+=1
      case "generation":e.loadToken+=1
@@ -188,8 +231,11 @@ swift+=r"""
      }
      var accepted=false
      e.promote(change=="wrapper" ? alias:b,listenedMs:1){accepted=true}
-     ok(!accepted && e.pos==0 && a.player.pauses==0 && b.player.writes.isEmpty,"reject stale \(change)")
+     let expected = baseline && (!staged || !["pause","wrapper","slot"].contains(change))
+     ok(accepted==expected && e.pos==(expected ? 1:0) && a.player.pauses==0 && b.player.writes.isEmpty,"stale \(change)")
+     print("promote: \(change) -> \(accepted ? "accepted" : "skipped")")
    }
+ if !baseline {
    let e=Host(),a=e.seed(1,hls:false),b=e.cue()
    a.player.currentItem=nil
    transfer(e,b);e.release(a)
@@ -212,7 +258,7 @@ with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(swift)
     command=[os.environ.get("SWIFTC","swiftc"),"-swift-version","6","-parse-as-library",str(p)]
     command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift"))
-    if baseline: command.append(str(helper))
+    if staged: command.append(str(helper))
     exe=str(Path(d)/'run')
     subprocess.run(command+['-o',exe],check=True)
-    subprocess.run([exe]+(["--baseline"] if baseline else []),check=True,timeout=30)
+    subprocess.run([exe]+(["--baseline"] if baseline else [])+(["--staged"] if staged else []),check=True,timeout=30)
