@@ -37,7 +37,7 @@ import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
-import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
+import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
@@ -229,17 +229,22 @@ class Player {
   private snapTimer: ReturnType<typeof setInterval> | null = null
   /** Аккаунт, которому принадлежит очередь в памяти (id или 'local'); null — ещё не известен. */
   private snapAccount: string | null = null
+  private snapScope: string | undefined
+  private sameSession(account: string, scope: string | undefined): boolean {
+    return account === this.snapAccount && scope === this.snapScope && scope === settings.verifiedProfileStamp()
+  }
   private keyWaiters: Array<(key: string) => void> = []
   /** Очередь только что поднята из снимка и пользователь её ещё не трогал: серверу состояние не шлём (`saveState`) —
    *  иначе восстановленное старое состояние перезатрёт то, что успело записать другое устройство. Локальный снимок пишем. */
   private restoredUntouched = false
   private readonly snap = new SnapshotWriter({
     save: async (acc, seq, body) => {
-      const ok = await api.playerSnapshotSave(acc, seq, body)
-      markLegacyDone() // снимки пошли — старый путь больше не нужен
+      const scope = this.snapScope
+      if (!scope || !this.sameSession(acc, scope)) return false
+      const ok = await api.playerSnapshotSave(acc, seq, body, scope)
+      if (ok && this.sameSession(acc, scope)) markLegacyDone() // снимки пошли — старый путь больше не нужен
       return ok
     },
-    clear: (acc) => api.playerSnapshotClear(acc),
     account: () => this.snapAccount,
     build: (acc, seq) => this.snapshotBody(acc, seq),
     warn: (message, error) => console.warn(message, error),
@@ -521,7 +526,8 @@ class Player {
       // другой аккаунт или выход: очередь прошлого не остаётся следующему
       $effect(() => {
         const key = this.accountKey()
-        untrack(() => this.onAccountKey(key))
+        const scope = settings.verifiedProfileStamp()
+        untrack(() => this.onAccountKey(key, scope))
       })
       // меню скорости: любое изменение — сразу в звук
       $effect(() => {
@@ -1693,9 +1699,10 @@ class Player {
       || (!!a?.ended && isCutShort(t.duration_ms, a.currentTime > 0 ? a.currentTime * 1000 : this.positionMs))
     for (const cb of this.endHooks) cb(t, listened, skipped, technical)
     // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
-    if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms)) {
+    if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms) &&
+      this.snapAccount && this.snapScope && this.sameSession(this.snapAccount, this.snapScope)) {
       void api
-        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened })
+        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened }, this.snapAccount, this.snapScope)
         .catch(() => {})
     }
     this.startedAt = 0
@@ -1723,14 +1730,16 @@ class Player {
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
     if (this.restoredUntouched) return // восстановленное состояние на сервер не шлём, пока пользователь ничего не сделал
-    // длительность плеера — для «сейчас играет», если в кэше трека 0
-    void api.savePlayerState(this.state(), this.durationMs).catch(() => {})
-    // порядок и отметки автоплея — локально, отдельной настройкой (на сервер не уходит); пишем, только если изменились
-    const extra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices))
-    if (extra !== this.lastExtra) {
-      this.lastExtra = extra
-      void api.setSetting(QUEUE_EXTRA_KEY, JSON.parse(extra)).catch(() => {})
-    }
+    const owner = this.snapAccount, scope = this.snapScope
+    if (!owner || !scope || !this.sameSession(owner, scope)) return
+    // Один IPC сохраняет позицию и связанный с ней порядок под одним поколением.
+    const order = queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices)
+    const extra = JSON.stringify(order)
+    const changed = extra !== this.lastExtra
+    this.lastExtra = extra
+    void api.savePlayerState(this.state(), this.durationMs, owner, scope, changed ? order : undefined).catch(() => {
+      if (changed && this.sameSession(owner, scope) && this.lastExtra === extra) this.lastExtra = ''
+    })
   }
 
   private lastExtra = ''
@@ -1833,49 +1842,48 @@ class Player {
     return new Promise((resolve) => this.keyWaiters.push(resolve))
   }
 
-  private onAccountKey(key: string | null) {
+  private onAccountKey(key: string | null, scope: string | undefined) {
+    if (scope !== this.snapScope) {
+      void this.snap.stop()
+      this.snapScope = scope
+      this.lastExtra = ''
+    } else if (key === this.snapAccount) return
     if (!key) return
     const waiters = this.keyWaiters
     this.keyWaiters = []
     for (const resolve of waiters) resolve(key)
     const change = accountChange(this.snapAccount, key)
-    if (key === null || change === 'none' || change === 'adopt') return
-    if (change === 'keep') this.keepAcrossAccount(key)
-    else this.leaveAccount(key)
+    if (change === 'adopt' && this.initialQueue) return
+    if (change === 'reset') this.leaveAccount(key)
+    else {
+      // Вход из локальной очереди сохраняет музыку. При новой сессии того же id
+      // нужна новая последовательность номеров, старое чтение не подтверждаем.
+      void this.snap.stop()
+      this.snapAccount = key
+      if (scope) void this.resumeWriter(key, scope)
+    }
   }
 
-  /** `local → пользователь` (вошли с играющей очередью): музыка не прерывается, очередь остаётся, пишем уже под новым id. */
-  private keepAcrossAccount(next: string) {
-    const prev = this.snapAccount
-    void this.snap.stop()
-    this.snapAccount = next
-    void this.resumeWriter(next, prev)
-  }
-
-  /** `cur_seq` аккаунта из хранилища. `load` растит счётчик попыток восстановления, а это не восстановление — сбрасываем. */
-  private async storedSeq(acc: string): Promise<number | null> {
-    const load = await api.playerSnapshotLoad(acc)
-    await api.playerSnapshotRestored(acc)
+  private async storedSeq(acc: string, scope: string): Promise<number | null> {
+    const load = await api.playerSnapshotLoad(acc, scope)
+    if (this.sameSession(acc, scope)) await api.playerSnapshotRestored(acc, scope)
     return load?.cur_seq ?? null
   }
 
-  /** Открыть запись снимков под аккаунтом `acc` с номером, не меньшим уже лежащего (иначе при часах, ушедших назад,
-   *  записи молча отбрасывались бы как запоздалые). `clearPrev` — снимок прежнего ключа (его очередь переехала). */
-  private async resumeWriter(acc: string, clearPrev?: string | null) {
+  private async resumeWriter(acc: string, scope: string) {
     let seq: number | null = null
     try {
-      if (clearPrev) await api.playerSnapshotClear(clearPrev)
-      seq = await this.storedSeq(acc)
+      seq = await this.storedSeq(acc, scope)
     } catch (e) {
-      console.warn('номер снимка не прочитан', e)
+      if (this.sameSession(acc, scope)) console.warn('номер снимка не прочитан', e)
     }
-    if (this.snapAccount !== acc) return // аккаунт успел смениться ещё раз
+    if (!this.sameSession(acc, scope)) return
     this.snap.start(seq)
     this.snap.schedule()
   }
 
   /** Вышли или вошёл другой пользователь: стоп, очередь из памяти — прочь, под новым аккаунтом ничего не пишем.
-   *  Снимки прошлого стирает Rust на выходе; запись, что уже ушла, `snap` стирает сам, когда она вернётся. */
+   *  Rust очищает снимки под той же блокировкой, под которой проверяет поколение при записи. */
   private leaveAccount(next: string) {
     void this.snap.stop()
     if (this.snapTimer) clearInterval(this.snapTimer)
@@ -1883,7 +1891,7 @@ class Player {
     this.snapAccount = next
     this.beforeRoom = null
     this.resetQueueAudio()
-    void this.resumeWriter(next)
+    if (this.snapScope) void this.resumeWriter(next, this.snapScope)
   }
 
   private resetQueueAudio() {
@@ -1927,6 +1935,7 @@ class Player {
    *  снимка аккаунта (`snapshot.ts`); старое `player_state` — только при первом запуске после обновления. */
   private async restore() {
     let key: string | null = null
+    let scope: string | undefined
     let startedEarly = false
     let lastSeq: number | null = null
     try {
@@ -1955,36 +1964,39 @@ class Player {
       const { mode, clearSnapshot } = profileRestoreMode(baseMode, settings.hasProfileOverride('general.restore')
         ? settings.get('general.restore') : undefined, proved)
       this.snapAccount = key
+      scope = this.snapScope = settings.verifiedProfileStamp()
+      if (!scope) return
       // что-то уже запустили, пока ждали аккаунт — не перебиваем
       startedEarly = !!this.current
       if (mode === 'none') {
-        if (clearSnapshot) await api.playerSnapshotClear(key) // только обычное подтверждённое «Ничего», не локальный импорт
+        if (clearSnapshot) await api.playerSnapshotClear(key, scope) // только обычное подтверждённое «Ничего», не локальный импорт
         return
       }
       if (startedEarly) {
-        lastSeq = await this.storedSeq(key)
+        lastSeq = await this.storedSeq(key, scope)
         return
       }
-      const load = await api.playerSnapshotLoad(key)
+      const load = await api.playerSnapshotLoad(key, scope)
+      if (!this.sameSession(key, scope)) return
       lastSeq = load?.cur_seq ?? null
       const picked = pickSnapshot(load, key)
       if (picked.clear) {
         lastSeq = null
-        if (proved) await api.playerSnapshotClear(key)
+        if (proved) await api.playerSnapshotClear(key, scope)
         return
       }
-      if (this.snapAccount !== key) return
+      if (!this.sameSession(key, scope)) return
       // пользователь успел запустить своё, пока читали, — не перебиваем, но попытка всё равно дошла до конца
       if (!this.current) {
         if (picked.snapshot) await this.applySnapshot(picked.snapshot, mode)
         else if (useLegacyRestore(load, legacyDone())) await this.applyLegacy(mode, key)
       }
-      if (load && this.snapAccount === key) await api.playerSnapshotRestored(key)
+      if (load && this.sameSession(key, scope)) await api.playerSnapshotRestored(key, scope)
     } catch {
       // вне приложения (npm run dev) — просто пустой плеер; сбой посреди восстановления счётчик попыток не сбрасывает
     } finally {
-      markLegacyDone() // после первой же попытки восстановления (любой исход) старый путь закрыт
-      if (key !== null && this.snapAccount === key) {
+      if (key !== null && scope && this.sameSession(key, scope)) {
+        markLegacyDone()
         this.snap.start(lastSeq)
         if (startedEarly) this.snap.schedule()
       }
@@ -1993,9 +2005,10 @@ class Player {
 
   /** Поднять очередь из снимка на паузе: недоступный текущий — ближайший доступный, остальная очередь цела. */
   private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined) {
+    const scope = this.snapScope
     // в офлайне играет только то, что есть на диске (зеркало `offline` ещё может не прогрузиться)
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
-    if (this.current || this.snapAccount !== body.account) return
+    if (this.current || !this.sameSession(body.account, scope)) return
     const { order, pos } = orderOf(body)
     const playable = (t: Track) => (offRefs ? offRefs.has(t.ref) : t.available !== false)
     const q = restorableQueue(body.tracks, order, pos, !!offRefs, playable)
@@ -2029,12 +2042,14 @@ class Player {
 
   /** Первый запуск после обновления (снимков ещё не было): прежний путь через `player_state` и `queue_extra`. */
   private async applyLegacy(mode: RestoreMode | null | undefined, account: string) {
-    const [saved, extra] = await Promise.all([api.loadPlayerState(), api.getSetting<QueueExtra>(QUEUE_EXTRA_KEY)])
-    if (!saved || !saved.tracks.length || this.current || this.snapAccount !== account) return
+    const scope = this.snapScope
+    const saved = await api.loadPlayerState(account, scope)
+    const extra = saved?.extra ?? null
+    if (!saved || !saved.tracks.length || this.current || !this.sameSession(account, scope)) return
     const { state } = saved
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
     // Пользователь мог выбрать трек или сменить аккаунт, пока читали офлайн-кэш.
-    if (this.current || this.snapAccount !== account) return
+    if (this.current || !this.sameSession(account, scope)) return
     let tracks = offRefs ? saved.tracks.filter((t) => offRefs.has(t.ref)) : saved.tracks
     if (mode === 'track') tracks = tracks.filter((t) => t.ref === state.ref).slice(0, 1)
     if (!tracks.length) return

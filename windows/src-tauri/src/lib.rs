@@ -126,7 +126,7 @@ pub fn run() {
       // Локальная база: %APPDATA%/com.folzy.sonar/sonar.db
       let dir = app.path().app_data_dir()?;
       std::fs::create_dir_all(&dir)?;
-      let db = store::Store::open(&dir.join("sonar.db"))?;
+      let db = account::startup_library(store::Store::open(&dir.join("sonar.db"))?)?;
       // офлайн-режим — первым, до любой сетевой задачи (docs/OFFLINE.md §4.1)
       offline::set_on(offline::from_setting(db.setting(offline::KEY)));
 

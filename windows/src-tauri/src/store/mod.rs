@@ -371,6 +371,9 @@ pub struct Store {
   /// Копия настроек рядом с базой (`settings-backup.json`): таблица настроек оказалась пустой —
   /// настройки восстанавливаются из неё (жалоба владельца 2026-11-16: «после обновления слетели»).
   backup: Option<std::path::PathBuf>,
+  /// У дополнительной базы — путь к исходной и её первая подтверждённая область.
+  /// Файл исходной базы остаётся на месте даже после входа на другом сервере.
+  primary_library: Option<(std::path::PathBuf, String)>,
 }
 
 impl Store {
@@ -402,7 +405,7 @@ impl Store {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
       db.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
     }
-    let store = Self { db, lyrics_jobs: Default::default(), backup: None };
+    let store = Self { db, lyrics_jobs: Default::default(), backup: None, primary_library: None };
     // у устройства свой id (журнал волны и синк знают, откуда событие); старые события — с него же
     let device = store.device_id()?;
     store.db.execute("UPDATE wave_events SET device_id = ?1 WHERE device_id = ''", [&device])?;
@@ -595,6 +598,17 @@ impl Store {
     self.db.execute("DELETE FROM settings WHERE user_id = ?1 AND key IN ('wave.discovery','wave.track_language','wave.genre')", [LOCAL_USER])?;
     self.backup_settings();
     Ok(())
+  }
+
+  /// Адрес и глобальный офлайн читаются из исходной базы ещё до выбора пользователя.
+  pub(crate) fn set_device_option(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+    if matches!(key, "sync.server" | crate::offline::KEY) && let Some((path, first)) = &self.primary_library {
+      if !path.is_file() { anyhow::bail!("исходная медиатека недоступна") }
+      let primary = Self::open(path)?;
+      if !primary.sync_owner_matches(first)? { anyhow::bail!("исходная медиатека сменилась") }
+      primary.set_setting(key, value)?;
+    }
+    self.set_setting(key, value)
   }
 
   pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {

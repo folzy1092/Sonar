@@ -12,6 +12,7 @@ import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
 import type { Via } from './fallback'
 import type { ImportHead, ImportProgress, ImportResult } from './import'
+import type { QueueExtra } from '../player/queue'
 import type { SnapshotLoad } from '../player/snapshot'
 
 /** Короткий id сервиса (lib/services): параметр `src` поиска, корень префикса ref. */
@@ -575,23 +576,24 @@ export const api = {
   saveImage: (name: string, title: string, pngBase64: string) =>
     call<string | null>('save_image', { name, title, pngBase64 }),
   /** `durationMs` — длительность, которую знает плеер: уходит в «сейчас играет», если в кэше трека 0. */
-  savePlayerState: (state: PlayerState, durationMs?: number) =>
-    call<void>('save_player_state', { state, durationMs: durationMs && durationMs > 0 ? Math.round(durationMs) : null }),
+  savePlayerState: (state: PlayerState, durationMs: number, account: string, scopeToken: string, extra?: QueueExtra) =>
+    call<void>('save_player_state', { state, account, scopeToken, extra, durationMs: durationMs && durationMs > 0 ? Math.round(durationMs) : null }),
   /** Обложка и длительность по ref (`sc:` / `ym:`), найденное — сразу в кэш (commands.rs `fill_tracks`).
    *  `failed` — не спросились (сеть, ключи), их можно спросить снова. */
   fillTracks: (refs: string[]) => call<{ tracks: Track[]; failed: string[] }>('fill_tracks', { refs }),
-  loadPlayerState: () => call<{ state: PlayerState; tracks: Track[] } | null>('load_player_state'),
+  loadPlayerState: (account: string, scopeToken: string | undefined) =>
+    call<{ state: PlayerState; tracks: Track[]; extra?: QueueExtra | null } | null>('load_player_state', { account, scopeToken }),
   /** Локальный снимок очереди для восстановления после аварии (player/snapshot.ts, Rust `player_snapshot_*`).
    *  `false` — запоздалая запись (номер не больше сохранённого), ничего не записано. */
-  playerSnapshotSave: (account: string, seq: number, body: string) =>
-    call<boolean>('player_snapshot_save', { account, seq, body }),
+  playerSnapshotSave: (account: string, seq: number, body: string, scopeToken: string) =>
+    call<boolean>('player_snapshot_save', { account, seq, body, scopeToken }),
   /** Ячейки с битой контрольной суммой — null; `attempts` — счётчик до увеличения (команда сама +1). */
-  playerSnapshotLoad: (account: string) => call<SnapshotLoad | null>('player_snapshot_load', { account }),
+  playerSnapshotLoad: (account: string, scopeToken: string) => call<SnapshotLoad | null>('player_snapshot_load', { account, scopeToken }),
   /** Восстановление дошло до конца — счётчик попыток в 0. */
-  playerSnapshotRestored: (account: string) => call<void>('player_snapshot_restored', { account }),
-  playerSnapshotClear: (account?: string) => call<void>('player_snapshot_clear', { account: account ?? null }),
-  recordPlay: (play: { ref: string; artist: string; context: string | null; played_at: number; listened_ms: number }) =>
-    call<void>('record_play', { play }),
+  playerSnapshotRestored: (account: string, scopeToken: string) => call<void>('player_snapshot_restored', { account, scopeToken }),
+  playerSnapshotClear: (account: string, scopeToken: string) => call<void>('player_snapshot_clear', { account, scopeToken }),
+  recordPlay: (play: { ref: string; artist: string; context: string | null; played_at: number; listened_ms: number }, account: string, scopeToken: string) =>
+    call<void>('record_play', { play, account, scopeToken }),
 
   searchMore: (q: string, src: Source, limit = 12) => call<SearchMore>('search_more', { q, src, limit }),
   artistPage: (artistRef: string) => call<{ artist: Artist; top: Track[]; albums: Album[] }>('artist_page', { artistRef }),

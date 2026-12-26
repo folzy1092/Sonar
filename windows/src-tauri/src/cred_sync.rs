@@ -40,7 +40,7 @@ pub(crate) struct Session<'a> {
 
 impl Session<'static> {
   fn matching(db: &Mutex<Store>) -> Option<Self> {
-    Some(Self { reviews: &PROFILE_REVIEWS, stamp: crate::sync::matching_session(db)? })
+    Some(Self { reviews: &PROFILE_REVIEWS, stamp: crate::sync::credential_session(db)? })
   }
 }
 

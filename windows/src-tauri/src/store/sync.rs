@@ -186,6 +186,96 @@ impl Store {
     Ok(())
   }
 
+  pub(crate) fn primary_library_active(&self) -> bool {
+    self.primary_library.is_none()
+  }
+
+  /// Только под общей блокировкой смены профиля. Собираем новую базу целиком до замены.
+  /// Первому подтверждённому владельцу оставляем его старые данные и путь без миграции.
+  /// У гостя после выхода собственная база. Ошибка открытия не даёт доступа к текущей.
+  pub(crate) fn prepare_library(&self, tag: Option<&str>) -> Result<Option<Self>> {
+    if let Some(t) = tag && (t.len() != 64 || !t.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())) {
+      anyhow::bail!("неизвестная область медиатеки")
+    }
+    let active = self.state("library_owner_v1")?;
+    if active.as_deref() == tag || (active.is_none() && self.primary_library_active()) {
+      return Ok(None)
+    }
+    let (root, first) = if let Some(home) = &self.primary_library {
+      home.clone()
+    } else {
+      let root = self.db.path().filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("нет пути медиатеки"))?;
+      (std::path::PathBuf::from(root), active.unwrap())
+    };
+    let primary = tag == Some(first.as_str());
+    let path = if primary {
+      root.clone()
+    } else {
+      let dir = root.with_file_name("libraries").join(tag.unwrap_or("guest"));
+      std::fs::create_dir_all(&dir)?;
+      dir.join("sonar.db")
+    };
+    // Утерянный основной файл не создаём молча поверх отсутствующего.
+    if primary && !path.is_file() { anyhow::bail!("исходная медиатека недоступна") }
+    let mut next = Self::open(&path)?;
+    if !primary { next.primary_library = Some((root, first)) }
+    match tag {
+      Some(t) => next.bind_sync_owner(t)?,
+      None if next.state("library_owner_v1")?.is_some() => anyhow::bail!("неверная гостевая медиатека"),
+      None => {}
+    }
+    // Настройки, черновики, идентификатор устройства, история и резервная копия — раздельные.
+    // Адрес и сетевой режим должны оставаться теми же, что у уже начатой авторизации.
+    for key in ["sync.server", crate::offline::KEY] {
+      let value = self.setting(key)?;
+      let prev = next.setting(key)?;
+      if value != prev {
+        let value = value.unwrap_or_else(|| if key == crate::offline::KEY { serde_json::json!(false) } else { serde_json::Value::Null });
+        next.set_setting(key, &value)?;
+      }
+    }
+    Ok(Some(next))
+  }
+
+  pub(crate) fn select_library(&mut self, tag: Option<&str>) -> Result<()> {
+    if let Some(next) = self.prepare_library(tag)? { *self = next; }
+    else if let Some(t) = tag { self.bind_sync_owner(t)?; }
+    Ok(())
+  }
+
+  /// При уже состоявшемся выходе нельзя оставить читаемой прежнюю базу, даже если
+  /// не хватает места на новую. Запись в запасную базу отклоняем явно. При следующем
+  /// успешном выборе открываем настоящий файл с диска.
+  pub(crate) fn select_or_isolate(&mut self, tag: Option<&str>) -> Result<()> {
+    let Err(error) = self.select_library(tag) else { return Ok(()) };
+    let home = self.primary_library.clone().or_else(|| {
+      Some((self.db.path()?.into(), self.state("library_owner_v1").ok()??))
+    });
+    let mut isolated = Self::init(rusqlite::Connection::open_in_memory()?)?;
+    isolated.primary_library = home;
+    for key in ["sync.server", crate::offline::KEY] {
+      if let Ok(Some(value)) = self.setting(key) { isolated.set_setting(key, &value)?; }
+    }
+    isolated.set_state("library_owner_v1", "unavailable")?;
+    isolated.db.execute_batch("PRAGMA query_only=ON")?;
+    *self = isolated;
+    Err(error)
+  }
+
+  /// При отказе локального входа привязку старой базы откатываем вместе с ним.
+  pub(crate) fn install_library(&mut self, tag: &str, save: impl FnOnce() -> Result<()>) -> Result<()> {
+    if let Some(prepared) = self.prepare_library(Some(tag))? {
+      save()?;
+      *self = prepared;
+      return Ok(())
+    }
+    let tx = self.db.unchecked_transaction()?;
+    self.bind_sync_owner(tag)?;
+    save()?;
+    tx.commit()?;
+    Ok(())
+  }
+
   pub(crate) fn sync_success(&self, at: i64) -> Result<()> {
     self.set_state("server_success_ms", &at.to_string())
   }
@@ -1264,5 +1354,53 @@ mod playlist_apply_tests {
     assert_eq!(s.playlists().unwrap().len(), 1);
     let ids: Vec<String> = s.playlist("pl").unwrap().unwrap().tracks.unwrap().into_iter().map(|t| t.item_id).collect();
     assert_eq!(ids, ["i1", "i2"]);
+  }
+}
+
+
+#[cfg(test)]
+mod library_files {
+  use super::*;
+  #[test]
+  fn owner_is_installed_only_after_success_and_guest_isolated_even_on_disk_error() {
+    let dir = std::env::temp_dir().join(new_id("sonar-guest"));
+    std::fs::create_dir(&dir).unwrap();
+    let mut db = Store::open(&dir.join("sonar.db")).unwrap();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    assert!(db.install_library("../unknown", || panic!()).is_err());
+    assert!(db.install_library(&b, || anyhow::bail!("cancelled")).is_err());
+    assert!(db.primary_library_active() && db.sync_owner_matches(&a).unwrap());
+    db.install_library(&a, || Ok(())).unwrap();
+    db.set_setting("sync.server", &json!("https://example.invalid/api")).unwrap();
+    db.set_setting(crate::offline::KEY, &json!(true)).unwrap();
+    db.set_like("sc:1", true).unwrap();
+    let block = dir.join("libraries");
+    std::fs::write(&block, b"occupied").unwrap();
+    assert!(db.install_library(&b, || panic!()).is_err());
+    assert_eq!(db.likes("track").unwrap().len(), 1);
+    assert!(db.select_or_isolate(None).is_err());
+    assert!(db.likes("track").unwrap().is_empty());
+    assert!(db.set_like("sc:2", true).is_err());
+    assert!(!db.sync_owner_matches(&a).unwrap());
+    std::fs::remove_file(block).unwrap();
+    db.select_or_isolate(None).unwrap();
+    assert!(!db.primary_library_active());
+    db.set_like("sc:3", true).unwrap();
+    assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(true)));
+    db.set_device_option(crate::offline::KEY, &json!(false)).unwrap();
+    assert!(db.install_library(&b, || anyhow::bail!("cancelled")).is_err());
+    assert_eq!(db.likes("track").unwrap()[0].0, "sc:3");
+    db.install_library(&b, || Ok(())).unwrap();
+    assert!(db.likes("track").unwrap().is_empty());
+    assert!(!db.primary_library_active());
+    db.install_library(&a, || Ok(())).unwrap();
+    assert!(db.primary_library_active());
+    assert_eq!(db.likes("track").unwrap()[0].0, "sc:1");
+    drop(db);
+    let db = Store::open(&dir.join("sonar.db")).unwrap();
+    assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(false)));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
   }
 }

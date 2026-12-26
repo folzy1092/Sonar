@@ -105,7 +105,7 @@ pub struct SyncStatus {
 
 // В sync_state хранится только локальная отметка области из нативного профиля.
 // В интерфейс попадает лишь номер поколения, без адреса сервера и id пользователя.
-fn owner_tag(key: Option<&str>) -> Option<String> {
+pub(crate) fn owner_tag(key: Option<&str>) -> Option<String> {
   key.filter(|s| !s.is_empty() && *s != "guest").map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
 }
 
@@ -119,13 +119,20 @@ pub(crate) fn matching_session(db: &Mutex<Store>) -> Option<String> {
   }).ok().flatten()
 }
 
-pub(crate) fn remember_owner(store: &Mutex<Store>, key: &str) {
-  if let Some(tag) = owner_tag(Some(key)) {
-    // Первая подтверждённая сессия после обновления. Другой вход не перепривязывает очередь.
-    if let Ok(db) = store.lock() {
-      let _ = db.bind_sync_owner(&tag);
-    }
-  }
+/// Подключения музыкальных сервисов в Core пока общие для установки.
+/// Не переносим их через обмен другого аккаунта, даже если у него уже своя библиотека.
+pub(crate) fn credential_session(db: &Mutex<Store>) -> Option<String> {
+  PROFILE_REVIEWS.with_runtime_owner(|key, stamp| {
+    let matches = owner_tag(key).is_some_and(|tag| {
+      db.lock().ok().is_some_and(|s| s.primary_library_active() && s.sync_owner_matches(&tag).unwrap_or(false))
+    });
+    Ok(matches.then(|| stamp.to_owned()))
+  }).ok().flatten()
+}
+
+#[cfg(test)]
+fn remember_owner(store: &Mutex<Store>, key: &str) {
+  store.lock().unwrap().select_library(owner_tag(Some(key)).as_deref()).unwrap();
 }
 
 fn current_status(db: &Store, key: Option<&str>, session: &str) -> Result<SyncStatus> {
@@ -1303,7 +1310,6 @@ mod tests {
     }
     {
       let db = Mutex::new(Store::open(&path).unwrap());
-      remember_owner(&db, "owner-B");
       let s = db.lock().unwrap();
       assert!(s.bind_sync_owner(&owner_tag(Some("owner-B")).unwrap()).is_err());
       assert_eq!(s.pulled_rev().unwrap(), 150);
@@ -1311,6 +1317,59 @@ mod tests {
       s.bind_sync_owner(&owner_tag(Some("owner-A")).unwrap()).unwrap();
       assert_eq!(s.sync_queue_sizes().unwrap(), (1, 1, 0));
     }
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn owner_switch_does_not_mix_list_fields_or_pending_changes() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(crate::store::new_id("sonar-owners"));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("sonar.db");
+    let db = Mutex::new(Store::open(&path).unwrap());
+    remember_owner(&db, "owner-A");
+    let id = {
+      let mut a = db.lock().unwrap();
+      a.set_setting("sync.server", &json!("https://tests.invalid/api")).unwrap();
+      a.set_setting("player.queue_extra", &json!({"name": "private-A"})).unwrap();
+      a.set_like("sc:1", true).unwrap();
+      a.set_pulled_rev(150).unwrap();
+      a.create_playlist("Alpha", &["sc:1".into(), "sc:1".into()], None).unwrap()
+    };
+    remember_owner(&db, "owner-B");
+    {
+      let mut b = db.lock().unwrap();
+      assert!(b.playlist(&id).unwrap().is_none());
+      assert!(b.setting("player.queue_extra").unwrap().is_none());
+      assert_eq!(b.setting("sync.server").unwrap(), Some(json!("https://tests.invalid/api")));
+      assert!(b.likes("track").unwrap().is_empty());
+      assert_eq!(b.pulled_rev().unwrap(), 0);
+      b.update_playlist(&id, Some("Late from B"), None).ok();
+      b.create_playlist("Bravo", &["sc:2".into()], None).unwrap();
+      b.set_like("sc:1", false).unwrap();
+      b.add_play(&Play { ref_: "sc:2".into(), artist: "B".into(), context: None, played_at: now_ms(), listened_ms: 90_000 }).unwrap();
+    }
+    remember_owner(&db, "owner-A");
+    {
+      let mut a = db.lock().unwrap();
+      a.add_to_playlist(&id, &["sc:3".into()], false).unwrap();
+      assert_eq!(a.playlists().unwrap().len(), 1);
+      assert_eq!(a.playlist(&id).unwrap().unwrap().name, "Alpha");
+      assert_eq!(a.likes("track").unwrap()[0].0, "sc:1");
+      assert_eq!(a.pulled_rev().unwrap(), 150);
+      assert_eq!(a.sync_queue_sizes().unwrap().1, 0);
+      assert_eq!(a.setting("player.queue_extra").unwrap(), Some(json!({"name": "private-A"})));
+    }
+    drop(db);
+    let db = Mutex::new(Store::open(&path).unwrap());
+    remember_owner(&db, "owner-B");
+    {
+      let b = db.lock().unwrap();
+      assert_eq!(b.sync_queue_sizes().unwrap().1, 1);
+      assert_eq!(b.playlists().unwrap()[0].name, "Bravo");
+      assert!(b.setting("player.queue_extra").unwrap().is_none());
+    }
+    drop(db);
     std::fs::remove_dir_all(dir).unwrap();
   }
 

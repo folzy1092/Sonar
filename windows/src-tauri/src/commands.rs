@@ -488,36 +488,45 @@ pub fn cache_tracks(db: State<'_, Db>, tracks: Vec<Track>) -> Res<()> {
   db.0.lock().unwrap().upsert_tracks(&tracks).map_err(err)
 }
 
-/// `duration_ms` — длительность, которую знает плеер (у перенесённого трека в кэше 0): уходит в «сейчас играет».
+fn with_player<T>(db: &Db, account: &str, scope_token: &str, run: impl FnOnce(&Store) -> anyhow::Result<T>) -> Res<T> {
+  crate::settings_profile::PROFILE_REVIEWS.with_player(scope_token, account, || {
+    run(&db.0.lock().unwrap()).map_err(err)
+  }).map_err(|_| "Сессия сменилась — повтори".to_string())?
+}
+
+/// Порядок и позиция относятся к тому же входу, что и запрос «сейчас играет».
 #[tauri::command]
-pub fn save_player_state(app: tauri::AppHandle, db: State<'_, Db>, state: PlayerState, duration_ms: Option<u64>) -> Res<()> {
-  db.0.lock().unwrap().save_player_state(&state).map_err(err)?;
-  crate::now_push::spawn(app, state, duration_ms);
+pub fn save_player_state(app: tauri::AppHandle, db: State<'_, Db>, state: PlayerState, duration_ms: Option<u64>,
+  account: String, scope_token: String, extra: Option<serde_json::Value>) -> Res<()> {
+  with_player(&db, &account, &scope_token, |s| {
+    s.save_player_state(&state)?;
+    if let Some(value) = &extra { s.set_setting("player.queue_extra", value)?; }
+    Ok(())
+  })?;
+  crate::now_push::spawn(app, state, duration_ms, scope_token);
   Ok(())
 }
 
-/// Снимок плеера для восстановления после аварии (docs/RELIABILITY_7.md): `false` — запись запоздала.
 #[tauri::command(async)]
-pub fn player_snapshot_save(db: State<'_, Db>, account: String, seq: u64, body: String) -> Res<bool> {
-  db.0.lock().unwrap().snapshot_save(&account, seq, &body).map_err(err)
+pub fn player_snapshot_save(db: State<'_, Db>, account: String, scope_token: String, seq: u64, body: String) -> Res<bool> {
+  with_player(&db, &account, &scope_token, |s| s.snapshot_save(&account, seq, &body))
 }
 
-/// Обе ячейки снимка и счётчик попыток (значение до увеличения; вызов сам прибавляет 1).
+/// Чтение увеличивает счётчик попыток. Проверка входа нужна и здесь.
 #[tauri::command(async)]
-pub fn player_snapshot_load(db: State<'_, Db>, account: String) -> Res<SnapshotLoad> {
-  db.0.lock().unwrap().snapshot_load(&account).map_err(err)
+pub fn player_snapshot_load(db: State<'_, Db>, account: String, scope_token: String) -> Res<SnapshotLoad> {
+  with_player(&db, &account, &scope_token, |s| s.snapshot_load(&account))
 }
 
-/// Восстановление удалось — счётчик попыток в ноль.
 #[tauri::command(async)]
-pub fn player_snapshot_restored(db: State<'_, Db>, account: String) -> Res<()> {
-  db.0.lock().unwrap().snapshot_restored(&account).map_err(err)
+pub fn player_snapshot_restored(db: State<'_, Db>, account: String, scope_token: String) -> Res<()> {
+  with_player(&db, &account, &scope_token, |s| s.snapshot_restored(&account))
 }
 
-/// Стереть снимки одного аккаунта или (без аргумента) всех.
+/// Общая очистка доступна только нативному выходу.
 #[tauri::command(async)]
-pub fn player_snapshot_clear(db: State<'_, Db>, account: Option<String>) -> Res<()> {
-  db.0.lock().unwrap().snapshot_clear(account.as_deref()).map_err(err)
+pub fn player_snapshot_clear(db: State<'_, Db>, account: String, scope_token: String) -> Res<()> {
+  with_player(&db, &account, &scope_token, |s| s.snapshot_clear(Some(&account)))
 }
 
 /// Сколько ref берём за один вызов `fill_tracks` (фронт шлёт пачки по 20).
@@ -543,20 +552,23 @@ pub async fn fill_tracks(core: State<'_, Arc<Core>>, db: State<'_, Db>, refs: Ve
 pub struct Restored {
   state: PlayerState,
   tracks: Vec<Track>,
+  extra: Option<serde_json::Value>,
 }
 
 /// Последнее состояние плеера + треки очереди из кэша (для «Восстановления при запуске»).
 #[tauri::command]
-pub fn load_player_state(db: State<'_, Db>) -> Res<Option<Restored>> {
-  let store = db.0.lock().unwrap();
-  let Some(state) = store.player_state().map_err(err)? else { return Ok(None) };
-  let tracks = store.tracks(&state.queue).map_err(err)?;
-  Ok(Some(Restored { state, tracks }))
+pub fn load_player_state(db: State<'_, Db>, account: String, scope_token: String) -> Res<Option<Restored>> {
+  with_player(&db, &account, &scope_token, |store| {
+    let Some(state) = store.player_state()? else { return Ok(None) };
+    let tracks = store.tracks(&state.queue)?;
+    let extra = store.setting("player.queue_extra")?;
+    Ok(Some(Restored { state, tracks, extra }))
+  })
 }
 
 #[tauri::command]
-pub fn record_play(db: State<'_, Db>, play: Play) -> Res<()> {
-  db.0.lock().unwrap().add_play(&play).map_err(err)
+pub fn record_play(db: State<'_, Db>, play: Play, account: String, scope_token: String) -> Res<()> {
+  with_player(&db, &account, &scope_token, |s| s.add_play(&play))
 }
 
 #[tauri::command]
@@ -608,7 +620,7 @@ pub fn set_setting(
     // Смена origin инвалидирует уже показанное подтверждение и идет под тем же
     // замком, что нативный commit профиля. Обычная запись настроек не меняется.
     return crate::settings_profile::PROFILE_REVIEWS.session_update(||{
-      let written=db.0.lock().unwrap().set_setting(&key,&value).map_err(err);
+      let written=db.0.lock().unwrap().set_device_option(&key,&value).map_err(err);
       let owner=written.is_ok().then(||{
         crate::account::profile_origin_changed();
         crate::settings_profile_v2_scope::Owner::Unknown
@@ -662,7 +674,7 @@ pub fn set_setting(
   }
   {
     let store = db.0.lock().unwrap();
-    store.set_setting(&key, &value).map_err(err)?;
+    store.set_device_option(&key, &value).map_err(err)?;
     // Keep write and native effect ordered, including rapid Ctrl +/- keystrokes.
     // Profile edits have their own scoped transaction and apply_profile_runtime.
     if key == "appearance.scale_window" {
