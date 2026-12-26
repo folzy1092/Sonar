@@ -48,7 +48,7 @@ import com.folzy.sonar.ui.theme.Theme
 /** Existing readable foreground inks; backgrounds now follow selected artwork material. */
 internal val PlayerMatteInk: Color @Composable @ReadOnlyComposable get() = Theme.text
 internal val PlayerMatteSecondary: Color @Composable @ReadOnlyComposable
-    get() = if (Theme.tokens.light) Color(0xFF353535) else Color(0xFFCECECE)
+    get() = Color(PlayerSurfacePolicy.secondaryInk(Theme.tokens.light).argb)
 
 internal val QueueFooterTouchHeight = 48.dp
 private val QueueFooterWidth = 188.dp

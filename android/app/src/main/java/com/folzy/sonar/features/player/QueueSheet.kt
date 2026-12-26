@@ -30,7 +30,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -50,6 +50,7 @@ import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
 import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.components.TrackRowColors
 import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -63,8 +64,15 @@ import kotlinx.coroutines.flow.map
 // меню («Следующим», «В конец», «Убрать») и свайп влево — убрать. «Сохранить очередь», «Авто похожие» и
 // перемешивание в шапке листа iPhone — не в этом этапе. Менять в обоих местах: состав разделов, прозрачность «Ранее».
 
-private const val HISTORY_ALPHA = 0.55f
+private const val HISTORY_COVER_ALPHA = 0.55f
 private val SwipeIconSide = 22.dp
+
+/** В «Ранее» приглушены обложка и название. Исполнитель и время сохраняют контраст очереди. */
+internal fun queueRowColors(light: Boolean, history: Boolean): TrackRowColors {
+    val secondary = Color(PlayerSurfacePolicy.secondaryInk(light).argb)
+    return if (history) TrackRowColors(secondary, title = secondary, coverAlpha = HISTORY_COVER_ALPHA)
+    else TrackRowColors(secondary)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +90,8 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     val current = state.current
     val realMenu = LocalTrackMenu.current
     val dense = LocalTypeGrid.current.enabled
+    val colors = queueRowColors(Theme.tokens.light, history = false)
+    val historyColors = queueRowColors(Theme.tokens.light, history = true)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = QueueLogic.currentSectionIndex(history.size))
     val historyKeys = QueueLogic.keys(history.map { it.ref }, "h")
     val upcomingKeys = QueueLogic.keys(upcoming.map { it.ref }, "u")
@@ -110,12 +120,13 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     item(key = "header-history") { SectionTitle(title(t("Ранее"), 0)) }
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
                         if (index > 0 && origins.startsGroup(index)) SectionTitle(t(origins.labelAt(index)))
-                        TrackRow(track, dense = dense, onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) }, modifier = Modifier.alpha(HISTORY_ALPHA))
+                        TrackRow(track, dense = dense, colors = historyColors,
+                            onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) })
                     }
                 }
                 if (current != null) {
                     item(key = "header-current") { SectionTitle(title(t("Сейчас играет"), state.pos)) }
-                    item(key = "current") { TrackRow(current, onClick = {}, playing = true, dense = dense) }
+                    item(key = "current") { TrackRow(current, onClick = {}, playing = true, dense = dense, colors = colors) }
                 }
                 if (upcoming.isNotEmpty()) {
                     item(key = "header-upcoming") { SectionTitle(title(t("Далее"), state.pos + 1)) }
@@ -125,6 +136,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                         key(state.queueLayoutEpoch, state.pos) {
                             UpcomingRow(
                                 track = track,
+                                colors = colors,
                                 offset = index,
                                 count = upcoming.size,
                                 player = player,
@@ -156,7 +168,7 @@ private fun SectionTitle(text: String) {
     Text(
         text = text,
         style = if (dense) TypeScale.body.style(FontWeight.Bold) else TypeScale.small.style(FontWeight.SemiBold),
-        color = Theme.textSecondary,
+        color = PlayerMatteSecondary,
         modifier = Modifier.semantics { heading() }
             .padding(horizontal = if (dense) 0.dp else Sp.gutter)
             .padding(top = if (dense) Sp.s2 else Sp.s4, bottom = Sp.s1),
@@ -168,6 +180,7 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun UpcomingRow(
     track: Track,
+    colors: TrackRowColors,
     offset: Int,
     count: Int,
     player: PlayerController,
@@ -206,6 +219,7 @@ private fun UpcomingRow(
             CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
                 TrackRow(
                     track,
+                    colors = colors,
                     dense = LocalTypeGrid.current.enabled,
                     onClick = { player.jumpToQueueRow(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch) },
                     modifier = Modifier.semantics {

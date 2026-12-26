@@ -18,6 +18,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -69,6 +71,14 @@ fun interface TrackMenuOpener {
 /** Нет хоста (превью) — у строки нет ни «⋯», ни долгого нажатия. */
 val LocalTrackMenu = staticCompositionLocalOf<TrackMenuOpener?> { null }
 
+/** На цветном фоне обложки у подписей свой контраст. Обычные списки сохраняют цвета темы. */
+data class TrackRowColors(
+    val secondary: Color,
+    val duration: Color = secondary,
+    val title: Color? = null,
+    val coverAlpha: Float = 1f,
+)
+
 /**
  * @param playing идёт ли этот трек — название акцентом.
  * @param dense сетка Главной и очереди с областью нажатия не меньше 48 dp.
@@ -81,6 +91,7 @@ fun TrackRow(
     modifier: Modifier = Modifier,
     playing: Boolean = false,
     dense: Boolean = false,
+    colors: TrackRowColors? = null,
     onRemove: (() -> Unit)? = null,
 ) {
     val rowHeight = if (dense) TypeGrid.rowMinHeight else RowMinHeight
@@ -88,6 +99,7 @@ fun TrackRow(
     val removed = isRemoved(track.ref)
     val badge = rememberTrackBadge(track.ref)
     val rowAlpha = rememberRowAlpha(track.ref, track.available)
+    val secondary = colors?.secondary ?: Theme.textSecondary
     val menu = LocalTrackMenu.current
     val haptics = LocalHapticFeedback.current
     val openMenu: (() -> Unit)? = menu?.let { opener -> { opener.open(track, onRemove) } }
@@ -116,7 +128,10 @@ fun TrackRow(
             horizontalArrangement = Arrangement.spacedBy(if (dense) TypeGrid.rowGap else Sp.s3),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverImage(track.coverUrl, if (dense) TypeGrid.rowCover else TrackCoverSide, CoverRadius)
+            CoverImage(
+                track.coverUrl, if (dense) TypeGrid.rowCover else TrackCoverSide, CoverRadius,
+                modifier = Modifier.alpha(colors?.coverAlpha ?: 1f),
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TrackBadgeView(badge)
@@ -131,18 +146,18 @@ fun TrackRow(
                     Text(
                         text = track.title,
                         style = if (dense) TypeGrid.rowTitle else TypeScale.body.style(FontWeight.Medium),
-                        color = if (playing) Theme.accent else Theme.text,
+                        color = colors?.title ?: if (playing) Theme.accent else Theme.text,
                         maxLines = if (multiline) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (track.explicit) ExplicitBadge()
+                    if (track.explicit) ExplicitBadge(secondary)
                     Text(
                         text = track.artist,
                         style = TypeScale.small.style(),
-                        color = Theme.textSecondary,
+                        color = secondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -151,24 +166,24 @@ fun TrackRow(
             Text(
                 text = formatDuration(track.durationMs),
                 style = TypeScale.meta.style(mono = true),
-                color = if (dense) Theme.textSecondary else Theme.textTertiary,
+                color = colors?.duration ?: if (dense) Theme.textSecondary else Theme.textTertiary,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = DurationMinWidth),
             )
         }
-        if (openMenu != null) MoreButton(openMenu)
+        if (openMenu != null) MoreButton(openMenu, secondary)
     }
 }
 
 /** «⋯» справа: то же меню, что у долгого нажатия. */
 @Composable
-private fun MoreButton(onClick: () -> Unit) {
+private fun MoreButton(onClick: () -> Unit, tint: Color) {
     Box(Modifier.size(MoreWidth, MoreHeight).pressable(scale = 0.85f, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(
             painterResource(R.drawable.ic_more_h),
             contentDescription = t("Меню трека"),
-            tint = Theme.textSecondary,
+            tint = tint,
             modifier = Modifier.size(MoreIconSide),
         )
     }
@@ -184,9 +199,9 @@ private fun isRemoved(ref: String): Boolean {
 
 /** Квадратик «E» — явный текст. */
 @Composable
-internal fun ExplicitBadge() {
+internal fun ExplicitBadge(tint: Color = Theme.textSecondary) {
     Box(
-        Modifier.size(ExplicitSide).background(Theme.textSecondary, RoundedCornerShape(3.dp)),
+        Modifier.size(ExplicitSide).background(tint, RoundedCornerShape(3.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Text(

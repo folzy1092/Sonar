@@ -49,6 +49,10 @@ internal enum class PlayerSurfaceRole(val darkL: Double, val lightL: Double) {
 internal object PlayerSurfacePolicy {
     const val SIDE = 48
     private const val MONO_CHROMA = 0.035
+    private val lightLabel = Rgb(53, 53, 53)
+    private val darkLabel = Rgb(206, 206, 206)
+
+    fun secondaryInk(light: Boolean): Rgb = if (light) lightLabel else darkLabel
 
     fun mix(background: Rgb, foreground: Rgb, alpha: Double) = Rgb(
         background.r * (1 - alpha) + foreground.r * alpha,
@@ -70,7 +74,7 @@ internal object PlayerSurfacePolicy {
      * tint opacity is applied separately, so a 5% selection never makes foreground unreadable.
      */
     fun scrimAlpha(backgrounds: List<Rgb>, light: Boolean): Float {
-        val ink = if (light) Rgb(53, 53, 53) else Rgb(206, 206, 206)
+        val ink = secondaryInk(light)
         val guard = if (light) Rgb(255, 255, 255) else Rgb(0, 0, 0)
         val worst = if (backgrounds.isEmpty()) {
             if (light) Rgb(0, 0, 0) else Rgb(255, 255, 255)

@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import androidx.compose.ui.graphics.toArgb
 import com.folzy.sonar.core.stats.CoverAccent
 import com.folzy.sonar.core.stats.RecapColors
 import com.folzy.sonar.core.stats.Rgb
@@ -140,6 +141,27 @@ class PlayerCoverPaletteTest {
                     }
                 }
                 displayed = displayed.towards(target, 0.375f)
+            }
+        }
+    }
+
+    @Test fun queueTimeStaysReadableWithTheActualRowInk() = checkQueueLabels(history = false)
+
+    @Test fun historyDimsTheCoverWithoutFadingTheArtist() = checkQueueLabels(history = true)
+
+    private fun checkQueueLabels(history: Boolean) {
+        for (light in listOf(false, true)) {
+            val row = queueRowColors(light, history)
+            assertEquals(if (history) 0.55f else 1f, row.coverAlpha)
+            for (accent in listOf(null, warm, cold, Rgb(240, 224, 42), Rgb(68, 255, 245))) {
+                val tint = PlayerCoverPalette.from(accent, light)[PlayerSurfaceRole.Queue]
+                val background = Rgb.ofPixel(tint.argb)
+                for (ink in listOf(row.secondary, row.duration)) {
+                    val foreground = Rgb.ofPixel(ink.toArgb())
+                    val effective = PlayerSurfacePolicy.mix(background, foreground, ink.alpha.toDouble())
+                    val ratio = PlayerSurfacePolicy.contrast(background, effective)
+                    assertTrue(ratio >= 4.5, "$ratio при $background / $ink, история $history")
+                }
             }
         }
     }
