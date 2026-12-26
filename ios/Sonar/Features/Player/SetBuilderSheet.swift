@@ -7,6 +7,7 @@ struct SetBuilderSheet: View {
     let session: BlendSetStore.Session
     let currentTracks: @MainActor () -> [Track]
     @State private var saveFailed = false
+    @State private var draggingEnergy = false
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
@@ -33,12 +34,11 @@ struct SetBuilderSheet: View {
                         .sonarFont(.sub)
                         .foregroundStyle(Theme.text)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    choices(t("Кривая энергии"), SetCurve.allCases, store.curve, title: { t($0.title) }) {
-                        if store.curve != $0 { store.select(session, curve: $0) }
-                    }
+                    energyEditor
                     choices(t("Длина сета"), SetLength.allCases, store.length, title: { length in
                         length == .all ? t("Весь список") : t("{m} мин", ["m": "\(length.rawValue)"])
                     }) { if store.length != $0 { store.select(session, length: $0) } }
+                    .disabled(draggingEnergy)
                     content
                     if inlineActions { actions }
                     if let result = store.draft.visible, !result.rows.isEmpty { order(result) }
@@ -56,7 +56,17 @@ struct SetBuilderSheet: View {
         .animation(Motion.spring, value: store.curve)
     }
 
-    private func choices<Option: Hashable>(_ label: String, _ options: [Option], _ selected: Option,
+    private var energyEditor: some View {
+        let manual = store.draft.energy
+        return SetEnergyEditor(curve: store.curve, energy: manual, dragging: $draggingEnergy,
+                               select: { store.select(session, energy: $0) }) {
+            choices(nil, SetCurve.allCases, manual == nil ? store.curve : nil, title: { t($0.title) }) {
+                if manual != nil || store.curve != $0 { store.select(session, curve: $0) }
+            }
+        }
+    }
+
+    private func choices<Option: Hashable>(_ label: String?, _ options: [Option], _ selected: Option?,
                                             title: @escaping (Option) -> String,
                                             select: @escaping (Option) -> Void) -> some View {
         func buttons(oneLine: Bool) -> some View {
@@ -78,7 +88,7 @@ struct SetBuilderSheet: View {
             }
         }
         return VStack(alignment: .leading, spacing: Sp.s2) {
-            Text(label).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+            if let label { Text(label).sonarFont(.meta).foregroundStyle(Theme.textSecondary) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Sp.s1) { buttons(oneLine: true) }
                 let columns = typeSize.isAccessibilitySize ? 1 : 2
@@ -151,7 +161,7 @@ struct SetBuilderSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if result.analyzed >= 2 {
                 secondary(t("Пересобрать")) { store.select(session, rebuild: true) }
-                    .disabled(!store.draft.canRebuild)
+                    .disabled(draggingEnergy || !store.draft.canRebuild)
                     .opacity(store.draft.canRebuild ? 1 : 0.5)
             }
         }
@@ -250,7 +260,7 @@ struct SetBuilderSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.92))
-                .disabled(store.calculating)
+                .disabled(draggingEnergy || store.calculating)
                 .accessibilityLabel(pinned ? t("Открепить «{title}» с места {n}", params)
                                     : t("Закрепить «{title}» на месте {n}", params))
                 .accessibilityAddTraits(pinned ? .isSelected : [])
@@ -280,7 +290,7 @@ struct SetBuilderSheet: View {
     private var actions: some View {
         let blendOff = RemoteFlags.shared.isOff(RemoteFlags.blend)
         let blendLocked = SonarDeep.locked(SonarDeep.mine())
-        let hasResult = store.result?.rows.isEmpty == false
+        let hasResult = !draggingEnergy && store.result?.rows.isEmpty == false
         let issue = hasResult ? store.issue(session, current: currentTracks(), shuffle: engine.shuffle) : nil
         let ready = hasResult && !engine.playbackBlocked && !blendOff && !blendLocked && issue == nil
         let canCopy = hasResult && issue != .order
