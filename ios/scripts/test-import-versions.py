@@ -30,7 +30,8 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
 """)
     for path in ("Models/ServiceRegistry", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
-                 "Import/ImportUndo", "Library/PlaylistEditPlan", "Storage/PlaylistStore"):
+                 "Import/ImportUndo", "Library/PlaylistEditPlan", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
+                 "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
     track = (core / "Models/Track.swift").read_text()
@@ -41,6 +42,10 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     (src / "Provider.swift").write_text("import Foundation\n" + section(provider, "enum LinkItem:", "\n}") + "\n}\n"
         + section(fallback, "enum FallbackPlan {", "    static func moved") + "}\n"
         + "enum CrashLog { static func warn(_ text: String) {} }\n")
+    # Журнал, движок и MemorySyncServer настоящие. Внешний HTTP здесь не нужен.
+    engine = (core / "Sync/SyncEngine.swift").read_text()
+    (src / "SyncEngine.swift").write_text(engine[:engine.index("struct HTTPSyncTransport:")] +
+                                            engine[engine.index("actor MemorySyncServer:"):])
     events = (core / "Import/PlaylistImport.swift").read_text()
     (src / "PlaylistImport.swift").write_text(events.split("extension MusicCore {")[0])
 
@@ -49,6 +54,13 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     (src / "ImportModel.swift").write_text("import Foundation\nimport Observation\n" +
         model.replace(section(model, "    static let shared = ImportModel(", "    /// Есть что показать"), "").replace(" = CoreImportBackend()", ""))
     (src / "LocalProfile.swift").write_text("""
+import Foundation
+enum APIClient { static let encoder = JSONEncoder() }
+struct APIError: Error { let status: Int }
+struct ListeningSession: Equatable, Sendable {
+    let owner = ListeningOwner.current
+    static let current = Self()
+}
 struct RemoteLibraryScope: Equatable {
     static func capture(soundCloud: Bool) -> Self? { Self() }
     func isCurrent() -> Bool { true }
@@ -78,6 +90,10 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
     support = (tests / "TestSupport.swift").read_text()
     (suite / "TestSupport.swift").write_text(support.split("/// Сервисы без сети:")[0])
     shutil.copyfile(tests / "CoreTextTests.swift", suite / "CoreTextTests.swift")
+    sync = (tests / "PlaylistSyncTests.swift").read_text()
+    (suite / "PlaylistSyncTests.swift").write_text(
+        sync.replace(section(sync, "        let library = LibraryStore", "        if playlists {"),
+                     "        var adapters: [SyncAdapter] = []\n"))
     original = (tests / "PlaylistImportTests.swift").read_text()
     (suite / "PlaylistImportTests.swift").write_text(
         original.split("    func testAppleMusicIsRefused")[0] +
