@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +44,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.UpcomingRowTarget
 import com.folzy.sonar.playback.QueueOrigins
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.MenuItem
@@ -95,7 +95,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     val historyColors = queueRowColors(Theme.tokens.light, history = true)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = QueueLogic.currentSectionIndex(history.size))
     val historyKeys = QueueLogic.keys(history.map { it.ref }, "h")
-    val upcomingKeys = QueueLogic.keys(upcoming.map { it.ref }, "u")
+    val upcomingKeys = QueueLogic.keys(upcoming.map { it.ref }, "u:${state.queueLayoutEpoch}:${state.pos}:")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -197,24 +197,17 @@ private fun UpcomingRow(
     openTrackMenu: TrackMenuOpener?,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // лямбды живут дольше одной отрисовки: после удаления соседей номер строки меняется, берём актуальный
-    val currentOffset by rememberUpdatedState(offset)
-    val offsetNow = {
-        val live = player.state.value
-        if (live.queueLayoutEpoch != queueLayoutEpoch || live.pos != pos) null
-        else upcomingOffset(live.upcoming.map { it.ref }, track.ref, currentOffset)
-    }
+    val target = UpcomingRowTarget(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch)
     val swipe = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             val remove = value == SwipeToDismissBoxValue.EndToStart
-            val target = offsetNow()
-            if (remove && target != null) player.removeUpcoming(target)
-            // Команду могут отклонить после начала перехода. Строку убирает только подтверждённая очередь.
+            if (remove) player.removeUpcoming(target)
+            // Во время перехода удаление могут отклонить. Строку убирает только подтверждённая очередь.
             false
         },
     )
     val rowMenu = remember { TrackMenuOpener { _, _ -> menuOpen = true } }
-    val actions = queueMenuItems(track, offset, count, keepNext, offsetNow, player, openTrackMenu) { menuOpen = false }
+    val actions = queueMenuItems(track, offset, count, keepNext, target, player, openTrackMenu) { menuOpen = false }
     SwipeToDismissBox(
         state = swipe,
         enableDismissFromStartToEnd = false,
@@ -231,11 +224,13 @@ private fun UpcomingRow(
                     track,
                     colors = colors,
                     dense = LocalTypeGrid.current.enabled,
-                    onClick = { player.jumpToQueueRow(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch) },
+                    onClick = { player.jumpToQueueRow(target.position, target.epoch) },
                     modifier = Modifier.semantics {
                         customActions = actions.map { item ->
                             CustomAccessibilityAction(item.label) {
-                                if (offsetNow() == null) false else { item.onClick(); true }
+                                val live = player.state.value
+                                if (target.offset(live.pos, live.queueLayoutEpoch, live.queue.size) == null) false
+                                else { item.onClick(); true }
                             }
                         }
                     },
@@ -250,30 +245,21 @@ private fun UpcomingRow(
     }
 }
 
-/**
- * Номер строки среди «Далее» на момент команды: строки сдвигаются, пока лямбды ещё живы. Ищем [ref] в актуальном списке
- * [refs]; если трек в очереди дважды — ближайший к прежнему номеру [hint]. null — трека уже нет.
- */
-internal fun upcomingOffset(refs: List<String>, ref: String, hint: Int): Int? {
-    if (refs.getOrNull(hint) == ref) return hint
-    return refs.indices.filter { refs[it] == ref }.minByOrNull { kotlin.math.abs(it - hint) }
-}
-
 private fun queueMenuItems(
     track: Track,
     offset: Int,
     count: Int,
     keepNext: Boolean,
-    offsetNow: () -> Int?,
+    target: UpcomingRowTarget,
     player: PlayerController,
     openTrackMenu: TrackMenuOpener?,
     close: () -> Unit,
 ): List<MenuItem> {
     val items = QueueLogic.actions(offset, count, keepNext).map { action ->
         when (action) {
-            QueueAction.PlayNext -> MenuItem(t("Следующим"), onClick = { close(); offsetNow()?.let { player.moveUpcoming(it, toEnd = false) } })
-            QueueAction.ToEnd -> MenuItem(t("В конец очереди"), onClick = { close(); offsetNow()?.let { player.moveUpcoming(it, toEnd = true) } })
-            QueueAction.Remove -> MenuItem(t("Убрать из очереди"), onClick = { close(); offsetNow()?.let(player::removeUpcoming) }, destructive = true)
+            QueueAction.PlayNext -> MenuItem(t("Следующим"), onClick = { close(); player.moveUpcoming(target, toEnd = false) })
+            QueueAction.ToEnd -> MenuItem(t("В конец очереди"), onClick = { close(); player.moveUpcoming(target, toEnd = true) })
+            QueueAction.Remove -> MenuItem(t("Убрать из очереди"), onClick = { close(); player.removeUpcoming(target) }, destructive = true)
         }
     }
     val more = openTrackMenu?.let { opener -> MenuItem(t("Меню трека"), onClick = { close(); opener.open(track, null) }) }

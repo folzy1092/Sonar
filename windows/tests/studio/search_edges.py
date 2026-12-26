@@ -62,9 +62,10 @@ with sync_playwright() as pw:
     page.get_by_role('button',name='Назад').click()
     page.wait_for_timeout(550)
     assert page.evaluate('audit.read.length') == count*2
+    offset = page.evaluate('audit.read.length')
     page.get_by_role('radio',name='SoundCloud').click()
     page.wait_for_timeout(600)
-    assert page.evaluate('audit.read.slice(-2)').count(['search','Маяк','sc']) == 1
+    assert page.evaluate('start=>audit.read.slice(start)', offset).count(['search','Маяк','sc']) == 1
     print('reconnect including remount held until Enter or source selection')
 
     link='https://example.invalid/'

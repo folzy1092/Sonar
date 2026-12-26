@@ -85,7 +85,7 @@
     <div class="ph">
       <h1>{t('Сообщество')}</h1>
       {#if usable && roomLive.usable}
-        {@const open = !!roomLive.room || roomLive.invites.length > 0}
+        {@const open = !!roomLive.room || !!roomLive.entryId || roomLive.invites.length > 0}
         <button class="link press" onclick={() => router.go('social', open ? 'room' : 'create')}>
           {open ? windowsRoomText('Открыть комнату') : t('Создать комнату')}
         </button>

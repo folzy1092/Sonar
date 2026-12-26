@@ -1,5 +1,6 @@
 // Английский словарь (ctrlk): быстрое окно Ctrl+K (app/QuickOpen.svelte, lib/quick*.ts) — ключ — русская строка.
 export default {
+  'Все результаты по «{query}»': 'All results for “{query}”',
   'Действия': 'Actions',
   'Таймер сна: 15 минут': 'Sleep timer: 15 minutes',
   'Таймер сна: 30 минут': 'Sleep timer: 30 minutes',

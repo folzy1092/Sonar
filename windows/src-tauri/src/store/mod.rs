@@ -456,9 +456,9 @@ impl Store {
         "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''))
          ON CONFLICT(ref) DO UPDATE SET title = COALESCE(NULLIF(?2, ''), title), artist = COALESCE(NULLIF(?3, ''), artist),
-           artists_json = CASE WHEN ?3 = '' OR (?4 = '[]' AND ?3 = artist) THEN artists_json ELSE ?4 END, album_json = ?5,
+           artists_json = CASE WHEN ?3 = '' OR (?4 = '[]' AND ?3 = artist) THEN artists_json ELSE ?4 END, album_json = COALESCE(?5, album_json),
            duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
-           cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = ?8, fetched_at = ?9,
+           cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = COALESCE(NULLIF(?8, ''), url), fetched_at = ?9,
            tags = COALESCE(NULLIF(?10, ''), tags)",
       )?;
       let now = now_ms();
@@ -759,18 +759,44 @@ impl Store {
 
   /// A snapshot and its source marker become visible together; even failed item insertion rolls back.
   pub fn create_recommendation(&mut self, name: &str, refs: &[String], source: &str, tracks: &[Track]) -> Result<String> {
-    let id = new_id("pl");
+    self.write_source_playlist(None, name, refs, source, tracks)
+  }
+
+  /// Карточки, отметка источника, ревизия и новые строки сохраняются вместе.
+  /// При повторном импорте дописываем только новые ref после последней живой строки.
+  pub(crate) fn write_source_playlist(
+    &mut self, existing: Option<String>, name: &str, refs: &[String], source: &str, tracks: &[Track],
+  ) -> Result<String> {
     let now = now_ms();
     let tx = self.db.transaction()?;
     Self::upsert_tracks_on(&tx, tracks)?;
+    if let Some(id) = &existing {
+      if refs.is_empty() {
+        tx.commit()?;
+        return Ok(id.clone());
+      }
+    }
     let rev: i64 = tx.query_row("UPDATE sync_rev SET value = value + 1 WHERE id = 1 RETURNING value", [], |r| r.get(0))?;
-    tx.execute("INSERT INTO playlists (id,user_id,name,source_ref,created_at,updated_at,rev) VALUES (?1,?2,?3,?4,?5,?5,?6)",
-      params![id,LOCAL_USER,name.trim(),source,now,rev])?;
+    let (id, first) = if let Some(id) = existing {
+      let n = tx.execute(
+        "UPDATE playlists SET updated_at=?4, rev=?5 WHERE id=?1 AND user_id=?2 AND source_ref=?3 AND deleted=0",
+        params![id, LOCAL_USER, source, now, rev],
+      )?;
+      anyhow::ensure!(n == 1, "плейлист не найден");
+      let last: Option<f64> = tx.query_row(
+        "SELECT MAX(position) FROM playlist_items WHERE playlist_id=?1 AND deleted=0", [&id], |r| r.get(0),
+      )?;
+      (id, last.map_or(0.0, |p| p + 1.0))
+    } else {
+      let id = new_id("pl");
+      tx.execute("INSERT INTO playlists (id,user_id,name,source_ref,created_at,updated_at,rev) VALUES (?1,?2,?3,?4,?5,?5,?6)",
+        params![id, LOCAL_USER, name.trim(), source, now, rev])?;
+      (id, 0.0)
+    };
     {
       let mut st = tx.prepare("INSERT INTO playlist_items (id,playlist_id,ref,position,added_at,rev) VALUES (?1,?2,?3,?4,?5,?6)")?;
-      let mut occurrences = std::collections::HashMap::new();
       for (i, r) in refs.iter().enumerate() {
-        st.execute(params![initial_item_id(&id, r, &mut occurrences), id, r, i as f64, now, rev])?;
+        st.execute(params![new_id("pi"), id, r, first + i as f64, now, rev])?;
       }
     }
     tx.commit()?;
@@ -1118,6 +1144,53 @@ mod tests {
       plays: None,
       tags: None,
     }
+  }
+
+  fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
+    store.import_tracks("scope", "scope", Some(source), name, tracks)
+  }
+
+  #[test]
+  fn import_sparse_duplicates_keep_album_and_permalink() {
+
+    let mut store = Store::memory().unwrap();
+    let mut full = track("sc:1");
+    full.album = Some(crate::providers::AlbumRef { ref_: "scalb:1".into(), title: "Альбом".into() });
+    full.url = Some("https://example.org/track".into());
+    let id = save_import(&mut store, "scpl:1", "Список", &[full.clone(), track("sc:1")]).unwrap();
+    let before = store.playlist(&id).unwrap().unwrap();
+    let entries = before.tracks.as_ref().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].track.album, full.album);
+    assert_eq!(entries[0].track.url, full.url);
+    save_import(&mut store, "scpl:1", "Новое имя", &[track("sc:1")]).unwrap();
+    assert_eq!(store.playlist(&id).unwrap().unwrap(), before);
+  }
+
+  #[test]
+  fn import_failed_item_rolls_back_marker_metadata_and_sync() {
+
+    let mut store = Store::memory().unwrap();
+    let id = save_import(&mut store, "scpl:1", "Список", &[track("sc:1")]).unwrap();
+    let before = store.playlist(&id).unwrap().unwrap();
+    store.mark_pushed(store.pending_ops(500).unwrap().upto).unwrap();
+    store.db.execute_batch("CREATE TRIGGER fail_import BEFORE INSERT ON playlist_items WHEN NEW.ref='sc:3'
+      BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    let mut changed = track("sc:1");
+    changed.title = "Новая версия".into();
+    let page = [changed, track("sc:2"), track("sc:3")];
+    for source in ["scpl:2", "scpl:1"] {
+      assert!(save_import(&mut store, source, "Источник", &page).is_err());
+      assert!(!store.playlist_source_seen("scpl:2").unwrap());
+      assert_eq!(store.playlist(&id).unwrap().unwrap(), before);
+      assert!(!store.has_unpushed().unwrap());
+    }
+    store.db.execute_batch("DROP TRIGGER fail_import").unwrap();
+    assert_eq!(save_import(&mut store, "scpl:1", "Источник", &page).unwrap(), id);
+    let after = store.playlist(&id).unwrap().unwrap();
+    assert_eq!(after.track_count, 3);
+    assert_eq!(after.name, before.name);
+    assert_eq!(after.tracks.unwrap()[0].item_id, before.tracks.unwrap()[0].item_id);
   }
 
   #[test]

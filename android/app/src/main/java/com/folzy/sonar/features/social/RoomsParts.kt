@@ -193,15 +193,6 @@ internal fun NoRoomCard(live: RoomLive) {
 }
 
 @Composable
-internal fun ClosedRoomCard(live: RoomLive) {
-    SettingsSection(title = null) {
-        RoomInfoRow(t("Комната закрыта"), icon = R.drawable.ic_close)
-        RowDivider()
-        RoomSeedAction(live)
-    }
-}
-
-@Composable
 internal fun LoadingNote(failed: Boolean = false) {
     Text(
         if (failed) t("Не удалось загрузить данные. Попробуй еще раз.") else t("Загружаю…"),
@@ -332,10 +323,26 @@ internal fun MembersCard(room: Room, capacity: Int, live: RoomLive) {
             MemberRow(room, member, live)
         }
         RowDivider()
+        val closing by live.closing.collectAsState()
+        val session = live.session
         if (RoomsLogic.leaveClosesRoom(room, live.me)) {
-            RoomActionRow(R.drawable.ic_close, t("Закрыть комнату"), onClick = { live.op(RoomOp.Close) }, tint = Theme.danger)
+            var confirmClose by remember(room.id, session) { mutableStateOf(false) }
+            RoomActionRow(R.drawable.ic_close, t("Закрыть комнату"), enabled = !closing,
+                onClick = { confirmClose = true }, tint = Theme.danger)
+            if (confirmClose) ConfirmDialog(
+                title = t("Закрыть комнату"),
+                message = t("Совместное прослушивание закончится для всех участников."),
+                confirmLabel = t("Закрыть"),
+                destructive = true,
+                onConfirm = {
+                    confirmClose = false
+                    if (session == live.session) live.op(RoomOp.Close)
+                },
+                onDismiss = { confirmClose = false },
+            )
         } else {
-            RoomActionRow(R.drawable.ic_close, t("Выйти из комнаты"), onClick = { live.leave() }, tint = Theme.danger)
+            RoomActionRow(R.drawable.ic_close, t("Выйти из комнаты"), enabled = !closing,
+                onClick = { if (session == live.session) live.op(RoomOp.Leave) }, tint = Theme.danger)
         }
     }
 }
@@ -468,7 +475,7 @@ internal fun QueueCard(
         }
         room.queue.forEachIndexed { index, item ->
             RowDivider()
-            QueueRow(RoomsLogic.queueRow(room, index, item, tracks[item.ref], live.me, live::nameOf), index, live)
+            QueueRow(RoomsLogic.queueRow(room, index, item, tracks[item.ref], live.me, live::nameOf), index, room, live)
         }
     }
 }
@@ -502,7 +509,7 @@ private fun SuggestionRow(suggestion: RoomSuggestion, track: Track?, edit: Boole
 }
 
 @Composable
-private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, live: RoomLive) {
+private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, room: Room, live: RoomLive) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -513,7 +520,7 @@ private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, live: RoomLive) {
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
         Row(
-            Modifier.weight(1f).pressable(scale = 0.99f, enabled = row.canJump) { live.op(RoomOp.Jump(index)) },
+            Modifier.weight(1f).pressable(scale = 0.99f, enabled = row.canJump) { live.queueRowOp(room, RoomOp.Jump(index)) },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
@@ -523,6 +530,6 @@ private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, live: RoomLive) {
                 Text(row.subtitle, style = TypeScale.meta.style(), color = Theme.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (row.canRemove) RoomRemoveButton(t("Убрать")) { live.op(RoomOp.QueueRemove(index)) }
+        if (row.canRemove) RoomRemoveButton(t("Убрать")) { live.queueRowOp(room, RoomOp.QueueRemove(index)) }
     }
 }

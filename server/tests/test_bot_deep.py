@@ -119,6 +119,141 @@ def test_sub_notice_seat_names_owner(con, acc):
     assert "@olga поделился местом в Sonar Deep" in screen.html and "Действует до" in screen.html
 
 
+def test_sub_notice_seat_after_replacement_checks_owner_even_with_own_plan(con, acc):
+    old, new = add_user(con, "olga", None), add_user(con, "max", None)
+    uid = add_user(con, "ann")
+    for owner in (old, new):
+        subs.grant(con, owner, "echo", 30)
+    subs.grant(con, uid, "ping", 5)
+    ctx = make_ctx(acc)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, old, now_ms()))
+    assert subs.remove_seat(con, old, uid)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, new, now_ms()))
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "seat", "olga"))
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "seat", "max"))
+    (chat, screen), = ctx.shower.sent
+    assert chat == 77 and "@max" in screen.html
+    assert bot_deep.date_ru(subs.active(con, new).ends_at) in screen.html
+
+
+def test_sub_notice_seat_removed_while_creating_invite(con, acc):
+    owner, uid = add_user(con, "olga", None), add_user(con, "ann")
+    subs.grant(con, owner, "echo", 30)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, owner, now_ms()))
+    ctx = make_ctx(acc, deep_chat_id=-100)
+
+    async def delayed(chat, **kw):
+        assert subs.remove_seat(con, owner, uid)
+        return SimpleNamespace(invite_link="https://example.org/old")
+
+    ctx.bot.create_chat_invite_link = delayed
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "seat", "olga"))
+    assert subs.effective(con, uid) is None
+    assert ctx.shower.sent == []
+    assert con.execute("SELECT 1 FROM deep_chat WHERE user_id = ?", (uid,)).fetchone() is None
+
+
+def test_sub_notice_admin_revoke_keeps_seat_without_new_grant(con, acc):
+    owner, uid = add_user(con, "olga", None), add_user(con, "ann")
+    subs.grant(con, owner, "echo", 30)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, owner, now_ms()))
+    subs.grant(con, uid, "ping", 30)
+    subs.revoke(con, uid)
+    assert subs.effective(con, uid).via == "seat"
+    ctx = make_ctx(acc, deep_chat_id=-100)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "admin"))
+    assert ctx.shower.sent == []
+
+
+def test_sub_notice_recipient_changed_while_creating_invite(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "ping", 30)
+    ctx = make_ctx(acc, deep_chat_id=-100)
+
+    async def delayed(chat, **kw):
+        con.execute("UPDATE users SET tg_id = 88 WHERE id = ?", (uid,))
+        return SimpleNamespace(invite_link="https://example.org/old")
+
+    ctx.bot.create_chat_invite_link = delayed
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "admin"))
+    assert acc.by_id(uid).tg_id == 88
+    assert ctx.shower.sent == []
+    assert not bot_deep.may_join(con, 77)
+    assert not bot_deep.may_join(con, 88)
+
+
+def test_previous_invite_does_not_follow_a_new_telegram_binding(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "ping", 30)
+    ctx = make_ctx(acc, deep_chat_id=-100)
+    assert asyncio.run(bot_deep.invite(ctx, acc.by_id(uid)))
+    assert bot_deep.may_join(con, 77)
+    con.execute("UPDATE users SET tg_id = 88 WHERE id = ?", (uid,))
+    assert not bot_deep.may_join(con, 77)
+    assert not bot_deep.may_join(con, 88)
+    assert asyncio.run(bot_deep.invite(ctx, acc.by_id(uid)))
+    assert bot_deep.may_join(con, 88)
+
+
+def test_canceled_seat_invite_does_not_register_an_unrelated_own_plan(con, acc):
+    owner, uid = add_user(con, "olga", None), add_user(con, "ann")
+    subs.grant(con, owner, "echo", 30)
+    subs.grant(con, uid, "ping", 5)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, owner, now_ms()))
+    ctx = make_ctx(acc, deep_chat_id=-100)
+
+    async def delayed(chat, **kw):
+        subs.remove_seat(con, owner, uid)
+        return SimpleNamespace(invite_link="https://example.org/old")
+
+    ctx.bot.create_chat_invite_link = delayed
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "seat", "olga"))
+    assert subs.effective(con, uid).via == "own"
+    assert ctx.shower.sent == []
+    assert not bot_deep.may_join(con, 77)
+
+
+def test_receipt_not_sent_after_recipient_changed_during_invite(con, acc):
+    uid = add_user(con, "ann")
+    order = paid_order(con, uid)
+    ctx = make_ctx(acc, deep_chat_id=-100)
+
+    async def delayed(chat, **kw):
+        con.execute("UPDATE users SET tg_id = 88 WHERE id = ?", (uid,))
+        return SimpleNamespace(invite_link="https://example.org/old")
+
+    ctx.bot.create_chat_invite_link = delayed
+    asyncio.run(bot_deep.payment_notice(ctx, order.id, "paid"))
+    assert acc.by_id(uid).tg_id == 88
+    assert ctx.shower.sent == []
+
+
+def test_revoked_balance_notice_does_not_describe_an_admin_grant(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "ping", 30, source="balance")
+    subs.revoke(con, uid)
+    subs.grant(con, uid, "echo", 30)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "balance"))
+    assert ctx.shower.sent == []
+
+
+def test_balance_notice_uses_paid_period_even_after_a_later_renewal(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "ping", 30)
+    first = subs.grant(con, uid, "ping", 3 * subs.MONTH_DAYS, source="balance")
+    second = subs.grant(con, uid, "ping", subs.MONTH_DAYS, source="balance")
+    ctx = make_ctx(acc)
+    for sub_id in (first, second):
+        asyncio.run(bot_deep.sub_notice(ctx, uid, "balance", subscription_id=sub_id))
+    (_, a), (_, b) = ctx.shower.sent
+    assert "Срок: 3 мес." in a.html and "Срок: 1 мес." in b.html
+    subs.revoke(con, uid)
+    subs.grant(con, uid, "ping", 30, source="balance")
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "balance", subscription_id=second))
+    assert len(ctx.shower.sent) == 2
+
+
 def test_sub_notice_without_tg_or_user_is_silent(con, acc):
     uid = add_user(con, "ann", tg_id=None)
     subs.grant(con, uid, "echo", 30)

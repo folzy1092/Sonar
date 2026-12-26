@@ -86,7 +86,7 @@ import kotlinx.coroutines.launch
  *    пока играет).
  * 3. Управлять — `PlaybackService.commands.play(tracks, index, context)`, `toggle()`, `next()`, `previous()`,
  *    `seek(ms)`, `setRepeat(mode)`, `setShuffle(on)`; очередь — `jumpTo(pos)`, `playNext(track)`, `addToQueue(track)`,
- *    `removeUpcoming(offset)`, `moveUpcoming(offset, toEnd)`. Скорость, тон и эквалайзер — через `SoundPrefs`.
+ *    `removeUpcoming(row)`, `moveUpcoming(row, toEnd)`. Скорость, тон и эквалайзер — через `SoundPrefs`.
  * 4. Подключить до первого `play`: `PlaybackService.resolve` (резерв `playable`), `isLiked` / `toggleLike` (хранилище
  *    лайков для ♥ в уведомлении); лайки поменялись в приложении — `commands.refreshLike()`.
  *
@@ -942,8 +942,9 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun endRecap() = recap.end()
 
-    internal fun removeUpcoming(offset: Int) {
-        if (inRoom || offset !in 0 until order.size - pos - 1) return
+    internal fun removeUpcoming(row: UpcomingRowTarget) {
+        if (inRoom) return
+        val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
         if (offset == 0 && keepPartyHead) return
         val ref = tracks[order[pos + 1 + offset]].ref
         touched()
@@ -951,8 +952,9 @@ class PlaybackService : MediaLibraryService() {
         SonarApp.blendParty.removed(ref)
     }
 
-    internal fun moveUpcoming(offset: Int, toEnd: Boolean) {
-        if (inRoom || offset !in 0 until order.size - pos - 1) return
+    internal fun moveUpcoming(row: UpcomingRowTarget, toEnd: Boolean) {
+        if (inRoom) return
+        val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
         val keep = keepPartyHead
         if (offset == 0 && keep) return
         val index = order[pos + 1 + offset]
@@ -1139,10 +1141,11 @@ class PlaybackService : MediaLibraryService() {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
         resolveJob?.cancel()
-        restoredPositionMs = if (loading) loadStartMs else exo.currentPosition.coerceAtLeast(0)
+        restoredPositionMs = snapshotPositionMs()
         loading = false
         pendingLoad.clear()
         exo.stop()
+        exo.clearMediaItems()
         loadLock.release()
         publish()
     }
@@ -1323,14 +1326,6 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-            // При звонке Media3 может оставить playWhenReady включённым. Только основной
-            // ExoPlayer владеет фокусом, поэтому второй дек останавливаем вместе с ним.
-            if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
-            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) decks.onPause()
-            else decks.onResume()
-        }
-
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying != exo.isPlaying) return
             ticker?.cancel()
@@ -1338,6 +1333,12 @@ class PlaybackService : MediaLibraryService() {
             if (!loading) decks.onResume()
             failedListening = false
             startTicker()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            // При временной потере фокуса Media3 сохраняет playWhenReady. Второй дек фокус сам не запрашивает.
+            if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
+            decks.onTransportChanged(exo.playWhenReady, playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -1349,7 +1350,7 @@ class PlaybackService : MediaLibraryService() {
             }
             if (loading) return
             room.onPlayWanted(playWhenReady, inRoom)
-            if (playWhenReady) decks.onResume() else decks.onPause()
+            decks.onTransportChanged(playWhenReady, exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE)
         }
 
         override fun onPositionDiscontinuity(
@@ -1691,9 +1692,12 @@ class PlaybackService : MediaLibraryService() {
 
         override fun previous() = userCommand(RoomCommand.Previous, RoomControl.MediaSession)
 
-        override val positionMs: Long get() = snapshotPositionMs()
+        override val sessionPositionMs: Long get() = snapshotPositionMs()
 
-        override fun transport(command: RoomCommand) = userCommand(command, RoomControl.MediaSession)
+        override fun sessionCommand(command: RoomCommand) {
+            if (autoHold && !loading && !inRoom) return // Авто ещё подбирает Волну, трек пока не выбран.
+            userCommand(command, RoomControl.MediaSession)
+        }
 
         override fun setWantPlay(play: Boolean) {
             pendingLoad.wantsPlay = play

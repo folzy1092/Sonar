@@ -102,7 +102,7 @@
                   {#if row.section === 'now'}
                     <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
                   {:else}
-                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos > player.pos ? entry.pos - player.pos - 1 : undefined} onplay={() => player.playPos(entry.pos)} />
+                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos > player.pos ? entry.pos - player.pos - 1 : undefined} onplay={() => player.playPos(entry.pos, entry.id)} />
                   {/if}
                 </div>
               {:else if row.kind === 'divider'}

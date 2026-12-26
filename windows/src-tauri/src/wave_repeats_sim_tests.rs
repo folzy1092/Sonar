@@ -161,6 +161,24 @@ fn forty_tracks_every_window_of_ten() {
 }
 
 #[test]
+fn long_queue_respects_guest_spacing_at_every_discovery_level() {
+  let mut pool: Vec<_> = (0..10).flat_map(|i| x_forms(&format!("group{i}_"))).collect();
+  pool.extend(others("alt", 160));
+  let origin = origin_for(&pool, 70);
+  let mut taste = Taste::default();
+  taste.liked_artists.extend(pool.iter().step_by(2).map(artist_key));
+  for level in [Discovery::Low, Discovery::Medium, Discovery::High] {
+    let filter = Filter { discovery: Some(level), ..Default::default() };
+    let run = simulate(&pool, &origin, &taste, &filter, 10, true, None, 42);
+    assert_eq!(run.seq.len(), 100);
+    assert_eq!(run.seq.iter().map(|t| &t.ref_).collect::<HashSet<_>>().len(), 100);
+    assert!(run.seq.iter().filter(|t| is_x(t)).count() > 2);
+    assert!(x_per_window(&run.seq) <= 2);
+    assert_eq!(violations(&keys_of(&run.seq), &HashSet::new(), 0), 0);
+  }
+}
+
+#[test]
 fn liked_and_more_stay_inside_limits() {
   let (pool, origin) = big_pool();
   // «Чаще» OBLADAET и его треки — «забытые любимые» (места 2, 5, 8): оценка выше, но лимит тот же

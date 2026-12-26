@@ -1,227 +1,114 @@
 # Sonar — карта проекта
 
-Что должно лежать в каждой папке. Папки создаются по мере работы; если файла ещё нет —
-значит, этап не начат (см. `ROADMAP.md`).
+Актуальный срез структуры на 26 декабря 2026, main `2dd43a25`. Это карта исходников,
+не реестр готовности функций. Для состояния продукта — [README](../README.md),
+[HANDOFF](HANDOFF.md) и [SONAR_PLAN_INDEX](SONAR_PLAN_INDEX.md).
 
-```
-Sonar/
-├── AGENTS.md                 инструкции для агента (читать первым)
-├── README.md                 коротко о проекте
-├── LICENSE                   проприетарная лицензия
-├── .gitignore
-│
-├── docs/                     вся теория
-│   ├── SONAR_PROJECT_MEMORY.md    постоянная память владельца
-│   ├── SONAR_NEXT_SESSION.md      задание и договор квот
-│   ├── SONAR_PROGRESS.md          состояние этапов и проверки
-│   ├── TZ.md                 что делаем и зачем, объём MVP
-│   ├── SPEC.md               как устроено: архитектура, стек, алгоритмы
-│   ├── API.md                контракт сервера (эндпоинты, JSON)
-│   ├── DB.md                 схема SQLite
-│   ├── SETTINGS.md           каталог всех настроек с ключами и умолчаниями
-│   ├── LYRICS.md             модуль синхронизации текстов: часы, поиск строки, прогресс слова, оффсет
-│   ├── WAVE.md               спека доработки «Моей волны»: этапы, веса, проверки
-│   ├── BOT.md                Telegram-бот: экраны, вход и быстрая ссылка, окно подтверждения, репорты, /status
-│   ├── ADMIN.md              админ-панель на сайте (с сервером): сборки в два клика, аккаунты, устройства, флаги
-│   ├── HANDOFF.md            передача контекста между сессиями: сделано, решения, открытые вопросы
-│   ├── PLATFORMS.md          iOS и Windows: одна структура разделов, что где, что отличается
-│   ├── MAP.md                этот файл
-│   ├── PSEUDOCODE.md         псевдокод ключевых алгоритмов
-│   └── ROADMAP.md            этапы и план по дням
-│
-│   ├── mobile/               photo_1..20, player, likes
-│   └── pc/                   Screenshot_1..18
-│
-├── site/                     GitHub Pages → try-sonar.ru (статический сайт)
-│   ├── index.html            что такое Sonar + «Скачать IPA» (последний релиз)
-│   ├── 404.html              трюк для /@username: рисует профиль через GET /public/users/…
-│   ├── CNAME                 try-sonar.ru
-│   └── assets/
-│
-├── brand/                    иконки, лого, фирменные материалы (brand/README.md); app-icons/ — генератор значков приложения
-│
-├── updates/                  читается приложением с raw.githubusercontent.com
-│   ├── update.json           какую сборку объявить (общий, формат Shadow)
-│   ├── ios-update.json       заморожен с 2026-12-02: iPhone-сборки объявляет сервер (API.md «Обновления»)
-│   └── changelog.json        изменения по сборкам, новые сверху (`platform`: windows / ios)
-│
-├── server/                   Python 3.13
-│   ├── sonar/                пакет приложения
-│   │   ├── __main__.py       `python -m sonar`: uvicorn + бот + cloudflared в одном процессе
-│   │   ├── config.py         env → Settings (pydantic-settings)
-│   │   ├── app.py            FastAPI(), подключение роутеров, обработчик ошибок
-│   │   ├── db/
-│   │   │   ├── engine.py     async engine, WAL, сессии
-│   │   │   ├── models.py     SQLAlchemy-модели (по DB.md)
-│   │   │   └── rev.py        next_rev() — глобальный счётчик синка
-│   │   ├── security/
-│   │   │   ├── passwords.py  argon2id hash/verify
-│   │   │   ├── tokens.py     сессии, ключи API, хэши
-│   │   │   ├── crypto.py     Fernet для токенов сервисов
-│   │   │   └── ratelimit.py  лимиты входа/регистрации (в памяти)
-│   │   ├── routers/          тонкие: валидация → вызов services → ответ
-│   │   │   ├── auth.py       register, login, logout, telegram start/poll
-│   │   │   ├── me.py         профиль, пароль, устройства
-│   │   │   ├── services.py   подключение SC/Яндекса, фантомные плейлисты, импорт
-│   │   │   ├── catalog.py    search, tracks, stream, related, albums, artists
-│   │   │   ├── home.py       главная, волна
-│   │   │   ├── library.py    лайки, плейлисты
-│   │   │   ├── player.py     состояние, plays, stats
-│   │   │   ├── sync.py       pull, push, snapshot, replace
-│   │   │   ├── integrations.py  ключ API
-│   │   │   ├── now.py        GET /oauth/now (формат для внешних виджетов)
-│   │   │   └── updates.py    manifest.plist
-│   │   ├── providers/        вся работа с внешними сервисами — только здесь
-│   │   │   ├── base.py       Protocol Provider + модели Track/StreamInfo/...
-│   │   │   ├── soundcloud.py
-│   │   │   ├── yandex.py
-│   │   │   └── registry.py   ref "sc:…" → нужный провайдер с токеном пользователя
-│   │   ├── domain/           логика без HTTP
-│   │   │   ├── wave.py       своя волна: кандидаты, сигналы, разнообразие
-│   │   │   ├── stats.py      агрегаты
-│   │   │   ├── sync.py       применение ops, конфликты
-│   │   │   ├── now.py        сборка JSON «сейчас играет» из player_state
-│   │   ├── bot/              aiogram 3: вход, привязка, команды админа
-│   │   │   ├── handlers.py   /start (приветствие, login_…, link_…), подтверждение входа
-│   │   │   ├── user.py       /services, /profile, /stats (кратко по периодам), /apikey (сброс ключа),
-│   │   │   │                 удаление присланных токенов
-│   │   │   ├── texts.py      все тексты бота (ru, en)
-│   │   │   └── admin.py      /user, /setlogin, /ban, /unban, /logout_all, /stats,
-│   │   │                     /broadcast (только владелец)
-│   │   ├── media.py          аватары и свой фон: проверка, ресайз (Pillow), лимиты
-│   │   └── util/             время, ULID, логирование с фильтром токенов
-│   ├── tools/                разовые скрипты проверки, не часть сервера
-│   │   ├── check_sc.py       поток SoundCloud по client_id + OAuth
-│   │   └── check_ym.py       пускает ли Яндекс с этого IP: поиск, трек, download-info, похожие
-│   ├── migrations/           Alembic
-│   ├── tests/                pytest, без сети: провайдеры подменяются фейками
-│   ├── bin/                  cloudflared (бинарник, коммитит workflow)
-│   ├── data/                 (вне git) sonar.db, аватарки, картинки фона
-│   ├── requirements.txt
-│   └── .env.example
-│
-├── ios/
-│   ├── project.yml           XcodeGen: таргеты Sonar, SonarWidget, SonarTests; bundle com.folzy.sonar
-│   ├── SonarWidget/          виджет «Домой» (WidgetKit, com.folzy.sonar.widget): кнопки → sonar://play/…;
-│   │                         «Моя волна» в Пункте управления и на экране блокировки, символ знака sonar.mark
-│   │                         en.lproj / uk.lproj — переводы подписей (ключ — русская строка)
-│   ├── Sonar/
-│   │   ├── App/
-│   │   │   ├── SonarApp.swift        @main, сцена
-│   │   │   ├── DeepLink.swift        ссылки sonar:// (play/liked|wave|quick — виджет)
-│   │   │   ├── SonarIntents.swift    Siri и «Команды» (App Intents, без entitlement)
-│   │   │   ├── AppState.swift        вошёл/не вошёл, текущий пользователь
-│   │   │   ├── RootView.swift        свой таб-бар + мини-плеер + полный плеер
-│   │   │   ├── ChromeState.swift     свёрнут ли таб-бар (прокрутка, гистерезис)
-│   │   │   └── Dependencies.swift    сборка сервисов (APIClient, Player, Sync…)
-│   │   ├── Core/
-│   │   │   ├── API/          APIClient, эндпоинты, ошибки, DTO (зеркало API.md)
-│   │   │   ├── Models/       Track, TrackRef, Playlist, User, PlayerState…
-│   │   │   ├── Storage/      база (DB.md), Keychain.swift
-│   │   │   ├── Sync/         SyncEngine: очередь ops, pull по таймеру
-│   │   │   ├── Lyrics/       тексты на устройстве: Lyrics.swift (fetchAny), Lrclib.swift, Genius.swift — порт selfbot
-│   │   │   ├── Shortcuts/    PlayTarget (цели sonar://play/…), OpenWaveIntent — кнопка Пункта управления; общие с виджетом
-│   │   │   └── Settings/     SettingsStore: ключи из SETTINGS.md, умолчания (пока UserDefaults), потом синк
-│   │   ├── Playback/
-│   │   │   ├── PlaybackEngine.swift  AVQueuePlayer, предзагрузка, ошибки потока
-│   │   │   ├── QueueManager.swift    очередь, shuffle, repeat, «следующим», похожие
-│   │   │   ├── NowPlaying.swift      MPNowPlayingInfoCenter, RemoteCommandCenter
-│   │   │   ├── PlayReporter.swift    plays + /player/state (heartbeat)
-│   │   │   ├── AudioCache.swift      кэш и скачивание (HLS и progressive)
-│   │   │   └── Normalizer.swift      audioMix по gain_db
-│   │   ├── DesignSystem/
-│   │   │   ├── ThemeStore.swift      акцент, режим, пресеты, анимация смены
-│   │   │   ├── CoverColor.swift      извлечение цвета из обложки
-│   │   │   ├── Glass.swift           модификатор стекла по настройкам
-│   │   │   ├── Components/           кнопки, тогглы, карточки-опции, ползунки 5 видов,
-│   │   │   │                          строка трека, коллаж обложек, нижний лист выбора
-│   │   │   └── Gestures/             SwipeActionRow, CoverTapHandler
-│   │   ├── Features/
-│   │   │   ├── Auth/         вход, регистрация (2 шага), быстрый вход через Telegram
-│   │   │   ├── Home/         Моя волна, Для вас, Открытия, Недавнее
-│   │   │   ├── Search/
-│   │   │   ├── Library/      Любимые, плейлисты, фантомные плейлисты сервисов
-│   │   │   ├── Playlist/     экран плейлиста, редактирование, импорт
-│   │   │   ├── Player/       полный плеер, мини-плеер, очередь, текст
-│   │   │   ├── Profile/      шапка, меню настроек, статистика
-│   │   │   ├── Settings/     Основные, Аудио, Вид, Плеер, Жесты, Безопасность,
-│   │   │   │                 Сервисы, Интеграции, Кэш, Язык, Приватность(🔒), Обновления, Сертификат
-│   │   │   └── Update/       экран «Обновление», архив версий, всплывашка «Доступно обновление»
-│   │   ├── Update/           порт ShadowSelfUpdate (2026-11-17):
-│   │   │   ├── UpdateManifest.swift   ответ сервера обновлений, changelog.json, счётчики
-│   │   │   ├── UpdateChecker.swift    при запуске и раз в 6 ч, всплывашка один раз на сборку
-│   │   │   ├── SelfUpdater.swift      скачать → распаковать → подписать → упаковать → установить
-│   │   │   ├── SigningStore.swift     пара .p12 + .mobileprovision (вне бэкапа), пароль в Keychain; AppSigner
-│   │   │   ├── ProvisioningProfile.swift, BundlePreparer.swift   разбор профиля, бандл «как установленный»
-│   │   │   ├── InstallServer.swift    HTTP на 127.0.0.1 с Range; HTTPRange.swift
-│   │   │   ├── InstallLinks.swift     itms-services, манифест api.palera.in (Semi Local), страница /install
-│   │   │   ├── InstallDiagnostics.swift  строка диагностики и причина, если окна iOS нет
-│   │   │   └── InstallPage.swift      SFSafariViewController поверх всего
-│   │   └── Resources/
-│   │       ├── Assets.xcassets       иконка, цвета
-│   │       ├── Localizable.xcstrings ru, en
-│   │       ├── Fonts/                шрифты Google Fonts (OFL) из SETTINGS.md
-│   │       └── Info.plist            фон. аудио, ATS, URL-схема sonar://
-│   ├── Packages/             локальные SwiftPM-пакеты из Shadow: Zsign (MIT, на Security.framework,
-│   │                         без OpenSSL), ZipArchive (SSZipArchive MIT + minizip zlib) — README в каждом
-│   └── SonarTests/           модели, синк, очередь, CoverColor; UpdateTests, SigningTests (пару даёт CI)
-│
-├── android/                Kotlin + Jetpack Compose, один в один с iPhone (docs/ANDROID.md, этапы A0–A9)
-│   ├── app/src/main/java/com/folzy/sonar/
-│   │   ├── MainActivity.kt   edge-to-edge, только портрет (как iPhone) → RootScreen
-│   │   ├── SonarApp.kt       Application: словари переводов
-│   │   ├── app/root/         ChromeState (порт iOS ChromeState), RootScreen, BottomChrome, MiniPlayer
-│   │   ├── core/i18n/        t("русская строка") — ключи и откаты как на iOS
-│   │   └── ui/theme/         Tokens (Sp, Ctl, TypeScale — порт Tokens.swift), Theme (тёмная по умолчанию)
-│   ├── app/src/main/assets/i18n/  словари en/uk/es/de/pl — генерирует scripts/gen-i18n.mjs из windows/src/i18n
-│   ├── app/src/main/res/drawable/ic_*.xml  иконки MingCute и знаки сервисов — генерирует scripts/gen-icons.mjs
-│   ├── i18n/extra.<язык>.json  строки, которых нет на ПК (главнее сгенерированных)
-│   └── scripts/              gen-i18n.mjs, gen-icons.mjs (+ node --test)
-│
-├── windows/                  Tauri 2 — ПЕРВАЯ платформа (SPEC §9)
-│   ├── package.json          Svelte 5 + TS + Vite
-│   ├── src/                  интерфейс (WebView)
-│   │   ├── App.svelte        оболочка: колонка иконок + карточка-страница + мини-плеер
-│   │   ├── app/              Rail, WindowControls, SearchBar, MiniPlayer, router.svelte.ts
-│   │   ├── pages/            Home, Library, Playlist, Artist, Album, Search, Player, Settings/*
-│   │   ├── player/           движок на <audio>: очередь, бесшовность, кроссфейд, гейн, визуализатор
-│   │   ├── lyrics/           core/ (чистые функции + vitest), LyricsView, LyricsMenu — docs/LYRICS.md
-│   │   ├── theme/            tokens.css (CSS-переменные); потом цвет из обложки, темы, стекло
-│   │   ├── components/       Icon (Tabler, icons.ts), IconButton, Tile, EmptyState; потом ползунки, строки, меню
-│   │   └── lib/              tauri.ts (окно), потом вызовы Rust (invoke), стор настроек, i18n ru/en
-│   └── src-tauri/
-│       ├── tauri.conf.json   окно без рамки, id com.folzy.sonar, флаги WebView2, NSIS, updater
-│       ├── capabilities/     права окна: перетаскивание, свернуть/развернуть/закрыть
-│       ├── icons/            из brand/icon (npx tauri icon ../brand/icon/sonar_icon_windows.svg); icons/app/ — значки на выбор (brand/app-icons)
-│       └── src/
-│           ├── main.rs       точка входа → sonar_lib::run()
-│           ├── lib.rs        сборка Tauri; потом трей, автозапуск, медиа-клавиши
-│           ├── commands.rs   команды для интерфейса
-│           ├── services.rs   ядро: HTTP, ключи сервисов, кэш ссылок на поток
-│           ├── media.rs      медиа-клавиши и плашка Windows (souvlaki, SMTC)
-│           ├── providers/    mod.rs (трейт Provider), soundcloud.rs, yandex.rs
-│           ├── stream.rs     локальный сервер 127.0.0.1: /stream, /cover, кэш
-│           ├── lyrics/       mod.rs (fetch_any), lrclib.rs, genius.rs — порт selfbot
-│           ├── store/        SQLite по схеме DB.md: лайки, плейлисты, plays, player_state, настройки
-│           ├── secrets.rs    токены в keyring
-│           ├── discord.rs    Discord RPC
-│           └── sync.rs       (потом) сервер Sonar: вход, синхронизация, отправка now/plays
-│   └── README.md             стек и план (SPEC §9)
-│
-└── .github/workflows/
-    ├── android.yml           ubuntu: node --test генераторов + свежесть словарей, gradle testDebugUnitTest assembleDebug → APK (артефакт)
-    ├── ios.yml               macOS: XcodeGen → тесты → archive без подписи → IPA → Release ios-build-N + ios-latest
-    ├── windows.yml           windows-latest: tauri build → установщик NSIS (артефакт)
-    ├── server.yml            pytest при изменениях в server/
-    └── pages.yml             публикация site/ на GitHub Pages
-```
+## Корень
+
+| Путь | Назначение |
+|---|---|
+| `AGENTS.md`, `README.md`, `LICENSE` | правила работы, обзор, лицензия |
+| `windows/`, `ios/`, `android/` | три клиента |
+| `server/`, `site/` | сервер и сайт |
+| `shared/` | контракт профиля настроек, знак Deep, проверочные данные Studio |
+| `brand/`, `design/` | фирменные материалы, дизайн и прототипы |
+| `updates/` | исторические манифесты, история выпусков, векторы и подписи |
+| `.github/workflows/` | проверки, сборки и подготовка кандидатов |
+
+## Windows · Tauri 2 + Svelte 5
+
+| Путь внутри windows/ | Назначение |
+|---|---|
+| `src/App.svelte`, `src/app/` | оболочка, навигация, окно, мини-плеер |
+| `src/pages/`, `src/components/` | страницы и общие UI-компоненты |
+| `src/player/`, `src/lyrics/` | транспорт, очередь, сведение, тексты |
+| `src/theme/`, `src/i18n/`, `src/lib/` | токены, локализация, состояния и IPC |
+| `src-tauri/src/providers/`, `src-tauri/src/local/` | каталог, источники и локальные файлы |
+| `src-tauri/src/store/`, `src-tauri/src/account.rs` | локальная БД и аккаунт |
+| `src-tauri/src/stream.rs`, `src-tauri/src/media.rs` | локальный транспорт, медиа-клавиши |
+| `src-tauri/src/secrets.rs`, `src-tauri/src/github_dev.rs` | хранилище доступа и обновления Dev |
+| `src-tauri/tauri.conf.json`, `package.json` | конфигурация клиента и версия |
+| `tests/`, `scripts/` | стенды и проверочные сценарии |
+
+[README Windows](../windows/README.md).
+
+## iPhone · SwiftUI
+
+| Путь внутри ios/ | Назначение |
+|---|---|
+| `project.yml` | XcodeGen, версия, цели Sonar, SonarWidget, SonarTests |
+| `Sonar/App/` | точка входа, навигация и deep links |
+| `Sonar/Core/` | модели, API, источники, медиатека, настройки, синк |
+| `Sonar/Playback/` | аудиодвижок, деки, очередь, аудиосессия, системный плеер |
+| `Sonar/DesignSystem/`, `Sonar/Features/` | темы, компоненты и экраны |
+| `Sonar/Update/`, `Packages/` | обновления и локальные пакеты подписи/ZIP |
+| `SonarWidget/`, `SonarTests/`, `scripts/` | виджет, XCTest и проверочные стенды |
+
+[README iPhone](../ios/README.md).
+
+## Android · Kotlin + Compose + Media3
+
+Основной код: `android/app/src/main/java/com/folzy/sonar/`.
+
+| Путь внутри этого пакета | Назначение |
+|---|---|
+| `SonarActivity.kt`, `SonarApp.kt`, `app/` | запуск, навигация, оболочка |
+| `features/`, `ui/` | экраны, компоненты, дизайн |
+| `playback/` | PlaybackService, QueuePlayer, очередь и аудиофокус |
+| `core/providers/`, `core/library/`, `core/home/` | источники, библиотека, Mix |
+| `core/blend/`, `core/account/`, `core/sync/`, `core/update/` | сведение, аккаунт, синхронизация, обновление |
+
+Версия и SDK: `android/app/build.gradle.kts`; зависимости: `android/gradle/libs.versions.toml`.
+Переводы/иконки: `android/i18n/`, `android/scripts/`; тесты: `android/app/src/test/`, `android/qa/`.
+[README Android](../android/README.md).
+
+## Сервер · Python 3.13 + FastAPI + aiogram + SQLite
+
+| Путь внутри server/ | Назначение |
+|---|---|
+| `sonar/__main__.py`, `sonar/web.py` | запуск HTTP и Telegram-бота, маршрутизация |
+| `sonar/config.py`, `sonar/startup_environment.py`, `sonar/env_sort.py` | конфигурация и диагностика запуска |
+| `sonar/db.py`, `sonar/accounts.py`, `sonar/sessions.py` | SQLite, аккаунты и сессии |
+| `sonar/api/`, `sonar/admin/`, `sonar/bot/` | API, админка и бот |
+| `sonar/sync.py`, `sonar/rooms.py`, `sonar/friends.py`, `sonar/dm.py` | синк, комнаты, друзья, сообщения |
+| `sonar/payments.py`, `sonar/platega.py`, `sonar/premium.py` | платежи, провайдер и подписки |
+| `sonar/backup_jobs.py`, `sonar/backup_archive.py`, `sonar/backup_store.py` | создание, расписание, хранение резервных копий |
+| `sonar/builds.py`, `sonar/releases.py`, `sonar/update_signing.py` | сборки и проверка обновлений |
+| `sonar/release-notes/` | заметки по версиям для сборок и публикации |
+| `deploy/sync.py`, `sonar/updater.py` | обновление серверной части и сайта |
+| `tests/`, `scripts/`, `tools/` | тесты, обслуживание и диагностика |
+
+Данные хостинга и секреты находятся вне Git, не в дереве исходников.
+Основные контракты: [API](API.md), [DB](DB.md), [SETTINGS](SETTINGS.md), [ROOMS](ROOMS.md),
+[BACKUP_RESTORE](BACKUP_RESTORE.md).
+
+## Сайт · Astro
+
+`site/src/pages/` — страницы (включая языковые маршруты), `site/src/components/` — компоненты,
+`site/src/layouts/` — оболочки, `site/src/styles/` — стили, `site/src/i18n/` — переводы,
+`site/src/scripts/` — интерактивность, `site/public/` — статические данные, `site/tests/` — тесты.
+Сборка `site/dist/` упаковывается CI в служебный релиз `site-latest` и устанавливается сервером,
+а не GitHub Pages.
+
+## CI и выпуск
+
+| Workflow | Назначение |
+|---|---|
+| [release-candidates.yml](../.github/workflows/release-candidates.yml) | координатор кандидатов из main |
+| [windows.yml](../.github/workflows/windows.yml), [ios.yml](../.github/workflows/ios.yml), [android.yml](../.github/workflows/android.yml) | платформенные проверки и пакеты |
+| [server.yml](../.github/workflows/server.yml), [site.yml](../.github/workflows/site.yml) | pytest и сборка сайта |
+| [dev-studio.yml](../.github/workflows/dev-studio.yml) | проверочные стенды Studio |
+
+Кандидат в GitHub, доступность в боте и публичный выпуск — разные состояния.
+[RELEASE_CANDIDATES](RELEASE_CANDIDATES.md), [UPDATE_CHANNELS](UPDATE_CHANNELS.md).
 
 ## Правила раскладки
 
-- Внешние сервисы (SoundCloud, Яндекс) трогаются **только** в `server/sonar/providers`
-  и `server/sonar/integrations`. Роутеры и домен о деталях сервисов не знают.
-- В iOS экраны (`Features`) не ходят в сеть напрямую — только через `Core` и `Playback`.
-- Цвета и размеры в iOS — только из `DesignSystem` (`ThemeStore`), без хардкода в экранах:
-  иначе тема под обложку не перекрасит всё.
-- Новая настройка: сначала строка в `SETTINGS.md`, потом ключ в `SettingsStore`.
-- Новый эндпоинт: сначала `API.md`, потом роутер, потом DTO в `ios/Sonar/Core/API`.
+- Клиентские провайдеры работают со своими источниками; серверные API и хранилище не заменяют аудиодвижок клиента.
+- Новые экраны используют общие компоненты, семантические токены темы, иконки и переводные ключи.
+- Настройки и API меняются вместе с контрактами, тестами и затрагиваемыми платформами.
+- Не использовать старые пути или схемы как доказательство реализации; проверять дерево текущего SHA.
+- Частные архивы, ключи подписи и окружение не включать в Git.
+
+Предыдущая подробная схема (история раннего проекта): [MAP.md до актуализации](https://github.com/folzy1092/Sonar/blob/2dd43a2564d8797d9909a6127d813c41322a48e1/docs/MAP.md).

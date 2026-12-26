@@ -119,7 +119,7 @@ describe('ПК: скорость после сведения возвращае�
     expectNoLaterWrites(b)
   })
 
-  it('«В темпе трека»: цель — скорость трека под общий BPM', () => {
+  it('«В темпе трека»: сохраняется пользовательская скорость', () => {
     p.ctx = {} as AudioContext
     player.tracks = [track('sc:a'), track('sc:b')]
     player.order = [0, 1]
@@ -129,8 +129,7 @@ describe('ПК: скорость после сведения возвращае�
     p.fixedTempo = { scope: 'tempo:t', target: makeFixedTempoTarget(analysis('sc:a', 120), 1)! }
     const b = deck()
     blendTo(b, 1.05)
-    // 120 / 125 = 0.96 сразу на границе; меню скорости — по-прежнему 1×
-    expect(b.playbackRate).toBeCloseTo(0.96, 9)
+    expect(b.playbackRate).toBe(1)
     expectNoLaterWrites(b)
     expect(tempo.rate).toBe(1)
   })
@@ -271,7 +270,7 @@ describe('ПК: «В темпе трека» в сведении', () => {
     blendTo(b, 1.05)
     expect(b.playbackRate).toBe(1)
     expectNoLaterWrites(b)
-    expect(await player.fixedTempoSeedRate('sc:b')).toBe(1)
+    expect(player.speedTarget).toBe(1)
   })
 
   it('между передачей дека и концом удержания (выезд ещё не начат) — цель, а не коэффициент дека', async () => {
@@ -284,11 +283,11 @@ describe('ПК: «В темпе трека» в сведении', () => {
     b.playbackRate = 1.05 * 1.2
     p.audio = b
     expect(p.glide).toBeNull()
-    expect(await player.fixedTempoSeedRate('sc:b')).toBe(1.2)
+    expect(player.speedTarget).toBe(1.2)
     p.blendHost.hold(false)
   })
 
-  it('то же при «В темпе трека»: цель — скорость трека под общий BPM', async () => {
+  it('то же при «В темпе трека»: сохраняется пользовательская скорость', async () => {
     p.ctx = {} as AudioContext
     player.tracks = [track('sc:b')]
     player.order = [0]
@@ -300,7 +299,25 @@ describe('ПК: «В темпе трека» в сведении', () => {
     p.blendHost.hold(true)
     b.playbackRate = 1.05
     p.audio = b
-    expect(await player.fixedTempoSeedRate('sc:b')).toBeCloseTo(0.96, 9)
+    expect(player.speedTarget).toBe(1)
     p.blendHost.hold(false)
   })
+})
+
+it.each([1, 1.2])('десять переходов подбора сохраняют личную скорость %s×', rate => {
+  tempo.rate = rate
+  player.context = 'tempo:ten'
+  const bpms = [145, 151, 155, 152, 149, 143, 148, 147, 151, 144, 150]
+  player.tracks = bpms.map((_, index) => track(String(index)))
+  player.order = bpms.map((_, index) => index)
+  player.blendAnalysisOf = ref => analysis(ref, bpms[Number(ref)])
+  p.fixedTempo = { scope: player.context, target: makeFixedTempoTarget(analysis('0', 145), 1) }
+  for (let pos = 1; pos < bpms.length; pos++) {
+    player.pos = pos
+    const next = deck()
+    blendTo(next, rate * 1.035)
+    expect(next.playbackRate).toBe(rate)
+    expect(player.fixedTempoPlaying).toBe(145)
+    expectNoLaterWrites(next)
+  }
 })

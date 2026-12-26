@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
-import { mergeMore, mergeTracks, normalizeName, searchOrder, serviceOfRef, trackKey, upgradeCandidates, upgradeToPreferred } from './unified-search'
+import { recordingGroups, mergeMore, mergeTracks, normalizeName, searchOrder, serviceOfRef, trackKey, upgradeCandidates, upgradeToPreferred } from './unified-search'
 
 const tr = (ref: string, title: string, artist: string, duration_ms = 200_000): Track =>
   ({ ref, title, artist, artists: [], album: null, duration_ms, cover_url: null, url: null, explicit: false, available: true }) as Track
@@ -34,13 +34,13 @@ describe('unified search', () => {
     expect(merged).toHaveLength(2)
   })
 
-  it('сливает артистов по имени', () => {
+  it('сохраняет одноимённых артистов, удаляет повторы ref', () => {
     const a = (ref: string, name: string) => ({ ref, name, avatar_url: null, followers: null, url: null })
     const m = mergeMore(
-      { sc: { artists: [a('sca:1', 'Artist')], albums: [], playlists: [] }, ym: { artists: [a('yma:1', 'artist'), a('yma:2', 'B')], albums: [], playlists: [] } },
+      { sc: { artists: [a('sca:1', 'Artist'), a('sca:2', 'Artist'), a('sca:1', 'Alias')], albums: [], playlists: [] }, ym: { artists: [a('yma:1', 'artist'), a('yma:2', 'B')], albums: [], playlists: [] } },
       ['ym', 'sc'],
     )
-    expect(m.artists.map((x) => x.ref)).toEqual(['yma:1', 'yma:2'])
+    expect(m.artists.map((x) => x.ref)).toEqual(['yma:1', 'yma:2', 'sca:1', 'sca:2'])
   })
 
   it('узнаёт сервис по ref', () => {
@@ -96,6 +96,17 @@ describe('unified search', () => {
       expect(got.map((t) => t.ref)).toEqual(['ym:0', 'ym:1', 'ym:2', 'ym:3', 'ym:4'])
     })
   })
+})
+
+it('три источника одной записи сохраняют ref, год, ремикс и неизвестная длина остаются отдельно', () => {
+  const rows = [
+    tr('sc:1', 'cachalot', 'onda andar'), tr('ym:2', 'Cachalot', 'Onda Andar', 201000),
+    tr('sp:3', 'cachalot', 'onda andar'), tr('sc:4', 'cachalot #2016', 'onda andar'),
+    tr('sc:5', 'cachalot (remix)', 'onda andar'), tr('yt:6', 'cachalot', 'onda andar', 0),
+    tr('sc:7', 'cachalot', 'onda andar'),
+  ]
+  const groups = recordingGroups(rows, ['ym', 'sc', 'sp', 'yt'])
+  expect(groups.map(g => g.map(t => t.ref))).toEqual([['ym:2', 'sc:1', 'sp:3'], ['sc:4'], ['sc:5'], ['yt:6'], ['sc:7']])
 })
 
 describe('K06 • порядок после объединения и предпочтительного сервиса', () => {

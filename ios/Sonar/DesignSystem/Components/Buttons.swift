@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Только для элементов шапки, под которыми проходят обложки и строки.
+    @Entry var isFloatingHeader = false
+}
+
 /// Круглая кнопка верхней панели экранов (назад, поиск, фильтр, ⋮, ✕, ✓) — поверхность 2, как на
 /// скринах `IMG_6770..6774`.
 struct CircleButton: View {
@@ -10,6 +15,7 @@ struct CircleButton: View {
     var label: String = ""
     // Только элементы хрома; другие круглые действия сохраняют прежнюю поверхность.
     var chromeMaterial = false
+    @Environment(\.isFloatingHeader) private var floating
     let action: @MainActor () -> Void
 
     var body: some View {
@@ -18,7 +24,8 @@ struct CircleButton: View {
                 .foregroundStyle(Theme.text)
                 .frame(width: size, height: size)
                 .background {
-                    if chromeMaterial { GlassFill(shape: Circle()) }
+                    if floating { GlassFill(shape: Circle(), overScrollingContent: true) }
+                    else if chromeMaterial { GlassFill(shape: Circle()) }
                     else { Circle().fill(Theme.raised.opacity(0.92)) }
                 }
                 .contentShape(Circle())

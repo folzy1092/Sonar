@@ -1,4 +1,13 @@
-[Студия 1.2.0, только dev](STUDIO_PROGRESS.md) · [перенос функций отдельно](STUDIO_TRANSFER.md) · 26 декабря 2026
+> **Актуализация 26 декабря 2026.** Studio до `b54ef4ef` перенесена в main через `efe0571b`.
+> Кандидаты: Windows 569, iPhone и Android 2572 (CI прошёл; публичный выпуск 1.2.0 не подтверждён).
+> В журнале Studio строки проверок есть у 106 из 208 основных ID, это не означает полную приёмку.
+> Физическая проверка звука на iPhone/AirPods открыта. См. [актуальную передачу после Studio](SONAR_WINDOWS_AFTER_STUDIO_2026-12-26.md).
+
+[Шестая волна](SONAR_WAVE6_2026-12-26.md) · 26 декабря 2026 · синхронизация, диалоги, настройки, версии записей и проверки клиентов
+
+[Пятая волна](SONAR_WAVE5_2026-12-26.md) · 26 декабря 2026 · комнаты, списки, импорт, подбор по темпу, поиск и проверки расчётов
+
+[Студия 1.2.0, исторический журнал dev (перенесён в main)](STUDIO_PROGRESS.md) · [перенос функций отдельно](STUDIO_TRANSFER.md) · 26 декабря 2026
 
 [Четвёртая волна, открытые сценарии и проверки](SONAR_WAVE4_2026-12-26.md) · 26 декабря 2026
 
@@ -184,7 +193,7 @@
 - [SONAR_IOS_RELATIVE_TIMELINE_SCRUB](SONAR_IOS_RELATIVE_TIMELINE_SCRUB.md) — iOS: относительная перемотка в полном плеере
 - [SONAR_LIBRARY_HOME_IOS_VERSIONS](SONAR_LIBRARY_HOME_IOS_VERSIONS.md) — Sonar · Главная Windows, первые артисты и новизна Sonar Mix
 - [SONAR_MOBILE_MATTE_PLAYER_2026-12-20](SONAR_MOBILE_MATTE_PLAYER_2026-12-20.md) — Sonar: матовый футер и очередь в полном плеере
-- [SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20](SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20.md) — Любимые и плейлисты: прокрутка шапки и меню (20 декабря)
+- [SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20](SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20.md) — Любимые и плейлисты, прокрутка и меню. Пятая волна · IOS-07 / MPL-04, плавающие кнопки iPhone.
 - [SONAR_PARALLEL_PLAYER_MIX_DEEP](SONAR_PARALLEL_PLAYER_MIX_DEEP.md) — Sonar · Общее задание для параллельной реализации
 - [SONAR_REBORN](SONAR_REBORN.md) — Sonar Reborn · Сообщество, комнаты, поиск и Моя волна
 - [SONAR_PROMOTIONS](SONAR_PROMOTIONS.md) — независимый план и приемка кодов скидки на собственную подписку

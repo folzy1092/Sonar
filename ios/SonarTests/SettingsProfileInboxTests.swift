@@ -18,6 +18,56 @@ final class SettingsProfileInboxTests: XCTestCase {
         return path
     }
 
+    func testCancelledV2ReadDoesNotPresentPreview() async throws {
+        let session = Session(), router = Router()
+        let inbox = SettingsProfileInbox { session.owner }
+        let url = try testFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"["sonarprefs",2,"ios",[["appearance.mode","light"]]]"#.utf8).write(to: url)
+        let reading = try XCTUnwrap(inbox.read(url, for: inbox.begin(), router: router))
+        reading.cancel()
+        await reading.value
+        XCTAssertNil(inbox.review)
+        await inbox.read(url, for: inbox.begin(), router: router)?.value
+        XCTAssertEqual(inbox.review?.profile.local?["appearance.mode"], .string("light"))
+    }
+
+    func testV2PreviewAndResetStayWithOwnerAcrossReloginAndRestart() async throws {
+        let session = Session(), router = Router()
+        let inbox = SettingsProfileInbox { session.owner }
+        let suite = "profile-owners-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(storage: defaults, owner: { session.user ?? "guest" })
+        let url = try testFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let light = Data(#"["sonarprefs",2,"ios",[["appearance.mode","light"]]]"#.utf8)
+        let dark = Data(#"["sonarprefs",2,"ios",[["appearance.mode","dark"]]]"#.utf8)
+        store.set("appearance.mode", .string("system"), fromSync: true)
+        store.apply(try XCTUnwrap(SettingsProfile(file: light)))
+        try dark.write(to: url)
+        await inbox.read(url, for: inbox.begin(), router: router)?.value
+        let preview = try XCTUnwrap(inbox.review)
+        XCTAssertEqual(store.string("appearance.mode"), "light")
+
+        session.enter("B")
+        XCTAssertFalse(inbox.apply(preview, to: store))
+        XCTAssertFalse(store.hasLocalProfile)
+        store.apply(try XCTUnwrap(SettingsProfile(file: dark)))
+        session.enter("A")
+        XCTAssertFalse(inbox.apply(preview, to: store))
+        XCTAssertEqual(store.string("appearance.mode"), "light")
+        store.clearProfile()
+        XCTAssertEqual(store.string("appearance.mode"), "system")
+
+        let reopened = SettingsStore(storage: defaults, owner: { session.user ?? "guest" })
+        XCTAssertFalse(reopened.hasLocalProfile)
+        session.enter("B")
+        XCTAssertEqual(reopened.string("appearance.mode"), "dark")
+        session.enter("A")
+        XCTAssertEqual(reopened.string("appearance.mode"), "system")
+    }
+
     func testChooserDoesNotBorrowAccountAtDismissalOrAfterRelogin() async throws {
         let session = Session(), router = Router()
         let inbox = SettingsProfileInbox { session.owner }

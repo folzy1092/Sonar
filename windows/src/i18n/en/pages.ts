@@ -1,5 +1,8 @@
 // Английский словарь (pages): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'источник|источника|источников': 'source|sources',
+  'Показать ещё': 'Show more',
+  'Больше результатов нет': 'No more results',
   'Добавлено вручную': 'Added manually',
   'Из списка': 'From the list',
   '{n} подп.': '{n} followers',

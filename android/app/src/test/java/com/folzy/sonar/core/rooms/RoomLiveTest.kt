@@ -78,6 +78,10 @@ class RoomLiveTest {
         var generation = 1L
         var onLimits: suspend () -> Unit = {}
         var onList: suspend () -> Unit = {}
+        var onEnter: suspend (String, String) -> Room = { _, _ -> error("unexpected enter") }
+        var onAccess: suspend (String, JsonObject?) -> RoomAccess = { _, _ -> error("unexpected access") }
+        override suspend fun enter(id: String, password: String) = onEnter(id, password)
+        override suspend fun roomAccess(id: String, body: JsonObject?) = onAccess(id, body)
         var usable = true
         var localNow = 1000L
         val sent = mutableListOf<String>()
@@ -401,6 +405,104 @@ class RoomLiveTest {
         assertEquals(1, rig.follower.resyncs)
     }
 
+    @Test
+    fun guestRemainsUntilConfirmedAndCanRetryAfterRefusal() = runTest {
+        val source = room(host = "ann", members = listOf("host"), playing = true)
+        val rig = joined(source)
+        rig.live.op(RoomOp.Leave)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        assertEquals(source, rig.live.room.value)
+        assertEquals(1, rig.sentTypes.count { it == "room.leave" })
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"forbidden"}""")
+        assertEquals(source, rig.live.room.value)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        assertEquals(2, rig.sentTypes.count { it == "room.leave" })
+        rig.live.receive(state(source.copy(members = source.members.take(1), rev = 2)))
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun hostCloseWaitsForServerBeforeStoppingPlayback() = runTest {
+        val source = room(playing = true)
+        val rig = joined(source)
+        val stops = rig.follower.stops
+        rig.live.op(RoomOp.Close)
+        settle()
+        assertEquals(source, rig.live.room.value)
+        assertEquals(stops, rig.follower.stops)
+        rig.live.receive(state(source.copy(closed = true, playing = false, rev = 2)))
+        assertNull(rig.live.room.value)
+        assertEquals(stops + 1, rig.follower.stops)
+    }
+
+    @Test
+    fun guestTimeoutKeepsPersonalPauseAndRetryUntilValidSnapshot() = runTest {
+        val source = room(host = "ann", members = listOf("host"), playing = true)
+        val rig = joined(source)
+        var returns = 0
+        rig.live.finishHook = { returns++ }
+        rig.live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        rig.live.receive(state(source.copy(members = emptyList(), rev = 3)))
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        settle()
+        assertTrue(rig.live.localPaused.value)
+        assertFalse(rig.live.closing.value)
+        assertEquals(0, returns)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        rig.live.receive(state(source.copy(rev = 2, closed = true)))
+        rig.live.receive(state(source.copy(rev = 3)))
+        assertEquals(1, returns)
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun reconnectOnlyEndsConfirmedRoomAfterSuccessfulList() = runTest {
+        val rig = joined()
+        var returns = 0
+        rig.live.finishHook = { returns++ }
+        rig.rooms = emptyList()
+        rig.listError = IOException()
+        rig.live.load()
+        assertEquals(0, returns)
+        assertNotNull(rig.live.room.value)
+        rig.listError = null
+        rig.live.load()
+        assertEquals(1, returns)
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun rapidQueueChangesUseTheRevisionOfTheVisibleRows() = runTest {
+        val rig = joined(room(queue = listOf("a", "b", "c", "d", "e"), rev = 9))
+        val first = assertNotNull(rig.live.room.value)
+        rig.live.queueRowOp(first, RoomOp.QueueRemove(1))
+        rig.live.queueRowOp(first, RoomOp.QueueRemove(1)) // старый кадр
+        rig.live.queueRowOp(assertNotNull(rig.live.room.value), RoomOp.QueueRemove(1))
+        rig.live.queueRowOp(assertNotNull(rig.live.room.value), RoomOp.QueueMove(2, 1))
+        settle()
+        assertEquals(listOf(9, 10, 11), rig.sent.drop(1).map { obj(it)["client_rev"]!!.jsonPrimitive.int })
+        assertEquals(listOf("a", "e", "d"), rig.live.room.value?.queue?.map { it.ref })
+    }
+
+    @Test
+    fun emptyListStartedBeforeSocketConfirmationCannotEvictGuest() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.live.load()
+        rig.live.accept("r1")
+        val joined = room(host = "ann", members = listOf("host"))
+        rig.onList = { rig.live.receive(state(joined)) }
+        rig.live.load()
+        assertEquals(joined, rig.live.room.value)
+        rig.onList = { rig.live.receive(state(joined.copy(rev = 2))) }
+        rig.live.load()
+        assertEquals(2, rig.live.room.value?.rev)
+    }
+
     // --- not_member, закрытие, выход из аккаунта
 
     @Test
@@ -414,15 +516,13 @@ class RoomLiveTest {
     }
 
     @Test
-    fun closedSnapshotStaysOnScreenAndStopsPlayerUntilDismissed() = runTest {
+    fun closedSnapshotRemovesRoomAndStopsPlayer() = runTest {
         val rig = joined()
         val closed = assertNotNull(rig.live.room.value).copy(closed = true, rev = 2)
         val stops = rig.follower.stops
         rig.live.receive(state(closed))
-        assertEquals(true, rig.live.room.value?.closed)
-        assertTrue(rig.follower.stops > stops)
-        rig.live.dismissClosed()
         assertNull(rig.live.room.value)
+        assertTrue(rig.follower.stops > stops)
     }
 
     @Test
@@ -548,6 +648,93 @@ class RoomLiveTest {
         rig.live.receive("""{"type":"room.error","room":"r1","code":"incompatible"}""")
         assertEquals(rig.invites, rig.live.invites.value)
         assertEquals(RoomLive.roomErrorText("incompatible"), rig.said.last())
+    }
+
+    @Test
+    fun passwordIsRetriedOnceAndOnlyAcceptedRoomIsOpened() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.invites = listOf(RoomInvite("r1", "ann"))
+        rig.live.load()
+        rig.live.accept("r1")
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"password_required"}""")
+        assertEquals("r1", rig.live.entryId.value)
+        var calls = 0
+        rig.onEnter = { _, password ->
+            calls++
+            if (password != " correct ") throw ApiError(403, "wrong_password", "do-not-echo")
+            room(host = "ann", members = listOf("host"))
+        }
+        rig.live.enterWithPassword("r1", "do-not-echo")
+        rig.live.enterWithPassword("r1", " correct ")
+        settle()
+        assertEquals(1, calls)
+        assertFalse(rig.said.last().contains("do-not-echo"))
+        assertEquals(rig.invites, rig.live.invites.value)
+        rig.live.enterWithPassword("r1", " correct ")
+        settle()
+        assertEquals(2, calls)
+        assertEquals("r1", rig.live.room.value?.id)
+        assertNull(rig.live.entryId.value)
+        assertTrue(rig.live.invites.value.isEmpty())
+        assertFalse(rig.sent.any { "correct" in it })
+        assertEquals(2, rig.sentTypes.count { it == "room.join" })
+        assertNull(rig.live.access("r1", rig.live.session))
+    }
+
+    @Test
+    fun staleEntryAndAccessCannotAffectAnotherSession() = runTest {
+        val rig = joined()
+        val session = rig.live.session
+        val rules = RoomAccess(7, false, true)
+        rig.onAccess = { id, body ->
+            assertEquals("r1", id)
+            if (body != null) rig.live.receive(state(room(rev = 2).copy(closed = true)))
+            rules
+        }
+        assertEquals(rules, rig.live.access("r1", session))
+        assertNull(rig.live.access("r1", session, rules.pause(true)))
+        rig.live.accept("r2")
+        rig.live.receive("""{"type":"room.error","room":"r2","code":"password_required"}""")
+        rig.onEnter = { _, _ ->
+            rig.generation++
+            rig.live.syncUsable()
+            room().copy(id = "r2")
+        }
+        rig.live.enterWithPassword("r2", "test")
+        settle()
+        assertNull(rig.live.room.value)
+        assertNull(rig.live.entryId.value)
+    }
+
+    @Test
+    fun passwordAndPausedEntryKeepOneInvitationForRetry() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.invites = listOf(RoomInvite("r1", "ann"))
+        rig.live.load()
+        for (code in listOf("password_required", "entry_paused")) {
+            rig.live.accept("r1")
+            val error = """{"type":"room.error","room":"r1","code":"$code"}"""
+            rig.live.receive(error)
+            rig.live.receive(error)
+            assertEquals(rig.invites, rig.live.invites.value)
+            assertNull(rig.live.room.value)
+            val expected = RoomLive.roomErrorText(code)
+            assertEquals(expected, RoomLive.failText(ApiError(403, code, "x")))
+            if (code == "password_required") {
+                assertEquals("r1", rig.live.entryId.value)
+                assertTrue(rig.said.isEmpty()) // диалог уже объясняет причину
+                rig.live.cancelEntry()
+                assertNull(rig.live.entryId.value)
+                assertEquals(rig.invites, rig.live.invites.value)
+            } else {
+                assertNull(rig.live.entryId.value)
+                assertEquals(listOf(expected), rig.said)
+            }
+        }
+        rig.live.accept("r1")
+        rig.live.receive(state(room(host = "ann", members = listOf("host"))))
+        assertTrue(rig.live.invites.value.isEmpty())
+        assertEquals("r1", rig.live.room.value?.id)
     }
 
     @Test
@@ -821,10 +1008,10 @@ class RoomLiveTest {
     }
 
     @Test
-    fun createRoomWrapperDismissesClosedRoomBeforeCreating() = runTest {
+    fun newRoomCanBeCreatedAfterConfirmedClose() = runTest {
         val rig = joined()
         rig.live.receive(state(room(rev = 2).copy(closed = true)))
-        assertEquals(true, rig.live.room.value?.closed)
+        assertNull(rig.live.room.value)
         rig.created = room(rev = 5)
         rig.live.createRoom()
         settle()
@@ -853,7 +1040,7 @@ class RoomLiveTest {
         val rig = joined()
         assertEquals(true, rig.keep.last())
         rig.live.receive(state(room(rev = 2).copy(closed = true)))
-        assertEquals(true, rig.live.room.value?.closed) // закрытая комната остаётся на экране
+        assertNull(rig.live.room.value)
         assertEquals(false, rig.keep.last()) // но сокет ей больше не нужен
     }
 
@@ -1414,7 +1601,7 @@ class RoomLiveTest {
         val fallback = RoomLive.roomErrorText("")
         for (code in listOf(
             "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
-            "self", "too_many", "no_live", "signed_out",
+            "self", "too_many", "no_live", "signed_out", "password_required", "entry_paused",
         )) {
             assertTrue(RoomLive.roomErrorText(code) != fallback, code)
         }
@@ -1431,7 +1618,7 @@ class RoomLiveTest {
             "{name} уже в комнате", "Сначала закрой свою комнату", "Предложение отправлено", "Войти",
         ) + listOf(
             "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
-            "self", "too_many", "no_live", "signed_out", "",
+            "self", "too_many", "no_live", "signed_out", "password_required", "entry_paused", "",
         ).map { RoomLive.roomErrorText(it) }
         val dir = File(requireNotNull(System.getProperty("sonar.assets")), "i18n")
         for (lang in Lang.translated) {

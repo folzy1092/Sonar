@@ -37,6 +37,8 @@ final class RoomLiveTests: XCTestCase {
         var me = "host"
         var selection = 0
         var onList: (@MainActor () -> Void)?
+        var enter: (@MainActor (String, String) async throws -> Room)?
+        var access: (@MainActor (String, RoomAccess.Change?) async throws -> RoomAccess)?
         var onCreate: (@MainActor () -> Void)?
         var usable = true
         var localNow = 1000
@@ -92,6 +94,14 @@ final class RoomLiveTests: XCTestCase {
                     return room
                 },
                 invite: { _, _ in true },
+                enter: { [weak self] id, value in
+                    guard let enter = self?.enter else { throw CancellationError() }
+                    return try await enter(id, value)
+                },
+                access: { [weak self] id, change in
+                    guard let access = self?.access else { throw CancellationError() }
+                    return try await access(id, change)
+                },
                 after: { [weak self] ms, work in
                     guard let self else { return {} }
                     let timer = FakeTimer(ms: ms, work: work)
@@ -548,6 +558,187 @@ final class RoomLiveTests: XCTestCase {
         rig.invites = [RoomInvite(roomId: "r7", from: "host")]
         await rig.live.load()
         XCTAssertTrue(rig.live.invites.isEmpty) // отказанное не возвращается опросом
+    }
+
+    private func challenge(_ rig: Rig, code: String = "password_required") async throws -> RoomLive.Entry {
+        rig.live.receive(event(#"{"type":"room.invite","room_id":"r1","from":"lisa"}"#))
+        await rig.live.accept("r1")
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"\#(code)"}"#))
+        return try XCTUnwrap(rig.live.entry)
+    }
+
+    func testPasswordRetryThenSubscribeWithoutPassword() async throws {
+        let rig = Rig()
+        let entry = try await challenge(rig)
+        XCTAssertTrue(entry.needsPassword)
+        rig.enter = { _, _ in throw APIError(status: 403, code: "wrong_password", message: "") }
+        await rig.live.submitEntry(entry, password: "wrong")
+        XCTAssertEqual(rig.live.entry?.message, RoomAccess.message("wrong_password"))
+        XCTAssertEqual(rig.sent.count, 1)
+        let result = room(host: "lisa", members: ["host"])
+        rig.enter = { id, value in
+            XCTAssertEqual(id, "r1")
+            XCTAssertEqual(value, "  abc  ")
+            return result
+        }
+        await rig.live.submitEntry(entry, password: "  abc  ")
+        await settle()
+        XCTAssertNil(rig.live.entry)
+        XCTAssertEqual(rig.sent.count, 2)
+        XCTAssertTrue(rig.sent.allSatisfy { $0.contains("room.join") && !$0.contains("password") && !$0.contains("abc") })
+        rig.live.onState(result)
+        XCTAssertEqual(rig.live.room?.id, "r1")
+    }
+
+    func testChatReturnWithDisconnectedSocketKeepsAcceptedMembership() async throws {
+        let rig = Rig()
+        rig.live.screenOpened()
+        let entry = try await challenge(rig)
+        let result = room(host: "lisa", members: ["host"])
+        rig.enter = { [weak rig] _, _ in
+            rig?.live.screenClosed()
+            rig?.sendError = URLError(.networkConnectionLost)
+            return result
+        }
+        await rig.live.submitEntry(entry, password: "test")
+        await settle()
+        XCTAssertEqual(rig.live.room?.id, "r1")
+        XCTAssertTrue(rig.live.invites.isEmpty)
+        XCTAssertNil(rig.live.entry)
+        XCTAssertEqual(rig.keep.last, true)
+        rig.sendError = nil
+        rig.rooms = [result]
+        rig.live.screenOpened()
+        rig.live.onConnected()
+        await settle()
+        XCTAssertEqual(rig.sentTypes.filter { $0 == "room.join" }.count, 2)
+        XCTAssertTrue(rig.sent.allSatisfy { !$0.contains("password") && !$0.contains("test") })
+        XCTAssertEqual(rig.live.room?.id, "r1")
+    }
+
+    func testChatReturnPreservesPendingChallengeOnlyWhileInviteLives() async throws {
+        let rig = Rig()
+        rig.live.screenOpened()
+        let entry = try await challenge(rig)
+        rig.live.screenClosed()
+        rig.invites = [entry.invite]
+        rig.live.screenOpened()
+        await rig.live.load()
+        XCTAssertEqual(rig.live.entry, entry)
+        rig.invites = []
+        await rig.live.load()
+        XCTAssertNil(rig.live.entry)
+        await rig.live.submitEntry(entry, password: "test")
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
+    }
+
+    func testPausedRetryCancelAndLateSubmit() async throws {
+        let rig = Rig()
+        let entry = try await challenge(rig, code: "entry_paused")
+        XCTAssertFalse(entry.needsPassword)
+        await rig.live.submitEntry(entry, password: "")
+        XCTAssertEqual(rig.sent.count, 2)
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"password_required"}"#))
+        let retry = try XCTUnwrap(rig.live.entry)
+        rig.live.cancelEntry(retry)
+        XCTAssertEqual(rig.live.invites, [entry.invite])
+        await rig.live.submitEntry(retry, password: "test")
+        XCTAssertNil(rig.live.entry)
+        XCTAssertEqual(rig.sent.count, 2)
+    }
+
+    func testPasswordResponseAfterAccountSwitch() async throws {
+        let rig = Rig()
+        let entry = try await challenge(rig)
+        let result = room()
+        rig.enter = { [weak rig] _, _ in
+            rig?.me = "other"
+            rig?.live.syncUsable()
+            return result
+        }
+        await rig.live.submitEntry(entry, password: "test")
+        XCTAssertNil(rig.live.entry)
+        XCTAssertNil(rig.live.room)
+        XCTAssertEqual(rig.sent.count, 1)
+    }
+
+    func testAccessIgnoresLateHostReply() async throws {
+        let rig = Rig()
+        rig.rooms = [room()]
+        await rig.live.load()
+        rig.access = { [weak rig] _, _ in
+            rig?.me = "other"
+            return RoomAccess(version: 1, paused: true, passwordRequired: false)
+        }
+        do {
+            _ = try await rig.live.hostAccess("r1", account: "host", change: .pause(0, true))
+            XCTFail()
+        } catch is CancellationError {}
+    }
+
+    func testEntryPostAndLegacyAccess() async throws {
+        let reply = try JSONEncoder().encode(room())
+        let client = APIClient(base: URL(string: "https://example.invalid/api")!) { request in
+            if request.url?.path == "/api/rooms/r1/access" { return (Data(), 404) }
+            XCTAssertEqual(request.url?.absoluteString, "https://example.invalid/api/rooms/r1/enter")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(String(decoding: request.httpBody ?? Data(), as: UTF8.self),
+                           #"{"password":" a ","transport_version":2}"#)
+            return (reply, 200)
+        }
+        do {
+            _ = try await client.roomAccess("r1", change: nil)
+            XCTFail()
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 404)
+        }
+        let entered = try await client.enterRoom("r1", password: " a ")
+        XCTAssertEqual(entered.id, "r1")
+    }
+
+    func testAccessErrorsDoNotConsumeInvite() async throws {
+        let rig = Rig()
+        let entry = try await challenge(rig)
+        for code in ["too_many", "full", "incompatible", "entry_paused"] {
+            rig.enter = { _, _ in throw APIError(status: 409, code: code, message: "ignored") }
+            await rig.live.submitEntry(entry, password: "test")
+            XCTAssertEqual(rig.live.entry?.message, RoomAccess.message(code))
+            XCTAssertEqual(rig.live.entry?.needsPassword, code != "entry_paused")
+            XCTAssertEqual(rig.sent.count, 1)
+        }
+        rig.live.cancelEntry(entry)
+        XCTAssertEqual(rig.live.invites, [entry.invite])
+    }
+
+    func testWrongRoomResponseCannotSubscribe() async throws {
+        let rig = Rig()
+        let entry = try await challenge(rig)
+        var result = room()
+        result.id = "different"
+        rig.enter = { _, _ in result }
+        await rig.live.submitEntry(entry, password: "test")
+        XCTAssertEqual(rig.sent.count, 1)
+        XCTAssertNil(rig.live.room)
+    }
+
+    func testAccessPayloads() async throws {
+        let client = APIClient(base: URL(string: "https://example.invalid/api")!) { request in
+            XCTAssertEqual(request.url?.path, "/api/rooms/r1/access")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.httpBody)
+            return (Data(#"{"version":7,"paused":false,"password_required":true}"#.utf8), 200)
+        }
+        let result = try await client.roomAccess("r1", change: nil)
+        XCTAssertTrue(result.passwordRequired)
+        func encoded(_ change: RoomAccess.Change) throws -> String {
+            String(decoding: try APIClient.encoder.encode(change), as: UTF8.self)
+        }
+        XCTAssertEqual(try encoded(.pause(result.version, true)), #"{"paused":true,"version":7}"#)
+        XCTAssertEqual(try encoded(.removePassword(8)), #"{"password":null,"version":8}"#)
+        XCTAssertEqual(try encoded(.password(9, " a ")), #"{"password":" a ","version":9}"#)
+        XCTAssertFalse(RoomAccess.valid("   "))
+        XCTAssertFalse(RoomAccess.valid(String(repeating: "а", count: 129)))
+        XCTAssertTrue(RoomAccess.valid(String(repeating: "а", count: 128)))
     }
 
     // MARK: выход

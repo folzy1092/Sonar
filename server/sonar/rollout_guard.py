@@ -110,7 +110,9 @@ def _baseline(con: sqlite3.Connection, b: builds.Build, since: int, now: int) ->
         return None
     same = sample(con, base_build, since, now)
     chosen = {**same, "window": "same", "since": since, "until": now}
-    if same["observations"] < MIN_OBSERVATIONS:
+    # У недавнего выпуска вся доступная часть первых суток уже входит в это окно.
+    # За его правой границей могут быть старты с опережающих часов клиента.
+    if same["observations"] < MIN_OBSERVATIONS and base_build.published_at < since:
         first_since = base_build.published_at
         first = sample(con, base_build, first_since, first_since + WINDOW_MS)
         if first["observations"] >= MIN_OBSERVATIONS:

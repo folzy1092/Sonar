@@ -74,8 +74,13 @@ def apply(con, o, r, requested, receipt, now, authentic_event, apply_regular):
             return outcome
         if r['state'] in ('reserved', 'released'):
             return review()
-    if status == 'DISPUTED' and r['state'] == 'used' and authentic_event:
-        return apply_regular(con, o.id, status, None, None, now)
+    if status == 'DISPUTED' and authentic_event:
+        if r['state'] == 'used':
+            return apply_regular(con, o.id, status, None, None, now)
+        # Во время спора GET может по-прежнему показывать CONFIRMED.
+        # Если выдачи ещё не было, повторная сверка не должна её запускать.
+        if r['state'] in ('reserved', 'released'):
+            return review()
     return 'noop'
 
 

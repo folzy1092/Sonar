@@ -19,12 +19,12 @@ import com.folzy.sonar.core.social.FriendMember
  */
 object RoomsLogic {
     /** Что показывать под приглашениями (порядок условий — как `roomContent` на iPhone). */
-    enum class Content { Unavailable, Room, Closed, Loading, NoRoom }
+    enum class Content { Unavailable, Room, Loading, NoRoom }
 
     fun content(usable: Boolean, room: Room?, loaded: Boolean): Content = when {
         !usable -> Content.Unavailable
         room != null && !room.closed -> Content.Room
-        room?.closed == true -> Content.Closed
+        room?.closed == true -> Content.NoRoom
         !loaded -> Content.Loading
         else -> Content.NoRoom
     }

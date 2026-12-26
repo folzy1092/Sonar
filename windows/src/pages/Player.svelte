@@ -253,11 +253,11 @@
           {@const entry = row.entry}
           <div class="dim" class:on={row.section === 'earlier'}>
           {#if row.section === 'earlier'}
-            <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos)} />
+            <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos, entry.id)} />
           {:else if row.section === 'now'}
             <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
           {:else}
-            <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos - player.pos - 1} onplay={() => player.playPos(entry.pos)} />
+            <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos - player.pos - 1} onplay={() => player.playPos(entry.pos, entry.id)} />
           {/if}
           </div>
         {:else if row.kind === 'switch'}

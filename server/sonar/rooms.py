@@ -485,6 +485,8 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
                     (ids[new["leader"]], new["pos"], int(new["playing"]), new["anchor"]["server_ts_ms"],
                      new["anchor"]["position_ms"], new["rev"], round(new["speed"] * 100),
                      now if new["closed"] else None, new["id"]))
+        if new["closed"]:
+            con.execute("DELETE FROM room_access WHERE room_id=?", (new["id"],))
         before = {m["username"] for m in old["members"]}
         after = {m["username"] for m in new["members"]}
         for name in before - after:
@@ -537,7 +539,7 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         # Версия и право сверяются с тем же состоянием, в которое пишем. Старые пульты присылают 0.
         kind = op["type"]
         if not room["closed"] and can(room, me["username"], kind):
-            required = kind in ("queue.clear", "speed.set", *PARTICIPATION_OPS)
+            required = kind in ("queue.clear", "queue.remove", "queue.move", "speed.set", *PARTICIPATION_OPS)
             legacy = client_rev is None or (type(client_rev) is int and client_rev == 0)
             # Роли, закрытие и правки очереди тоже относятся к показанному снимку.
             # Старый пульт без версии по-прежнему может управлять комнатой.
@@ -553,8 +555,22 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         return new, None
 
 
+def invited(con: sqlite3.Connection, room_id: str, user_id: str, now: int) -> bool:
+    invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
+                         " ON m.room_id = i.room_id AND m.user_id = i.from_id"
+                         " WHERE i.room_id = ? AND i.user_id = ? AND i.created_at > ?",
+                         (room_id, user_id, now - INVITE_TTL_MS)).fetchone()
+    return invite is not None and _may_invite(con, invite["from_id"], user_id, room_id)
+
+
+def access(con: sqlite3.Connection, room_id: str) -> tuple[int, bool, str | None]:
+    """Внутренние настройки входа. В общий снимок комнаты не попадают."""
+    row = con.execute("SELECT version,paused,password_hash FROM room_access WHERE room_id=?", (room_id,)).fetchone()
+    return (row[0], bool(row[1]), row[2]) if row else (0, False, None)
+
+
 def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None, *,
-         speed_supported: bool = True) -> tuple[Room | None, str | None, bool]:
+         speed_supported: bool = True, verified_version: int | None = None) -> tuple[Room | None, str | None, bool]:
     """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
     → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
     with tx(con):
@@ -565,13 +581,15 @@ def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = 
         incompatible = not speed_supported and not room["closed"] and room["speed"] != 1
         if _is_member(room, me["username"]):
             return (None, "incompatible", False) if incompatible else (room, None, False)
-        invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
-                             " ON m.room_id = i.room_id AND m.user_id = i.from_id"
-                             " WHERE i.room_id = ? AND i.user_id = ? AND i.created_at > ?",
-                             (room_id, user_id, now - INVITE_TTL_MS)).fetchone()
-        # с приглашения могло пройти время: дружбу, блоки и `privacy.room_invites` сверяем заново, а не верим старой записи
-        if invite is None or not _may_invite(con, invite["from_id"], user_id, room_id):
+        if not invited(con, room_id, user_id, now):
             return None, "not_member", False
+        if room["closed"]:
+            return None, "closed", False
+        version, paused, password_hash = access(con, room_id)
+        if paused:
+            return None, "entry_paused", False
+        if password_hash is not None and verified_version != version:
+            return None, "password_required", False
         if incompatible:
             return None, "incompatible", False
         new, err = apply_op(room, me["username"], {"type": "join", "member": F.member(con, me)}, now, members_limit(con, room_id))
@@ -587,11 +605,15 @@ def mine(con: sqlite3.Connection, user_id: str) -> dict:
     with tx(con, immediate=False):
         ids = [r[0] for r in con.execute("SELECT m.room_id FROM room_members m JOIN rooms r ON r.id = m.room_id"
                                          " WHERE m.user_id = ? AND r.closed_at IS NULL ORDER BY r.created_at", (user_id,))]
-        invites = con.execute("SELECT i.room_id, u.username AS \"from\" FROM room_invites i JOIN rooms r ON r.id = i.room_id"
+        invites = con.execute("SELECT i.room_id, i.from_id, u.username AS \"from\" FROM room_invites i JOIN rooms r ON r.id = i.room_id"
                               " JOIN room_members m ON m.room_id = i.room_id AND m.user_id = i.from_id"
                               " JOIN users u ON u.id = i.from_id WHERE i.user_id = ? AND r.closed_at IS NULL"
                               " AND i.created_at > ? ORDER BY i.created_at", (user_id, now_ms() - INVITE_TTL_MS)).fetchall()
-        return {"rooms": [load(con, i) for i in ids], "invites": [{"room_id": i["room_id"], "from": i["from"]} for i in invites]}
+        return {
+            "rooms": [load(con, i) for i in ids],
+            "invites": [{"room_id": i["room_id"], "from": i["from"]} for i in invites
+                        if _may_invite(con, i["from_id"], user_id, i["room_id"])],
+        }
 
 
 def for_member(con: sqlite3.Connection, room_id: str, user_id: str) -> Room:
@@ -770,20 +792,22 @@ async def _grace(con: sqlite3.Connection, hub: Hub, room_id: str) -> None:
             del timers[room_id]
 
 
-async def publish(hub: Hub, room: Room, left: str | None = None) -> None:
-    """Снимок всем в комнате. Ушёл `left` — его соединения отписываются; комната закрыта — отписываются все."""
+async def publish(hub: Hub, room: Room, left: str | None = None, *, reply: Conn | None = None) -> None:
+    """Снимок всем текущим соединениям и отправителю, даже если он ещё не подписался."""
     ch = channel(room["id"])
-    await hub.to_channel(ch, _state(room))
+    targets = set(hub.channels.get(ch, ()))
+    # Снимаем прежние подписки до первого await. Пока идёт доставка, гость может снова войти.
     if room["closed"]:
         unwatch(hub, room["id"])
         for key in [k for k in hub.room_hits if k[0] == room["id"]]:
             del hub.room_hits[key]
-        for c in list(hub.channels.get(ch, ())):
+    for c in targets:
+        if room["closed"] or c.user_id == left:
             hub.leave(c, ch)
-    elif left is not None:
-        for c in list(hub.channels.get(ch, ())):
-            if c.user_id == left:
-                hub.leave(c, ch)
+    if reply is not None:
+        targets.add(reply)
+    event = _state(room)
+    await asyncio.gather(*(c.send(event) for c in targets))
 
 
 async def leave_all(con: sqlite3.Connection, hub: Hub, user_id: str) -> None:
@@ -851,9 +875,7 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
         if err != "noop":    # «ничего не поменялось» — молча
             await conn.send(_error(room_id, err or "forbidden"))
         return
-    if channel(room_id) not in conn.channels:    # операция до `room.join` на этом соединении — ответ всё равно ему
-        await conn.send(_state(room))
-    await publish(hub, room, left=conn.user_id if op["type"] == "leave" else None)
+    await publish(hub, room, left=conn.user_id if op["type"] == "leave" else None, reply=conn)
 
 
 async def _on_suggest(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, ref: str) -> None:

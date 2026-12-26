@@ -78,7 +78,7 @@ const now = (c: Clock) => {
 
 const isActive = (c: Clock) => c.playing || c.buffering
 
-function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: (ready: boolean) => void, onError: () => void): Player {
+export function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: (ready: boolean) => void, onError: () => void, ended?: () => void): Player {
   const send = (msg: object) => frame.contentWindow?.postMessage(JSON.stringify({ ...msg, id: 1, channel: 'widget' }), YT_ORIGIN)
   const cmd = (func: string, args: unknown[] = []) => send({ event: 'command', func, args })
   let ready = false
@@ -115,6 +115,7 @@ function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, on
     const state = m.event === 'onStateChange' ? m.info : info.playerState
     if (typeof state === 'number') {
       // Buffers can still be paused, but they must never advance the lyric clock.
+      if (state === 0 && ended) return ended()
       const playing = state === 1
       clock.buffering = state === 3
       if (playing !== clock.playing) {
@@ -131,7 +132,7 @@ function youtube(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, on
   }
 }
 
-function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: (ready: boolean) => void, onError: () => void): Player {
+export function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal, onChange: (ready: boolean) => void, onError: () => void, ended?: () => void): Player {
   let ready = false
   const send = (method: string, value?: unknown) =>
     frame.contentWindow?.postMessage(JSON.stringify(value === undefined ? { method } : { method, value }), SC_ORIGIN)
@@ -166,6 +167,7 @@ function soundcloud(frame: HTMLIFrameElement, clock: Clock, signal: AbortSignal,
       case 'play':
       case 'pause':
       case 'finish':
+        if (m.method === 'finish' && ended) return ended()
         clock.pos = now(clock)
         clock.at = performance.now()
         clock.playing = m.method === 'play'

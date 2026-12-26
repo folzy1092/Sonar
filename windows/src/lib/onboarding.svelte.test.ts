@@ -515,3 +515,55 @@ describe('подсказки (шаг 3)', () => {
     expect(onboarding.tipsOn).toBe(false)
   })
 })
+
+describe('первый запуск при запоздалом обновлении статуса', () => {
+  beforeEach(async () => {
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+  })
+
+  function readLater(keys: string[]) {
+    let resolve!: () => void
+    const waiting = new Promise<void>((done) => { resolve = done })
+    servicesStatus.mockReturnValueOnce(waiting.then(() => statusWith(keys)))
+    const pending = onboarding.refresh()
+    return async () => { resolve(); await pending }
+  }
+
+  it('запоздалый ответ не отменяет новый вход, другие сервисы сохраняются', async () => {
+    const finish = readLater(['spotify'])
+    onboarding.update(info('yandex'), on)
+    await finish()
+    expect(onboarding.connected.map((s) => s.key).sort()).toEqual(['spotify', 'yandex'])
+    expect(onboarding.canContinue).toBe(true)
+    onboarding.next()
+    expect(onboarding.phase).toBe('tipsOffer')
+  })
+
+  it('ответ до отключения не открывает Дальше для отключённого сервиса', async () => {
+    onboarding.update(info('yandex'), on)
+    const finish = readLater(['yandex'])
+    onboarding.update(info('yandex'), off)
+    await finish()
+    onboarding.next()
+    expect(onboarding.canContinue).toBe(false)
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('более свежий успешный снимок имеет приоритет при обратном порядке ответов', async () => {
+    const finish = readLater(['spotify'])
+    servicesStatus.mockResolvedValueOnce(statusWith(['youtube']))
+    await onboarding.refresh()
+    await finish()
+    expect(onboarding.connected.map((s) => s.key)).toEqual(['youtube'])
+  })
+
+  it('сбой нового запроса не теряет последний доступный ответ', async () => {
+    const finish = readLater(['spotify'])
+    servicesStatus.mockRejectedValueOnce(new Error('нет сети'))
+    await onboarding.refresh()
+    await finish()
+    expect(onboarding.connected.map((s) => s.key)).toEqual(['spotify'])
+  })
+})

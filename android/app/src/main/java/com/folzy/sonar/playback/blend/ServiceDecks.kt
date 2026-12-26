@@ -507,6 +507,10 @@ internal class ServiceDecks(
         publish()
     }
 
+    fun onTransportChanged(playWhenReady: Boolean, suppressed: Boolean) {
+        if (playWhenReady && !suppressed) onResume() else onPause()
+    }
+
     fun onResume() {
         // Возврат фокуса после ручной паузы и play во время звонка сами по себе
         // не разрешают второму деку играть. Дождёмся фактического старта основного.

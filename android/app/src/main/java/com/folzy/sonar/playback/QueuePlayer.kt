@@ -13,8 +13,8 @@ import com.folzy.sonar.core.rooms.RoomCommand
 internal interface QueueHost {
     val inRoom: Boolean
     val canSeek: Boolean
-    val positionMs: Long
-    fun transport(command: RoomCommand)
+    val sessionPositionMs: Long
+    fun sessionCommand(command: RoomCommand)
 
     /** Есть куда «вперёд» по нашей очереди. */
     val hasNext: Boolean
@@ -86,14 +86,14 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun pause() = setPlayWhenReady(false)
 
     override fun stop() {
-        if (host.inRoom) host.transport(RoomCommand.SetPlaying(false)) else host.stopCurrent()
+        if (host.inRoom) host.sessionCommand(RoomCommand.SetPlaying(false)) else host.stopCurrent()
     }
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         if (!playWhenReady && !host.inRoom) host.onUserPause()
         when {
-            host.inRoom -> host.transport(RoomCommand.SetPlaying(playWhenReady))
+            host.inRoom -> host.sessionCommand(RoomCommand.SetPlaying(playWhenReady))
             host.isLoading -> host.setWantPlay(playWhenReady)
             host.isStopped && playWhenReady -> host.reloadCurrent()
             else -> super.setPlayWhenReady(playWhenReady)
@@ -103,7 +103,7 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     // Пока сервис открывает следующую строку, текущий элемент ExoPlayer ещё старый.
     // Восстановленная очередь и вовсе не открыта. В обоих случаях секунду хранит сервис.
     override fun seekTo(positionMs: Long) {
-        if (host.canSeek) host.transport(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
+        if (host.canSeek) host.sessionCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
@@ -111,9 +111,9 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
         if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
     }
 
-    override fun seekForward() = seekTo(host.positionMs + seekForwardIncrement)
+    override fun seekForward() = seekTo(host.sessionPositionMs + seekForwardIncrement)
 
-    override fun seekBack() = seekTo(host.positionMs - seekBackIncrement)
+    override fun seekBack() = seekTo(host.sessionPositionMs - seekBackIncrement)
 
     override fun seekToDefaultPosition() = seekTo(0)
 

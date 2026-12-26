@@ -429,6 +429,37 @@ def test_snapshot_restarts_from_first_revision_after_edits_and_late_retry(client
     assert sorted(rows, key=lambda key: rows[key]["position"])[:3] == ["id-1500", "id-1000", "id-500"]
 
 
+def test_sync_accepts_full_mobile_operation_id_on_retry_and_keeps_neighbor(client, devices):
+    pc, phone = devices
+    device = "d" * 64
+    key = "i" * 200
+    op_id = f"{device}:playlist_item:{key}:{2**63 - 1}"
+    rows = [op("setting:1", "setting", "theme", "dark"),
+            op(op_id, "playlist_item", key, {"playlist_id": "p1", "ref": "sc:1", "position": 37})]
+    first = client.post("/api/sync/push", headers=h(phone), json={"ops": rows})
+    assert first.status_code == 200 and first.json()["applied"] == ["setting:1", op_id]
+    replay = client.post("/api/sync/push", headers=h(phone), json={"ops": rows})
+    assert replay.json() == first.json()
+    pulled = client.get("/api/sync/pull", headers=h(pc)).json()
+    assert [(c["key"], c["value"]) for c in pulled["changes"]] == [(r["key"], r["value"]) for r in rows]
+
+
+@pytest.mark.parametrize("invalid", [
+    {"type": ["like"]}, {"type": {}}, {"client_ts": 2**63}, {"client_ts": -(2**63) - 1},
+    {"key": "k" * 201}, {"op_id": "d" * 301},
+])
+def test_malformed_sync_row_rejects_entire_batch_then_allows_retry(client, devices, invalid):
+    pc, phone = devices
+    first = op("a", "setting", "theme", "dark")
+    second = op("b", "setting", "size", 100)
+    response = client.post("/api/sync/push", headers=h(pc), json={"ops": [first, {**second, **invalid}]})
+    assert response.status_code == 400
+    assert client.get("/api/sync/pull", headers=h(phone)).json()["changes"] == []
+    retry = client.post("/api/sync/push", headers=h(pc), json={"ops": [first, second]})
+    assert retry.json()["applied"] == ["a", "b"]
+    assert len(client.get("/api/sync/pull", headers=h(phone)).json()["changes"]) == 2
+
+
 def test_offline_playlist_occurrences_converge_in_all_delivery_orders(client, devices, con):
     """P01/TRIAL15. Три независимых журнала до обмена, одно и то же аудио в разных строках."""
     from itertools import permutations

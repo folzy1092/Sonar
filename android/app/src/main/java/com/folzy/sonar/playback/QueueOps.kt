@@ -141,3 +141,11 @@ object PreloadSync {
     fun isStale(plannedBefore: String?, plannedAfter: String?, loaded: String?): Boolean =
         plannedBefore != plannedAfter || (loaded != null && loaded != plannedAfter)
 }
+
+/** Позиция в порядке игры. После автоперехода строка может быть ближе или уже сыграна. */
+internal data class UpcomingRowTarget(val position: Int, val epoch: Long) {
+    fun offset(current: Int, liveEpoch: Long, size: Int): Int? {
+        if (!QueueRowSelection.accepts(position, epoch, liveEpoch, size) || current !in 0 until position) return null
+        return position - current - 1
+    }
+}

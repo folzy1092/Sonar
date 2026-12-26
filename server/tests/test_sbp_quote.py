@@ -211,7 +211,7 @@ def test_quote_bound_to_issuer_even_if_get_omits_merchant(client, app, con, monk
     assert not subs.effective(con,uid)
 
 
-@pytest.mark.parametrize("event", ["CANCELED","CONFIRMED","CHARGEBACKED"])
+@pytest.mark.parametrize("event", ["CANCELED","CONFIRMED","CHARGEBACKED", "FAILED"])
 def test_concurrent_terminal_get_invalidates_preflight(client,app,con,monkeypatch,event):
     from copy import deepcopy
     uid,_=setup(app,con,monkeypatch)
@@ -271,3 +271,59 @@ def test_seller_fee_does_not_reduce_topup(app, client, con, monkeypatch, nominal
     asyncio.run(check_order(app.state, payments.get(con, oid)))
     rows = con.execute("SELECT delta FROM balance_ledger WHERE payment_id=?", (oid,))
     assert [r[0] for r in rows] == [nominal]
+
+
+@pytest.mark.parametrize("terminal", ["EXPIRED", "FAILED"])
+@pytest.mark.parametrize("topup", [True, False])
+def test_quoted_terminal_then_stale_confirmation(app, client, con, monkeypatch, terminal, topup):
+    uid, headers = setup(app, con, monkeypatch)
+    started = client.post(PATH, headers=headers) if topup else order(client, plan="ping", period="1m")
+    assert started.status_code == (200 if topup else 201)
+    oid = app.state.platega.created[0]["order_id"]
+    pending = payments.get(con, oid)
+    receipt = app.state.platega.states[pending.provider_id]
+    for status in (terminal, terminal, "CONFIRMED", "CONFIRMED"):
+        receipt["status"] = status
+        asyncio.run(check_order(app.state, pending))
+    assert payments.get(con, oid).status == "mismatch"
+    assert payments.balance(con, uid) == 0 and not subs.effective(con, uid)
+    if topup:
+        assert payments.can_close_test_topup(con, payments.get(con, oid))
+
+
+@pytest.mark.parametrize("terminal", ["FAILED", "EXPIRED", "CANCELED", "CHARGEBACKED", "REFUNDED"])
+def test_incomplete_terminal_receipt_does_not_retry_older_pending(app, client, con, monkeypatch, terminal):
+    uid, _ = setup(app, con, monkeypatch)
+    original = app.state.platega.status
+    gets = []
+
+    async def status(tid):
+        gets.append(tid)
+        receipt = await original(tid)
+        if len(gets) == 1:
+            return {"id": tid, "payload": receipt["payload"], "status": terminal}
+        return receipt
+
+    monkeypatch.setattr(app.state.platega, "status", status)
+    started = order(client, plan="ping", period="1m")
+    assert started.status_code == 502 and "url" not in started.json()
+    assert gets == ["tx-1"]
+    assert not subs.effective(con, uid)
+
+
+@pytest.mark.parametrize("terminal", ["FAILED", "EXPIRED"])
+@pytest.mark.parametrize("amount", [10, 37])
+def test_no_fee_topup_terminal_before_replay(app, con, terminal, amount):
+    uid = add_user(con, "bob")
+    oid = payments.create_test_topup(con, uid, amount=amount).id
+    assert payments.attach(con, oid, "tx-1")
+    pending = payments.get(con, oid)
+    receipt = app.state.platega.states["tx-1"] = {
+        "id": "tx-1", "payload": oid, "paymentMethod": "SBPQR",
+        "paymentDetails": {"amount": amount, "currency": "RUB"},
+    }
+    for status in (terminal, terminal, "CONFIRMED", "CONFIRMED"):
+        receipt["status"] = status
+        asyncio.run(check_order(app.state, pending))
+    assert payments.can_close_test_topup(con, payments.get(con, oid))
+    assert not con.execute("SELECT 1 FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()

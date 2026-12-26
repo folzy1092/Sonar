@@ -59,11 +59,11 @@ data class TrackMatch(
     fun score(candidate: Track, reuploads: Boolean = false): Double? {
         if (durationMs > 0 && candidate.durationMs > 0 && abs(durationMs - candidate.durationMs) > MAX_DURATION_DIFF_MS) return null
         val names = (candidate.artists.map { TrackText.norm(it.name) } + artistNames(candidate.artist)).toMutableList()
-        val foundTitles = mutableListOf(TrackText.norm(TrackText.cleanTitle(candidate.title)))
+        val foundTitles = mutableListOf(TrackText.norm(recordingTitle(candidate.title)))
         if (reuploads) {
             TitleSplit.reuploadVariants(candidate.artist, candidate.title).firstOrNull()?.let { reupload ->
                 names += artistNames(reupload.artist)
-                foundTitles += TrackText.norm(TrackText.cleanTitle(reupload.title))
+                foundTitles += TrackText.norm(recordingTitle(reupload.title))
             }
         }
         val wanted = artists.flatMap(::artistNames).toSet()
@@ -74,7 +74,7 @@ data class TrackMatch(
         // У двух записей может отличаться всего пара букв в имени ремиксера или месте концерта.
         // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
         val strict = versions.intersect(namedVersions)
-        if (strict.isNotEmpty()) {
+        if (versions.isNotEmpty()) {
             val exact = foundTitles.any { found ->
                 strict.all { it in found } && titles.any { TrackText.norm(it) == found }
             }
@@ -94,15 +94,26 @@ data class TrackMatch(
         private val namedVersions = setOf("remix", "rmx", "ремикс", "live", "лайв")
         private val versionWords = setOf(
             "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-            "cover", "edit", "clean", "explicit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
+            "cover", "edit", "clean", "explicit", "mix", "version", "demo", "remaster", "remastered",
+            "ремастер", "концерт", "ремикс", "лайв", "акустика", "акустическая",
         )
         private val word = Regex("""[\p{L}\p{N}]+""")
         private val artistSplit = Regex("""(?iu)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+""")
 
         /** Слова «версий» в названии. */
+        private fun recordingTitle(title: String): String {
+            val clean = TrackText.cleanTitle(title)
+            return if (clean != title && versionsOf(clean) != versionsOf(title)) title.trim() else clean
+        }
+
+        // Общая пометка без года не разделяет дубли. Уточнение версии сохраняем.
+        private val bareRemaster = Regex("""[(\[]\s*remaster(?:ed)?\s*[)\]]""")
+
         fun versionsOf(text: String): Set<String> = buildSet {
+            val lower = text.lowercase()
+            val title = if ("remaster" in lower) bareRemaster.replace(lower, " ") else lower
             var previous: String? = null
-            for (match in word.findAll(text.lowercase())) {
+            for (match in word.findAll(title)) {
                 val value = match.value
                 when {
                     value == "spedup" -> add("sped")
@@ -128,15 +139,17 @@ data class TrackMatch(
             // перезалив «АРТИСТ - ТРЕК»: первый вариант разбора (docs/TITLE_SPLIT.md)
             TitleSplit.reuploadVariants(named.firstOrNull().orEmpty(), title).firstOrNull()?.let { reupload ->
                 artists += reupload.artist
-                titles += TrackText.cleanTitle(reupload.title)
+                titles += recordingTitle(reupload.title)
             }
             for (artist in named) if (artist !in artists) artists += artist
             val keyword = TrackText.keywordTitle(title)
-            for (candidate in listOf(TrackText.cleanTitle(title), keyword.core)) {
+            val markers = versionsOf(title)
+            val forms = listOfNotNull(recordingTitle(title), keyword.core.takeIf { markers.isEmpty() })
+            for (candidate in forms) {
                 if (candidate.isNotEmpty() && candidate !in titles) titles += candidate
             }
             artists += keyword.feats
-            return TrackMatch(artists, titles, durationMs, versionsOf(title))
+            return TrackMatch(artists, titles, durationMs, markers)
         }
 
         /**
@@ -151,10 +164,12 @@ data class TrackMatch(
             if (artists.isEmpty()) artists = listOf(track.artist)
             val titles = mutableListOf<String>()
             val keyword = TrackText.keywordTitle(track.title)
-            for (candidate in listOf(TrackText.cleanTitle(track.title), keyword.core)) {
+            val markers = versionsOf(track.title)
+            val forms = listOfNotNull(recordingTitle(track.title), keyword.core.takeIf { markers.isEmpty() })
+            for (candidate in forms) {
                 if (candidate.isNotEmpty() && candidate !in titles) titles += candidate
             }
-            return TrackMatch(artists, titles, track.durationMs, versionsOf(track.title), track.explicit)
+            return TrackMatch(artists, titles, track.durationMs, markers, track.explicit)
         }
 
         /**

@@ -148,6 +148,12 @@ CREATE TABLE IF NOT EXISTS rooms (
   created_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rooms_host ON rooms(host_id);
+CREATE TABLE IF NOT EXISTS room_access (
+  room_id       TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  version       INTEGER NOT NULL,
+  paused        INTEGER NOT NULL DEFAULT 0,
+  password_hash TEXT
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS room_members (
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

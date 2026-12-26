@@ -105,7 +105,8 @@ pub fn room_route_ok(method: &str, path: &str) -> bool {
     ("GET" | "POST", ["rooms"]) => true,
     ("POST", ["rooms", "queue", "part" | "create"]) => true,
     ("GET", ["rooms", id]) => id_ok(id),
-    ("POST", ["rooms", id, "invite"]) => id_ok(id),
+    ("GET" | "POST", ["rooms", id, "access"]) => id_ok(id),
+    ("POST", ["rooms", id, "invite" | "enter"]) => id_ok(id),
     _ => false,
   }
 }
@@ -402,6 +403,12 @@ mod tests {
   #[test]
   fn room_bridge_allows_only_room_routes() {
     assert!(room_route_ok("POST", "rooms"));
+    assert!(room_route_ok("GET", "rooms/abc/access"));
+    assert!(room_route_ok("POST", "rooms/abc/access"));
+    assert!(room_route_ok("POST", "rooms/abc/enter"));
+    assert!(!room_route_ok("GET", "rooms/abc/enter"));
+    assert!(!room_route_ok("POST", "rooms/../access"));
+    assert!(!room_route_ok("POST", "rooms/abc/enter/extra"));
     assert!(room_route_ok("POST", "rooms/queue/part"));
     assert!(room_route_ok("POST", "rooms/queue/create"));
     assert!(!room_route_ok("GET", "rooms/queue/part"));

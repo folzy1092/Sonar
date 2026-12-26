@@ -473,3 +473,21 @@ def test_build_pauses_lifecycle(con):
     assert build_pauses.resume(con, 7, by="owner", now=13) is False
     assert build_pauses.active(con, 7) is None and build_pauses.was_resumed(con, 7)
     assert build_pauses.pause(con, 7, by="owner", reason={}, now=14) is True      # после возобновления можно снова
+
+
+@pytest.mark.parametrize("offset", [0, 1000])
+def test_recent_baseline_never_extends_past_evaluation_time(con, offset):
+    # Часы клиента могут опережать сервер. Начало ровно в now войдёт только в следующий расчёт.
+    add_build(con, build=100, published_at=NOW - 6 * H)
+    candidate = add_build(con, build=200, published_at=NOW - 3 * H, version="1.1.0")
+    fill(con, 100, 19, 0)
+    observe(con, 100, "early-clock", "clean", started=NOW + offset)
+    fill(con, 200, 20, 8)
+    [alert] = guard.evaluate(con, NOW, "warn")
+    assert alert["kind"] == "low_data"
+    assert alert["baseline"]["observations"] == 19
+    assert alert["baseline"]["until"] == NOW
+    [next_alert] = guard.evaluate(con, NOW + offset + 1, "warn")
+    assert next_alert["kind"] == "would_pause"
+    assert next_alert["baseline"]["observations"] == 20
+    assert build_pauses.active(con, candidate) is None

@@ -87,6 +87,13 @@
     if (q === 'звезда') return src === 'sc' ? [song('sc:31','Звезда 2026')] : [song(src+':32','Звезда')]
     return [song(src+':1',q)]
   }
+  // Платформы с постраничным API запрашивают категории независимо.
+  api.searchPage = async (q,src,kind,cursor) => {
+    const rows = { tracks:[], artists:[], albums:[], playlists:[] }
+    if (kind === 'tracks') rows.tracks = await api.search(q,src)
+    else rows[kind] = (await api.searchMore(q,src))[kind]
+    return { items:rows, nextCursor:null, exhausted:true }
+  }
   // Действующая очередь и настоящий addToQueue. Без аудио, записи снимка и вызовов Tauri.
   player.tracks = [song('sc:500','Уже играет')]
   player.order = [0]

@@ -1,5 +1,6 @@
 // Немецкий словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'Das Konto konnte nicht bestätigt werden. Öffne die Playlist erneut.',
   'Читаю список треков…': 'Lese die Titelliste…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': '{n} von {total} gefunden|{n} von {total} gefunden',
   'Ищу пары в подключённых сервисах…': 'Suche Treffer in deinen verbundenen Diensten…',

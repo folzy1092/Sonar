@@ -58,7 +58,7 @@
   }
 
   let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
-  const isCurrent = $derived(queueEntry ? queueEntry.pos === player.pos : player.current?.ref === track.ref)
+  const isCurrent = $derived(queueEntry ? player.entryIds[player.order[player.pos]] === queueEntry.id : player.current?.ref === track.ref)
   const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
     queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */

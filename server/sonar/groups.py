@@ -297,28 +297,29 @@ def send(con: sqlite3.Connection, me: str, chat: str, body: dict, owner_tg_id: i
          now: int | None = None) -> tuple[dict, bool]:
     """→ (сообщение, новое ли). Повтор с тем же `id` — то же сообщение, `False`."""
     import json
-    now = now or now_ms()
-    _need_read(con, me, chat, owner_tg_id, now)
-    mid = body.get("id")
-    if isinstance(mid, str) and _ID.fullmatch(mid):
-        old = con.execute("SELECT chat_id, from_id FROM group_messages WHERE id = ?", (mid,)).fetchone()
-        if old is not None:
-            if old["chat_id"] != chat or old["from_id"] != me:
-                raise GroupError(409, "id_taken", "Такой id уже занят")
-            return get_message(con, mid), False
-    else:
-        mid = "m_" + secrets.token_urlsafe(12)
-    _need_not_muted(con, me, now)
-    text = _clean_text(body.get("text"))
-    atts = clean_attachments(body.get("attachments"))
-    if not text and not atts:
-        raise GroupError(400, "empty", "Пустое сообщение")
-    check_links(text)
-    reply = body.get("reply_to") if isinstance(body.get("reply_to"), str) else None
-    if reply and con.execute("SELECT 1 FROM group_messages WHERE id = ? AND chat_id = ?", (reply, chat)).fetchone() is None:
-        reply = None
-    _rate(me)
+    # Одновременные повторы должны видеть уже записанный ID до расхода лимита.
     with tx(con):
+        now = now or now_ms()
+        _need_read(con, me, chat, owner_tg_id, now)
+        mid = body.get("id")
+        if isinstance(mid, str) and _ID.fullmatch(mid):
+            old = con.execute("SELECT chat_id, from_id FROM group_messages WHERE id = ?", (mid,)).fetchone()
+            if old is not None:
+                if old["chat_id"] != chat or old["from_id"] != me:
+                    raise GroupError(409, "id_taken", "Такой id уже занят")
+                return get_message(con, mid), False
+        else:
+            mid = "m_" + secrets.token_urlsafe(12)
+        _need_not_muted(con, me, now)
+        text = _clean_text(body.get("text"))
+        atts = clean_attachments(body.get("attachments"))
+        if not text and not atts:
+            raise GroupError(400, "empty", "Пустое сообщение")
+        check_links(text)
+        reply = body.get("reply_to") if isinstance(body.get("reply_to"), str) else None
+        if reply and con.execute("SELECT 1 FROM group_messages WHERE id = ? AND chat_id = ?", (reply, chat)).fetchone() is None:
+            reply = None
+        _rate(me)
         con.execute("INSERT INTO group_messages (id, chat_id, from_id, text, reply_to, attachments, sent_at, edited_at, deleted)"
                     " VALUES (?,?,?,?,?,?,?,NULL,0)",
                     (mid, chat, me, text, reply, json.dumps(atts, ensure_ascii=False), now))
@@ -469,6 +470,34 @@ def push_targets(con: sqlite3.Connection, chat: str, msg_text: str, author_id: s
     blockers = {r[0] for r in con.execute("SELECT user_id FROM user_blocks WHERE blocked_id = ?", (author_id,))}
     return [(u, m) for uid, (u, m) in out.items()
             if uid != author_id and uid in ok and uid not in blockers and uid not in online and u["tg_id"]]
+
+
+def notice_message(con: sqlite3.Connection, chat: str, mid: str, author_id: str, uid: str,
+                   tg_id: int, mention: bool, owner_tg_id: int | None) -> dict | None:
+    """Перед отправкой проверяем одного адресата и актуальное содержимое сообщения."""
+    with tx(con, immediate=False):
+        now = now_ms()
+        row = con.execute(
+            "SELECT m.* FROM group_messages m"
+            " JOIN users a ON a.id=m.from_id AND a.banned=0"
+            " JOIN users u ON u.id=? AND u.tg_id=? AND u.banned=0"
+            " LEFT JOIN group_reads r ON r.user_id=u.id AND r.chat_id=m.chat_id"
+            " WHERE m.id=? AND m.chat_id=? AND m.from_id=? AND m.deleted=0"
+            " AND (r.read_at IS NULL OR r.read_at<m.sent_at)"
+            " AND NOT EXISTS (SELECT 1 FROM user_blocks WHERE user_id=u.id AND blocked_id=a.id)"
+            " AND NOT EXISTS (SELECT 1 FROM group_mutes WHERE user_id=a.id AND (until IS NULL OR until>?))",
+            (uid, tg_id, mid, chat, author_id, now),
+        ).fetchone()
+        if row is None or not can_read(con, uid, chat, owner_tg_id, now):
+            return None
+        if mention:
+            if F.setting(con, uid, "notify.messages", True) is False:
+                return None
+            if not any(u["id"] == uid for u in mentioned(con, row["text"])):
+                return None
+        elif F.setting(con, uid, "notify.group_chats", False) is not True:
+            return None
+        return render_rows(con, [row])[0]
 
 
 # ---- чистка ----

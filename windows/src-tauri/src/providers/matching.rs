@@ -35,14 +35,20 @@ pub struct Wanted {
 
 static VERSION_WORDS: &[&str] = &[
   "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-  "clean", "explicit", "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
+  "clean", "explicit", "cover", "edit", "mix", "version", "demo", "remaster", "remastered",
+  "ремастер", "концерт", "ремикс", "лайв", "акустика", "акустическая",
 ];
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+").unwrap());
 static ARTIST_SPLIT: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"(?i)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+").unwrap());
 
+// Общая пометка без года не разделяет дубли. Уточнение версии сохраняем.
+static BARE_REMASTER: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"[(\[]\s*remaster(?:ed)?\s*[)\]]").unwrap());
+
 fn versions(s: &str) -> HashSet<&'static str> {
   let lower = s.to_lowercase();
+  let lower = BARE_REMASTER.replace_all(&lower, " ");
   let words: Vec<_> = WORD.find_iter(&lower).map(|w| w.as_str()).collect();
   let mut tags: HashSet<_> = VERSION_WORDS.iter().copied().filter(|v| words.contains(v)).collect();
   if words.contains(&"spedup") { tags.insert("sped"); }
@@ -51,6 +57,16 @@ fn versions(s: &str) -> HashSet<&'static str> {
     tags.extend(["radioedit", "edit"]);
   }
   tags
+}
+
+// Очистка для поиска текста может целиком снять пометку «2016 Remaster» или «Live Official Audio».
+fn recording_title(title: &str) -> String {
+  let clean = clean_title(title);
+  if clean.len() != title.len() && versions(&clean) != versions(title) {
+    title.trim().to_owned()
+  } else {
+    clean
+  }
 }
 
 fn artist_names(s: &str) -> impl Iterator<Item = String> + '_ {
@@ -68,7 +84,7 @@ impl Wanted {
     // перезалив «АРТИСТ - ТРЕК»: первый вариант разбора (docs/TITLE_SPLIT.md)
     if let Some((a, t)) = reupload_variants(uploader, title, &rules::current().dash).into_iter().next() {
       names.push(a);
-      titles.push(clean_title(&t));
+      titles.push(recording_title(&t));
     }
     for a in &artists {
       let a = a.as_ref().trim();
@@ -77,13 +93,16 @@ impl Wanted {
       }
     }
     let (_, core, feats) = keyword_title(title);
-    for t in [clean_title(title), core] {
+    let versions = versions(title);
+    // Сокращение до ключевых слов убирает даже место и год концерта в скобках.
+    let shortened = versions.is_empty().then_some(core);
+    for t in std::iter::once(recording_title(title)).chain(shortened) {
       if !t.is_empty() && !titles.contains(&t) {
         titles.push(t);
       }
     }
     names.extend(feats);
-    Self { artists: names, titles, duration_ms, versions: versions(title), import_explicit: None }
+    Self { artists: names, titles, duration_ms, versions, import_explicit: None }
   }
 
   /// `uploader` — ник залившего на SoundCloud, `meta_artist` — `publisher_metadata.artist`.
@@ -142,15 +161,15 @@ impl Wanted {
     if self.import_explicit.is_some_and(|flag| flag != c.explicit) {
       return None;
     }
-    let found = norm(&clean_title(&c.title));
+    let found = norm(&recording_title(&c.title));
     if found.is_empty() {
       return None;
     }
     // У двух ремиксов может отличаться всего пара букв в имени автора.
     // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
     let strict = ["remix", "rmx", "ремикс", "live", "лайв"];
-    let mut named = strict.into_iter().filter(|v| self.versions.contains(v)).peekable();
-    if named.peek().is_some() {
+    let mut named = strict.into_iter().filter(|v| self.versions.contains(v));
+    if !self.versions.is_empty() {
       let exact = named.all(|v| found.contains(v)) && self.titles.iter().any(|t| norm(t) == found);
       return exact.then_some(1.0);
     }
@@ -316,6 +335,43 @@ mod tests {
     assert!(!same_track(&first, &ym("6", "A", "Morning Lights (DJ Two Remix Official Audio)", 100_000)));
     assert!(same_track(&first, &ym("3", "A", "Morning Lights [DJ ONE Remix]", 100_000)));
     assert!(!same_track(&ym("4", "A", "---", 100_000), &ym("5", "A", "!!!", 100_000)));
+  }
+
+  #[test]
+  fn separates_recordings_with_similar_version_labels() {
+    for (one, two) in [
+      ("Live in Paris 2021", "Live in Paris 2022"),
+      ("Acoustic Session 1", "Acoustic Session 2"),
+      ("DJ One Mix", "DJ Two Mix"),
+      ("Radio Edit 1", "Radio Edit 2"),
+      ("2016 Remaster", "2018 Remaster"),
+      ("Remastered 2016", "Remastered 2018"),
+      ("Ремастер 2016", "Ремастер 2018"),
+      ("Концерт 2021", "Концерт 2022"),
+    ] {
+      let first = ym("1", "A", &format!("Morning Lights ({one})"), 180_000);
+      let other = ym("2", "A", &format!("Morning Lights ({two})"), 180_000);
+      let twin = ym("3", "A", &format!("Morning Lights [{}]", one.to_uppercase()), 180_100);
+      assert!(!same_track(&first, &other), "{one} / {two}");
+      assert!(same_track(&first, &twin), "{one}");
+      assert_eq!(Wanted::from_track(&first).best(&[other, twin]).unwrap().ref_, "ym:3");
+    }
+  }
+
+  #[test]
+  fn distinguishes_dated_remaster_from_a_generic_label() {
+    let original = ym("1", "A", "Song", 200_000);
+    assert!(same_track(&original, &ym("2", "A", "Song (Remastered)", 201_500)));
+    assert!(!same_track(&original, &ym("3", "A", "Song (Remastered 2016)", 201_500)));
+  }
+
+  #[test]
+  fn live_title_keeps_venue_and_year_outside_the_version_marker() {
+    let dated = ym("1", "A", "Song Live (Paris 2021)", 180_000);
+    let generic = ym("2", "A", "Song Live", 180_000);
+    assert!(Wanted::from_track(&dated).score(&generic).is_none());
+    assert!(!same_track(&dated, &generic));
+    assert!(same_track(&dated, &ym("3", "A", "Song Live [Paris 2021]", 180_000)));
   }
 
   #[test]

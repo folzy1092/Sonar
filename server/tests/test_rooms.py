@@ -718,6 +718,7 @@ def test_block_with_host_after_invite_forbids_join(client, tok):
     url = f"/api/rooms/{room['id']}/invite"
     assert client.post(url, headers=h(tok["kostya"]), json={"username": "dasha"}).json()["sent"] is True
     client.post("/api/users/dasha/block", headers=h(tok["mira"]))                  # приглашение уже лежит — потом блок с хостом
+    assert client.get("/api/rooms", headers=h(tok["dasha"])).json()["invites"] == []
     wd = open_ws(client, tok, "dasha")
     assert join(wd, room["id"]) == {"type": "room.error", "room": room["id"], "code": "not_member"}   # тот же ответ, без причины
     quiet(wd)
@@ -726,6 +727,7 @@ def test_block_with_host_after_invite_forbids_join(client, tok):
 def test_join_after_unfriend_is_refused(client, tok):
     room = make_room(client, tok, ["kostya"])
     assert client.delete("/api/friends/kostya", headers=h(tok["mira"])).status_code == 204
+    assert client.get("/api/rooms", headers=h(tok["kostya"])).json()["invites"] == []
     wk = open_ws(client, tok, "kostya")
     assert join(wk, room["id"])["code"] == "not_member"
 
@@ -733,6 +735,7 @@ def test_join_after_unfriend_is_refused(client, tok):
 def test_join_after_closing_room_invites_is_refused(client, tok, con):
     room = make_room(client, tok, ["kostya", "lev"])
     put_setting(con, "kostya", "privacy.room_invites", "nobody")
+    assert client.get("/api/rooms", headers=h(tok["kostya"])).json()["invites"] == []
     wk = open_ws(client, tok, "kostya")
     assert join(wk, room["id"])["code"] == "not_member"
     put_setting(con, "lev", "privacy.room_invites", "friends")                    # открытые приглашения входу не мешают
@@ -1118,6 +1121,131 @@ def test_host_checks_lost_pause_then_retries_with_guest_listening(client, tok, m
     assert changed["room"]["anchor"]["position_ms"] == paused["room"]["anchor"]["position_ms"]
     assert not changed["room"]["playing"]
     assert commit(host, changed, type="play")["room"]["playing"]
+
+
+@pytest.mark.parametrize("op", [{"type": "queue.remove", "index": 1}, {"type": "queue.move", "from": 1, "to": 2}])
+@pytest.mark.parametrize("revision", [None, 0, "old"])
+def test_indexed_edit_requires_the_queue_that_was_shown(client, tok, con, op, revision):
+    rid = make_room(client, tok)["id"]
+    ws = open_ws(client, tok, "mira")
+    join(ws, rid)
+    for ref in ("sc:1", "sc:2", "sc:2"):
+        send_op(ws, rid, type="queue.add", ref=ref)
+        seen = ws.receive_json()["room"]
+    # Другой пульт поменял местами два вхождения с одной ссылкой.
+    current = ok(rooms.apply(con, rid, uid(con, "mira"), {"type": "queue.move", "from": 2, "to": 1},
+                             client_rev=seen["rev"]))
+    assert current["queue"][1]["entry_id"] == seen["queue"][2]["entry_id"]
+    request = {"type": "room.op", "room": rid, "op": op}
+    if revision is not None:
+        request["client_rev"] = seen["rev"] if revision == "old" else revision
+    ws.send_json(request)
+    assert ws.receive_json() == {"type": "room.error", "room": rid, "code": "stale"}
+    assert ws.receive_json() == {"type": "room.state", "room": current}
+    assert rooms.load(con, rid) == current
+    ws.send_json({**request, "client_rev": current["rev"]})
+    accepted = ws.receive_json()["room"]
+    assert accepted["queue"][1] == seen["queue"][1]
+    assert accepted["rev"] == current["rev"] + 1
+    quiet(ws)
+
+
+def test_access_invitation_password_pause_and_reset(client, tok, con):
+    rid = make_room(client, tok, ["kostya", "lev", "nik"])["id"]
+    access, enter = f"/api/rooms/{rid}/access", f"/api/rooms/{rid}/enter"
+    host, guest = h(tok["mira"]), h(tok["kostya"])
+    first = {"version": 0, "password": "synthetic first"}
+    assert client.post(access, headers=guest, json=first).status_code == 404
+    assert client.get(access, headers=host).json() == {"version": 0, "password_required": False, "paused": False}
+    locked = client.post(access, headers=host, json=first)
+    assert locked.json() == {"version": 1, "password_required": True, "paused": False}
+    assert err_code(client.post(access, headers=host, json=first)) == "stale"
+    assert err_code(client.post(enter, headers=h(tok["dasha"]), json=first)) == "not_member"
+    ws = open_ws(client, tok, "kostya")
+    assert join(ws, rid)["code"] == "password_required"
+    assert err_code(client.post(enter, headers=guest, json={"password": "wrong"})) == "wrong_password"
+    assert rooms.mine(con, uid(con, "kostya"))["invites"] == [{"room_id": rid, "from": "mira"}]
+    seen = client.post(enter, headers=guest, json=first)
+    assert seen.status_code == 200
+    assert join(ws, rid)["room"] == seen.json()
+    assert client.get(access, headers=guest).status_code == 404
+    assert client.post(access, headers=guest, json={"version": 1, "password": None}).status_code == 404
+    change = {"version": 1, "password": "synthetic second", "paused": True}
+    assert client.post(access, headers=host, json=change).json()["paused"]
+    assert join(ws, rid)["room"] == seen.json()
+    lev = h(tok["lev"])
+    assert err_code(client.post(enter, headers=lev, json=change)) == "entry_paused"
+    assert join(open_ws(client, tok, "lev"), rid)["code"] == "entry_paused"
+    assert client.post(access, headers=host, json={"version": 2, "paused": False}).json()["password_required"]
+    assert err_code(client.post(enter, headers=lev, json=first)) == "wrong_password"
+    assert client.post(enter, headers=lev, json=change).status_code == 200
+    assert not client.post(access, headers=host, json={"version": 3, "password": None}).json()["password_required"]
+    assert join(open_ws(client, tok, "nik"), rid)["type"] == "room.state"
+    for raw in (locked.text, seen.text, client.get(f"/api/rooms/{rid}", headers=host).text,
+                client.get("/api/rooms", headers=host).text):
+        assert "synthetic" not in raw and "argon2" not in raw
+
+
+def test_entry_rechecks_gate_after_verification(client, tok, con, monkeypatch):
+    from sonar import accounts
+    rid = make_room(client, tok, ["kostya"])["id"]
+    data = {"password": "synthetic race", "version": 0}
+    assert client.post(f"/api/rooms/{rid}/access", headers=h(tok["mira"]), json=data).status_code == 200
+
+    async def verify(*args):
+        assert not con.in_transaction
+        con.execute("UPDATE room_access SET version=version+1, paused=1 WHERE room_id=?", (rid,))
+        return True
+
+    monkeypatch.setattr(accounts, "check_password", verify)
+    answer = client.post(f"/api/rooms/{rid}/enter", headers=h(tok["kostya"]), json=data)
+    assert err_code(answer) == "entry_paused"
+    assert rooms.mine(con, uid(con, "kostya"))["invites"]
+
+
+def test_password_attempts_are_bounded_before_verification(client, tok, con, monkeypatch):
+    from sonar import accounts
+    rid = make_room(client, tok, ["kostya"])["id"]
+    data = {"password": "synthetic attempt", "version": 0}
+    assert client.post(f"/api/rooms/{rid}/access", headers=h(tok["mira"]), json=data).status_code == 200
+    calls = []
+
+    async def refused(*args):
+        calls.append(1)
+        return False
+
+    monkeypatch.setattr(accounts, "check_password", refused)
+    results = [client.post(f"/api/rooms/{rid}/enter", headers=h(tok["kostya"]), json=data) for _ in range(6)]
+    assert [err_code(r) for r in results] == ["wrong_password"] * 5 + ["too_many"]
+    assert len(calls) == 5
+    assert rooms.mine(con, uid(con, "kostya"))["invites"]
+
+
+def test_entry_rechecks_invite_and_transport_and_clears_data_on_close(client, tok, con, monkeypatch):
+    from sonar import accounts
+    room = make_room(client, tok, ["kostya", "lev"])
+    rid = room["id"]
+    access, enter = f"/api/rooms/{rid}/access", f"/api/rooms/{rid}/enter"
+    first = {"version": 0, "password": "synthetic gate"}
+    host, guest = h(tok["mira"]), h(tok["kostya"])
+    for invalid in ({"version": False, "paused": True}, {"version": 0, "password": "  "},
+                    {"version": 0, "password": "a" * 129}, {"version": 0, "paused": 1}):
+        assert client.post(access, headers=host, json=invalid).status_code == 400
+    assert client.post(access, headers=host, json=first).status_code == 200
+    ok(rooms.apply(con, rid, uid(con, "mira"), {"type": "speed.set", "speed": 1.25}, client_rev=room["rev"]))
+    assert err_code(client.post(enter, headers=guest, json=first)) == "incompatible"
+    assert client.post(enter, headers=guest, json={**first, "transport_version": 2}).status_code == 200
+
+    async def expire(*args):
+        con.execute("UPDATE room_invites SET created_at=0 WHERE room_id=?", (rid,))
+        return True
+
+    monkeypatch.setattr(accounts, "check_password", expire)
+    lost = client.post(enter, headers=h(tok["lev"]), json={**first, "transport_version": 2})
+    assert err_code(lost) == "not_member"
+    assert len(rooms.load(con, rid)["members"]) == 2
+    ok(rooms.apply(con, rid, uid(con, "mira"), {"type": "close"}))
+    assert not con.execute("SELECT 1 FROM room_access WHERE room_id=?", (rid,)).fetchone()
 
 
 def test_guest_proposal_vote_ready_and_queue_revocation_over_live(client, tok):

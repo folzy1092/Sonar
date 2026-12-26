@@ -149,13 +149,13 @@ export function applyQueueControl(type: 'queue_cycle_repeat' | 'queue_toggle_shu
 
 /**
  * Номер в «Далее» сейчас для `queue_play_index`: телефон видел очередь из последнего `state`, а она
- * могла сдвинуться (трек доиграл). Ищем тот же ref; не нашли — `null`.
+ * могла сдвинуться (трек доиграл). Сверяем ID вхождения, чтобы не перейти к другой копии песни.
  */
-export function queueIndexNow(sentQueue: readonly string[], index: number, upNext: readonly string[]): number | null {
-  const ref = sentQueue[index]
-  if (!ref) return null
-  if (upNext[index] === ref) return index
-  const i = upNext.indexOf(ref)
+export function queueIndexNow<T extends string | number>(sentQueue: readonly T[], index: number, upNext: readonly T[]): number | null {
+  const id = sentQueue[index]
+  if (id === undefined || id === '') return null
+  if (upNext[index] === id) return index
+  const i = upNext.indexOf(id)
   return i >= 0 ? i : null
 }
 

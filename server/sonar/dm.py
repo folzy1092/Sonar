@@ -77,22 +77,23 @@ def can_write(con: sqlite3.Connection, from_id: str, to_id: str) -> bool:
 
 def thread_with(con: sqlite3.Connection, me: str, username: str) -> str:
     """Личный тред с другом (есть — тот же, нет — создаётся). Не друг или закрыл сообщения — 403."""
-    try:
-        peer = F.user_by_name(con, username)["id"]
-    except F.FriendError:
-        raise DMError(404, "not_found", "Такого пользователя нет") from None
-    if peer == me:
-        raise DMError(400, "self", "Себе не написать")
-    if not can_write(con, me, peer):
-        raise DMError(403, "not_allowed", "Писать можно только другу, который не закрыл сообщения")
-    r = con.execute("SELECT t.id FROM dm_threads t JOIN dm_members a ON a.thread_id = t.id AND a.user_id = ?"
-                    " JOIN dm_members b ON b.thread_id = t.id AND b.user_id = ? WHERE t.room_id IS NULL"
-                    " AND (SELECT COUNT(*) FROM dm_members m WHERE m.thread_id = t.id) = 2", (me, peer)).fetchone()
-    if r:
-        return r["id"]
-    tid = "t_" + secrets.token_urlsafe(9)
-    now = now_ms()
+    # Решение о создании принимаем под той же блокировкой, что и запись участников.
     with tx(con):
+        try:
+            peer = F.user_by_name(con, username)["id"]
+        except F.FriendError:
+            raise DMError(404, "not_found", "Такого пользователя нет") from None
+        if peer == me:
+            raise DMError(400, "self", "Себе не написать")
+        if not can_write(con, me, peer):
+            raise DMError(403, "not_allowed", "Писать можно только другу, который не закрыл сообщения")
+        r = con.execute("SELECT t.id FROM dm_threads t JOIN dm_members a ON a.thread_id = t.id AND a.user_id = ?"
+                        " JOIN dm_members b ON b.thread_id = t.id AND b.user_id = ? WHERE t.room_id IS NULL"
+                        " AND (SELECT COUNT(*) FROM dm_members m WHERE m.thread_id = t.id) = 2", (me, peer)).fetchone()
+        if r:
+            return r["id"]
+        tid = "t_" + secrets.token_urlsafe(9)
+        now = now_ms()
         con.execute("INSERT INTO dm_threads (id, room_id, created_at) VALUES (?, NULL, ?)", (tid, now))
         con.executemany("INSERT INTO dm_members (thread_id, user_id, read_at) VALUES (?,?,0)", [(tid, me), (tid, peer)])
     return tid
@@ -234,8 +235,9 @@ def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int 
         con.execute("INSERT INTO dm_receipts(message_id, payload_digest) VALUES (?, ?)", (mid, digest))
         con.executemany("INSERT INTO dm_attachments (message_id, idx, kind, data) VALUES (?,?,?,?)",
                         [(mid, i, a["kind"], json.dumps(a, ensure_ascii=False)) for i, a in enumerate(atts)])
+        message = get_message(con, mid)
     maybe_prune(con)
-    return get_message(con, mid), True
+    return message, True
 
 
 def _may_write(con: sqlite3.Connection, me: str, thread_id: str) -> None:

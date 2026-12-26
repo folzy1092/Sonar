@@ -28,6 +28,8 @@ class Remote {
   status = $state<RemoteStatus | null>(null)
   private started = false
   private sent: RemoteState | null = null
+  // Локальные ID соответствуют индексам отправленного снимка. В сеть не передаются.
+  private sentEntries: readonly number[] = []
   private timer: ReturnType<typeof setInterval> | null = null
   /** Команды по очереди: «играть» и следом 49 «в очередь» с телефона не должны обгонять друг друга. */
   private chain: Promise<void> = Promise.resolve()
@@ -50,9 +52,10 @@ class Remote {
     onRemoteCommand((raw) => {
       const cmd = parseCommand(raw)
       if (!cmd || privateSession.active) return
+      const entries = this.sentEntries
       const current = captureCommand()
       this.chain = this.chain
-        .then(async () => { if (current()) await this.run(cmd) })
+        .then(async () => { if (current()) await this.run(cmd, entries) })
         .catch(e => { if (current()) toast.show(errorText(e)) })
     })
     onRemoteChanged(() => void this.refresh())
@@ -101,6 +104,7 @@ class Remote {
     }
     if (!current()) return
     this.sent = null
+    this.sentEntries = []
     if (this.timer) clearInterval(this.timer)
     this.timer = on ? setInterval(() => this.push(this.snapshot()), TICK_MS) : null
     await this.refresh()
@@ -153,6 +157,7 @@ class Remote {
   private push(next: RemoteState) {
     if (this.buildBlocked || !settings.get('remote.enabled') || !shouldSend(next, this.sent, next.position_at)) return
     this.sent = next
+    this.sentEntries = next.queue.map((_, i) => player.entryIds[player.order[player.pos + 1 + i]])
     void api.remoteState(next).catch(() => {})
   }
 
@@ -165,7 +170,7 @@ class Remote {
     return cached ?? null
   }
 
-  async run(cmd: RemoteCommand) {
+  async run(cmd: RemoteCommand, entries = this.sentEntries) {
     if (this.buildBlocked || privateSession.active) return
     const current = captureCommand()
     switch (cmd.type) {
@@ -201,8 +206,9 @@ class Remote {
         return void (await player.addToQueue([track], cmd.next))
       }
       case 'queue_play_index': {
-        const sentQueue = this.sent?.queue.map((x) => x.ref) ?? []
-        const i = queueIndexNow(sentQueue, cmd.index, player.upNext.map((x) => x.ref))
+        if (!this.sent || !settings.get('remote.enabled')) return
+        const now = player.order.slice(player.pos + 1).map(index => player.entryIds[index])
+        const i = queueIndexNow(entries, cmd.index, now)
         if (i !== null) await player.jumpTo(i)
         return
       }

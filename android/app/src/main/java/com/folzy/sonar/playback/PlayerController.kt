@@ -284,11 +284,11 @@ class PlayerController internal constructor(
         if (tracks.isNotEmpty()) enqueue { it.appendTracks(tracks) }
     }
 
-    /** Убрать трек «Далее» (`offset` 0 — ближайший). */
-    fun removeUpcoming(offset: Int) = PlaybackService.commands.removeUpcoming(offset)
+    /** Убрать трек «Далее». */
+    internal fun removeUpcoming(row: UpcomingRowTarget) = PlaybackService.commands.removeUpcoming(row)
 
     /** Трек «Далее» — сразу следующим или в конец очереди. */
-    fun moveUpcoming(offset: Int, toEnd: Boolean) = PlaybackService.commands.moveUpcoming(offset, toEnd)
+    internal fun moveUpcoming(row: UpcomingRowTarget, toEnd: Boolean) = PlaybackService.commands.moveUpcoming(row, toEnd)
 
     /**
      * «Нет» на оттенке «Вкуса» и «Никогда» артисту: убрать из «Далее» их треки, поставленные волной; играет такой —

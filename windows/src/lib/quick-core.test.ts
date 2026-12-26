@@ -81,6 +81,13 @@ describe('нечёткий поиск', () => {
   it('меньше кусков — выше', () => {
     expect(fuzzyScore('та', 'Таймер сна')! > fuzzyScore('тс', 'Таймер сна')!).toBe(true)
   })
+  it('не использует одно слово дважды и сохраняет приоритет меньшего числа пропусков', () => {
+    expect(fuzzyScore('аа', 'а б')).toBeNull()
+    expect(fuzzyScore('аб', 'а в а б')).toBe(fuzzyScore('аб', 'в г а б'))
+    expect(fuzzyScore('аб', 'а б а б')).toBeGreaterThan(fuzzyScore('аб', 'в г а б')!)
+    expect(fuzzyScore('абв', 'аб в а бв')).toBeGreaterThan(fuzzyScore('абв', 'аб г д в')!)
+  })
+
   it('длинные названия не тормозят', () => {
     const long = Array.from({ length: 40 }, () => 'аааа').join(' ')
     const t0 = performance.now()

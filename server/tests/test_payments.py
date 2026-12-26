@@ -507,8 +507,8 @@ def hook_calls(app):
     """Ставит `on_sub_granted`, что запоминает вызовы; вернёт список вызовов."""
     calls = []
 
-    async def on_sub_granted(user_id, kind, by=None):
-        calls.append((user_id, kind, by))
+    async def on_sub_granted(user_id, kind, by=None, *, subscription_id=None):
+        calls.append((user_id, kind, by, subscription_id))
     app.state.on_sub_granted = on_sub_granted
     return calls
 
@@ -520,7 +520,7 @@ def test_add_seat_notifies_member(app, client, con):
     subs.grant(con, owner, "echo", 30)
     calls = hook_calls(app)
     r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers={"Authorization": "Bearer t-olga"})
-    assert r.status_code == 200 and calls == [(ann, "seat", "olga")]
+    assert r.status_code == 200 and calls == [(ann, "seat", "olga", None)]
 
 
 def test_add_seat_refused_does_not_notify(app, client, con):
@@ -598,9 +598,10 @@ def test_balance_payment_notifies_and_survives_failed_hook(app, client, con):
     auth = {"Authorization": "Bearer t-ann"}
     calls = hook_calls(app)
     assert client.post("/api/me/subscription/balance", json={"plan": "ping", "period": "1m"}, headers=auth).status_code == 200
-    assert calls == [(ann, "balance", None)]
+    sub_id = con.execute("SELECT id FROM subscriptions WHERE user_id = ? AND source = 'balance'", (ann,)).fetchone()[0]
+    assert calls == [(ann, "balance", None, sub_id)]
 
-    async def boom(user_id, kind, by=None):
+    async def boom(user_id, kind, by=None, *, subscription_id=None):
         raise RuntimeError("бот лёг")
     app.state.on_sub_granted = boom
     r = client.post("/api/me/subscription/balance", json={"plan": "ping", "period": "1m"}, headers=auth)
@@ -647,6 +648,40 @@ class FakeBot:
 
     async def decline_chat_join_request(self, chat, tg_id):
         self.calls.append(("decline", tg_id))
+
+
+def test_background_notices_for_seat_and_balance_reach_the_member_once(app, client, con, acc):
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sonar.bot.deep import sub_notice
+
+    owner = add_user(con, "alex", token="t-alex")
+    member = add_user(con, "anna", token="t-anna")
+    con.execute("UPDATE users SET tg_id = 77 WHERE id = ?", (member,))
+    befriend(con, owner, member)
+    subs.grant(con, owner, "echo", 30)
+    ctx = SimpleNamespace(accounts=acc, settings=Settings(deep_chat_id=-100), bot=FakeBot(), shower=AsyncMock())
+    app.state.on_sub_granted = partial(sub_notice, ctx)
+    url = "/api/me/subscription/seats"
+    auth = {"Authorization": "Bearer t-alex"}
+    for status in (200, 409):
+        assert client.post(url, headers=auth, json={"username": "anna"}).status_code == status
+    for status in (200, 404):
+        assert client.delete(url + "/anna", headers=auth).status_code == status
+    assert subs.effective(con, member) is None
+    sent, = ctx.shower.send.await_args_list
+    chat, screen = sent.args
+    assert chat == 77 and "@alex" in screen.html
+
+    con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?, 400, 'referral', 1)", (member,))
+    response = client.post("/api/me/subscription/balance", headers={"Authorization": "Bearer t-anna"},
+                           json={"plan": "ping", "period": "1m"})
+    assert response.status_code == 200
+    _, receipt = ctx.shower.send.await_args_list
+    chat, screen = receipt.args
+    assert chat == 77 and "Срок: 1 мес." in screen.html and "Ping" in screen.html
 
 
 def test_deep_chat_invite_and_kick(con, acc):
@@ -882,3 +917,37 @@ def test_order_over_provider_limit_is_refused(monkeypatch):
     with pytest.raises(payments.PayError) as err:
         payments.create(sqlite3.connect(":memory:"), "u1", "fleet", "12m", 2, ())
     assert err.value.code == "too_expensive"
+
+
+@pytest.mark.parametrize("event", ["FAILED", "EXPIRED", "REFUNDED", "CHARGEBACKED", "PARTIALLY_REFUNDED",
+                                   "DISPUTED", "CONFIRMED"])
+def test_no_fee_reversal_before_first_payment_blocks_replay(client, app, con, event):
+    uid = add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    assert payments.quote_for(con, oid) is None
+    receipt = app.state.platega.states["tx-1"]
+    if event == "CONFIRMED":
+        receipt["refundStatus"] = "succeeded"
+    for _ in range(2):
+        assert hook(client, app, event, payload=oid).is_success
+    receipt.pop("refundStatus", None)
+    assert hook(client, app, "CONFIRMED", payload=oid).is_success
+    assert payments.get(con, oid).status == "mismatch"
+    assert not subs.effective(con, uid)
+
+
+def test_no_fee_refund_on_poll_once(client, app, con):
+    import asyncio
+    from sonar.api.pay import check_order
+
+    ref = add_user(con, "alice")
+    uid, oid = _paid_order(client, app, con, referred_by=ref)
+    paid = payments.get(con, oid)
+    receipt = app.state.platega.states["tx-1"]
+    receipt["refundStatus"] = "declined"
+    assert asyncio.run(check_order(app.state, paid)) == "noop"
+    receipt["refundStatus"] = "succeeded"
+    assert asyncio.run(check_order(app.state, paid)) == "refunded"
+    assert asyncio.run(check_order(app.state, paid)) == "noop"
+    assert not subs.effective(con, uid) and payments.balance(con, ref) == 0
+    assert con.execute("SELECT count(*) FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()[0] == 2

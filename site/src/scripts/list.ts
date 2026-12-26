@@ -1,13 +1,18 @@
 // Живая часть /p/<код>: снимок плейлиста или альбома с сервера → шапка с коллажем и строки треков. Каждая строка —
 // короткая ссылка на трек из опубликованного снимка, там плеер, текст и кнопки сервисов. Чистая логика — `lib/list-page.ts`.
 import { pluralForm } from '../i18n/plural'
-import { collage, listAppLink, listCode, parseList, trackHref, type ListSnapshot } from '../lib/list-page'
-import { formatTime } from '../lib/track-page'
+import { collage, listAppLink, listCode, parseList, trackHref, trackShare, type ListSnapshot } from '../lib/list-page'
+import { soundcloud, youtube } from './track'
+import { embedUrl, serviceLinks, formatTime } from '../lib/track-page'
 
 interface Strings {
   lang: string
   eyebrow: { playlist: string; album: string }
   by: { playlist: string; album: string }
+  play: string
+  pause: string
+  unavailable: string
+  timeout: string
   tracksForms: string
   partial: string
 }
@@ -147,7 +152,7 @@ function rows(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
   )
 }
 
-/** «Открыть в Sonar» — только где схема sonar:// есть (iPhone). Автопереход — один на вкладку для плейлиста. */
+/** «Открыть в Sonar» — только где схема sonar:// есть (iPhone). Открываем по нажатию. */
 function openInApp(root: HTMLElement, code: string): void {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   if (!ios) return
@@ -155,15 +160,76 @@ function openInApp(root: HTMLElement, code: string): void {
   const open = $<HTMLAnchorElement>(root, '[data-open]')!
   open.href = app
   open.hidden = false
-  try {
-    if (sessionStorage.getItem('sonar-open')) return
-    sessionStorage.setItem('sonar-open', '1')
-    window.setTimeout(() => {
-      if (document.visibilityState === 'visible') location.href = app
-    }, 400)
-  } catch {
-    /* хранилище закрыто — без автоперехода, кнопка есть */
+}
+
+// Один официальный виджет за раз. Только явное действие начинает сеанс.
+function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
+  const button = $<HTMLButtonElement>(root, '[data-listen]')!
+  const panel = $(root, '[data-playlist-player]')!
+  const box = $(panel, '[data-frame]')!
+  const notice = $(panel, '[data-notice]')!
+  const next = $<HTMLButtonElement>(panel, '[data-next]')!
+  const service = $<HTMLAnchorElement>(panel, '[data-service]')!
+  const page = $<HTMLAnchorElement>(panel, '[data-track-page]')!
+  let index = 0
+  let stop = () => {}
+  let toggle: (() => void) | undefined
+  function select(i: number) {
+    stop()
+    index = i
+    const t = data.tracks[i]
+    const d = trackShare(t, data.by)
+    const link = serviceLinks(d).find(l => l.service === t.service)!
+    service.href = link.href
+    page.href = trackHref(t, s.lang, data.by, code)
+    panel.hidden = false
+    next.disabled = i + 1 >= data.tracks.length
+    $(panel, '[data-playing]')!.textContent = [i + 1 + ' / ' + data.tracks.length, t.artist, t.title].filter(Boolean).join(' · ')
+    // У снимка SC неизвестна длина доступного фрагмента. Доступ определяет сам виджет.
+    const url = embedUrl(t.service === 'sc' ? { ...d, play: 'sc' } : d, location.origin)
+    if (!url) {
+      notice.textContent = s.unavailable
+      service.focus()
+      return
+    }
+    const frame = document.createElement('iframe')
+    frame.title = t.title
+    frame.allow = 'autoplay; encrypted-media'
+    frame.referrerPolicy = 'strict-origin-when-cross-origin'
+    if (t.service === 'yt') frame.dataset.video = ''
+    frame.height = '166'
+    const session = new AbortController()
+    const clock = { pos: 0, at: performance.now(), playing: false, buffering: false, duration: 0 }
+    const timer = window.setTimeout(() => { notice.textContent = s.timeout }, 12000)
+    stop = () => {
+      session.abort()
+      clearTimeout(timer)
+      box.replaceChildren()
+      button.textContent = s.play
+      notice.textContent = ''
+      toggle = undefined
+    }
+    const failed = () => { stop(); notice.textContent = s.unavailable }
+    const ended = () => {
+      if (!next.disabled) select(i + 1)
+      else { stop(); panel.hidden = true; index = 0 }
+    }
+    const connect = t.service === 'yt' ? youtube : soundcloud
+    const player = connect(frame, clock, session.signal, ready => {
+      if (ready) { clearTimeout(timer); notice.textContent = '' }
+      button.textContent = clock.playing || clock.buffering ? s.pause : s.play
+    }, failed, ended)
+    toggle = () => clock.playing || clock.buffering ? player.pause() : player.play()
+    frame.addEventListener('error', failed, { signal: session.signal })
+    frame.src = url
+    box.replaceChildren(frame)
   }
+  button.addEventListener('click', () => {
+    if (toggle) toggle()
+    else select(index)
+  })
+  next.addEventListener('click', () => { if (!next.disabled) select(index + 1) })
+  window.addEventListener('pagehide', () => { stop(); panel.hidden = true })
 }
 
 function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
@@ -172,4 +238,5 @@ function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
   header(root, s, data)
   rows(root, s, data, code)
   openInApp(root, code)
+  playlistPlayer(root, s, data, code)
 }

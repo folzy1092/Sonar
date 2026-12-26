@@ -11,6 +11,7 @@ import { connected, serviceOf, type ServiceId } from './services'
 import { settings } from './settings.svelte'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
+import { account } from './account.svelte'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { searchOfflineAsync } from './offline-core'
 import { orderMatches, trackFields } from './search-match'
@@ -350,8 +351,11 @@ class Quick {
     this.resetRemote()
     this.opened++
     this.open = true
-    void library.load()
-    void this.loadHistory()
+    this.history = []
+    if (!offline.on) {
+      void library.load()
+      void this.loadHistory()
+    }
   }
 
   hide() {
@@ -391,10 +395,9 @@ class Quick {
   }
 
   private async loadHistory() {
-    const opening = this.opened
-    const current = captureLibraryScope()
-    const tracks = await api.recentTracks(HISTORY_SIZE).catch(() => [])
-    if (current() && this.open && opening === this.opened) this.history = tracks
+    const session = account.sessionGeneration, opened = this.opened
+    const rows = await api.recentTracks(HISTORY_SIZE).catch(() => [])
+    if (this.open && opened === this.opened && session === account.sessionGeneration && !offline.on) this.history = rows
   }
 
   private resetRemote() {
@@ -414,36 +417,40 @@ class Quick {
     const my = this.seq
     this.searching = true
     // Выход из офлайна во время задержки ввода не меняет адресата запроса.
-    const local = this.local
-    this.timer = setTimeout(() => void this.searchRemote(query, my, local), REMOTE_DELAY_MS)
+    const local = this.local, session = account.sessionGeneration
+    this.timer = setTimeout(() => void this.searchRemote(query, my, local, session), REMOTE_DELAY_MS)
   }
 
-  private async searchRemote(q: string, my: number, local: boolean) {
-    if (my !== this.seq) return
+  private async searchRemote(q: string, my: number, local: boolean, session: number) {
+    const owns = () => my === this.seq && session === account.sessionGeneration
+    const current = () => owns() && !offline.on
+    if (!owns()) {
+      if (my === this.seq) this.searching = false
+      return
+    }
     try {
       if (local || offline.on) {
         const rows = await offline.pool({ variants: true })
-        const current = () => my === this.seq
-        const hits = await searchOfflineAsync(rows, q, MAX_TRACKS, current)
-        if (hits && current()) this.tracks = hits
+        const hits = await searchOfflineAsync(rows, q, MAX_TRACKS, owns)
+        if (hits && owns()) this.tracks = hits
         return
       }
       const services = connected(await api.servicesList()).filter((s) => s.caps.search)
-      if (my !== this.seq || offline.on) return
+      if (!current()) return
       // ничего — возможно, набрано не в той раскладке: пробуем каждую (en → ru, en → uk, кириллица → en)
       const ids = services.map((s) => s.id)
       const found = await searchLayouts(
         q,
         (variant) => this.fetchFrom(ids, variant),
         (r) => !r.failed && !r.tracks.length && !r.artists.length,
-        () => my === this.seq && !offline.on,
+        () => current(),
       )
-      if (my !== this.seq || offline.on) return
+      if (!current()) return
       this.tracks = found.tracks
       this.artists = found.artists
       this.remoteError = found.failed ? t('Сервисы не ответили — попробуй ещё раз') : null
     } catch (e) {
-      if (my === this.seq) this.remoteError = errorText(e)
+      if (current()) this.remoteError = errorText(e)
     } finally {
       if (my === this.seq) this.searching = false
     }
@@ -503,6 +510,19 @@ class Quick {
         },
       })
     }
+    if (q && !this.local) items.actions.push({
+      key: 'all-results', group: 'actions', title: t('Все результаты по «{query}»', { query: query.trim() }),
+      sub: null, icon: 'search', cover: null, service: null, hint: 'open',
+      run: () => {
+        leaveOverlays()
+        search.artistQuery = null
+        search.tab = 'Все'
+        search.source = 'all'
+        search.query = query.trim()
+        router.go('search')
+        search.focusRequest++
+      },
+    })
     return QUICK_GROUPS.map((g) => ({ id: g.id, title: t(g.title), items: items[g.id] })).filter((s) => s.items.length)
   }
 }

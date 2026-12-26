@@ -98,6 +98,38 @@ def test_expiry_hides_invite_and_reissue_grants_new_window(people, monkeypatch):
     assert rooms.join(db, rid, "lev")[2]
 
 
+@pytest.mark.asyncio
+async def test_slow_leave_notification_cannot_unsubscribe_a_rejoined_guest(people):
+    from sonar.live import Conn, Hub
+
+    db, _ = people
+    rid = rooms.create(db, "mira", ["nika"])[0]["id"]
+    assert rooms.join(db, rid, "nika")[2]
+    hub, channel = Hub(), rooms.channel(rid)
+    guest = Conn(None, "nika", "phone")
+    hub.join(guest, channel)
+    guest.room_transport[channel] = 2
+    left, error = rooms.apply(db, rid, "nika", {"type": "leave"})
+    assert error is None
+    delivered = []
+
+    async def receive(event):
+        delivered.append(event)
+        # Пока старый ответ в пути, со второго устройства снова входят по новому приглашению.
+        assert rooms.invite_to(db, rid, "mira", "nika") == "nika"
+        assert rooms.join(db, rid, "nika")[2]
+        other = Conn(None, "nika", "desktop")
+        hub.join(other, channel)
+        other.room_transport[channel] = 2
+        return True
+
+    guest.send = receive
+    await rooms.publish(hub, left, left="nika")
+    assert delivered == [{"type": "room.state", "room": left}]
+    assert not guest.channels and not guest.room_transport
+    assert [(peer.device_id, peer.room_transport[channel]) for peer in hub.channels[channel]] == [("desktop", 2)]
+
+
 def test_reconnect_rejects_late_leader_change_and_old_controls(people):
     db, second = people
     rid = rooms.create(db, "mira", ["nika", "kostya"])[0]["id"]

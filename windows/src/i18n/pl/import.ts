@@ -1,5 +1,6 @@
 // Польский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'Nie udało się potwierdzić konta. Otwórz playlistę ponownie.',
   'Читаю список треков…': 'Czytam listę utworów…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': 'Znaleziono {n} z {total}|Znaleziono {n} z {total}|Znaleziono {n} z {total}',
   'Ищу пары в подключённых сервисах…': 'Szukam dopasowań w połączonych serwisach…',

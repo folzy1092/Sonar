@@ -61,7 +61,7 @@ it('ответ со старым списком после смены аккау
 it('в текущем аккаунте сохраняет и сообщает об изменении один раз', async () => {
   io.invoke.mockResolvedValueOnce(old).mockResolvedValueOnce([old])
   expect(await saveToMine(draft)).toEqual(old)
-  expect(io.invoke).toHaveBeenCalledWith('import_create', expect.objectContaining({ scopeToken: 'first' }))
+  expect(io.invoke).toHaveBeenCalledWith('import_create', { ...draft, name: 'Источник (копия)' })
   expect(edited).toHaveBeenCalledTimes(1)
   expect(library.playlists).toEqual([old])
   expect(io.toast).toHaveBeenCalledOnce()
@@ -177,4 +177,14 @@ it('без подтверждённого профиля нет записи о�
   expect(await saveQueue()).toBeNull()
   expect(await saveToMine({ name: 'Сет', tracks: draft.tracks })).toBeNull()
   expect(io.invoke).not.toHaveBeenCalled()
+})
+
+it('«Найти дубли» получает id открытого плейлиста до сброса меню', () => {
+  const go = vi.fn()
+  for (const pl of [old, fresh]) {
+    playlistMenu.openOwn(pl, 0, 0)
+    playlistMenu.runAndClose(() => go('dupes', playlistMenu.own!.id))
+    expect(go).toHaveBeenLastCalledWith('dupes', pl.id)
+    expect(playlistMenu.own).toBeNull()
+  }
 })

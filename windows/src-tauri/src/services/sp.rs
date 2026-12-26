@@ -93,6 +93,12 @@ impl Core {
 }
 
 impl SpProvider<'_> {
+  pub(super) async fn search_page(
+    &self, q: &str, kind: crate::providers::SearchKind, offset: u32,
+  ) -> Result<(SearchResults, Option<u32>)> {
+    self.api(&self.core.sp_stored().await?).search_page(q, kind, offset).await
+  }
+
   /// Клиент Web API на сохранённом ключе (токен — общий кэш ядра).
   fn api<'s>(&'s self, s: &'s Stored<spotify::Creds>) -> Spotify<'s> {
     let core = self.core;

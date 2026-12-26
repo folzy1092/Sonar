@@ -303,3 +303,43 @@ def test_checkout_response_at_reservation_expiry_keeps_reference_but_not_link(fx
     assert notify(fx).is_success
     assert promotions.reservation(con, oid)["state"] == "review"
     assert not subs.effective(con, "u_boris")
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_dispute_before_promo_confirmation_requires_review_once(fx, con, released):
+    client, bank, fields, app = fx
+    oid = start(fx)
+    receipt = bank.states["tx-1"]
+    if released:
+        receipt["status"] = "FAILED"
+        assert asyncio.run(pay.check_order(app.state, payments.get(con, oid))) == "canceled"
+    receipt["status"] = "CONFIRMED"
+    for _ in range(2):
+        assert notify(fx, "DISPUTED", authenticated=True).is_success
+        assert payments.get(con, oid).status == "mismatch"
+    asyncio.run(pay.check_order(app.state, payments.get(con, oid)))
+    assert payments.get(con, oid).status == "mismatch"
+    row = promotions.reservation(con, oid)
+    assert row["state"] == "review" and row["consumes"] == int(not released)
+    assert [e["action"] for e in promotions.history(con, row["campaign_id"])].count("review") == 1
+    assert client.post(QUOTE, json=fields).is_success == released
+    assert not subs.effective(con, "u_boris") and payments.balance(con, "u_anna") == 0
+
+
+@pytest.mark.parametrize("event", ["REFUNDED", "PARTIALLY_REFUNDED", "CHARGEBACKED"])
+def test_refunded_promo_keeps_personal_limit_on_replay(fx, con, event):
+    _, bank, _, _ = fx
+    oid = start(fx)
+    receipt = bank.states["tx-1"]
+    receipt["status"] = "CONFIRMED"
+    assert notify(fx).is_success
+    for status in (event, event, "CONFIRMED"):
+        receipt["status"] = status
+        assert notify(fx, status, authenticated=True).is_success
+    row = promotions.reservation(con, oid)
+    assert row["state"] == "refunded" and row["consumes"] == 1
+    assert [e["action"] for e in promotions.history(con, row["campaign_id"])].count("refunded") == 1
+    with pytest.raises(promotions.PromoError):
+        promotions.quote(con, row["code"], "u_boris", "ping", "1m", 2, 150, 50)
+    assert promotions.quote(con, row["code"], "u_anna", "ping", "1m", 2, 150, 50)["amount"] == 135
+    assert not subs.effective(con, "u_boris") and payments.balance(con, "u_anna") == 0

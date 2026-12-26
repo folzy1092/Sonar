@@ -1084,6 +1084,52 @@ it('после потери pause учитывает равную ревизию
   expect(roomLive.room?.playing).toBe(false)
 })
 
+describe('пароль комнаты', () => {
+  it('при опечатке даёт повторить вход, в сокет отправляет только подписку', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.error', room: 'r1', code: 'password_required' })
+    expect(roomLive.entryId).toBe('r1')
+    h.invoke.mockRejectedValueOnce('room:wrong_password')
+    await roomLive.enterWithPassword('r1', 'mistyped')
+    expect(roomLive.entryId).toBe('r1')
+    expect(roomLive.room).toBeNull()
+    const joined = room({ host: 'friend', members: [...room().members, { username: 'friend', display_name: 'Друг', avatar_url: null }] })
+    h.invoke.mockResolvedValueOnce(joined)
+    await roomLive.enterWithPassword('r1', 'synthetic')
+    expect(roomLive.entryId).toBeNull()
+    expect(roomLive.room?.id).toBe('r1')
+    expect(sent()).toEqual(Array(2).fill({ type: 'room.join', room: 'r1', transport_version: 2 }))
+    expect(JSON.stringify(h.toast.mock.calls)).not.toMatch(/mistyped|synthetic/)
+  })
+
+  it('не принимает поздний результат после смены сессии', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.error', room: 'r1', code: 'password_required' })
+    h.invoke.mockResolvedValueOnce(room())
+    const pending = roomLive.enterWithPassword('r1', 'synthetic')
+    h.offline.on = true
+    roomLive.syncUsable()
+    h.offline.on = false
+    await pending
+    expect(roomLive.room).toBeNull()
+    expect(roomLive.entryId).toBeNull()
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('хост меняет вход по отдельной версии, гость не отправляет запрос', async () => {
+    expect(await roomLive.access('r1')).toBeNull()
+    expect(h.invoke).not.toHaveBeenCalled()
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    const state = { version: 3, paused: false, password_required: true }
+    h.invoke.mockResolvedValueOnce(state)
+    expect(await roomLive.access('r1', { version: 2, password: 'synthetic' })).toEqual(state)
+    expect(h.invoke).toHaveBeenCalledWith('room_api', { method: 'POST', path: 'rooms/r1/access', body: { version: 2, password: 'synthetic' } })
+    h.invoke.mockResolvedValueOnce({ version: 4, paused: false })
+    expect(await roomLive.access('r1')).toBeNull()
+  })
+})
+
 it('Q03 смена ведущего ждёт сервера, повтор после reconnect не возвращает пульт', async () => {
   const start = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
   await roomLive.accept('r1')

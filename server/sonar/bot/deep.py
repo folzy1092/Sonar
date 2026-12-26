@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from aiogram.exceptions import TelegramForbiddenError
@@ -49,17 +50,28 @@ def status_btn(settings, user) -> Btn:
     return Btn("Статус подписки", "web", url=f"{settings.site_url}/account#subscription")
 
 
-async def invite(ctx, user) -> str | None:
+def _current_recipient(con, user) -> bool:
+    return bool(user.tg_id and con.execute(
+        "SELECT 1 FROM users WHERE id = ? AND tg_id = ? AND banned = 0", (user.id, user.tg_id)
+    ).fetchone())
+
+
+async def invite(ctx, user, *, still_current: Callable[[], bool] | None = None) -> str | None:
     """Ссылка-заявка в группу подписчиков. None — нет группы, нет Deep или Telegram не дал ссылку."""
     chat = ctx.settings.deep_chat_id
     con = ctx.accounts.con
-    if not chat or not user.tg_id or subs.effective(con, user.id) is None:
+    if not chat or not _current_recipient(con, user) or subs.effective(con, user.id) is None:
         return None
     try:
         link = await ctx.bot.create_chat_invite_link(chat, name=f"deep #{user.number}", creates_join_request=True,
                                                      expire_date=int(time.time()) + INVITE_TTL_S)
     except Exception:  # noqa: BLE001
         log.exception("ссылка в группу Deep для #%s", user.number)
+        return None
+    # За время запроса могли отвязать Telegram или забрать место.
+    if not _current_recipient(con, user) or subs.effective(con, user.id) is None:
+        return None
+    if still_current is not None and not still_current():
         return None
     con.execute("INSERT INTO deep_chat (user_id, tg_id, invited_at) VALUES (?,?,?)"
                 " ON CONFLICT(user_id) DO UPDATE SET tg_id = excluded.tg_id, invited_at = excluded.invited_at",
@@ -70,7 +82,7 @@ async def invite(ctx, user) -> str | None:
 def may_join(con, tg_id: int) -> bool:
     """Заявку в группу одобряем, только если ссылку бот выдавал этому Telegram и у аккаунта сейчас есть Deep."""
     rows = con.execute("SELECT d.user_id FROM deep_chat d JOIN users u ON u.id = d.user_id"
-                       " WHERE d.tg_id = ? AND u.banned = 0", (tg_id,)).fetchall()
+                       " WHERE d.tg_id = ? AND u.tg_id = d.tg_id AND u.banned = 0", (tg_id,)).fetchall()
     return any(subs.effective(con, r["user_id"]) is not None for r in rows)
 
 
@@ -116,6 +128,8 @@ async def payment_notice(ctx, order_id: str, outcome: str) -> None:
     text = f"{e('success')} <b>Sonar Deep подключена</b>\n" + quote("\n".join(receipt), "Чек")
     kb = []
     link = await invite(ctx, user)
+    if not _current_recipient(con, user):
+        return
     if link:
         text += quote("Закрытый чат подписчиков. Ссылка действует 24 часа.", "Доступ в Sonar Deep Lounge")
         kb.append([Btn("Sonar Deep Lounge", "users", url=link)])
@@ -125,16 +139,32 @@ async def payment_notice(ctx, order_id: str, outcome: str) -> None:
         log.exception("оплатившему #%s", user.number)
 
 
-def _balance_months(con, user_id: str) -> int | None:
-    """Срок последней оплаты с баланса в месяцах (по длине периода в подписках)."""
-    row = con.execute("SELECT started_at, ends_at FROM subscriptions WHERE user_id = ? AND source = 'balance'"
-                      " ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
-    if row is None:
+def _balance_period(con, user_id: str, subscription_id: int | None):
+    """Период конкретной оплаты, в том числе если продление ещё не началось."""
+    row = con.execute("SELECT id, plan, started_at, ends_at FROM subscriptions"
+                      " WHERE user_id = ? AND source = 'balance' AND (? IS NULL OR id = ?)"
+                      " ORDER BY id DESC LIMIT 1", (user_id, subscription_id, subscription_id)).fetchone()
+    if row is None or row["ends_at"] <= max(now_ms(), row["started_at"]):
         return None
-    return max(1, round((row["ends_at"] - row["started_at"]) / (subs.MONTH_DAYS * DAY_MS)))
+    return row
 
 
-async def sub_notice(ctx, user_id: str, kind: str, by: str | None = None) -> None:
+def _notice_access(ctx, user, kind: str, by: str | None) -> subs.Deep | None:
+    con = ctx.accounts.con
+    if not _current_recipient(con, user):
+        return None
+    if kind == "seat":
+        seat = subs.effective_seat(con, user.id)
+        if seat is None:
+            return None
+        owner = ctx.accounts.by_id(seat.owner_id)
+        return seat if owner and (not by or owner.username == by) else None
+    deep = subs.effective(con, user.id)
+    return deep if deep and deep.via == "own" else None
+
+
+async def sub_notice(ctx, user_id: str, kind: str, by: str | None = None, *,
+                     subscription_id: int | None = None) -> None:
     """`app.state.on_sub_granted`: Deep выдали не через Platega — тому, кому выдали, пишем в Telegram.
 
     kind: admin — вручную из админки, balance — оплачено с баланса, seat — друг поделился местом (by — его ник).
@@ -144,23 +174,34 @@ async def sub_notice(ctx, user_id: str, kind: str, by: str | None = None) -> Non
     user = ctx.accounts.by_id(user_id)
     if user is None or not user.tg_id:
         return
-    deep = subs.effective(con, user.id)
+    deep = _notice_access(ctx, user, kind, by)
+    if deep is None:
+        return
+    period = _balance_period(con, user.id, subscription_id) if kind == "balance" else None
+    if kind == "balance" and period is None:
+        return
+
+    def still_current():
+        return (_notice_access(ctx, user, kind, by) == deep
+                and (period is None or _balance_period(con, user.id, period["id"]) == period))
+
     lines = []
     if kind == "seat":
         title = f"@{h(by)} поделился местом в Sonar Deep" if by else "Тебе дали место в Sonar Deep"
     else:
         title = "Sonar Deep оплачена с баланса" if kind == "balance" else "Sonar Deep подключена"
-        if deep:
-            lines.append(f"Тариф: {subs.PLANS[deep.plan][0]}")
-        months = _balance_months(con, user.id) if kind == "balance" else None
-        if months:
+        plan = period["plan"] if period else deep.plan
+        lines.append(f"Тариф: {subs.PLANS[plan][0]}")
+        if period:
+            months = max(1, round((period["ends_at"] - period["started_at"]) / (subs.MONTH_DAYS * DAY_MS)))
             lines.append(f"Срок: {months} мес.")
-    if deep:
-        lines.append(f"Действует до: {date_ru(deep.ends_at)}")
+    lines.append(f"Действует до: {date_ru(deep.ends_at)}")
     text = f"{e('success')} <b>{title}</b>\n" + (quote("\n".join(lines)) if lines else "")
     kb = []
     try:
-        link = await invite(ctx, user)
+        link = await invite(ctx, user, still_current=still_current)
+        if not still_current():
+            return
         if link:
             text += quote("Закрытый чат подписчиков. Ссылка действует 24 часа.", "Доступ в Sonar Deep Lounge")
             kb.append([Btn("Sonar Deep Lounge", "users", url=link)])

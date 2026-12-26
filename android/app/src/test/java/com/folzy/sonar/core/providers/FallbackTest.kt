@@ -272,6 +272,36 @@ class FallbackTest {
     }
 
     @Test
+    fun separatesRecordingVersions() {
+        for ((one, two) in listOf(
+            "Live in Paris 2021" to "Live in Paris 2022",
+            "Acoustic Session 1" to "Acoustic Session 2",
+            "DJ One Mix" to "DJ Two Mix",
+            "Radio Edit 1" to "Radio Edit 2",
+            "2016 Remaster" to "2018 Remaster",
+            "Remastered 2016" to "Remastered 2018",
+            "Ремастер 2016" to "Ремастер 2018",
+            "Концерт 2021" to "Концерт 2022",
+        )) {
+            val first = track("ym:1", "A", "Morning Lights ($one)", 180_000)
+            val other = track("ym:2", "A", "Morning Lights ($two)", 180_000)
+            val twin = track("ym:3", "A", "Morning Lights [${one.uppercase()}]", 180_100)
+            assertFalse(TrackMatch.sameTrack(first, other), one)
+            assertTrue(TrackMatch.sameTrack(first, twin), one)
+            assertEquals(twin.ref, TrackMatch.from(first).best(listOf(other, twin))?.ref, one)
+            val sc = TrackMatch.soundCloud("A", null, first.title, 180_000)
+            assertNull(sc.score(other), one)
+            assertNotNull(sc.score(twin), one)
+        }
+        val original = track("ym:7", "A", "Song", 200_000)
+        assertTrue(TrackMatch.sameTrack(original, track("ym:8", "A", "Song (Remastered)", 201_500)))
+        assertFalse(TrackMatch.sameTrack(original, track("ym:9", "A", "Song (Remastered 2016)", 201_500)))
+        val dated = track("ym:4", "A", "Song Live (Paris 2021)", 180_000)
+        assertFalse(TrackMatch.sameTrack(dated, track("ym:5", "A", "Song Live", 180_000)))
+        assertTrue(TrackMatch.sameTrack(dated, track("ym:6", "A", "Song Live [Paris 2021]", 180_000)))
+    }
+
+    @Test
     fun rejectsNearlyIdenticalNamedRemixesAndEmptyTitles() {
         val first = track("ym:1", "A", "Morning Lights (DJ One Remix)", 100_000)
         val other = track("ym:2", "A", "Morning Lights (DJ Two Remix)", 100_000)

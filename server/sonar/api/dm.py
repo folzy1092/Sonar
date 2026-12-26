@@ -10,7 +10,7 @@ from .. import dm
 from .. import friends as F
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import _keep, session
+from .deps import _keep, session, session_write
 from .errors import ApiError
 
 router = APIRouter()
@@ -36,23 +36,47 @@ def _publish(request: Request, thread_id: str, event: dict, sender: str | None =
     hook = getattr(request.app.state, "on_dm", None)
     if hook is None:
         return
-    msg = event["message"]
-    me = F.user_row(con, sender)
     for uid in who:
         if uid == sender or hub.online(uid):
             continue
-        key = (thread_id, uid)
-        last = _pushed.get(key)
-        # не `get(key, 0)`: monotonic считается от загрузки машины, на свежем контейнере он меньше PUSH_GAP_S
-        if last is not None and time.monotonic() - last < PUSH_GAP_S:
-            continue
         to = F.user_row(con, uid)
-        if to is None or not to["tg_id"] or me is None or F.setting(con, uid, "notify.messages", True) is False:
+        if to is None or not to["tg_id"] or F.setting(con, uid, "notify.messages", True) is False:
             continue
-        _pushed[key] = time.monotonic()
-        if len(_pushed) > 5000:
-            _pushed.clear()
-        _keep(request, hook(to["tg_id"], me["username"], me["display_name"], msg))
+        _keep(request, _deliver_notice(request.app.state, thread_id, sender, uid, to["tg_id"], event["message"]["id"]))
+
+
+async def _deliver_notice(state, tid: str, sender: str, uid: str, tg_id: int, mid: str) -> None:
+    """К началу фоновой задачи могли прочитать, исправить или удалить сообщение."""
+    hook = getattr(state, "on_dm", None)
+    if hook is None or state.hub.online(uid):
+        return
+    key = (tid, uid)
+    now = time.monotonic()
+    last = _pushed.get(key)
+    if last is not None and now - last < PUSH_GAP_S:
+        return
+    con = state.con
+    row = con.execute(
+        "SELECT t.room_id, u.username, u.display_name FROM dm_messages m"
+        " JOIN dm_threads t ON t.id = m.thread_id"
+        " JOIN dm_members recipient ON recipient.thread_id = m.thread_id AND recipient.user_id = ?"
+        " JOIN users r ON r.id = recipient.user_id AND r.tg_id = ? AND r.banned = 0"
+        " JOIN users u ON u.id = m.from_id AND u.banned = 0"
+        " WHERE m.id = ? AND m.thread_id = ? AND m.from_id = ? AND m.deleted = 0"
+        " AND m.sent_at > recipient.read_at", (uid, tg_id, mid, tid, sender),
+    ).fetchone()
+    if row is None or F.setting(con, uid, "notify.messages", True) is False:
+        return
+    if not row["room_id"] and not dm.can_write(con, sender, uid):
+        return
+    msg = dm.get_message(con, mid)
+    if msg is None or msg["deleted"]:
+        return
+    # Сохраняем интервал только для уведомлений, переданных в транспорт.
+    if len(_pushed) >= 5000 and key not in _pushed:
+        del _pushed[min(_pushed, key=_pushed.get)]
+    _pushed[key] = now
+    await hook(tg_id, row["username"], row["display_name"], msg)
 
 
 @router.get("/dm/threads")
@@ -68,7 +92,8 @@ async def open_thread(request: Request, s: Session = Depends(session)):
     if not isinstance(name, str) or not name.strip():
         raise ApiError(400, "bad_request", "Нужен username")
     try:
-        tid = dm.thread_with(request.app.state.con, s.user_id, name)
+        with session_write(request, s) as con:
+            tid = dm.thread_with(con, s.user_id, name)
     except dm.DMError as e:
         raise _err(e) from None
     return {"id": tid}
@@ -87,7 +112,8 @@ async def list_messages(thread_id: str, request: Request, before: int | None = N
 async def send(thread_id: str, request: Request, response: Response, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        msg, fresh = dm.send(request.app.state.con, s.user_id, thread_id, data)
+        with session_write(request, s) as con:
+            msg, fresh = dm.send(con, s.user_id, thread_id, data)
     except dm.DMError as e:
         raise _err(e) from None
     if fresh:
@@ -100,7 +126,8 @@ async def send(thread_id: str, request: Request, response: Response, s: Session 
 async def edit(message_id: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        msg = dm.edit(request.app.state.con, s.user_id, message_id, data.get("text"))
+        with session_write(request, s) as con:
+            msg = dm.edit(con, s.user_id, message_id, data.get("text"))
     except dm.DMError as e:
         raise _err(e) from None
     _publish(request, msg["thread_id"], {"type": "dm.edit", "message": msg})
@@ -110,7 +137,8 @@ async def edit(message_id: str, request: Request, s: Session = Depends(session))
 @router.delete("/dm/messages/{message_id}")
 async def delete(message_id: str, request: Request, s: Session = Depends(session)):
     try:
-        msg = dm.delete(request.app.state.con, s.user_id, message_id)
+        with session_write(request, s) as con:
+            msg = dm.delete(con, s.user_id, message_id)
     except dm.DMError as e:
         raise _err(e) from None
     _publish(request, msg["thread_id"], {"type": "dm.delete", "message": msg})
@@ -121,7 +149,8 @@ async def delete(message_id: str, request: Request, s: Session = Depends(session
 async def read(thread_id: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        at = dm.read(request.app.state.con, s.user_id, thread_id, data.get("at"))
+        with session_write(request, s) as con:
+            at = dm.read(con, s.user_id, thread_id, data.get("at"))
     except dm.DMError as e:
         raise _err(e) from None
     me = F.user_row(request.app.state.con, s.user_id)

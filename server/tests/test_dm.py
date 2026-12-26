@@ -288,6 +288,53 @@ def test_read_of_fetched_page_does_not_read_message_sent_same_tick(client, con, 
     assert unread() == 1
 
 
+@pytest.mark.parametrize("action", ["open", "send", "edit", "read"])
+@pytest.mark.parametrize("change", ["logout", "relogin"])
+def test_delayed_dm_operation_stays_in_its_original_session(client, con, tok, monkeypatch, change, action):
+    from sonar import sessions
+    from sonar.api import dm as api_dm
+
+    auth = h(tok["mira"])
+    previous = sessions.app_session(con, tok["mira"])
+    assert previous
+    tid = thread(client, tok) if action != "open" else None
+    if action in ("edit", "read"):
+        mid = send(client, tok, "mira" if action == "edit" else "kostya", tid, text="начало").json()["id"]
+    data = {"text": "отложено", "username": "kostya"}
+    emitted, replacement = [], []
+    monkeypatch.setattr(api_dm, "_publish", lambda *args, **kwargs: emitted.append(True))
+    original = api_dm.small_body
+
+    def rows():
+        return {table: [tuple(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY 1,2")]
+                for table in ("dm_threads", "dm_members", "dm_messages", "dm_attachments")}
+
+    before = rows()
+
+    async def delayed(request):
+        payload = await original(request)
+        if change == "logout":
+            sessions.drop(con, previous.id)
+        else:
+            device = sessions.DeviceInfo(previous.device_id, "новый вход", previous.platform)
+            replacement.append(sessions.create(con, previous.user_id, device))
+        return payload
+
+    monkeypatch.setattr(api_dm, "small_body", delayed)
+    if action == "open":
+        response = client.post("/api/dm/threads", headers=auth, json=data)
+    elif action == "edit":
+        response = client.patch(f"/api/dm/messages/{mid}", headers=auth, json=data)
+    else:
+        route = "read" if action == "read" else "messages"
+        response = client.post(f"/api/dm/threads/{tid}/{route}", headers=auth, json=data)
+    assert response.status_code == 401
+    assert rows() == before and not emitted
+    assert sessions.app_session(con, tok["mira"]) is None
+    if replacement:
+        assert client.get("/api/dm/threads", headers=h(replacement[0])).status_code == 200
+
+
 def test_replayed_message_rejects_different_body_and_author(client, con, tok):
     tid = thread(client, tok)
     body = {"id": "m_replay001", "text": "до обрыва"}

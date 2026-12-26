@@ -498,21 +498,24 @@ mod route_tests {
   async fn preview_skips_spent_service_without_retrying_it() {
     let core = Core::new_empty();
     core.fallback.set_order(vec![ServiceId::Sc, ServiceId::Yt]);
-    let src = Source::File { url: "test".into(), quality: "test".into() };
+    let preview = Source::Hls { url: "fragment".into(), quality: "MP3 128".into() };
+    let full = Source::File { url: "full".into(), quality: "AAC 160".into() };
     let meta: Track = serde_json::from_value(serde_json::json!({
       "ref":"ym:1", "title":"Wormganger", "artist":"G19", "artists":[], "duration_ms":180000,
       "explicit":false, "available":true
     })).unwrap();
-    for (svc, alias) in [(ServiceId::Sc, "sc:2"), (ServiceId::Yt, "yt:3")] {
+    for (svc, alias, src) in [(ServiceId::Sc, "sc:2", preview), (ServiceId::Yt, "yt:3", full.clone())] {
       core.fallback.put("ym:1", svc, Some(alias.into()));
-      core.streams.lock().unwrap().insert(alias.into(), (src.clone(), std::time::Instant::now()));
+      core.streams.lock().unwrap().insert(alias.into(), (src, std::time::Instant::now()));
     }
     core.fallback.enabled.store(false, Ordering::Relaxed);
     assert!(core.after_preview("ym:1", Some(&meta), "sc:2").await.is_err());
     core.fallback.enabled.store(true, Ordering::Relaxed);
     let played = core.after_preview("ym:1", Some(&meta), "sc:2").await.unwrap();
     assert!(!played.preview);
-    assert_eq!(played.via.unwrap().ref_, "yt:3");
+    assert_eq!(played.source, full);
+    let via = played.via.unwrap();
+    assert_eq!((via.from, via.service, via.ref_.as_str()), (ServiceId::Ym, ServiceId::Yt, "yt:3"));
     core.fallback.set_order(vec![ServiceId::Sc]);
     assert!(core.after_preview("sc:2", Some(&meta), "sc:2").await.is_err());
   }

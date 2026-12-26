@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import secrets
 from time import monotonic
 
@@ -235,12 +236,41 @@ def _confirm_release(ctx, b: builds.Build) -> S.Screen:
     return S.build_release_confirm(b, token)
 
 
-def _release_confirmed(ctx, q, token: str) -> S.Screen:
+async def _package_matches(ctx, channel, tag, digest):
+    """Сверяем выбранный файл без транзакции SQLite и без блокировки бота."""
+    b = builds.pinned(ctx.accounts.con, builds.platform_of(tag), channel, tag)
+    if not b or b.sha256 != digest:
+        return False
+    path = builds.file_path(ctx.settings.data_dir, b)
+
+    def read_digest():
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    try:
+        before = path.stat()
+        if before.st_size != b.size or await asyncio.to_thread(read_digest) != digest:
+            return False
+        after = path.stat()
+        return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) == (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+    except OSError:
+        return False
+
+
+async def _release_confirmed(ctx, q, token: str) -> S.Screen | None:
     preview = getattr(ctx, "public_release_preview", None)
     if not preview or preview[0] != token or preview[1] < monotonic():
         return S.build_failed("Подтверждение устарело. Открой карточку беты ещё раз.")
-    ctx.public_release_preview = None
     _, _, build_id, tag, digest = preview
+    matches = await _package_matches(ctx, "beta", tag, digest)
+    if ctx.public_release_preview is not preview:
+        return None  # Пока читали пакет, уже открыли другую карточку.
+    if preview[1] < monotonic() or not ctx.is_owner(q.from_user.id):
+        return S.build_failed("Подтверждение устарело. Открой карточку ещё раз.")
+    ctx.public_release_preview = None
+    if not matches:
+        return S.build_failed("Файл сборки изменился или недоступен. Открой карточку ещё раз.")
     con = ctx.accounts.con
     with tx(con):
         b = builds.pinned(con, builds.platform_of(tag), "beta", tag)
@@ -342,12 +372,19 @@ def _confirm_testers(ctx, b):
             [S.Btn("Отмена", "back", f"bld:br:{b.platform}:beta:0")]])
 
 
-def _grant_testers(ctx, q, token):
+async def _grant_testers(ctx, q, token):
     preview = getattr(ctx, "private_beta_preview", None)
     if not preview or preview[0] != token or preview[1] < monotonic():
         return S.build_failed("Подтверждение устарело. Открой карточку сборки ещё раз.")
-    ctx.private_beta_preview = None
     _, _, tag, digest, snapshot = preview
+    matches = await _package_matches(ctx, "dev", tag, digest)
+    if ctx.private_beta_preview is not preview:
+        return None  # Пока читали пакет, уже открыли другую карточку.
+    if preview[1] < monotonic() or not ctx.is_owner(q.from_user.id):
+        return S.build_failed("Подтверждение устарело. Открой карточку ещё раз.")
+    ctx.private_beta_preview = None
+    if not matches:
+        return S.build_failed("Файл сборки изменился или недоступен. Открой карточку ещё раз.")
     con = ctx.accounts.con
     with tx(con):
         b = builds.pinned(con, builds.platform_of(tag), "dev", tag)
@@ -432,11 +469,13 @@ async def bld_button(q: CallbackQuery, ctx):
     if act != "publish2":
         ctx.public_release_preview = None
     if act == "publish2":
-        return await edit(_release_confirmed(ctx, q, arg))
+        screen = await _release_confirmed(ctx, q, arg)
+        return await edit(screen) if screen is not None else None
     if act == "mine" and arg in PLATFORMS:
         return await edit(_personal(ctx, arg))
     if act == "private":
-        return await edit(_grant_testers(ctx, q, arg))
+        screen = await _grant_testers(ctx, q, arg)
+        return await edit(screen) if screen is not None else None
     if act == "review" and builds.TAG_RE.fullmatch(arg):
         return await edit(_review_beta(ctx, arg))
     if act == "accept":

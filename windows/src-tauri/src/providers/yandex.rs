@@ -3,7 +3,7 @@
 //! (вариант 3 из SPEC §3.7а), не чаще, чем просит пользователь.
 
 use super::unplayable::Unplayable;
-use super::{http_error, Account, Album, AlbumRef, Artist, ArtistRef, ServicePlaylist, Source, Track};
+use super::{http_error, Account, Album, AlbumRef, Artist, ArtistRef, SearchKind, SearchResults, ServicePlaylist, Source, Track};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,6 +80,19 @@ impl Yandex<'_> {
       return Err(anyhow!("Яндекс Музыка: токен не подошёл"));
     }
     Ok(account_from_status(&st))
+  }
+
+  pub async fn search_page(&self, q: &str, kind: SearchKind, page: u32) -> Result<(SearchResults, Option<u32>)> {
+    let category = match kind {
+      SearchKind::Tracks => "track",
+      SearchKind::Artists => "artist",
+      SearchKind::Albums => "album",
+      SearchKind::Playlists => "playlist",
+    };
+    let data = self.get(&format!("{API}/search"), &[
+      ("text", q), ("type", category), ("page", &page.to_string()), ("nocorrect", "false"),
+    ]).await?;
+    search_chunk(&data, kind, page)
   }
 
   /// Исполнители, альбомы и плейлисты для вкладок поиска (один запрос `type=all`).
@@ -262,14 +275,7 @@ impl Yandex<'_> {
         &[("ts", &ts), ("trackId", id), ("quality", "lossless"), ("codecs", codecs), ("transports", transports), ("sign", &sign)],
       )
       .await?;
-    let info = &data["downloadInfo"];
-    let codec = info["codec"].as_str().unwrap_or("").to_owned();
-    let url = info["url"].as_str().or_else(|| info["urls"][0].as_str()).map(str::to_owned);
-    let bitrate = info["bitrate"].as_u64().unwrap_or(0) as u32;
-    Ok(match url {
-      Some(u) if codec.starts_with("flac") && info["transport"] != "encraw" => Some((u, codec, bitrate)),
-      _ => None,
-    })
+    Ok(full_lossless(&data["downloadInfo"]))
   }
 
   /// download-info → лучший mp3 не выше `max_kbps` → XML → подписанная ссылка на CDN.
@@ -291,7 +297,10 @@ impl Yandex<'_> {
     }
     let xml = r.text().await?;
     let url = signed_link(&xml).ok_or_else(|| anyhow!("Яндекс Музыка: не разобрал ссылку на файл"))?;
-    let quality = format!("MP3 {}", info["bitrateInKbps"].as_u64().unwrap_or(0));
+    let quality = match info["bitrateInKbps"].as_u64() {
+      Some(kbps) if kbps > 0 => format!("MP3 {kbps}"),
+      _ => "MP3".into(),
+    };
     let src = Source::File { url, quality };
     // заблюренный / недоступный целиком трек: Яндекс отдаёт только 30-секундное превью
     if is_preview(info) {
@@ -299,6 +308,17 @@ impl Yandex<'_> {
     }
     Ok(src)
   }
+}
+
+fn full_lossless(info: &Value) -> Option<(String, String, u32)> {
+  let codec = info["codec"].as_str()?;
+  if is_preview(info) || !matches!(codec, "flac" | "flac-mp4") || info["transport"] != "raw" {
+    return None;
+  }
+  let url = info["url"].as_str().filter(|s| !s.trim().is_empty())
+    .or_else(|| info["urls"][0].as_str().filter(|s| !s.trim().is_empty()))?;
+  let bitrate = info["bitrate"].as_u64().unwrap_or(0) as u32;
+  Some((url.to_owned(), codec.to_owned(), bitrate))
 }
 
 /// Вариант download-info — превью (отрывок), а не весь трек.
@@ -454,6 +474,35 @@ pub fn track_from_json(j: &Value) -> Option<Track> {
   })
 }
 
+fn search_chunk(data: &Value, kind: SearchKind, page: u32) -> Result<(SearchResults, Option<u32>)> {
+  let section = match kind {
+    SearchKind::Tracks => &data["tracks"],
+    SearchKind::Artists => &data["artists"],
+    SearchKind::Albums => &data["albums"],
+    SearchKind::Playlists => &data["playlists"],
+  };
+  if data["misspellResult"].as_bool() == Some(true) && section.is_null() {
+    return Ok((SearchResults::default(), None));
+  }
+  let mut items = SearchResults::default();
+  let total = section["total"].as_u64();
+  if total == Some(0) { return Ok((items, None)); }
+  let raw = section["results"].as_array().ok_or_else(|| anyhow!("Яндекс Музыка: нет списка результатов"))?;
+  match kind {
+    SearchKind::Tracks => items.tracks = raw.iter().filter_map(track_from_json).collect(),
+    SearchKind::Artists => items.artists = raw.iter().filter_map(artist_from_json).collect(),
+    SearchKind::Albums => items.albums = raw.iter().filter_map(album_from_json).collect(),
+    SearchKind::Playlists => items.playlists = raw.iter().filter_map(playlist_from_json).collect(),
+  }
+  // Яндекс присылает номер страницы, а не смещение. Не отрезаем остаток ответа.
+  let per_page = section["perPage"].as_u64().filter(|n| *n > 0).unwrap_or(raw.len() as u64);
+  let next = page.checked_add(1).filter(|&next| match total {
+    Some(total) if per_page > 0 => u64::from(next).saturating_mul(per_page) < total,
+    _ => !raw.is_empty() && raw.len() as u64 >= per_page,
+  });
+  Ok((items, next))
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -475,6 +524,19 @@ mod tests {
   use serde_json::json;
 
   #[test]
+  fn search_uses_provider_page_width_even_for_empty_or_filtered_rows() {
+    let mut data = json!({"artists":{"total":35,"perPage":12,"results":[]}});
+    assert_eq!(search_chunk(&data, SearchKind::Artists, 0).unwrap().1, Some(1));
+    data["artists"]["results"] = json!([null,{"id":1,"name":"Example"}]);
+    let (items, next) = search_chunk(&data, SearchKind::Artists, 1).unwrap();
+    assert_eq!(items.artists.len(), 1);
+    assert_eq!(next, Some(2));
+    assert_eq!(search_chunk(&data, SearchKind::Artists, 2).unwrap().1, None);
+    assert!(search_chunk(&data, SearchKind::Albums, 1).is_err());
+    assert_eq!(search_chunk(&json!({"tracks":{"total":0}}), SearchKind::Tracks, 0).unwrap().1, None);
+  }
+
+  #[test]
   fn full_track_beats_preview() {
     let infos = json!([
       {"codec": "mp3", "bitrateInKbps": 320, "preview": true},
@@ -485,6 +547,26 @@ mod tests {
     assert_eq!(got["bitrateInKbps"], 192);
     let only = json!([{"codec": "mp3", "bitrateInKbps": 128, "preview": true}]);
     assert!(is_preview(pick_mp3(&only, 320).unwrap()));
+  }
+
+  #[test]
+  fn only_full_lossless_is_usable_as_a_full_stream() {
+    let mut info = json!({"codec": "flac", "url": "test", "transport": "raw", "bitrate": 987});
+    assert_eq!(full_lossless(&info), Some(("test".into(), "flac".into(), 987)));
+    info["preview"] = json!(true);
+    assert!(full_lossless(&info).is_none());
+    info["preview"] = json!(false);
+    info["transport"] = json!("encraw");
+    assert!(full_lossless(&info).is_none());
+    info["transport"] = json!("raw");
+    info["codec"] = json!("flac-mp4");
+    info["url"] = json!("");
+    info["urls"] = json!(["alternative"]);
+    assert_eq!(full_lossless(&info).unwrap().0, "alternative");
+    for codec in ["aac", "mp3", "flac-unknown"] {
+      info["codec"] = json!(codec);
+      assert!(full_lossless(&info).is_none());
+    }
   }
 
   #[test]

@@ -434,6 +434,7 @@ pub fn run() {
       commands::offline_blocked,
       commands::offline_mix_signals,
       commands::media_update,
+      commands::search_page,
       commands::search_more,
       commands::artist_page,
       commands::artist_page_saved,

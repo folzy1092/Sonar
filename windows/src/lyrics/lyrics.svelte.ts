@@ -295,10 +295,11 @@ class LyricsStore {
       } catch {
         return
       }
+      // Поздний ответ не должен заменить свежие аннотации в кеше при возврате к треку.
+      if (this.ref !== t.ref || this.contentEpoch !== content) return
       this.notesCache.set(t.ref, anns)
       if (this.notesCache.size > 30) this.notesCache.delete(this.notesCache.keys().next().value!)
     }
-    if (this.ref !== t.ref || this.contentEpoch !== content) return
     this.notes = mapAnnotations(
       l.lines.map((x) => x.text),
       anns,

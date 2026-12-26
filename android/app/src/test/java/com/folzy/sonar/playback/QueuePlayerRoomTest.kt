@@ -15,15 +15,15 @@ class QueuePlayerRoomTest {
         override val hasNext = true
         override val hasQueue = true
         override var isLoading = true
-        override val isStopped = true
-        private val pending = PendingLoadTransport()
-        override val positionMs: Long get() = pending.positionMs
-        override fun transport(command: RoomCommand) {
+        override var isStopped = false
+        private val pending = PendingLoadTransport().apply { begin(false, 12_000) }
+        override val sessionPositionMs: Long get() = pending.positionMs
+        override fun sessionCommand(command: RoomCommand) {
             received += command
             if (command is RoomCommand.Seek) pending.seek(command.positionMs)
         }
-        override fun next() = transport(RoomCommand.Next)
-        override fun previous() = transport(RoomCommand.Previous)
+        override fun next() = sessionCommand(RoomCommand.Next)
+        override fun previous() = sessionCommand(RoomCommand.Previous)
         override fun setWantPlay(play: Boolean) { loading += play }
         var stopped = 0
         override fun stopCurrent() {
@@ -123,7 +123,7 @@ class QueuePlayerRoomTest {
 
     @Test
     fun mediaSessionPrepareDoesNotPlayRestoredQueueWithoutAPlayCommand() {
-        val host = Host(inRoom = false).apply { isLoading = false }
+        val host = Host(inRoom = false).apply { isLoading = false; isStopped = true }
         val engine = Proxy.newProxyInstance(
             ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
         ) { _, method, _ -> error("В старый дек ушла команда ${method.name}") } as ExoPlayer
@@ -137,5 +137,49 @@ class QueuePlayerRoomTest {
         player.pause()
         assertEquals(1, host.userPauses)
         assertEquals(listOf(true, false), host.loading)
+    }
+
+    @Test
+    fun sessionSeekDuringLoadAndRestoreDoesNotMoveThePreviousItem() {
+        val calls = mutableListOf<String>()
+        val engine = Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+        ) { _, method, _ -> calls += method.name; null } as ExoPlayer
+        val host = Host(inRoom = false)
+        val player = QueuePlayer(engine, host)
+        player.seekTo(31_000)
+        host.isLoading = false
+        host.isStopped = true
+        player.seekTo(49_000)
+        player.seekToDefaultPosition()
+        assertEquals(listOf<RoomCommand>(RoomCommand.Seek(31_000), RoomCommand.Seek(49_000), RoomCommand.Seek(0)), host.received)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun relativeAndIndexedSeekUsePendingPositionUntilDecoderOpens() {
+        val calls = mutableListOf<String>()
+        val engine = Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getSeekForwardIncrement" -> 5_000L
+                "getSeekBackIncrement" -> 15_000L
+                "getCurrentMediaItemIndex" -> 0
+                else -> { calls += method.name; null }
+            }
+        } as ExoPlayer
+        val host = Host(inRoom = false)
+        val player = QueuePlayer(engine, host)
+        player.seekForward()
+        player.seekBack()
+        player.seekTo(1, 9_000)
+        player.seekTo(0, 4_000)
+        assertEquals(listOf<RoomCommand>(RoomCommand.Seek(17_000), RoomCommand.Seek(2_000), RoomCommand.Seek(4_000)), host.received)
+        assertTrue(calls.isEmpty())
+        host.isLoading = false
+        player.seekTo(5_000)
+        assertEquals(RoomCommand.Seek(5_000), host.received.last())
+        assertTrue(calls.isEmpty())
     }
 }

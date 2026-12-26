@@ -146,6 +146,35 @@ mod tests {
   }
 
   #[test]
+  fn queued_import_rejects_switch_back_and_same_account_relogin() {
+    use crate::settings_profile_v2_scope::Owner;
+    let reviews = Reviews::default();
+    let db = Db(std::sync::Mutex::new(Store::memory().unwrap()));
+    let owner = |id: &str| Owner::Account { namespace: "fixture".into(), id: id.into() };
+    let stamp = || reviews.with_runtime_owner(|_, token| Ok(token.to_owned())).unwrap();
+    let save = |token: &str| commit_import(&reviews, &db, token, Some("scpl:1"), "Список", &[track("sc:1")]);
+    assert_eq!(save(&stamp()).unwrap_err(), STALE_IMPORT);
+    reviews.change(owner("A")).unwrap();
+    let mut queued = stamp();
+    for next in [owner("B"), owner("A"), owner("A"), Owner::Guest] {
+      let previous = stamp();
+      reviews.change(next).unwrap();
+      assert_eq!(save(&queued).unwrap_err(), STALE_IMPORT);
+      assert_eq!(save(&previous).unwrap_err(), STALE_IMPORT);
+      let store = db.0.lock().unwrap();
+      assert!(!store.playlist_source_seen("scpl:1").unwrap());
+      assert!(store.tracks(&["sc:1".into()]).unwrap().is_empty());
+      assert!(!store.has_unpushed().unwrap());
+    }
+    queued = stamp();
+    let guest = save(&queued).unwrap();
+    assert_eq!(guest.track_count, 1);
+    reviews.change(owner("A")).unwrap();
+    assert_eq!(save(&queued).unwrap_err(), STALE_IMPORT);
+    assert_eq!(save(&stamp()).unwrap(), guest);
+  }
+
+  #[test]
   fn late_provider_result_cannot_cross_accounts_or_relogin() {
     let owners = Reviews::default();
     let db = Db(std::sync::Mutex::new(Store::memory().unwrap()));

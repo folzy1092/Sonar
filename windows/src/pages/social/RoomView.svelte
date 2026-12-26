@@ -2,8 +2,9 @@
   // Комната: что играет у лидера, участники с ролями, общая очередь с «кто добавил», приглашение друзей и предложения.
   // Кнопки видны всем, но работают по правам роли зрителя (`canControl` и т. д.); каждое нажатие — операция,
   // которую страница отдаёт в `room-live` (предсказание сразу, правда — от сервера).
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import Cover from '../../components/Cover.svelte'
+  import RoomPassword from './RoomPassword.svelte'
   import RoomSpeed from '../../player/RoomSpeed.svelte'
   import Icon from '../../components/Icon.svelte'
   import { cascade } from '../../lib/cascade'
@@ -16,7 +17,7 @@
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, supportsRoomChoices, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
   import { roomContext } from '../../lib/rooms/room-context'
   import { canResync } from '../../lib/rooms/room-playback'
-  import { shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
+  import { roomLive, type RoomAccess, shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
   import { windowsRoomText } from '../../lib/rooms/windows-copy'
   import type { Member } from '../../lib/friends-core'
 
@@ -87,6 +88,50 @@
   }
 
   // Конец трека у лидера и переход на следующий — в `room-live` (по часам сервера), не здесь.
+
+  const canSetAccess = $derived(host && !room.closed)
+  let access = $state<RoomAccess | null>(null)
+  let checking = $state(false)
+  let editing = $state(false)
+  let editButton = $state<HTMLButtonElement>()
+  let generation = 0
+
+  $effect(() => {
+    access = null
+    editing = false
+    checking = false
+    if (canSetAccess) untrack(() => void refreshAccess())
+    return () => { generation++ }
+  })
+
+  async function refreshAccess(change?: { paused: boolean } | { password: string | null }) {
+    if (checking || !host || room.closed || (change && !access)) return
+    const request = ++generation
+    checking = true
+    const patch = change && access ? { version: access.version, ...change } : undefined
+    let next = await roomLive.access(room.id, patch)
+    // При конфликте получаем актуальную версию. Изменение автоматически не повторяем.
+    if (request === generation && patch && !next) next = await roomLive.access(room.id)
+    if (request !== generation) return
+    access = next
+    checking = false
+    editing = false
+  }
+
+  async function removePassword() {
+    const request = generation
+    const yes = await confirm.ask({
+      title: t('Убрать пароль комнаты?'), text: t('Для входа хватит приглашения.'),
+      yes: t('Убрать'), no: t('Отмена'), danger: true,
+    })
+    if (yes && request === generation && access?.password_required) await refreshAccess({ password: null })
+  }
+
+  async function cancelPassword() {
+    editing = false
+    await tick()
+    editButton?.focus()
+  }
 
   async function clearQueue() {
     const id = room.id, revision = room.rev, count = room.queue.length
@@ -215,6 +260,38 @@
       </ul>
       <p class="note">{t('Эквалайзер и эффекты остаются на твоём устройстве.')}</p>
       {#if viewer === room.host}
+        <div class="access" role="group" aria-label={t('Вход в комнату')} aria-busy={checking}>
+          {#if access}
+            <p class="note" role="status">
+              {access.paused ? t('Вход приостановлен') : t('Вход по приглашению')}
+              · {access.password_required ? t('С паролем') : t('Без пароля')}
+            </p>
+            {#if editing}
+              <RoomPassword label={t('Новый пароль')} busy={checking}
+                send={(password) => refreshAccess({ password })} cancel={cancelPassword}>
+                {#snippet actions(blocked)}
+                  <button class="pill press on" disabled={blocked}>{t('Сохранить')}</button>
+                  <button type="button" class="pill press" disabled={checking} onclick={cancelPassword}>{t('Отмена')}</button>
+                {/snippet}
+              </RoomPassword>
+            {:else}
+              <button class="pill press" disabled={checking} onclick={() => refreshAccess({ paused: !access!.paused })}>
+                {access.paused ? t('Возобновить вход') : t('Приостановить вход')}
+              </button>
+              <button class="pill press" bind:this={editButton} disabled={checking} onclick={() => editing = true}>
+                {access.password_required ? t('Сменить пароль') : t('Установить пароль')}
+              </button>
+              {#if access.password_required}
+                <button class="pill press" disabled={checking} onclick={removePassword}>{t('Убрать пароль')}</button>
+              {/if}
+            {/if}
+          {:else if checking}
+            <p class="note">{t('Загружаю…')}</p>
+          {:else}
+            <p class="note" role="status">{t('Настройки входа недоступны')}</p>
+            <button class="pill press" onclick={() => refreshAccess()}>{t('Повторить')}</button>
+          {/if}
+        </div>
         <button class="danger press" onclick={closeRoom}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
       {:else}
         <button class="danger press" onclick={onleave}><Icon name="x" size={14} />{t('Выйти из комнаты')}</button>
@@ -552,6 +629,12 @@
     flex-wrap: wrap;
     gap: 6px;
   }
+  .access {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .access .note { width: 100%; }
   .pill {
     display: inline-flex;
     align-items: center;

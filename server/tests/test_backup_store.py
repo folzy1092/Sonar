@@ -321,3 +321,33 @@ def test_local_retention_rechecks_latest_verified_before_deleting_older_copy(tmp
     assert set(store.prune(uploaded_name=latest.name)) == {old.name, newer.name}
     assert store.last_verified_at == START.timestamp()
     assert latest.read_bytes() == b"archive-0"
+
+
+@pytest.mark.parametrize("bad_marker", [b"\xff\xfe\x00", b"x" * 8192, b"\x00" * 64])
+def test_repeat_verification_rejects_invalid_local_marker_without_replacement(tmp_path, bad_marker):
+    from sonar.backup_store import LocalBackupStore, VERIFIED
+    store = LocalBackupStore(tmp_path / "private")
+    source = _archive(tmp_path)
+    expected = hashlib.sha256(source.read_bytes()).hexdigest()
+    store.upload(source)
+    marker = store.directory / (source.name + VERIFIED)
+    marker.write_bytes(bad_marker)
+    with pytest.raises(BackupStoreError):
+        store.mark_verified(source, expected_sha256=expected, duration_s=2.5)
+    assert marker.read_bytes() == bad_marker
+    assert (store.directory / source.name).read_bytes() == source.read_bytes()
+    with pytest.raises(BackupStoreError):
+        store.prune(uploaded_name=source.name)
+
+
+def test_repeat_verification_preserves_first_duration_and_digest(tmp_path):
+    from sonar.backup_store import LocalBackupStore, VERIFIED
+    store = LocalBackupStore(tmp_path / "private")
+    source = _archive(tmp_path)
+    expected = hashlib.sha256(source.read_bytes()).hexdigest()
+    store.upload(source)
+    store.mark_verified(source, expected_sha256=expected, duration_s=2.5)
+    store.mark_verified(source, expected_sha256=expected, duration_s=4)
+    marker = store.directory / (source.name + VERIFIED)
+    assert marker.read_text("ascii") == expected + "\nduration_s=2.50\n"
+    assert store.prune(uploaded_name=source.name) == []

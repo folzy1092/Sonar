@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import time
+from functools import partial
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramUnauthorizedError
@@ -59,7 +60,7 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
     # оплата → лог в группу поддержки (pay_notify.py); без темы: в группе темы только у обращений
     app.state.pay_log = PayLog(ctx.bot, settings.support_group_id) if settings.support_group_id else None
-    app.state.on_sub_granted = lambda user_id, kind, by=None: sub_notice(ctx, user_id, kind, by)
+    app.state.on_sub_granted = partial(sub_notice, ctx)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
 

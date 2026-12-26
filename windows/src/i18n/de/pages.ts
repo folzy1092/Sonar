@@ -1,5 +1,8 @@
 // Немецкий словарь (pages): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'источник|источника|источников': 'Quelle|Quellen',
+  'Показать ещё': 'Mehr anzeigen',
+  'Больше результатов нет': 'Keine weiteren Ergebnisse',
   'Добавлено вручную': 'Manuell hinzugefügt',
   'Из списка': 'Aus der Liste',
   '{n} подп.': '{n} Follower',

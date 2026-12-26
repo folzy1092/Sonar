@@ -194,7 +194,7 @@ class Player {
   get blendOn(): boolean {
     // Sonar Deep (docs/DEEP.md): без подписки при включённых пределах и в режиме тестирования Free тумблер и сет не сводят
     const asked = (settings.get('audio.blend') || isPartyContext(this.context)) && !deepLocked(mySubscription())
-    return (asked || this.fixedTempoPlaying !== null) && !remoteFlags.off('blend')
+    return asked && !remoteFlags.off('blend')
   }
 
   /** Активный «дек» — тот, что сейчас звучит и управляется. Реактивный: тексту песни нужно знать,
@@ -282,28 +282,16 @@ class Player {
   /** Готовый анализ трека для сведения — подставляет `blend/analyze.svelte.ts` (без него — кроссфейд). */
   blendAnalysisOf: (ref: string) => BlendAnalysis | null = () => null
   blendVocalsOf: (ref: string) => BlendVocalSnapshot | undefined = () => undefined
-  private fixedTempo = $state.raw<{ scope: string; target: FixedTempoTarget } | null>(null)
+  private fixedTempo = $state.raw<{ scope: string; target?: FixedTempoTarget } | null>(null)
 
-  private get scopedTempoTarget(): FixedTempoTarget | undefined {
-    return this.fixedTempo?.scope === this.context ? this.fixedTempo?.target : undefined
-  }
-
-  get fixedTempoActive(): boolean { return !!this.scopedTempoTarget }
+  get fixedTempoActive(): boolean { return this.fixedTempo?.scope === this.context }
 
   get fixedTempoPlaying(): number | null {
-    return this.current && this.tempoRateFor(this.current.ref) !== undefined ? this.scopedTempoTarget?.bpm ?? null : null
-  }
-
-  private tempoRateFor(ref: string): number | undefined {
-    const target = this.scopedTempoTarget
-    const a = target && this.blendAnalysisOf(ref)
-    return a ? fixedTempoRate(target, a) : undefined
+    return this.fixedTempoActive ? this.fixedTempo?.target?.bpm ?? null : null
   }
 
   endFixedTempo(): void {
-    const active = !!this.scopedTempoTarget
     this.fixedTempo = null
-    if (active) this.applySpeed(true)
   }
 
   /** Идёт смена трека с наложением: кроссфейд старого дека или звучащий переход сведения (клипы не входят посреди). */
@@ -381,8 +369,7 @@ class Player {
 
   private get speedPlan() {
     const room = isRoomContext(this.context) ? this.roomRate : null
-    const fixed = room === null && this.current ? this.tempoRateFor(this.current.ref) : undefined
-    return { room, fixed, rate: room ?? fixed ?? tempo.rate }
+    return { room, rate: room ?? tempo.rate }
   }
 
   get speedTarget(): number {
@@ -426,6 +413,16 @@ class Player {
     this.initRest()
   }
 
+  private updateDuration(a: HTMLAudioElement) {
+    // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
+    if (this.speedDeck !== a) return
+    if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
+    // Длительность может уточниться уже после подготовки B.
+    if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
+      this.blend.abort()
+    }
+  }
+
   /** События дека — только от активного: затухающий после кроссфейда не трогает плеер. */
   private listen(a: HTMLAudioElement) {
     const own =
@@ -458,13 +455,7 @@ class Player {
     addEventListener('loadedmetadata', () => {
       if (this.loadProgress !== null && this.loadProgress >= 0) this.stage(0.7)
     })
-    addEventListener('durationchange', () => {
-      if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
-      // Длительность может уточниться уже после подготовки B.
-      if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
-        this.blend.abort()
-      }
-    })
+    addEventListener('durationchange', () => this.updateDuration(a))
     // The logical queue entry changes before the reused native element is mounted to its new source.
     // An event from A must not latch A's position into B's monotonic clock, even for equal refs.
     // HLS may already be attached while currentTime is still 0 before metadata; preserve place().
@@ -658,7 +649,9 @@ class Player {
     }
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
-    if (this.fixedTempo?.scope !== context) this.fixedTempo = null
+    // Временная очередь проверки источника не завершает прежний подбор.
+    // При отказе restoreQueue вернёт его контекст, если пользователь сам не вышел.
+    if (!prepared && this.fixedTempo?.scope !== context) this.fixedTempo = null
     this.context = context
     this.contextTitle = title
     this.autoIndices = new Set()
@@ -676,7 +669,7 @@ class Player {
     untouched: boolean
     shuffle: boolean
     repeat: Repeat
-    fixed: { scope: string; target: FixedTempoTarget } | null
+    fixed: { scope: string; target?: FixedTempoTarget } | null
   } | null = null
 
   /** Отзываем и текущую загрузку, и подготовленную деку. Пустая комната сохраняет право на возврат. */
@@ -703,13 +696,18 @@ class Player {
   settledRef(ref: string) { return this.current?.ref === ref && this.provisionalRef !== ref }
   get sharedSessionProtected() {
     return this.crossing || this.blend.started() || this.blend.phase === 'prerolling' ||
-      !!this.scopedTempoTarget || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
+      this.fixedTempoActive || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT ||
       this.context === 'wave' || this.context === 'artist-walk'
   }
 
   /** Only a user action changes intentGeneration. Internal install/restore cannot invalidate a newer URL. */
   async playShared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean): Promise<boolean> {
     if (!this.audio || !offline.allows(track) || !track.available || this.sharedSessionProtected) return false
+    return this.playPrepared(track, stream, scope, latest)
+  }
+
+  private async playPrepared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean,
+    commit?: () => boolean): Promise<boolean> {
     const owner = scope(), gen = this.intentGeneration, before = this.snapshotQueue(), wasPlaying = this.playing
     const owns = () => gen === this.intentGeneration && owner === scope()
     this.provisionalRef = track.ref
@@ -720,7 +718,7 @@ class Player {
         new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 15_000) }),
       ])
       if (!owns() || this.current?.ref !== track.ref) return false
-      if (accepted && latest() && !this.error && !this.fallbackNeeded && offline.allows(track)) {
+      if (accepted && latest() && !this.error && !this.fallbackNeeded && offline.allows(track) && (!commit || commit())) {
         this.provisionalRef = null
         this.saveState()
         return true
@@ -733,30 +731,24 @@ class Player {
     } finally { clearTimeout(timer); this.provisionalRef = null }
   }
 
-  /** Current media rate avoids a jump when the seed is already playing. Во время выезда после сведения — его цель:
-   *  временный коэффициент перехода не становится темпом сессии. */
-  async fixedTempoSeedRate(ref: string): Promise<number> {
-    if (this.current?.ref === ref && this.audio) {
-      // сведение передало дек, но удержание ещё не снято: на деке временный коэффициент, цель — как в applySpeed
-      if (this.blendHeld) return this.tempoRateFor(ref) ?? tempo.rate
-      return this.glide?.el === this.audio ? this.glide.to : this.audio.playbackRate
+  async launchFixedTempo(seed: Track, upcoming: Track[], scope: string, title: string, target?: FixedTempoTarget,
+    prepared?: { stream: StreamUrl; latest: () => boolean }): Promise<boolean> {
+    if (!scope.startsWith('tempo:') || this.loading || this.crossing || this.blend.started() || isRoomContext(this.context)) return false
+    if (!this.audio || this.provisionalRef || !offline.allows(seed) || !seed.available) return false
+    const commit = () => {
+      const media = this.audio
+      if (this.current?.ref !== seed.ref || !media || this.ended || media.error || media.readyState < 2) return false
+      const { tracks } = playableQueue([seed, ...upcoming], 0, track => track.available && offline.allows(track))
+      if (tracks.length < 2 || tracks[0].ref !== seed.ref) return false
+      this.installTempoQueue(tracks, scope, title, target)
+      return true
     }
-    return (await this.blendHost.sound(ref)).rate
+    if (this.current?.ref === seed.ref) return commit()
+    if (!prepared || !prepared.latest() || isPartyContext(this.context) || this.context === RECAP_CONTEXT) return false
+    return this.playPrepared(seed, prepared.stream, () => String(account.sessionGeneration), prepared.latest, commit)
   }
 
-  async launchFixedTempo(seed: Track, upcoming: Track[], scope: string, title: string, seedRate: number): Promise<boolean> {
-    if (!scope.startsWith('tempo:') || this.loading || this.crossing || this.blend.started() || isRoomContext(this.context)) return false
-    const media = this.audio
-    if (this.current?.ref !== seed.ref || !media || this.ended || media.error || media.readyState < 2 || this.provisionalRef) return false
-    const analysis = this.blendAnalysisOf(seed.ref)
-    const target = analysis && makeFixedTempoTarget(analysis, seedRate)
-    if (!target || !offline.allows(seed)) return false
-    const { tracks } = playableQueue([seed, ...upcoming], 0, (track) => {
-      if (!offline.allows(track)) return false
-      const a = this.blendAnalysisOf(track.ref)
-      return !!a && fixedTempoRate(target, a) !== undefined
-    })
-    if (tracks.length < 2 || tracks[0].ref !== seed.ref) return false
+  private installTempoQueue(tracks: Track[], scope: string, title: string, target?: FixedTempoTarget) {
     this.fixedTempo = { scope, target }
     this.shuffle = false
     // Keep the live media element, clock, play/pause state and current listening entry.
@@ -764,7 +756,7 @@ class Player {
     this.blend.cancel()
     this.endFade()
     const currentEntryId = this.syncedIds()[this.order[this.pos]]
-    this.tracks = [this.current, ...tracks.slice(1)]
+    this.tracks = [this.current!, ...tracks.slice(1)]
     this.entryIds = [currentEntryId, ...this.freshIds(tracks.length - 1)]
     this.order = this.tracks.map((_, i) => i)
     this.pos = 0
@@ -774,7 +766,6 @@ class Player {
     this.manualIndices = new Set()
     this.applySpeed(true)
     this.saveState()
-    return true
   }
 
   /** «Перемешать»: включить перемешивание и начать со случайного трека. */
@@ -856,6 +847,14 @@ class Player {
     this.manualIndices = new Set(this.manualIndices).add(i)
     this.order = order
     this.saveState()
+  }
+
+  /** Пока меню открыто, строка могла сдвинуться, уйти в «Ранее» или исчезнуть. */
+  removeUpcomingEntry(id: number) {
+    const index = this.entryIds.indexOf(id)
+    if (index < 0) return
+    const at = this.order.indexOf(index, this.pos + 1)
+    if (at > this.pos) this.removeUpcoming(at - this.pos - 1, id)
   }
 
   /** Убрать трек из «Далее» (номер в upNext) — меню трека в очереди. */
@@ -940,8 +939,9 @@ class Player {
   }
 
   /** Сыграть трек с позиции `p` в порядке воспроизведения (строки «Ранее» и «Далее» в очереди). */
-  async playPos(p: number) {
+  async playPos(p: number, expectedId?: number) {
     if (!Number.isInteger(p) || p < 0 || p >= this.order.length) return
+    if (expectedId !== undefined && this.entryIds[this.order[p]] !== expectedId) return
     this.touch()
     this.finishPlay(true)
     this.pos = p
@@ -958,7 +958,7 @@ class Player {
     const p = nextPos(this.pos, this.order.length, this.repeatMode, manual)
     const last = this.current
     this.finishPlay(manual)
-    if (p === null && last && !this.scopedTempoTarget && this.onQueueEnd?.(last)) return
+    if (p === null && last && !this.fixedTempoActive && this.onQueueEnd?.(last)) return
     if (p === null) {
       this.pause()
       this.seek(0, manual)
@@ -1240,20 +1240,19 @@ class Player {
     this.effects?.setSpace(space)
     if (this.blendHeld) return
     // В комнате общая скорость и поправка дрейфа, без личной смены тона.
-    const { room, fixed: currentTempo, rate } = this.speedPlan
+    const { room, rate } = this.speedPlan
     const inRoom = room !== null
     const el = this.audio
-    // идущий выезд режима темпа не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
+    // идущий выезд после сведения не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
     const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
     // тон и базовая скорость — и при `keep`: связь тона могли переключить, пока выезд ещё идёт
-    syncSpeedFlags(el, inRoom || currentTempo !== undefined || !tempo.linked, rate)
+    syncSpeedFlags(el, inRoom || !tempo.linked, rate)
     if (step !== 'keep') {
       this.endGlide(false)
       if (step === 'glide') this.startGlide(el, rate)
       else if (el.playbackRate !== rate) el.playbackRate = rate
     }
-    const userPitch = currentTempo === undefined ? (tempo.linked ? 0 : tempo.pitch)
-      : pitchAtUserRate(tempo.linked, tempo.rate, tempo.pitch)
+    const userPitch = tempo.linked ? 0 : tempo.pitch
     void this.chains.get(this.audio)?.setUserPitch(inRoom ? 1 : pitchRatio(userPitch))
   }
 
@@ -1389,6 +1388,8 @@ class Player {
     this.applySpeed()
     if (a === this.audio) {
       this.rateSource = { el: a, ref }
+      // MSE может сообщить длительность ещё внутри mountStream, пока источник не принят.
+      if (a.readyState > 0 && Number.isFinite(a.duration) && a.duration > 0) this.updateDuration(a)
       // A new source owns the timeline now. Invalidate the previous source's monotonic floor;
       // keep the current intent (including an explicit seek during loading).
       this.place(intent.startMs)
@@ -1546,10 +1547,8 @@ class Player {
     const cur = this.current
     if (cur && chain) {
       const deckA = { el: a, chain }
-      const rate = this.tempoRateFor(cur.ref)
       const c = { a: cur, b: next, deckA, posMs: ms, durMs: dur, enabled: blendOn,
-        rateA: rate ?? tempo.rate, linkedA: rate === undefined && tempo.linked,
-        tempoTarget: rate === undefined ? undefined : this.scopedTempoTarget }
+        rateA: tempo.rate, linkedA: tempo.linked }
       if (this.blend.consider(c)) return
       // A still owns playback. A failed late start must use its single normal ended → next path, not load B again here.
       if (next && this.blend.needsStraightHandoff(cur.ref, next.ref)) return

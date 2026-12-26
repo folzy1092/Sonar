@@ -29,7 +29,7 @@ data class RoomLimit(val free: Int, val deep: Int) {
     }
 }
 
-data class RoomList(val rooms: List<Room>, val invites: List<RoomInvite>)
+data class RoomList(val rooms: List<Room>, val invites: List<RoomInvite>, val complete: Boolean = true)
 
 /** Кнопка тоста («Войти»). */
 data class RoomToastAction(val label: String, val run: () -> Unit)

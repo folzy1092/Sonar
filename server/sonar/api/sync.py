@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -12,7 +11,7 @@ from .. import player_order, playlist_quota, plays_import, sessions, sync
 from ..db import tx
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import bearer, session
+from .deps import bearer, session, session_write
 from .errors import ApiError
 
 router = APIRouter()
@@ -35,17 +34,6 @@ async def body(request: Request) -> dict:
     if not isinstance(data, dict):
         raise ApiError(400, "bad_json", "Тело — JSON-объект")
     return data
-
-
-@contextmanager
-def _session_write(request: Request, expected: Session):
-    """Сессию могли заменить, пока читали тело. Перепроверяем в транзакции записи."""
-    con = request.app.state.con
-    with tx(con):
-        token = bearer(request)
-        if not token or sessions.app_session(con, token) != expected:
-            raise ApiError(401, "unauthorized", "Сессия завершена")
-        yield con
 
 
 def _bad(err: sync.SyncError) -> ApiError:
@@ -102,9 +90,10 @@ async def push(request: Request, s: Session = Depends(session)):
         raise _bad(err) from None
     liked: list = []
     # «Отправить на сервер» целиком, нажатое человеком, — единственный путь обойти защиту от массового удаления лайков
-    with _session_write(request, s) as con:
-        ops, rejected = playlist_quota.partition(con, s.user_id, ops)
+    with session_write(request, s) as con:
+        ops, rejected, deleted = playlist_quota.partition(con, s.user_id, ops)
         rev, applied = sync.push(con, s.user_id, ops, liked, allow_mass_delete=data.get("allow_mass_delete") is True)
+        playlist_quota.save_undo(con, s.user_id, deleted)
     for card in liked:
         request.app.state.webhooks.emit(s.user_id, "track.liked", card)
     result = {"rev": rev, "applied": applied}
@@ -130,7 +119,8 @@ async def replace(request: Request, s: Session = Depends(session)):
         ops = sync.parse_ops(await body(request))
     except sync.SyncError as err:
         raise _bad(err) from None
-    with _session_write(request, s) as con:
+    with session_write(request, s) as con:
+        playlist_quota.clear_undo(con, s.user_id)
         return {"rev": sync.replace(con, s.user_id, ops)}
 
 
@@ -140,7 +130,7 @@ async def plays(request: Request, s: Session = Depends(session)):
         data = await body(request)
         version = data.get("ack_version")
         ack = sync.PlaysAck() if type(version) is int and version == 2 else None
-        with _session_write(request, s) as con:
+        with session_write(request, s) as con:
             n = sync.add_plays(con, s.user_id, data.get("plays"), ack=ack)
     except sync.SyncError as err:
         raise _bad(err) from None
@@ -286,7 +276,7 @@ async def put_ordered_state(request: Request, s: Session = Depends(session)):
 async def _apply_player_state(request: Request, s: Session, ordering: tuple[Session, int, int] | None) -> Response:
     try:
         data = await small_body(request)
-        with _session_write(request, s) as con:
+        with session_write(request, s) as con:
             started = sync.put_player_state(con, s.user_id, s.device_id, data, ordering=ordering)
     except sync.SyncError as err:
         raise _bad(err) from None

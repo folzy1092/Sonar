@@ -1,13 +1,14 @@
 """Q1, Q3, Q9. Вместимость личного списка и доступ к его записям, без изменения медиатеки."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections import Counter, deque
 from dataclasses import dataclass
 
 from . import subs, sync
-from .db import tx
+from .db import now_ms, tx
 
 # Только для изолированной приёмки. Включение требует поддержки отказов со стороны всех клиентов.
 ENABLED = False
@@ -105,15 +106,83 @@ def _restore_exchanges(rejected: dict[str, str], before: dict[str, str], counts:
             del rejected[first]
 
 
-def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tuple[list[sync.Op], list[dict]]:
+# Ключ записи нужен только до получения ревизии удаления в sync.push.
+Undo = dict[str, tuple[bytes, bytes, int, int]]
+
+
+def _scope(pid: str) -> bytes:
+    return hashlib.sha256(pid.encode()).digest()
+
+
+def _fingerprint(value: dict) -> bytes | None:
+    # Карточка трека может обновиться на другом устройстве. Важны исходные ref и порядок.
+    if not isinstance(value.get("ref"), str) or not value["ref"]:
+        return None
+    identity = [value.get(k) for k in ("playlist_id", "ref", "position", "added_at")]
+    # Клиенты передают одну и ту же целую позицию как 5 или 5.0.
+    identity = [int(n) if isinstance(n, float) and n.is_integer() else n for n in identity]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).digest()
+
+
+def clear_undo(con: sqlite3.Connection, user_id: str) -> None:
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='playlist_undo'").fetchone():
+        con.execute("DELETE FROM playlist_undo WHERE user_id=?", (user_id,))
+
+
+def save_undo(con: sqlite3.Connection, user_id: str, deleted: Undo) -> None:
+    """Записать отпечатки после push в той же транзакции. Ревизия однозначно определяет tombstone."""
+    if not deleted:
+        return
+    con.execute("CREATE TABLE IF NOT EXISTS playlist_undo ("
+                "user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+                "rev INTEGER NOT NULL, scope BLOB NOT NULL, fingerprint BLOB NOT NULL, size INTEGER NOT NULL,"
+                "at INTEGER NOT NULL, PRIMARY KEY(user_id, rev))")
+    con.executemany(
+        "INSERT INTO playlist_undo (user_id,rev,scope,fingerprint,size,at)"
+        " SELECT user_id,rev,?,?,?,? FROM sync_rows WHERE user_id=? AND type='playlist_item'"
+        " AND key=? AND value_json IS NULL",
+        [(scope, digest, size, now, user_id, key) for key, (scope, digest, size, now) in deleted.items()])
+
+
+def _undo_candidates(
+    con: sqlite3.Connection, user_id: str, values: dict, deleted: Undo,
+) -> tuple[dict[str, int], dict[bytes, int]]:
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='playlist_undo'").fetchone():
+        return {}, {}
+    # Срок такой же, как у op_id. Смена ревизии при выключении и возврате флага
+    # делает прежнюю отмену недействительной даже для того же ключа.
+    con.execute("DELETE FROM playlist_undo WHERE user_id=? AND (at<? OR rev NOT IN ("
+                "SELECT rev FROM sync_rows WHERE user_id=? AND type='playlist_item' AND value_json IS NULL))",
+                (user_id, now_ms() - sync.OPS_TTL_MS, user_id))
+    matches = {}
+    ceilings = {}
+    for key, scope, size, rev, digest, at in con.execute(
+        "SELECT r.key,u.scope,u.size,r.rev,u.fingerprint,u.at FROM sync_rows r JOIN playlist_undo u"
+        " ON r.user_id=u.user_id AND r.rev=u.rev WHERE r.user_id=? AND r.type='playlist_item'"
+        " AND r.value_json IS NULL", (user_id,)).fetchall():
+        ceilings[scope] = max(ceilings.get(scope, 0), size)
+        if key not in values:
+            continue
+        if values[key] is None:
+            # Повторное удаление с другим op_id меняет rev, но не продлевает срок.
+            deleted[key] = (scope, digest, size, at)
+            con.execute("DELETE FROM playlist_undo WHERE user_id=? AND rev=?", (user_id, rev))
+        elif isinstance(values[key], dict) and _fingerprint(values[key]) == digest:
+            matches[key] = rev
+    return matches, ceilings
+
+
+def partition(
+    con: sqlite3.Connection, user_id: str, ops: list[sync.Op],
+) -> tuple[list[sync.Op], list[dict], Undo]:
     """Отложенные команды остаются у клиента с прежним op_id. Подтверждаются только принятые."""
     if not ENABLED or not any(o.type == "playlist_item" for o in ops):
-        return ops, []
+        return ops, [], {}
     if not con.in_transaction:
         raise RuntimeError("Проверка вместимости требует транзакции записи")
     limit = _limit(con, user_id, None)
     if limit is None:
-        return ops, []
+        return ops, [], {}
 
     # Повтор уже принятого op_id не меняет состав. Внутри пачки, как в sync.push,
     # действует первая операция с каждым op_id и последнее значение каждого item_id.
@@ -122,6 +191,7 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
         f"SELECT op_id FROM sync_ops WHERE user_id=? AND op_id IN ({marks})", (user_id, *(o.op_id for o in ops)))}
     metadata = {}
     changes = {}
+    values = {}
     pending = {}
     for op in ops:
         if op.op_id in seen:
@@ -131,10 +201,11 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
             metadata[op.key] = op.value
         elif op.type == "playlist_item":
             pid = op.value.get("playlist_id") if isinstance(op.value, dict) else None
+            values[op.key] = op.value
             changes[op.key] = pid if isinstance(pid, str) else None
             pending[op.op_id] = op.key
     if not changes:
-        return ops, []
+        return ops, [], {}
 
     personal = _personal(con, user_id, metadata)
     before = {}
@@ -147,6 +218,34 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
             if key in changes:
                 before[key] = pid
 
+    deleted: Undo = {}
+    matches, ceilings = _undo_candidates(con, user_id, values, deleted)
+    projected = counts.copy()
+    now = now_ms()
+    for key, pid in before.items():
+        if values[key] is not None or pid not in personal:
+            continue
+        projected[pid] -= 1
+        # Пока остаются отменяемые удаления, сохраняем общий прежний размер
+        # списка и для последующих удалений на границе 500 и ниже.
+        scope = _scope(pid)
+        size = max(counts[pid], ceilings.get(scope, 0))
+        # Между удалением и отменой может закончиться Deep.
+        if size > FREE_CAPACITY:
+            raw = con.execute("SELECT value_json FROM sync_rows WHERE user_id=? AND type='playlist_item' AND key=?",
+                              (user_id, key)).fetchone()[0]
+            if digest := _fingerprint(json.loads(raw)):
+                deleted[key] = (scope, digest, size, now)
+
+    # При встречном добавлении сохраняем приоритет первых операций пачки.
+    restored = set()
+    for key, pid in changes.items():
+        if key in matches and pid in personal and projected[pid] < ceilings.get(_scope(pid), 0):
+            rev = matches[key]
+            projected[pid] += 1
+            restored.add(key)
+            con.execute("DELETE FROM playlist_undo WHERE user_id=? AND rev=?", (user_id, rev))
+
     additions = {}
     for key, target in changes.items():
         source = before.get(key)
@@ -156,7 +255,8 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
             counts[source] -= 1
         if target in personal:
             counts[target] += 1
-            additions[key] = target
+            if key not in restored:
+                additions[key] = target
 
     # Сначала учитываем все удаления, независимо от их места в пачке. Если перенос
     # отклонён, строка останется в исходном списке и там снова займёт одно место.
@@ -181,4 +281,4 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
     _restore_exchanges(rejected, before, counts, limit)
     errors = [{"op_id": oid, "code": "playlist_capacity", "playlist_id": rejected[key],
                "key": key, "limit": limit} for oid, key in pending.items() if key in rejected]
-    return [o for o in ops if pending.get(o.op_id) not in rejected], errors
+    return [o for o in ops if pending.get(o.op_id) not in rejected], errors, deleted

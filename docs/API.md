@@ -799,6 +799,9 @@ sent_at, edited_at, deleted}`; вложения — только `track {ref, ti
 | POST | `/rooms` | `{invite?: [username]}` → `201 Room` (хост — я, лидер — я, на паузе, `rev: 1`). Приглашённым уходит `room.invite`. Хоста уже ждёт открытая комната — `409 already_open` (прошлую молча не закрываем: в ней могут слушать). Приглашённые проверяются **все до создания** — один отказ, и комнаты нет. Больше 7 (`room_limit.deep − 1`) — `400 too_many` |
 | POST | `/rooms/queue/part` | `{request_id, total, part, refs}` → `{part, total}`. Ключ из 16–80 латинских букв, цифр, дефисов и подчёркиваний уникален для хоста. До 1 000 треков, части с нуля, по 100 ссылок (последняя может быть короче). До четырёх незаконченных очередей на хоста, срок 15 минут. |
 | POST | `/rooms/queue/create` | `{request_id, total, pos, position_ms, playing, invite?}` → `201 Room`. Индекс с нуля. При total=0 части не нужны, pos=0, position_ms=0 и playing=false. Повтор возвращает текущий снимок без повторной рассылки. Неполный набор даёт `409 queue_incomplete`, изменение содержимого под тем же ключом даёт `409 queue_changed`. |
+| GET | `/rooms/{id}/access` | Хост открытой комнаты получает `{version, paused, password_required}`. До первой правки версия 0. |
+| POST | `/rooms/{id}/access` | Хост отправляет `{version, paused?, password?}`. Нужна хотя бы одна настройка. Строка меняет пароль, `null` убирает, пропущенное поле сохраняет прежний выбор. Результат как у GET. При конфликте версий `409 stale`. |
+| POST | `/rooms/{id}/enter` | Принятие приглашения с `{password, transport_version: 2}` после ответа `password_required`. После успеха клиент получает Room и отправляет обычный `room.join`. Ошибки `wrong_password`, `entry_paused`, `too_many`, `full`, `closed`, `incompatible` не расходуют приглашение. |
 | POST | `/rooms/{id}/invite` | `{username}` → `{username, sent}`. Звать может любой участник своих друзей. `sent: false` — уже в комнате (событие не шлём). Не участник комнаты или её нет — `404 not_found`, закрыта — `409 closed`, мест нет — `409 full` |
 | GET | `/rooms/{id}` | → `Room`. Только участнику (в том числе закрытая); иначе `404 not_found` — комнату не выдаём. Приглашённый, но не вошедший, ещё не участник |
 | GET | `/rooms` | → `{rooms: [Room], invites: [{room_id, from}]}` — мои открытые комнаты и приглашения, на которые я ещё не ответил (офлайн-приглашения читают отсюда: событие `room.invite` приходит только на живое соединение) |
@@ -818,9 +821,9 @@ sent_at, edited_at, deleted}`; вложения — только `track {ref, ti
 
 | Сообщение | Что делает |
 |---|---|
-| `room.join {room, transport_version?, pause_check?}` | Войти: участнику — снимок (`rev` не растёт), приглашённому — он становится участником (`rev + 1`, `room.state` всем). Чужому — `room.error not_member`; закрытая комната: участнику — снимок с `closed`, приглашённому — `closed`; полная — `full`. Соединение подписывается на комнату. **После обрыва клиент шлёт `room.join` заново** — это и есть «вернуться» |
+| `room.join {room, transport_version?, pause_check?}` | Войти: участнику — снимок (`rev` не растёт), приглашённому при приостановке входа — `entry_paused`, при включённом пароле — `password_required`, иначе он становится участником (`rev + 1`, `room.state` всем). Чужому — `room.error not_member`; закрытая комната: участнику — снимок с `closed`, приглашённому — `closed`; полная — `full`. Соединение подписывается на комнату. **После обрыва клиент шлёт `room.join` заново** — это и есть «вернуться» |
 | `room.leave {room}` | Выйти (операция `leave`): ушёл лидер — лидер хост с той же секунды и той же позиции; ушёл хост — комната закрыта. Вышедший получает последний `room.state` и отписывается |
-| `room.op {room, op: {type, …}, client_rev}` | Операция. `type`: `play {position_ms?}`, `pause {position_ms}`, `speed.set {speed}`, `seek {position_ms}`, `next`, `prev`, `jump {index}`, `queue.add {ref}`, `queue.remove {index}`, `queue.move {from, to}`, `queue.clear`, `leader.set {username}`, `dj.set {username, on}`, `close`, `leave`, `suggest {ref}`. `client_rev` — версия, которую видел участник. Для `queue.clear` и `speed.set` она обязательна и проверяется в транзакции. Окончательный результат определяет серверный `room.state` |
+| `room.op {room, op: {type, …}, client_rev}` | Операция. `type`: `play {position_ms?}`, `pause {position_ms}`, `speed.set {speed}`, `seek {position_ms}`, `next`, `prev`, `jump {index}`, `queue.add {ref}`, `queue.remove {index}`, `queue.move {from, to}`, `queue.clear`, `leader.set {username}`, `dj.set {username, on}`, `close`, `leave`, `suggest {ref}`. `client_rev` — версия, которую видел участник. Для `queue.clear`, `queue.remove`, `queue.move` и `speed.set` она обязательна и проверяется в транзакции. Окончательный результат определяет серверный `room.state` |
 | `room.suggest {room, ref}` | Предложить трек (то же, что `op suggest`) — состояние не меняет |
 
 Сервер → клиент:
@@ -1200,7 +1203,9 @@ ADMIN.md): переключатель только выключает; выкл�
   ещё, `rev` — текущий счётчик сервера (курсор `pull` после сборки снимка). Без параметров — прежний ответ `{rev, changes}`.
 - `POST /sync/push`: до 500 операций, значение — до 64 КБ (картинки профиля `profile.avatar` / `profile.banner` /
   `profile.background` — до ~540 / ~940 / ~940 КБ: data URL с запасом), тело — до 4 МБ (`413 too_large`); неизвестный `type` — `400`.
-  `op_id` помнит 30 дней и отдельно для каждого аккаунта.
+  Сервер помнит `op_id` отдельно для каждого аккаунта в течение 30 дней. Длина `op_id` от 1 до 300 символов,
+  `key` от 1 до 200. Время `client_ts` задаётся целым числом миллисекунд в диапазоне Int64.
+  При неверном формате операции сервер возвращает `400` до применения пакета.
   **Защита от массового удаления лайков (2026-12-07, после потери 248 лайков владельца).** Удаления живых лайков
   (`type: "like"`, `value: null`) в push плюс применённые за последние 10 минут (kv `massdel:<user_id>`): больше 50 и больше
   20% живых — удаления этого push не применяются. Их `op_id` подтверждаются, а строкам поднимается `rev`: клиент следующим

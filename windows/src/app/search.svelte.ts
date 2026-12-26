@@ -16,6 +16,7 @@ export interface SearchPosition {
 }
 
 class SearchState {
+  focusRequest = $state(0)
   private text = $state('')
   private local = $state(false)
 

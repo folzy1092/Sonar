@@ -4,6 +4,17 @@
 
 extension I18n {
     static let appDE: [String: String] = [
+        "Пароль комнаты": "Raumpasswort",
+        "Неверный пароль комнаты": "Falsches Raumpasswort",
+        "Хост приостановил вход в комнату": "Der Gastgeber hat den Zutritt pausiert",
+        "Настройки входа изменились. Проверь их ещё раз.": "Die Zutrittseinstellungen haben sich geändert. Prüfe sie erneut.",
+        "Введи от 1 до 128 символов. Одних пробелов недостаточно.": "Gib 1 bis 128 Zeichen ein. Leerzeichen allein reichen nicht.",
+        "Вход в комнату": "Raumzugang",
+        "Приостановить вход": "Zutritt pausieren",
+        "Заменить пароль комнаты": "Raumpasswort ändern",
+        "Задать пароль комнаты": "Raumpasswort festlegen",
+        "Убрать пароль комнаты": "Raumpasswort entfernen",
+        "Приглашённые смогут войти без пароля. Убрать его?": "Eingeladene können ohne Passwort beitreten. Passwort entfernen?",
         "играет с {service}": "läuft über {service}",
         "Premium не нужен: звук берётся из других сервисов": "Premium ist nicht nötig: der Ton kommt aus anderen Diensten",
         // поиск по ссылке, ключ API без связи (FIXES Э5б §2, §3.6)

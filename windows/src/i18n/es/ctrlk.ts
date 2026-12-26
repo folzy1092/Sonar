@@ -1,5 +1,6 @@
 // Испанский словарь (ctrlk): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Все результаты по «{query}»': 'Todos los resultados de «{query}»',
   'Действия': 'Acciones',
   'Таймер сна: 15 минут': 'Temporizador de sueño: 15 minutos',
   'Таймер сна: 30 минут': 'Temporizador de sueño: 30 minutos',
