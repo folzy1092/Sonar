@@ -61,6 +61,8 @@ jobs:
           python -u tests/studio/low.py ../evidence/low
           python -u tests/studio/set_time.py ../evidence/set_time
           python -u tests/studio/set_pins.py ../evidence/set_pins
+          python -u tests/studio/party.py ../evidence/party
+          python -u tests/studio/party_menu.py ../evidence/party
           python -u tests/studio/search_edges.py ../evidence/search_edges
           python -u tests/studio/search.py ../evidence/search
           python -u tests/studio/import_page.py ../evidence/import

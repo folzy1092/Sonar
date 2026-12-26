@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import BlendButton from '../../src/player/BlendButton.svelte'
   import ConfirmDialog from '../../src/app/ConfirmDialog.svelte'
+  import { party } from '../../src/player/blend/party.svelte'
   import { player } from '../../src/player/player.svelte'
   import { STYLES } from '../../src/theme/style'
   import { theme } from '../../src/theme/theme.svelte'
@@ -50,7 +51,7 @@
   blendAnalysis.state = () => 'ready'
   blendAnalysis.peek = ref => analyses[ref]
   // Стенд работает с синтетической очередью и готовым планом. Доступность проверяет набор подписок.
-  Object.defineProperty(player, 'blendOn', { value: true })
+  if (!q.has('party')) Object.defineProperty(player, 'blendOn', { value: true })
   player.blendHost.analysis = ref => analyses[ref]
   player.blendHost.vocals = () => undefined
   player.blendHost.sound = async () => ({rate:1,pitch:0,linked:false})
@@ -85,7 +86,49 @@
     document.documentElement.dataset.count=String(next ? pairNotes.count : -1)
     window.testResult=next && {mode:next.plan.kind,inMs:next.plan.inMs,outMs:next.plan.outMs,overlapMs:next.overlapMs,sync:next.plan.sync,vocal:next.plan.parts.vocal,count:pairNotes.count}
   }
+  // G06. Настоящие Player, BlendButton и PartyStore. Изолированы транспорт, хранилище и карты.
+  let revision = $state(0)
+  if (q.has('party')) {
+    if (!q.has('locked')) {
+      account.user = null
+      account.signedIn = false
+    }
+    settings.mirror('audio.blend', false)
+    const track = n => ({ref:'sc:'+n, title:['','Берег','Дождь','Сад','Вечер','Стекло','Мост'][n], artist:'Студия',duration_ms:180000,available:true})
+    player.saveState = () => {}
+    player.load = async () => {}
+    player.finishPlay = () => {}
+    api.cacheTracks = async () => {}
+    const asked = []
+    const ready = new Set()
+    blendAnalysis.party = async refs => { asked.push(...refs) }
+    blendAnalysis.state = ref => { void revision; return ready.has(ref) ? 'ready' : 'queued' }
+    blendAnalysis.peek = ref => ready.has(ref) ? analyses[ref] : undefined
+    const source = (q.get('list') || '1234').split('').map(n=>track(+n))
+    const ctx = q.has('room') ? 'room:fixture' : 'playlist:fixture'
+    player.playList(source,0,ctx,'Вечер')
+    player.durationMs=180000
+    player.playing=true
+    player.positionMs=27000
+    party.init()
+    window.live = {
+      player, party, asked, track, source,
+      add: ns => player.addToQueue(ns.map(track),true),
+      analyze: n => {
+        const ref=track(n).ref
+        analyses[ref] = profile(ref,128)
+        ready.add(ref)
+        revision++
+      },
+      snapshot: () => ({
+        refs:player.order.map(i=>player.tracks[i].ref), ids:player.order.map(i=>player.entryIds[i]),
+        manual:player.order.map(i=>player.manualIndices.has(i)), pos:player.pos, ms:player.positionMs,
+        context:player.context, title:player.contextTitle, active:!!party.active, playing:player.playing,
+      }),
+    }
+  }
   onMount(() => {
+    if (q.has('party')) return
     const t=setInterval(step, 40)
     return () => clearInterval(t)
   })
