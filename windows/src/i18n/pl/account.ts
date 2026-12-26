@@ -1,5 +1,7 @@
 // Польский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Последний трек в профиле": "Ostatni utwór w profilu",
+  "Прослушивания по дням": "Słuchanie według dni",
   "В блокировке": "Zablokowany",
   "Если ты заблокировал человека": "Po zablokowaniu osoby",
   "Профиль не виден из заблокированного аккаунта": "Zablokowane konta nie widzą Twojego profilu",

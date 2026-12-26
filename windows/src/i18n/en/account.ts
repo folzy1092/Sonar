@@ -1,6 +1,8 @@
 // Английский словарь (account): приватность с друзьями и подписка Sonar+.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Последний трек в профиле": "Last track on this profile",
+  "Прослушивания по дням": "Listening by day",
   "В блокировке": "Blocked",
   "Если ты заблокировал человека": "After you block someone",
   "Профиль не виден из заблокированного аккаунта": "Blocked accounts can’t see your profile",

@@ -1,5 +1,7 @@
 // Немецкий словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Последний трек в профиле": "Letzter Titel im Profil",
+  "Прослушивания по дням": "Hörzeit pro Tag",
   "В блокировке": "Blockiert",
   "Если ты заблокировал человека": "Wenn du jemanden blockierst",
   "Профиль не виден из заблокированного аккаунта": "Blockierte Konten sehen dein Profil nicht",

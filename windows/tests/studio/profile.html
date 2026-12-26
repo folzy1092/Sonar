@@ -7,11 +7,16 @@
 <script type="module">
 import '../../src/app.css'
 import { mockIPC } from '@tauri-apps/api/mocks'
-import { mount, tick } from 'svelte'
-const calls = []
+import { mount, unmount, tick } from 'svelte'
+const calls = [], queue = []
+let favoritesReady
 let fail = false, hold = false, release
 mockIPC(async (cmd, args) => {
   if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd === 'favorites') {
+    await new Promise(r => favoritesReady = r)
+    return [{ref:'sc:42',title:'Test',artist:'Studio',duration_ms:90000}]
+  }
   if (cmd !== 'account_api') return null
   calls.push(args.path)
   if (fail) throw new Error('test offline')
@@ -32,9 +37,20 @@ function enter(signed) {
   account.signedIn = signed
 }
 enter(true)
-mount(Profile,{target:document.querySelector('main')})
+let view = mount(Profile,{target:document.querySelector('main')})
 window.check = {
-  calls, enter,
+  calls, enter, queue,
+  async visit() {
+    await unmount(view)
+    const { default: User } = await import('../../src/pages/UserPage.svelte')
+    const { router } = await import('../../src/app/router.svelte')
+    const { player } = await import('../../src/player/player.svelte')
+    player.playList = items => queue.push(items.length)
+    router.go('user', 'second')
+    view = mount(User, {target:document.querySelector('main')})
+  },
+  pending: () => !!favoritesReady,
+  answer() { favoritesReady(); favoritesReady = undefined },
   pause () { hold = true },
   paused: () => !!release,
   release () { hold = false; release(); release = undefined },

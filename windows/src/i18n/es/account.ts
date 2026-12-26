@@ -1,5 +1,7 @@
 // Испанский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Последний трек в профиле": "Última canción del perfil",
+  "Прослушивания по дням": "Escuchas por día",
   "В блокировке": "Bloqueado",
   "Если ты заблокировал человека": "Cuando bloqueas a alguien",
   "Профиль не виден из заблокированного аккаунта": "Las cuentas bloqueadas no ven tu perfil",

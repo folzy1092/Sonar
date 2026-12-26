@@ -17,6 +17,7 @@
   import Icon from '../../components/Icon.svelte'
   import TrackRow from '../../components/TrackRow.svelte'
   import { errorText } from '../../lib/api'
+  import type { ServerProfile } from '../../lib/friends-core'
   import { friends } from '../../lib/friends.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { router } from '../../app/router.svelte'
@@ -45,7 +46,7 @@
     taste = null,
     own = false,
     preview,
-  }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null; own?: boolean; preview?: 'guest' | 'friend' } = $props()
+  }: { profile: PublicProfile & Partial<ServerProfile>; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null; own?: boolean; preview?: 'guest' | 'friend' } = $props()
 
   const initial = $derived(profileInitial(profile))
   // значок «Dev» (справа от строки @ника): свой — флаг аккаунта с сервера, чужой — по нику (`subscriptionOf`)
@@ -81,7 +82,12 @@
 
   const openPlaylist = (id: string) => profile.username && router.go('shared', `@${profile.username}/${id}`)
   const morePlaylists = $derived(profile.playlist_count - profile.playlists.length)
-  const empty = $derived(!loading && !profile.stats && !likesCount && !profile.playlist_count && !profile.now_playing)
+  const recent = $derived(profile.now_playing ?? profile.last_played)
+  const week = $derived((profile.top_tracks ?? []).map(publicTrack))
+  const rhythm = $derived(profile.listening_rhythm ?? [])
+  const maxMinutes = $derived(Math.max(1, ...rhythm))
+  const empty = $derived(!loading && !profile.stats && !likesCount && !profile.playlist_count && !recent
+    && !profile.friends?.users.length && !week.length && !profile.top_artists.length && !look?.showcase?.length)
 
   const loaded = (e: Event) => (e.currentTarget as HTMLElement).classList.add('loaded')
 </script>
@@ -131,14 +137,14 @@
     </div>
   {:else}
     <div class="sections" use:cascade={loading}>
-      {#if profile.now_playing}
-        {@const now = publicTrack(profile.now_playing)}
+      {#if recent}
+        {@const now = publicTrack(recent)}
         <button class="now" title={t('Слушать')} onclick={() => player.playList([now], 0, context, now.title)}>
-          {@render cover(profile.now_playing.cover_url, 56)}
+          {@render cover(recent.cover_url, 56)}
           <span class="meta">
-            <small class="label"><Icon name="waveform" size={14} />{t('Сейчас слушает')}</small>
-            <b>{profile.now_playing.title}</b>
-            <small>{profile.now_playing.artist}</small>
+            <small class="label"><Icon name="waveform" size={14} />{profile.now_playing ? t('Сейчас слушает') : t('Последний трек в профиле')}</small>
+            <b>{recent.title}</b>
+            <small>{recent.artist}</small>
           </span>
           <Icon name="play" size={18} filled />
         </button>
@@ -155,6 +161,27 @@
           {#if profile.stats.streak_days > 1}
             <div><b><CountUp value={profile.stats.streak_days} /></b><span>{tn(profile.stats.streak_days, ['день подряд', 'дня подряд', 'дней подряд'])}</span></div>
           {/if}
+        </section>
+      {/if}
+
+      {#if rhythm.length && profile.now}
+        <section>
+          <h2><Icon name="waveform" size={18} />{t('Прослушивания по дням')}<small>{t('{n} мин', { n: rhythm.reduce((a, b) => a + b, 0) })}</small></h2>
+          <div class="rhythm">
+            {#each rhythm as minutes, i (i)}
+              {@const day = dateLong(new Date(profile.now - (rhythm.length - 1 - i) * 86400000).toISOString().slice(0,10))}
+              {@const note = day + ' · ' + t('{n} мин', { n: minutes })}
+              <span role="img" aria-label={note} title={note} style:height={Math.max(3, minutes / maxMinutes * 100) + '%'} class:silent={!minutes}></span>
+            {/each}
+          </div>
+        </section>
+      {/if}
+      {#if week.length}
+        <section>
+          <h2><Icon name="music" size={18} />{t('Топ недели')}</h2>
+          <div class="list" use:cascade>
+            {#each week as track, i (track.ref)}<TrackRow {track} onplay={() => player.playList(week, i, context, t('Топ недели'))} />{/each}
+          </div>
         </section>
       {/if}
 
@@ -214,9 +241,61 @@
       {/if}
     </div>
   {/if}
+    {#if profile.friends?.users.length}
+      <section class="friends">
+        <h2>{t('Друзья')} <span>{profile.friends.count}</span></h2>
+        <div class="faces">
+          {#each profile.friends.users as f (f.username)}
+            <button class="face" title={f.display_name || f.username} aria-label={f.display_name || f.username} onclick={() => router.go('user', f.username)}>
+              <AvatarImage url={f.avatar_url} size={48}><span>{[...(f.display_name.trim() || f.username)][0]?.toUpperCase()}</span></AvatarImage>
+            </button>
+          {/each}
+        </div>
+      </section>
+    {/if}
 </article>
 
 <style>
+  .rhythm {
+    display: flex;
+    height: 72px;
+    gap: 3px;
+    align-items: flex-end;
+  }
+  .rhythm span {
+    flex: 1;
+    background: var(--accent);
+    border-radius: 3px;
+  }
+  .rhythm .silent { background: var(--text-3); }
+  .friends h2 {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: baseline;
+    margin: 0 0 var(--sp-3);
+    font-size: calc(var(--fs-sub) * var(--fs, 1));
+  }
+  .friends h2 span {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .faces {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .face {
+    width: var(--ctl-l);
+    height: var(--ctl-l);
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--plate);
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    color: var(--text-2);
+  }
+
   .profile {
     display: flex;
     flex-direction: column;
