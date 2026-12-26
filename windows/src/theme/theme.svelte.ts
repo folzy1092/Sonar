@@ -253,6 +253,10 @@ class Theme {
         root.classList.toggle('glass', on)
         if (isTauri) void api.setGlass(on).catch(() => {})
       })
+      // Композиция не меняет цвет, материал, масштаб шрифта и раскладку кнопок.
+      $effect(() => {
+        document.documentElement.toggleAttribute('data-studio-layout', settings.get('appearance.studio_layout') === true)
+      })
       // язык документа — для переносов, чтения с экрана и шрифтов
       $effect(() => {
         document.documentElement.lang = settings.get('general.language')

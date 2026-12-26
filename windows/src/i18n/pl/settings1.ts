@@ -1,5 +1,7 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Крупный шрифт и плотная сетка': 'Duże tytuły i zwarta siatka',
+  'Предпросмотр на Главной, в плеере и очереди': 'Podgląd na stronie głównej, w odtwarzaczu i w kolejce',
   'Новых обновлений не найдено. У тебя последняя версия': 'Brak nowych aktualizacji. Masz najnowszą wersję',
   'Доступна версия {version}': 'Dostępna jest wersja {version}',
   'Не удалось проверить обновления': 'Nie udało się sprawdzić aktualizacji',

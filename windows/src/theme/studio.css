@@ -1,0 +1,73 @@
+/* Композиция для предпросмотра. Существующая палитра, шрифты, вкладки и кнопки плеера не заменяются. */
+html[data-studio-layout] .page:has(> [data-sonar-home]) {
+  --section-gap: 20px;
+  --head-gap: 10px;
+  container: studio-home / inline-size;
+}
+html[data-studio-layout] [data-sonar-home].hero {
+  align-items: center;
+  padding-block: 0;
+}
+html[data-studio-layout] [data-sonar-home] .hero-text .mix-entry { margin-top: 14px }
+html[data-studio-layout] [data-sonar-home] .hero-text .actions { margin-top: 6px }
+html[data-studio-layout] [data-sonar-home] .hero-field { height: clamp(126px,16vh,188px) }
+html[data-studio-layout] [data-sonar-home] .hero-text h1 {
+  min-block-size: 0;
+  font-size: calc(min(13cqi, 76px) * var(--fs, 1));
+  font-weight: 800;
+  letter-spacing: -.042em;
+  line-height: 1.04;
+}
+@container studio-home (min-width: 520px) {
+  html[data-studio-layout] .page .block h2 {
+    font-size: calc(clamp(20px, 1.85cqi, 30px) * var(--fs, 1));
+    letter-spacing: -.022em;
+    overflow-wrap: anywhere;
+  }
+  html[data-studio-layout] .page .shelf .row { gap: 12px }
+  html[data-studio-layout] .page .shelf .row > :is(.mix, .tile) {
+    width: max(calc(116px * var(--fs, 1)), clamp(126px, 12.5cqi, 210px));
+  }
+}
+html[data-studio-layout] .pane .rows .row.queue {
+  min-height: 48px;
+  padding-block: 3px;
+}
+html[data-studio-layout] .pane .rows .row.queue .title { font-weight: 650 }
+html[data-studio-layout] .pane .rows .row.queue.current .title { font-weight: 750 }
+html[data-studio-layout] .fs:not(.clipmode) .cover-credits h1 {
+  font-size: calc(26px * var(--fs, 1) * var(--title-scale, 1));
+  letter-spacing: -.024em;
+}
+/* Две колонки только для широкой обложки без текста. При нехватке высоты сохраняется компоновка плеера. */
+@media (min-width: 980px) and (min-height: 650px) {
+  html[data-studio-layout] .fs:not(.clipmode) .body:not(.text):not(.only-text) .col {
+    --art: min(64vh, 41vw, 584px);
+    display: grid;
+    width: min(1240px, 90vw);
+    grid-template-columns: var(--art) minmax(0, 1fr);
+    grid-template-rows: 1fr auto auto auto auto auto 1fr;
+    column-gap: clamp(24px, 5vw, 86px);
+    justify-items: stretch;
+  }
+  html[data-studio-layout] .fs .body:not(.text):not(.only-text) .col > .art {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    align-self: center;
+  }
+  html[data-studio-layout] .fs .body:not(.text):not(.only-text) .col > .cover-credits {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: start;
+    align-items: start;
+    top: 0;
+  }
+  html[data-studio-layout] .fs .body:not(.text):not(.only-text) .cover-credits h1 {
+    font-size: calc(clamp(34px, min(4.6vw,7vh), 76px) * var(--fs, 1) * var(--title-scale, 1));
+    margin-top: 0;
+    line-height: 1.07;
+    letter-spacing: -.035em;
+    text-align: start;
+  }
+  html[data-studio-layout] .fs .body:not(.text):not(.only-text) .col > .seek { margin-top: 18px }
+}

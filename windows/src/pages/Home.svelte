@@ -118,7 +118,7 @@
 {#if offline.on}
   <OfflineHome />
 {:else}
-<section class="hero" class:on={wave.active}>
+<section class="hero" data-sonar-home class:on={wave.active}>
   <div class="hero-text">
     <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
     <div class="mix-entry">

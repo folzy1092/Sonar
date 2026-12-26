@@ -1,5 +1,7 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Крупный шрифт и плотная сетка': 'Larger titles and a compact grid',
+  'Предпросмотр на Главной, в плеере и очереди': 'Preview on Home, in the player and in the queue',
   'Новых обновлений не найдено. У тебя последняя версия': 'No new updates. You have the latest version',
   'Доступна версия {version}': 'Version {version} is available',
   'Не удалось проверить обновления': 'Couldn’t check for updates',

@@ -1,5 +1,7 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Крупный шрифт и плотная сетка': 'Títulos grandes y cuadrícula compacta',
+  'Предпросмотр на Главной, в плеере и очереди': 'Vista previa en Inicio, el reproductor y la cola',
   'Новых обновлений не найдено. У тебя последняя версия': 'No hay actualizaciones nuevas. Tienes la última versión',
   'Доступна версия {version}': 'Hay disponible la versión {version}',
   'Не удалось проверить обновления': 'No se pudo buscar actualizaciones',

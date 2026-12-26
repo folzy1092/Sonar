@@ -137,6 +137,7 @@ export const DEFAULTS = {
   'appearance.style': 'classic' as string,
   /** Формулы фона, поверхностей, границ, теней и бликов (palette.ts SURFACES). */
   'appearance.surface': 'classic' as Surface,
+  'appearance.studio_layout': false,
   /** Шрифт заголовков (Sonar Mix, названия страниц и разделов). */
   'appearance.font_display': 'Manrope Variable' as string,
   'appearance.title_style': 'plain' as TitleStyle,

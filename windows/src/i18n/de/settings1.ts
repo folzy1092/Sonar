@@ -1,5 +1,7 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Крупный шрифт и плотная сетка': 'Größere Titel und kompaktes Raster',
+  'Предпросмотр на Главной, в плеере и очереди': 'Vorschau auf der Startseite, im Player und in der Warteschlange',
   'Новых обновлений не найдено. У тебя последняя версия': 'Keine neuen Updates. Du hast die neueste Version',
   'Доступна версия {version}': 'Version {version} ist verfügbar',
   'Не удалось проверить обновления': 'Updates konnten nicht geprüft werden',
