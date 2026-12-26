@@ -70,3 +70,26 @@ it('preserves restored HLS seek until the attached media has metadata', () => {
   expect(player.positionMs).toBe(25_250)
   expect(player.frameMs()).toBe(25_250)
 })
+
+it.each(['sc:old', 'sc:new'])('поздняя длительность старого потока не ограничивает перемотку %s', ref => {
+  vi.stubGlobal('HTMLMediaElement', { HAVE_NOTHING: 0 })
+  const media = Object.assign(new EventTarget(), { readyState: 4, duration: 30, currentTime: 0 })
+  const audio = media as unknown as HTMLAudioElement
+  player['audio'] = audio
+  player['listen'](audio)
+  player.tracks = [track('sc:old'), track(ref)]
+  player.order = [0, 1]
+  player.pos = 1
+  player.loading = true
+  player.durationMs = 92_000
+  player['rateSource'] = null
+  media.dispatchEvent(new Event('durationchange'))
+  expect(player.durationMs).toBe(92_000)
+  player.seek(70_000, false)
+  expect(player.positionMs).toBe(70_000)
+
+  player['rateSource'] = { el: audio, ref }
+  media.duration = 94
+  media.dispatchEvent(new Event('durationchange'))
+  expect(player.durationMs).toBe(94_000)
+})

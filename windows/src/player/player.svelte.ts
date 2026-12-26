@@ -416,6 +416,8 @@ class Player {
       if (this.loadProgress !== null && this.loadProgress >= 0) this.stage(0.7)
     })
     addEventListener('durationchange', () => {
+      // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
+      if (this.speedDeck !== a) return
       if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
       // Длительность может уточниться уже после подготовки B.
       if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
