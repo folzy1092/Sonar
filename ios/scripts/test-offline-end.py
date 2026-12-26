@@ -125,7 +125,7 @@ struct RateReturn {func settle(){};func cancel(){}}
 enum AVAudioSession {
  enum InterruptionType {case began,ended}
  enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable,categoryChange}
- enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP,bluetoothLE,bluetoothHFP,headphones}
+ enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP,bluetoothLE,bluetoothHFP,headphones,airPlay}
  struct Output {var portType=Port.bluetoothA2DP}
  struct Route {var outputs=[Output()]}
  struct Session {var currentRoute=Route()}
@@ -303,6 +303,13 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
               e.loadIntent.autoplay==shouldPlay && e.player.starts==(shouldPlay ? 1 : 0))
        }
      }
+   }
+   for port in [AVAudioSession.Port.airPlay, .headphones, .bluetoothLE, .bluetoothHFP] {
+     AVAudioSession.ports=[port]
+     let e=Engine();e.emitControl(.playing);e.beginInterruption()
+     AVAudioSession.ports=[.builtInSpeaker]
+     e.route(.categoryChange);e.endInterruption(allow:true)
+     test("interruption cannot resume from \(port) on speaker", !e.loadIntent.autoplay && e.player.starts==0)
    }
    for manual in [false,true] {
      for restored in [false,true] {
