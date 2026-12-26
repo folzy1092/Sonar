@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,12 +78,16 @@ fun rememberListToolsState(): ListToolsState = rememberSaveable(saver = ListTool
  * Пункты меню. [name] — название списка (подпись сета). [dupes] — где ищем дубли (`null` — нигде: «Найти дубли» не показываем).
  * «Собрать сет» («Кривая энергии», как `PlaylistScreen.swift`) — от двух треков: порядок по темпу, тональности и энергии.
  */
-fun listToolsItems(state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?): List<MenuItem> = buildList {
+fun listToolsItems(
+    state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?, ownerGeneration: Long = 0,
+): List<MenuItem> = buildList {
     if (tracks.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { state.converting = true }))
     if (tracks.size >= 2) {
         add(MenuItem(t("Собрать сет"), onClick = {
-            SonarApp.blendSets.start(tracks, name)
-            state.showSet(SonarApp.blendSets.state.value.session)
+            if (ownerGeneration == SonarApp.account.ownerGeneration.value) {
+                SonarApp.blendSets.start(tracks, name, ownerGeneration)
+                state.showSet(SonarApp.blendSets.state.value.session)
+            }
         }))
     }
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
@@ -137,7 +142,8 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () ->
 fun ListToolsMenu(name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit = {}) {
     val state = rememberListToolsState()
     var open by remember { mutableStateOf(false) }
-    val items = listToolsItems(state, name, tracks, dupes)
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    val items = listToolsItems(state, name, tracks, dupes, owner)
     if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)

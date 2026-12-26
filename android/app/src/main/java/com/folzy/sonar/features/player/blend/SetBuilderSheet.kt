@@ -86,6 +86,14 @@ fun SetBuilderSheet(session: String, source: () -> List<Track>, onDismiss: () ->
     val store = SonarApp.blendSets
     val current by store.state.collectAsState()
     if (current.session != session || current.tracks.isEmpty()) return
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    if (current.ownerGeneration != owner) {
+        LaunchedEffect(session) {
+            store.ownerChanged(session, owner)
+            onDismiss()
+        }
+        return
+    }
     val activity = LocalActivity.current
     // Поворот меняет только окно. Анализ, кривая и порядок остаются у того же стора.
     DisposableEffect(activity, session) {
@@ -219,20 +227,22 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                     ready = ready,
                     canPlay = ready && issue == null && !blendOff && !blendLocked,
                     onPlay = {
-                        if (valid(play = true)) {
-                            store.play(SonarApp.blendBridge)
-                            if (store.state.value.session != state.session) onDismiss()
+                        SonarApp.account.withCurrentOwner(state.ownerGeneration) {
+                            if (valid(play = true)) store.play(SonarApp.blendBridge)
                         }
+                        if (store.state.value.session != state.session) onDismiss()
                     },
                     onCancel = onDismiss,
                     onSave = save@{
                         if (!valid(play = false)) return@save
-                        val saved = store.save { set ->
-                            val playlists = SonarApp.playlists
-                            val name = PlaylistCopy.copyName(set.name, playlists.playlists.value.map { it.name }, copyWord)
-                            playlists.createSetCopy(name, set.tracks) != null
+                        val saved = SonarApp.account.withCurrentOwner(state.ownerGeneration) {
+                            store.save { set ->
+                                val playlists = SonarApp.playlists
+                                val name = PlaylistCopy.copyName(set.name, playlists.playlists.value.map { it.name }, copyWord)
+                                playlists.createSetCopy(name, set.tracks) != null
+                            }
                         }
-                        if (saved) {
+                        if (saved == true) {
                             Toast.makeText(context, savedText, Toast.LENGTH_SHORT).show()
                             onDismiss()
                         }

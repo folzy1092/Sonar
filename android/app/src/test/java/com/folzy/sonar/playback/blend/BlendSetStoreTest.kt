@@ -477,4 +477,24 @@ class BlendSetStoreTest {
         assertEquals("Осень", store.state.value.name)
         assertTrue(store.state.value.pins.isEmpty())
     }
+
+    @Test fun ownerBoundaryAlsoInvalidatesAReopenedAccountWithTheSameTracks() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("stale action") }
+        store.start(tracks(4), "Сет", ownerGeneration = 1)
+        val old = requireNotNull(store.state.value.session)
+        access.answers.keys.toList().forEach { access.answer(it) }
+        store.toggle(2)
+        store.ownerChanged(old, ownerGeneration = 1)
+        assertEquals(setOf(2), store.state.value.pins)
+        store.ownerChanged(old, ownerGeneration = 3)
+        assertNull(store.result())
+        assertNull(store.take())
+        store.play(Player())
+        store.start(tracks(4), "Сет", ownerGeneration = 3)
+        store.ownerChanged(old, ownerGeneration = 4)
+        assertNotNull(store.state.value.session)
+        assertEquals(3L, store.state.value.ownerGeneration)
+        assertTrue(store.state.value.pins.isEmpty())
+    }
 }

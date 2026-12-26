@@ -119,6 +119,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val tools = rememberListToolsState()
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
     val dupes = DupesSource.Playlist(playlist.id)
     // скрыт ли от других в публичном профиле: id в `privacy.hidden_playlists`, уходит на сервер синком
     val privacyValues by SonarApp.privacy.values.collectAsState()
@@ -146,7 +147,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
                         say(if (hidden) t("Плейлист скрыт от других") else t("Плейлист снова виден в профиле"))
                     },
                 ),
-            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo)

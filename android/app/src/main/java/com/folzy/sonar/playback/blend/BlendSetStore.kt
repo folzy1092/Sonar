@@ -45,6 +45,7 @@ data class BlendSetState(
     val found: Map<String, BlendAnalysis?> = emptyMap(),
     /** Один запуск сборщика. Не повторяется после пересоздания процесса. */
     val session: String? = null,
+    val ownerGeneration: Long = 0,
     /** 0 — без ограничения, исходный режим сборщика. */
     val minutes: Int = 0,
     val timed: TimedSet? = null,
@@ -252,7 +253,7 @@ class BlendSetStore(
         }
     }
 
-    fun start(list: List<Track>, name: String) {
+    fun start(list: List<Track>, name: String, ownerGeneration: Long = 0) {
         if (list.isEmpty()) return
         close()
         // анализ качает каждый трек — сет не больше `MAX_TRACKS` (Любимые на 2000 — часы трафика)
@@ -261,7 +262,7 @@ class BlendSetStore(
             seq += 1
             stateFlow.value = BlendSetState(
                 name = name, tracks = selected, curve = stateFlow.value.curve, cut = list.size - selected.size,
-                session = UUID.randomUUID().toString(),
+                session = UUID.randomUUID().toString(), ownerGeneration = ownerGeneration,
             )
             cached = null
             seq
@@ -279,6 +280,12 @@ class BlendSetStore(
             if (ref in now.found) return
             stateFlow.value = now.copy(found = now.found + (ref to analysis), done = now.done + 1)
         }
+    }
+
+    /** При смене сессии аккаунта старый лист не может подтвердить даже такой же набор треков. */
+    internal fun ownerChanged(session: String, ownerGeneration: Long) {
+        val state = stateFlow.value
+        if (session == state.session && ownerGeneration != state.ownerGeneration) close(session)
     }
 
     fun close(session: String? = null) {
