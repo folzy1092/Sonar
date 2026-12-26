@@ -77,6 +77,40 @@ class ImportDraftTest {
         assertEquals(automatic, fresh.importer.progress.value.state.selectedStep(0)?.track)
     }
 
+    @Test fun reportPickerCannotExportANewerSnapshotOrAnotherOwnersRows() = runTest {
+        var owner = 0L
+        val source = FakeImportBackend.spotify(1)
+        val backend = FakeImportBackend(playlists = mapOf("sppl:x" to listOf(source), "sppl:y" to listOf(source)))
+        val cache = ServiceListsCache(this, backend, { owner }) { ServicePlaylistSnapshot() }
+        val draft = cache.import(1)
+        assertFalse(draft.requestReport())
+        draft.start("sppl:x")
+        assertFalse(draft.requestReport())
+        advanceUntilIdle()
+        assertTrue(draft.requestReport())
+        assertSame(draft.importer.progress.value.state, draft.takeReport())
+        assertEquals(null, draft.takeReport())
+
+        assertTrue(draft.requestReport())
+        draft.importer.retryMissing()
+        advanceUntilIdle()
+        assertEquals(null, draft.takeReport())
+        assertTrue(draft.requestReport())
+        val target = requireNotNull(draft.importer.selection(0))
+        assertTrue(draft.importer.choose(target, FakeImportBackend.yandex(1)))
+        assertEquals(null, draft.takeReport())
+
+        assertTrue(draft.requestReport())
+        draft.start("sppl:y")
+        advanceUntilIdle()
+        assertEquals(null, draft.takeReport())
+        assertTrue(draft.requestReport())
+        owner++
+        assertEquals(null, draft.takeReport())
+        assertFalse(draft.requestReport())
+        assertEquals(null, cache.import(2).takeReport())
+    }
+
     @Test fun accountChangedOffscreenRetiresOldDraftAndIgnoresDelayedRead() = runTest {
         var generation = 0L
         val source = FakeImportBackend(playlists = mapOf("scpl:a" to listOf(FakeImportBackend.soundCloud(1))))

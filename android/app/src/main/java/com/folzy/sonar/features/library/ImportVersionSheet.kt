@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import com.folzy.sonar.core.importer.ImportState
 import com.folzy.sonar.core.importer.PlaylistImport
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.ExplicitBadge
 import com.folzy.sonar.ui.components.pressable
@@ -57,16 +59,17 @@ internal fun ImportVersionSheet(
     onChoose: (Track?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val offline by OfflineFlag.state.collectAsState()
     val automatic = state.steps.getOrNull(target.index)?.track
     val manual = state.choices[target.index]
     var query by remember(target) { mutableStateOf(PlaylistImport.manualQuery(target.source)) }
     var retry by remember(target) { mutableIntStateOf(0) }
     val text = query.trim()
     // Старые результаты исчезают сразу при вводе, даже если провайдер завершит старый запрос позже.
-    var candidates by remember(target, text, retry) { mutableStateOf<List<Track>?>(null) }
-    var failed by remember(target, text, retry) { mutableStateOf(false) }
-    LaunchedEffect(target, text, retry) {
-        if (text.isEmpty()) return@LaunchedEffect
+    var candidates by remember(target, text, retry, offline) { mutableStateOf<List<Track>?>(null) }
+    var failed by remember(target, text, retry, offline) { mutableStateOf(false) }
+    LaunchedEffect(target, text, retry, offline) {
+        if (offline || text.isEmpty()) return@LaunchedEffect
         delay(350)
         try {
             candidates = target.owner.alternatives(target, text)
@@ -101,10 +104,13 @@ internal fun ImportVersionSheet(
                 VersionRow(manual)
                 VersionAction(t("Вернуть автовыбор")) { onChoose(null) }
             }
-            item {
+            if (!offline) item {
                 CapsuleField(query, { query = it }, placeholder = t("Поиск"))
             }
             when {
+                offline -> item {
+                    Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
+                }
                 text.isEmpty() -> Unit
                 failed -> item {
                     Text(t("Поиск не удался, проверь подключение сервиса"), style = TypeScale.small.style(), color = Theme.textSecondary)

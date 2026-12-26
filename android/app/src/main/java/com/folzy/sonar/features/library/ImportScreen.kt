@@ -19,8 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,9 +40,12 @@ import com.folzy.sonar.core.account.DeepAccess
 import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.importer.ImportPage
 import com.folzy.sonar.core.importer.ImportSelection
 import com.folzy.sonar.core.importer.ImportStatus
 import com.folzy.sonar.core.importer.PlaylistImport
+import com.folzy.sonar.core.importer.rows
+import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.ui.components.HintCard
@@ -75,13 +80,20 @@ fun ImportScreen(
     val input by session.input.collectAsState()
     val name by session.name.collectAsState()
     var selection by remember(session, link) { mutableStateOf<ImportSelection?>(null) }
+    val offline by OfflineFlag.state.collectAsState()
+    var sourceOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
+    var missingOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
+    val repeats = remember(progress.state, progress.running) {
+        if (progress.running) emptyMap() else progress.state.rows().repeats
+    }
+    val export = rememberReportExport(session)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     fun save() {
-        if (!session.isCurrent()) return
+        if (!session.isCurrent() || session.importer.progress.value !== progress) return
         // Sonar Deep: без подписки при включённых пределах (и в «Тест Free») — до 2000 треков за раз и до 5 своих плейлистов
         val user = SonarApp.account.user
         val sub = SonarDeep.mine(user)
@@ -145,6 +157,20 @@ fun ImportScreen(
                 name = name,
                 onName = { session.name.value = it },
                 onStop = session::cancel,
+                sourcePage = ImportPage.at(progress.state.tracks.size, sourceOffset),
+                missingPage = ImportPage.at(screen.summary.missing.size, missingOffset),
+                showSource = { sourceOffset = it },
+                showMissing = { missingOffset = it },
+                repeats = repeats,
+                offline = offline,
+                onRetryMissing = {
+                    if (session.isCurrent() && !OfflineFlag.isOn && session.importer.progress.value === progress) {
+                        missingOffset = 0
+                        selection = null
+                        session.importer.retryMissing()
+                    }
+                },
+                onExport = export,
                 onSave = ::save,
                 onOpenSaved = { id -> if (session.isCurrent()) onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
                 onChoose = { index -> selection = session.importer.selection(index) },
@@ -213,6 +239,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     name: String,
     onName: (String) -> Unit,
     onStop: () -> Unit,
+    sourcePage: ImportPage,
+    missingPage: ImportPage,
+    showSource: (Int) -> Unit,
+    showMissing: (Int) -> Unit,
+    repeats: Map<Int, Int>,
+    offline: Boolean,
+    onRetryMissing: () -> Unit,
+    onExport: () -> Unit,
     onSave: () -> Unit,
     onOpenSaved: (String) -> Unit,
     onChoose: (Int) -> Unit,
@@ -223,20 +257,40 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     item(key = "head") { ImportHeader(screen.head, gutter) }
     item(key = "summary") { SummaryBlock(screen, onStop, gutter) }
     item(key = "save") { SaveForm(screen, name, onName, onSave, onOpenSaved, gutter) }
+    if (!screen.running) item(key = "report") {
+        ImportReportActions(
+            canRetry = screen.savedId == null && screen.showMissing,
+            retryError = progress.retryError,
+            offline = offline,
+            onRetry = onRetryMissing,
+            onExport = onExport,
+            modifier = gutter,
+        )
+    }
     if (screen.showMissing) {
-        item(key = "missing-title") { BlockTitle(t("Не нашлись"), gutter) }
-        items(screen.summary.missing.size, key = { "missing-${screen.summary.missing[it]}" }) { position ->
-            val index = screen.summary.missing[position]
+        item(key = "missing-title") {
+            BlockTitle(t("Не нашлись"), gutter)
+            ImportPageControls(missingPage, showMissing, gutter)
+        }
+        val missing = screen.summary.missing.subList(missingPage.start, missingPage.end)
+        items(missing.size, key = { "missing-${missing[it]}" }) { position ->
+            val index = missing[position]
             val track = state.tracks[index]
-            MissingRow(track, { if (screen.savedId == null) onChoose(index) else onSearch(track) }, gutter)
+            MissingRow(track, { if (screen.savedId == null) onChoose(index) else onSearch(track) }, gutter, number = index + 1)
         }
     }
-    item(key = "tracks-title") { BlockTitle(if (screen.head.album) t("Треки альбома") else t("Треки плейлиста"), gutter) }
-    items(state.tracks.size, key = { "track-$it" }) { index ->
+    item(key = "tracks-title") {
+        BlockTitle(if (screen.head.album) t("Треки альбома") else t("Треки плейлиста"), gutter)
+        ImportPageControls(sourcePage, showSource, gutter)
+    }
+    items(sourcePage.end - sourcePage.start, key = { "track-${sourcePage.start + it}" }) { offset ->
+        val index = sourcePage.start + offset
         val step = state.selectedStep(index)
         val editable = !screen.running && screen.savedId == null && step != null && step.status != ImportStatus.Kept
         SourceRow(
             state.tracks[index], step, screen.running, gutter,
+            number = index + 1,
+            repeatOf = repeats[index]?.plus(1),
             manual = index in state.choices,
             onChoose = if (editable) ({ onChoose(index) }) else null,
         )

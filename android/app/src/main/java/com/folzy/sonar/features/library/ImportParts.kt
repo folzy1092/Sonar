@@ -89,7 +89,7 @@ fun BlockTitle(text: String, modifier: Modifier = Modifier) {
 
 /** Ненайденный трек: обложка, названия и пилюля «Искать вручную» (поиск по «исполнитель название»). */
 @Composable
-fun MissingRow(track: Track, onSearch: () -> Unit, modifier: Modifier = Modifier) {
+fun MissingRow(track: Track, onSearch: () -> Unit, modifier: Modifier = Modifier, number: Int? = null) {
     Row(
         modifier.fillMaxWidth().pressable(onClick = onSearch).heightIn(min = 48.dp).padding(vertical = Sp.s2),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -97,7 +97,7 @@ fun MissingRow(track: Track, onSearch: () -> Unit, modifier: Modifier = Modifier
     ) {
         CoverImage(track.coverUrl, RowCover, RowRadius)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
-            TrackTexts(track)
+            TrackTexts(track, number = number)
             Text(
                 text = t("Искать вручную"),
                 style = TypeScale.meta.style(FontWeight.SemiBold),
@@ -115,6 +115,8 @@ fun SourceRow(
     step: ImportStep?,
     running: Boolean,
     modifier: Modifier = Modifier,
+    number: Int? = null,
+    repeatOf: Int? = null,
     manual: Boolean = false,
     onChoose: (() -> Unit)? = null,
 ) {
@@ -128,8 +130,12 @@ fun SourceRow(
     ) {
         CoverImage(track.coverUrl, RowCover, RowRadius, Modifier.alpha(if (missing) MISSING_ALPHA else 1f))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
-            TrackTexts(track)
+            TrackTexts(track, number = number)
             StatusLine(track, step, running)
+            if (repeatOf != null) Text(
+                t("Повтор строки {n}", mapOf("n" to repeatOf.toString())),
+                style = TypeScale.meta.style(), color = Theme.textSecondary,
+            )
             if (manual) Text(t("Выбрано вручную"), style = TypeScale.meta.style(), color = Theme.textSecondary)
             if (onChoose != null) Text(t("Выбрать версию"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent)
         }
@@ -137,9 +143,10 @@ fun SourceRow(
 }
 
 @Composable
-private fun TrackTexts(track: Track, modifier: Modifier = Modifier) {
+private fun TrackTexts(track: Track, modifier: Modifier = Modifier, number: Int? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(track.title, style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val title = if (number == null) track.title else "$number · ${track.title}"
+        Text(title, style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, style = TypeScale.small.style(), color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

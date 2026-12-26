@@ -2,6 +2,7 @@ package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.importer.ImportBackend
 import com.folzy.sonar.core.importer.ImportProgress
+import com.folzy.sonar.core.importer.ImportState
 import com.folzy.sonar.core.importer.PlaylistImporter
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceID
@@ -106,6 +107,24 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
     val link: StateFlow<String> = linkFlow.asStateFlow()
     val input = MutableStateFlow("")
     val name = MutableStateFlow("")
+    private var pendingReport: Pair<Int, ImportState>? = null
+
+    /** Запоминаем состояние, для которого открыли системный диалог, без копирования треков в Bundle. */
+    internal fun requestReport(): Boolean {
+        val progress = importer.progress.value
+        if (!isCurrent() || progress.running || progress.state.head == null) return false
+        pendingReport = importer.revision to progress.state
+        return true
+    }
+
+    internal fun takeReport(): ImportState? {
+        val requested = pendingReport
+        pendingReport = null
+        val progress = importer.progress.value
+        return requested?.second?.takeIf {
+            isCurrent() && !progress.running && requested.first == importer.revision && it === progress.state
+        }
+    }
 
     fun start(raw: String) {
         val next = raw.trim()
@@ -113,6 +132,7 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
         val progress = importer.progress.value
         if (next == link.value && progress.error == null && (progress.running || (progress.state.head != null && progress.saved == null))) return
         if (next != link.value) name.value = ""
+        pendingReport = null
         linkFlow.value = next
         importer.start(next)
     }
@@ -129,6 +149,7 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
     }
 
     fun reset() {
+        pendingReport = null
         importer.reset()
         linkFlow.value = ""
         input.value = ""
