@@ -20,6 +20,7 @@ pub struct Ready {
   duration_ms: u64,
   // Временная метка конкретного файла для сравнения между проверками. Путь не передаётся.
   stamp: String,
+  identity: String,
 }
 
 #[derive(Serialize)]
@@ -30,7 +31,7 @@ pub struct CandidatePage { rows: Vec<Candidate>, next: Option<usize> }
 
 struct Cached {
   track: String,
-  index: Option<(String, String, u64, u64)>,
+  index: Option<(String, String, u64, u64, i64)>,
 }
 
 enum Source {
@@ -48,7 +49,7 @@ impl Store {
     // обещать этот файл нельзя. У alias строка одна, для фактического ref.
     let mut metadata = self.db.prepare_cached(
       "SELECT o.file, o.kind, o.bytes, coalesce(CASE WHEN json_valid(o.meta_json)
-         THEN nullif(json_extract(o.meta_json, '$.duration_ms'),0) END, t.duration_ms, 0)
+         THEN nullif(json_extract(o.meta_json, '$.duration_ms'),0) END, t.duration_ms, 0), o.added_at
        FROM offline_tracks o LEFT JOIN tracks t ON o.ref=t.ref
        WHERE o.ref=?1 AND NOT EXISTS (
          SELECT 1 FROM offline_tracks x WHERE x.file=o.file AND x.kind=o.kind AND x.ref<>o.ref)")?;
@@ -66,7 +67,7 @@ impl Store {
       versions.extend(self.track_aliases(r)?.into_iter().filter_map(|a| a.alias_ref).filter(|a| !local::is_local_ref(a)));
       let mut cached = Vec::new();
       for track in versions {
-        let index = metadata.query_row([&track], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,i64>(2)?.max(0) as u64, row.get::<_,i64>(3).unwrap_or(0).max(0) as u64))).optional()?;
+        let index = metadata.query_row([&track], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,i64>(2)?.max(0) as u64, row.get::<_,i64>(3).unwrap_or(0).max(0) as u64, row.get(4)?))).optional()?;
         cached.push(Cached { track, index });
       }
       result.push(Source::Service(cached));
@@ -114,7 +115,7 @@ impl Store {
   }
 }
 
-fn readable(path: &Path, size: u64, indexed_ms: i64) -> Option<(same_file::Handle, String)> {
+fn readable(path: &Path, size: u64, indexed_ms: i64, cached_at: Option<i64>) -> Option<(same_file::Handle, String, String)> {
   static STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
   let meta = path.symlink_metadata().ok()?;
   if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("part")) { return None }
@@ -129,34 +130,38 @@ fn readable(path: &Path, size: u64, indexed_ms: i64) -> Option<(same_file::Handl
   let changed = actual.modified().ok()?;
   if indexed_ms > 0 && changed.duration_since(UNIX_EPOCH).ok()?.as_millis() != indexed_ms as u128 { return None }
   let key = same_file::Handle::from_file(file).ok()?;
-  let stamp = format!("{:016x}", STAMPS.hash_one((&key, changed, size)));
-  Some((key, stamp))
+  // lookup обновляет mtime автокэша при чтении. В нём проверяем время
+  // записи в индекс, в локальных файлах и закреплённых загрузках — mtime.
+  let identity = format!("{:016x}", STAMPS.hash_one((&key, size)));
+  let written = cached_at.is_none().then_some(changed);
+  let stamp = format!("{:016x}", STAMPS.hash_one((&identity, written, cached_at)));
+  Some((key, stamp, identity))
 }
 
 impl Inventory {
   fn check(&self, local: &local::Index, peek: impl Fn(&str) -> Option<(PathBuf, &'static str)>) -> Vec<Option<Ready>> {
     let mut files = HashMap::new();
     self.0.iter().map(|source| {
-      let (path, bytes, duration_ms, direct, mtime) = match source {
+      let (path, bytes, duration_ms, direct, mtime, cached_at) = match source {
         Source::Missing => return None,
         Source::Local(r, path, bytes, duration, mtime) => {
           if local.get(r).as_ref() != Some(path) { return None }
-          (path.clone(), *bytes, *duration, true, *mtime)
+          (path.clone(), *bytes, *duration, true, *mtime, None)
         }
         Source::Service(versions) => {
           // Плеер остановится на первом найденном файле, даже если запись о нём уже устарела.
           let (row, (path, kind)) = versions.iter().find_map(|row| peek(&row.track).map(|hit| (row, hit)))?;
-          let (file, recorded, bytes, duration) = row.index.as_ref()?;
+          let (file, recorded, bytes, duration, added_at) = row.index.as_ref()?;
           if !matches!(kind, KIND_CACHE | KIND_PINNED) || kind != recorded ||
               path.file_name()?.to_str()? != file || *file != format!("{}.audio", track_cache::key(&row.track)) {
             return None;
           }
-          (path, *bytes, *duration, row.track == versions.first()?.track, 0)
+          (path, *bytes, *duration, row.track == versions.first()?.track, 0, (kind == KIND_CACHE).then_some(*added_at))
         }
       };
-      let (key, stamp) = readable(&path, bytes, mtime)?;
+      let (key, stamp, identity) = readable(&path, bytes, mtime, cached_at)?;
       let n = files.len();
-      Some(Ready { file: *files.entry(key).or_insert(n), bytes, duration_ms, direct, stamp })
+      Some(Ready { file: *files.entry(key).or_insert(n), bytes, duration_ms, direct, stamp, identity })
     }).collect()
   }
 }
@@ -267,6 +272,25 @@ mod tests {
     assert_eq!(inventory.check(&index, |_| Some((path.clone(), KIND_PINNED)))[0], None);
     std::fs::write(&path, b"cut").unwrap();
     assert_eq!(hit(KIND_PINNED), vec![None,None]);
+    std::fs::remove_dir_all(folder).unwrap();
+  }
+
+  #[test]
+  fn touching_automatic_cache_does_not_replace_a_song() {
+    let store = Store::memory().unwrap();
+    let folder = temp_dir("set-cache-touch");
+    let path = folder.join("sc_1.audio");
+    std::fs::write(&path, b"sample").unwrap();
+    store.offline_put("sc:1", "sc_1.audio", "audio/mpeg", 6, KIND_CACHE).unwrap();
+    let index = local::Index::default();
+    let inventory = store.set_sources(&["sc:1".into()]).unwrap();
+    let check = || inventory.check(&index, |_| Some((path.clone(), KIND_CACHE)));
+    let before = check();
+    assert!(before[0].is_some());
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+    assert_eq!(before, check());
+    drop(file);
     std::fs::remove_dir_all(folder).unwrap();
   }
 

@@ -11,7 +11,7 @@ import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
 import { admittedSlots, anchorFits, energyOrder, gapOrder, rankInOrder } from './set-builder-slots'
-import { fileReport, matches, replacement, type Replacement, type SetReport } from './set-builder-offline'
+import { fileReport, hiddenFiles, matches, replacement, type Replacement, type SetReport } from './set-builder-offline'
 import type { SetEnergy } from './set-builder-energy'
 import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
@@ -163,7 +163,7 @@ class SetBuilderStore {
       if (!admitted.length) return toast.show(t('За лимитом этого плейлиста'))
     }
     // В резерв не должен попасть трек за сотой позицией или за квотой.
-    // На анализ и проверку диска по-прежнему отправляем только рабочий набор.
+    // На анализ по-прежнему отправляем только рабочий набор.
     this.#original = new Set(tracks.map(t => t.ref))
     const selected = admitted.slice(0, SET_MAX)
     this.excluded = tracks.length - admitted.length
@@ -245,10 +245,12 @@ class SetBuilderStore {
       this.checking = true
       try {
         const refs = [...this.open.tracks.map(t => t.ref), change.track.ref]
+        const hidden = await hiddenFiles(this.#original, this.open.tracks, this.#owner, () => probe === this.#probe)
+        if (probe !== this.#probe) return
         const files = await api.offlineSetFiles(refs, this.#owner)
         if (probe !== this.#probe) return
         const target = files.at(-1)
-        if (this.#owner !== importStamp() || files.length !== refs.length || !target || !matches(change, target) ||
+        if (this.#owner !== importStamp() || files.length !== refs.length || !target || !matches(change, target) || hidden.has(target.identity) ||
             files[Number(change.slot)] || files.slice(0, -1).some(f => f?.file === target.file)) {
           throw new Error('changed')
         }

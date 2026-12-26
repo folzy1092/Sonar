@@ -63,7 +63,7 @@ export interface ShareTwins {
   sc_full: boolean
 }
 
-export type SetFile = { file: number; bytes: number; stamp: string; direct: boolean; duration_ms: number }
+export type SetFile = { file: number; bytes: number; stamp: string; identity: string; direct: boolean; duration_ms: number }
 export type SetCandidate = { track: Track; analysis: { version: number; data: string } | null }
 
 export interface Track {

@@ -44,6 +44,23 @@ export function fileReport(
   }
 }
 
+// Другой ref в скрытой части списка может быть жёсткой ссылкой. Читаем
+// только индекс и границы файла, страницами, без анализа и добавления в сет.
+export async function hiddenFiles(
+  original: ReadonlySet<string>, visible: readonly Track[], stamp: string, current: () => boolean,
+) {
+  const skip = new Set(visible.map(row => row.ref))
+  const tail = [...original].filter(ref => !skip.has(ref))
+  const seen = new Set<string>()
+  for (let i = 0; i < tail.length && current(); i += 100) {
+    const refs = tail.slice(i, i + 100)
+    const files = await api.offlineSetFiles(refs, stamp)
+    if (files.length !== refs.length) throw new Error('incomplete set files')
+    for (const file of files) if (file) seen.add(file.identity)
+  }
+  return seen
+}
+
 // Сначала проверенные карты, затем близкая длительность, затем ref. SQLite знает о
 // наличии записи, но только decodeAnalysis может подтвердить пригодность самой карты.
 export async function replacement(
@@ -52,6 +69,7 @@ export async function replacement(
   const excluded = [...new Set(source.map(t => t.ref))]
   const duration = Math.max(0, Math.round(missing.track.duration_ms || 0))
   const distance = (track: Track) => Math.abs(track.duration_ms - duration)
+  const hidden = await hiddenFiles(original, source, stamp, current)
   let fallback: Replacement | undefined
   let offset = 0
   while (current()) {
@@ -70,7 +88,7 @@ export async function replacement(
     for (const [i, { track, analysis }] of batch.entries()) {
       const f = files[i + excluded.length]
       if (!track.available || !(track.duration_ms > 0) || original.has(track.ref) ||
-          !f?.direct || !f.stamp || f.bytes <= 0 || f.duration_ms !== track.duration_ms || used.has(f.file)) continue
+          !f?.direct || !f.stamp || f.bytes <= 0 || f.duration_ms !== track.duration_ms || used.has(f.file) || hidden.has(f.identity)) continue
       const a = analysis && decodeAnalysis(track.ref, analysis.version, analysis.data)
       if (full(track, a)) return { slot: missing.slot, track, checked: f, analysis: a ?? null }
       if (!fallback || distance(track) < distance(fallback.track) ||

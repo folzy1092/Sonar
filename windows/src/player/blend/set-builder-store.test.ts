@@ -160,7 +160,7 @@ describe('G03 · проверка вхождений в сборщике', () =>
 describe('G05 · офлайн проверяет каждое вхождение', () => {
   const alt = { ...tracks[6], ref: 'ym:7' }
   const adjacent = [tracks[1], { ...tracks[2], ref: 'sc:3' }, tracks[3]]
-  const files = (refs: string[]) => refs.map(r => r === 'sc:3' ? null : { file: r === alt.ref ? 1 : 0, bytes: 1000, direct: true, stamp: 'file-1', duration_ms: 180_000 })
+  const files = (refs: string[]) => refs.map(r => r === 'sc:3' ? null : { file: r === alt.ref ? 1 : 0, bytes: 1000, direct: true, stamp: 'file-1', identity: r === 'local:tail' || r === alt.ref ? 'b' : 'a', duration_ms: 180_000 })
   beforeEach(() => {
     fixture.files.mockImplementation(async (refs: string[]) => files(refs))
     fixture.candidates.mockResolvedValue({ rows: [{ track: alt, analysis: null }], next: null })
@@ -227,6 +227,15 @@ describe('G05 · офлайн проверяет каждое вхождение
     expect(setBuilder.total).toBe(100)
     expect(fixture.request).toHaveBeenCalledTimes(2)
     expect(setBuilder.report?.offer).toBeUndefined()
+  })
+
+  it('сверяет физическую копию в хвосте за сотой позицией без новых анализов', async () => {
+    const tail = { ...tracks[101], ref: 'local:tail' }
+    const long = [...adjacent, ...tracks.slice(4,101), tail]
+    await start(long)
+    await setBuilder.checkFiles(true)
+    expect(setBuilder.report?.offer).toBeUndefined()
+    expect(fixture.request).toHaveBeenCalledTimes(2)
   })
 
   it.each([{ bytes: 2000 }, { direct: false }, { stamp: 'file-2' }, { duration_ms: 400_000 }])(
