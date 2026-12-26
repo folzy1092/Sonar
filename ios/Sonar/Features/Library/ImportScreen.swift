@@ -10,6 +10,7 @@ import SwiftUI
 @Observable
 final class ImportModel {
     private(set) var accountEpoch = UUID()
+    private(set) var runID = UUID()
     private(set) var state = ImportState.empty
     private(set) var error: String?
     private(set) var running = false
@@ -42,6 +43,7 @@ final class ImportModel {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == link, hasLiveImport { return }
         stop()
+        runID = UUID()
         link = trimmed
         state = .empty
         error = nil
@@ -81,6 +83,7 @@ final class ImportModel {
     /// Назад к вводу ссылки: импорт останавливается, найденное забывается.
     func reset() {
         stop()
+        runID = UUID()
         sourceScope = nil
         link = ""
         state = .empty
@@ -92,6 +95,12 @@ final class ImportModel {
     func accountChanged() {
         accountEpoch = UUID()
         reset()
+    }
+
+    /// Отложенное нажатие из предыдущего импорта не меняет новую строку с тем же номером.
+    func chooseVersion(_ ref: String?, at index: Int, run: UUID) {
+        guard run == runID, !running, hasLiveImport else { return }
+        state = state.choosing(ref, at: index)
     }
 
     private func apply(_ event: ImportEvent) {
@@ -416,7 +425,7 @@ struct ImportScreen: View {
     // MARK: - Списки
 
     private var missingBlock: some View {
-        VStack(alignment: .leading, spacing: Sp.s2) {
+        LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(t("Не нашлись"))
                 .sonarFont(.sub, weight: .semibold)
                 .foregroundStyle(Theme.text)
@@ -438,6 +447,7 @@ struct ImportScreen: View {
                     }
                     .buttonStyle(PressableStyle())
                 }
+                versionChoice(index)
             }
         }
         .padding(.top, Sp.s6)
@@ -471,18 +481,34 @@ struct ImportScreen: View {
     }
 
     private func row(_ index: Int, _ track: Track) -> some View {
-        let step = model.state.steps.indices.contains(index) ? model.state.steps[index] : nil
-        return HStack(spacing: Sp.s3) {
-            CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).sonarFont(.small).foregroundStyle(Theme.text).lineLimit(1)
-                Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                status(step, track)
+        let step = model.state.resolvedStep(at: index)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Sp.s3) {
+                CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    names(track)
+                    status(step, track)
+                    if model.state.manual[index] != nil {
+                        Text(t("Выбрано вручную")).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.text)
+                    }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(step?.status == .missing ? 0.6 : 1)
+            .accessibilityElement(children: .combine)
+            versionChoice(index)
         }
-        .opacity(step?.status == .missing ? 0.6 : 1)
-        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func versionChoice(_ index: Int) -> some View {
+        if !model.running, model.savedID == nil, model.state.steps.indices.contains(index),
+           let step = model.state.steps[index], !step.alternatives.isEmpty {
+            let run = model.runID
+            ImportVersionChoice(step: step, manual: model.state.manual[index]) { ref in
+                model.chooseVersion(ref, at: index, run: run)
+            }
+            .id("\(run)-\(index)")
+        }
     }
 
     @ViewBuilder
@@ -498,10 +524,13 @@ struct ImportScreen: View {
             } else if let pair = PlaylistImport.pair(step, for: track) {
                 HStack(spacing: 4) {
                     if let id = ServiceRegistry.service(of: pair.ref) { ServiceBadge(id: id, size: 16) }
-                    Text("\(pair.artist) — \(pair.title)").lineLimit(1)
+                    Text("\(pair.artist) — \(pair.title)").lineLimit(2)
                 }
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
+                if pair.explicit {
+                    Text(t("Нецензурная лексика")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                }
             } else {
                 HStack(spacing: 4) {
                     SonarIcon(.check, size: 12)
@@ -519,5 +548,91 @@ struct ImportScreen: View {
             .foregroundStyle(Theme.textTertiary)
             .opacity(model.running ? 1 : 0.4)
         }
+    }
+}
+
+/// Один возможный вариант показываем сразу. Для нескольких раскрываем только уже полученную выдачу.
+private struct ImportVersionChoice: View {
+    let step: ImportStep
+    let manual: Track?
+    let choose: @MainActor (String?) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if step.track == nil, step.alternatives.count == 1, let only = step.alternatives.first {
+                if manual == nil {
+                    option(only, caption: t("Выбрать версию"), selected: false)
+                } else {
+                    undoMissing
+                }
+            } else {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: Sp.s2) {
+                        Text(t("Выбрать версию")).sonarFont(.small, weight: .medium)
+                        SonarIcon(.chevronDown, size: 14).rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(minHeight: Ctl.l)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                if expanded {
+                    if let automatic = step.track {
+                        option(automatic, caption: manual == nil ? t("Автовыбор") : t("Вернуть автовыбор"),
+                               selected: manual == nil)
+                    } else if manual != nil {
+                        undoMissing
+                    }
+                    ForEach(step.alternatives) { track in
+                        option(track, caption: nil, selected: track.ref == manual?.ref)
+                    }
+                }
+            }
+        }
+        .padding(.leading, 40 + Sp.s3)
+    }
+
+    private var undoMissing: some View {
+        Button {
+            expanded = false
+            choose(nil)
+        } label: {
+            Text(t("Вернуть автовыбор") + " · " + t("Не нашёлся"))
+                .sonarFont(.small, weight: .medium)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.leading)
+                .frame(minHeight: Ctl.l)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private func option(_ track: Track, caption: String?, selected: Bool) -> some View {
+        Button {
+            expanded = false
+            choose(track.ref == step.track?.ref ? nil : track.ref)
+        } label: {
+            HStack(spacing: Sp.s2) {
+                if let id = ServiceRegistry.service(of: track.ref) { ServiceBadge(id: id, size: 18) }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let caption { Text(caption).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.textSecondary) }
+                    Text(track.title).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text)
+                    Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    if track.explicit {
+                        Text(t("Нецензурная лексика")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                DurationPill(ms: track.durationMs)
+                if selected { SonarIcon(.check, size: 16).foregroundStyle(Theme.text) }
+            }
+            .padding(.vertical, Sp.s2)
+            .frame(minHeight: Ctl.l)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

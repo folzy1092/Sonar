@@ -393,6 +393,38 @@ final class PlaylistImportTests: XCTestCase {
 
     // MARK: - Итог
 
+    func testManualVersionIsBoundToRunAndSavedOnce() async throws {
+        let stub = Stub()
+        let automatic = makeTrack("ym:9", "Artist", title: "Song")
+        let edited = makeTrack("ym:7", "Artist", title: "Song (Radio Edit)")
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [edited, automatic]
+        stub.playlists["sppl:abc"] = (servicePlaylist("sppl:abc", tracks: 1), [wanted()])
+        let model = ImportModel(backend: stub)
+        model.start("sppl:abc")
+        while model.running { try await Task.sleep(for: .milliseconds(5)) }
+        let oldRun = model.runID
+        model.chooseVersion(edited.ref, at: 0, run: oldRun)
+        model.start("sppl:abc")
+        XCTAssertEqual(model.state.manual[0], edited, "повторный вход возвращает выбор")
+        model.accountChanged()
+        model.start("sppl:abc")
+        while model.running { try await Task.sleep(for: .milliseconds(5)) }
+        model.chooseVersion(edited.ref, at: 0, run: oldRun)
+        XCTAssertTrue(model.state.manual.isEmpty, "кнопка предыдущей сессии не подходит")
+        XCTAssertEqual(PlaylistImport.importTracks(model.state), [automatic])
+        model.chooseVersion(edited.ref, at: 0, run: model.runID)
+        XCTAssertEqual(model.state.steps.compactMap { $0?.track }, [automatic])
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: file)
+        let id = try XCTUnwrap(model.create(name: "", in: store))
+        model.chooseVersion(nil, at: 0, run: model.runID)
+        XCTAssertEqual(model.state.manual[0], edited, "готовый плейлист уже не меняем")
+        XCTAssertEqual(PlaylistStore(file: file).playlist(id)?.tracks, [edited])
+    }
+
     func testModelSavesFoundTracksAsNewPlaylist() async {
         let stub = Stub()
         stub.searchOrder = [.ym]
