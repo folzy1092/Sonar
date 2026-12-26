@@ -336,6 +336,41 @@ describe('SnapshotWriter', () => {
     expect(clear).toHaveBeenCalledWith('u1')
   })
 
+  it.each(['rejected', 'error', 'saved'])('A → B → A: поздняя запись %s не трогает новый снимок A', async outcome => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const { writer, clear, setAccount, warn } = make({ save: async () => {
+      await gate
+      if (outcome === 'error') throw new Error('old')
+      return outcome === 'saved'
+    } })
+    writer.start(null)
+    writer.schedule()
+    await Promise.resolve()
+    void writer.stop()
+    setAccount('u2')
+    writer.start(20)
+    void writer.stop()
+    setAccount('u1')
+    writer.start(30)
+    release()
+    await writer.idle()
+    expect(clear).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+    expect(writer.lateRejected).toBe(false)
+  })
+
+  it('свежая очередь не наследует отложенный запрос на сохранение', async () => {
+    const { writer, setAccount, saved } = make()
+    writer.start(null)
+    writer.schedule()
+    void writer.stop()
+    setAccount('u2')
+    writer.start(20)
+    await writer.idle()
+    expect(saved).toEqual([])
+  })
+
   it('без выхода запись снимок не стирает', async () => {
     const { writer, clear } = make()
     writer.start(null)

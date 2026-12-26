@@ -302,7 +302,8 @@ export const nextSeq = (last: number, now: number = Date.now()): number => Math.
 export interface WriterDeps {
   /** `false` — запоздалая запись, хранилище её отбросило. */
   save(account: string, seq: number, body: string): Promise<boolean>
-  clear(account: string): Promise<void>
+  /** Только хранилища без нативного выхода. В SQLite очистка уже сделана под замком смены сессии. */
+  clear?(account: string): Promise<void>
   /** Аккаунт, которому сейчас принадлежит очередь в памяти; null — очереди нет или аккаунт ещё не известен. */
   account(): string | null
   /** Тело снимка из текущего состояния плеера; null — писать нечего. */
@@ -312,8 +313,8 @@ export interface WriterDeps {
 
 /**
  * Последовательная запись снимков. Запросы схлопываются: пока запись ждёт очереди, новые не копятся, а тело собирается
- * уже в момент записи (самое свежее состояние). Смена аккаунта (`stop`) отбрасывает ожидающее, а запись, которая уже
- * ушла в Rust, после ответа стирает снимок старого аккаунта — иначе она воскресила бы его после выхода.
+ * уже в момент записи (самое свежее состояние). Смена аккаунта (`stop`) отбрасывает ожидающее, поздний ответ
+ * не относится к новой очереди, даже если между этими двумя записями успели войти снова с тем же id.
  */
 export class SnapshotWriter {
   private chain: Promise<void> = Promise.resolve()
@@ -329,6 +330,7 @@ export class SnapshotWriter {
 
   /** Разрешить запись: `lastSeq` — `cur_seq` из `player_snapshot_load` этого аккаунта. */
   start(lastSeq: number | null) {
+    this.failing = this.lateRejected = false
     this.seq = lastSeq ?? 0
     this.blocked = false
   }
@@ -337,7 +339,8 @@ export class SnapshotWriter {
   schedule() {
     if (this.blocked || this.queued) return
     this.queued = true
-    this.chain = this.chain.then(() => this.write())
+    const epoch = this.epoch
+    this.chain = this.chain.then(() => epoch === this.epoch ? this.write() : undefined)
   }
 
   /** Аккаунт сменился или вышел: запись закрыта до следующего `start`; вернёт, когда ушедшая запись разобрана. */
@@ -365,17 +368,19 @@ export class SnapshotWriter {
     this.seq = seq
     try {
       const ok = await this.deps.save(account, seq, JSON.stringify(body))
+      if (epoch !== this.epoch) {
+        if (ok && this.blocked && this.deps.clear) {
+          try { await this.deps.clear(account) }
+          catch (e) { this.deps.warn('снимок прошлого аккаунта не стёрт', e) }
+        }
+        return
+      }
       if (!ok) this.lateRejected = true
       this.failing = false
     } catch (e) {
+      if (epoch !== this.epoch) return
       if (!this.failing) this.deps.warn('снимок очереди не записан', e)
       this.failing = true
-    }
-    if (epoch === this.epoch) return
-    try {
-      await this.deps.clear(account)
-    } catch (e) {
-      this.deps.warn('снимок прошлого аккаунта не стёрт', e)
     }
   }
 }
