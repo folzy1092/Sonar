@@ -65,6 +65,7 @@ enum BlendAnalysisFiles {
         var found: [String: BlendAnalysis] = [:]
         let decoder = JSONDecoder()
         for ref in refs {
+            if Task.isCancelled { break }
             let url = dir.appendingPathComponent(name(ref))
             guard let data = try? Data(contentsOf: url),
                   let analysis = try? decoder.decode(BlendAnalysis.self, from: data),
@@ -77,10 +78,11 @@ enum BlendAnalysisFiles {
 
     @discardableResult
     static func write(_ analysis: BlendAnalysis, in dir: URL) -> Bool {
-        guard analysis.usable(for: analysis.ref) else { return false }
+        guard !Task.isCancelled, analysis.usable(for: analysis.ref) else { return false }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(analysis)
+            try Task.checkCancellation()
             try data.write(to: dir.appendingPathComponent(name(analysis.ref)), options: .atomic)
             return true
         } catch {
@@ -95,45 +97,59 @@ enum BlendAnalysisFiles {
 }
 
 enum BlendAnalysisStore {
+    static var limited: Bool {
+        let process = ProcessInfo.processInfo
+        return process.isLowPowerModeEnabled || process.thermalState == .serious || process.thermalState == .critical
+    }
+
     /// Зависимости очереди: файлы и расчёт — в фоне, ответ — на главном потоке.
     @MainActor
     static func deps(track: @escaping @MainActor (String) -> Track?) -> BlendAnalyzeDeps {
         let dir = BlendAnalysisFiles.directory
         return BlendAnalyzeDeps(
-            load: { refs, done in
-                Task.detached(priority: .utility) {
+            load: { refs, work, done in
+                work.task = Task.detached(priority: .utility) {
                     let found = BlendAnalysisFiles.read(refs, in: dir)
                     await MainActor.run { done(found) }
                 }
             },
-            compute: { ref, done in
+            compute: { ref, work, done in
                 guard let item = track(ref) else {
                     done(.failure(BlendAnalysisError.noTrack))
                     return
                 }
                 let local = DownloadStore.shared.localURL(ref) ?? WaveCache.shared.localURL(ref)
-                Task.detached(priority: .utility) {
+                work.task = Task.detached(priority: .utility) {
                     let result: Result<BlendAnalysis, Error>
                     do {
+                        try Task.checkCancellation()
                         let own = local ?? BlendStitchCache.shared.localURL(ref)
                         result = .success(try await compute(item, local: own))
+                    } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+                        result = .failure(BlendAnalysisError.tooBig)
                     } catch {
                         result = .failure(error)
                     }
                     await MainActor.run { done(result) }
                 }
             },
-            save: { analysis in
-                Task.detached(priority: .utility) { BlendAnalysisFiles.write(analysis, in: dir) }
-            }
+            save: { analysis, work, done in
+                work.task = Task.detached(priority: .utility) {
+                    BlendAnalysisFiles.write(analysis, in: dir)
+                    await MainActor.run { done() }
+                }
+            },
+            limited: { limited }
         )
     }
 
     nonisolated static func compute(_ track: Track, local: URL?) async throws -> BlendAnalysis {
+        try Task.checkCancellation()
+        if BlendAnalysisFiles.isTooLong(track.durationMs) { throw BlendAnalysisError.tooLong }
         if let local { return try await analyze(file: local, ref: track.ref) }
         if OfflineFlag.isOn { throw BlendAnalysisError.offline }
-        if BlendAnalysisFiles.isTooLong(track.durationMs) { throw BlendAnalysisError.tooLong }
         let playable = try await MusicCore.shared.playable(track)
+        try Task.checkCancellation()
         switch BlendAnalysisFetch.of(playable.source, ref: track.ref) {
         case .local(let url):
             return try await analyze(file: url, ref: track.ref)
@@ -153,7 +169,8 @@ enum BlendAnalysisStore {
     /// Анализ уже есть, а склеенного файла нет — только склеить, для игры. HLS ли трек, говорит сервис:
     /// прямой файл и так играет через `AudioTap`, склеивать нечего.
     nonisolated static func prefetchStitch(_ track: Track) async {
-        guard let playable = try? await MusicCore.shared.playable(track),
+        guard !Task.isCancelled, let playable = try? await MusicCore.shared.playable(track),
+              !Task.isCancelled,
               BlendAnalysisFetch.of(playable.source, ref: track.ref) == .stitch else { return }
         _ = try? await stitched(track.ref)
     }
@@ -162,6 +179,7 @@ enum BlendAnalysisStore {
     nonisolated static func stitched(_ ref: String) async throws -> URL {
         let temp = try await stitch(ref)
         do {
+            try Task.checkCancellation()
             return try BlendStitchCache.shared.put(ref, file: temp)
         } catch {
             try? FileManager.default.removeItem(at: temp)
@@ -172,55 +190,53 @@ enum BlendAnalysisStore {
     /// HLS SoundCloud → временный файл: источник и склейка — те же, что у «Скачать» (там прямой mp3 и
     /// Яндекс-двойник идут первыми, HLS — последним).
     private nonisolated static func stitch(_ ref: String) async throws -> URL {
-        let fetcher = CoreDownloadFetcher()
+        try Task.checkCancellation()
+        let fetcher = CoreDownloadFetcher(maxBytes: Int64(BlendAnalysisFiles.maxDownloadBytes))
         let source = try await MusicCore.shared.downloadSource(ref)
+        try Task.checkCancellation()
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("blend-\(UUID().uuidString).\(source.fileExtension)")
-        try await fetcher.fetch(source, to: file) { _ in }
-        if OfflineFlag.isOn {
+        do {
+            try await fetcher.fetch(source, to: file) { _ in }
+            try Task.checkCancellation()
+            if OfflineFlag.isOn { throw BlendAnalysisError.offline }
+            let size = try DownloadBody.size(file)
+            guard size <= BlendAnalysisFiles.maxDownloadBytes else { throw BlendAnalysisError.tooBig }
+            return file
+        } catch {
             try? FileManager.default.removeItem(at: file)
-            throw BlendAnalysisError.offline
+            throw error
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
-        guard size <= BlendAnalysisFiles.maxDownloadBytes else {
-            try? FileManager.default.removeItem(at: file)
-            throw BlendAnalysisError.tooBig
-        }
-        return file
     }
 
     private nonisolated static func download(_ url: URL) async throws -> URL {
         if OfflineFlag.isOn { throw BlendAnalysisError.offline }
-        let request = URLRequest(url: url)
-        let session = URLSession(configuration: Net.configuration())
-        defer { session.finishTasksAndInvalidate() }
-        let (file, response) = try await session.download(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            try? FileManager.default.removeItem(at: file)
-            throw URLError(.badServerResponse)
-        }
-        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
-        guard size <= BlendAnalysisFiles.maxDownloadBytes else {
-            try? FileManager.default.removeItem(at: file)
-            throw BlendAnalysisError.tooBig
-        }
-        // у временного файла загрузки нет расширения — AVAsset без него формат не угадывает
+        // Общая нефоновая сессия прерывает передачу по лимиту и по отмене Task.
         let ext = url.pathExtension.isEmpty ? "mp3" : url.pathExtension
         let named = FileManager.default.temporaryDirectory.appendingPathComponent("blend-\(UUID().uuidString).\(ext)")
-        try FileManager.default.moveItem(at: file, to: named)
-        return named
+        do {
+            try await FileDownloader.segments.download(URLRequest(url: url), to: named,
+                                                       maxBytes: Int64(BlendAnalysisFiles.maxDownloadBytes)) { _ in }
+            try Task.checkCancellation()
+            return named
+        } catch {
+            try? FileManager.default.removeItem(at: named)
+            throw error
+        }
     }
 
     /// Файл → моно 11025 Гц → анализ.
     nonisolated static func analyze(file: URL, ref: String) async throws -> BlendAnalysis {
+        try Task.checkCancellation()
         let mono = try await decodeMono(file)
         guard !mono.isEmpty else { throw BlendAnalysisError.decode }
-        return BlendAnalyzer.analyze(mono, ref: ref)
+        return try BlendAnalyzer.analyze(mono, ref: ref) { try Task.checkCancellation() }
     }
 
     private nonisolated static func decodeMono(_ file: URL) async throws -> [Float] {
         let asset = AVURLAsset(url: file)
         guard let audio = try await asset.loadTracks(withMediaType: .audio).first else { throw BlendAnalysisError.decode }
+        try Task.checkCancellation()
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: audio, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -234,31 +250,31 @@ enum BlendAnalysisStore {
         guard reader.canAdd(output) else { throw BlendAnalysisError.decode }
         reader.add(output)
         guard reader.startReading() else { throw BlendAnalysisError.decode }
-        var left: [Float] = []
-        var right: [Float] = []
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        let limit = BlendAnalysisFiles.maxDurationMs / 1000 * BlendAnalyzer.sampleRate
+        var mono: [Float] = []
         while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
             guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
             let bytes = CMBlockBufferGetDataLength(block)
+            guard bytes / (2 * MemoryLayout<Float>.size) <= limit - mono.count else { throw BlendAnalysisError.tooLong }
             var frame = [Float](repeating: 0, count: bytes / MemoryLayout<Float>.size)
             let status = frame.withUnsafeMutableBytes { raw -> OSStatus in
                 guard let base = raw.baseAddress else { return kCMBlockBufferBadCustomBlockSourceErr }
                 return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: raw.count, destination: base)
             }
             guard status == kCMBlockBufferNoErr else { throw BlendAnalysisError.decode }
-            deinterleave(frame, left: &left, right: &right)
+            appendMono(frame, to: &mono)
         }
+        try Task.checkCancellation()
         guard reader.status == .completed else { throw BlendAnalysisError.decode }
-        return BlendAnalyzer.toMono([left, right])
+        return mono
     }
 
-    /// LRLR… → два канала (хвост без пары отбрасывается).
-    nonisolated static func deinterleave(_ frame: [Float], left: inout [Float], right: inout [Float]) {
-        let pairs = frame.count / 2
-        left.reserveCapacity(left.count + pairs)
-        right.reserveCapacity(right.count + pairs)
-        for i in 0..<pairs {
-            left.append(frame[2 * i])
-            right.append(frame[2 * i + 1])
+    /// Усредняем блок сразу. Две дополнительные копии всей записи в памяти не нужны.
+    nonisolated static func appendMono(_ frame: [Float], to mono: inout [Float]) {
+        for i in 0..<(frame.count / 2) {
+            mono.append(Float((Double(frame[2 * i]) + Double(frame[2 * i + 1])) / 2))
         }
     }
 }

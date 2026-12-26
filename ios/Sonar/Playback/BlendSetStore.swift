@@ -82,7 +82,7 @@ final class BlendSetStore {
 
     func close() {
         seq += 1
-        // ещё не начатые анализы этого сета больше не нужны (идущие доработают)
+        // Общие с плеером запросы доработают даже после закрытия сета.
         if !tracks.isEmpty { hub.cancel(tracks.map(\.ref)) }
         tracks = []
         found = [:]

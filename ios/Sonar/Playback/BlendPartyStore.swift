@@ -52,6 +52,7 @@ final class BlendPartyStore {
     }
 
     func end() {
+        if !tracks.isEmpty { hub.endParty(Set(tracks.keys)) }
         title = nil
         order = nil
         tracks = [:]

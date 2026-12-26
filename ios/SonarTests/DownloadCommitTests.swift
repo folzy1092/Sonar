@@ -169,6 +169,14 @@ final class DownloadCommitTests: XCTestCase {
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: dir.path).contains { $0.hasSuffix(".part") })
     }
 
+    func testAnalysisByteBudgetWithUnknownAndAdvertisedLength() {
+        XCTAssertTrue(DownloadBody.withinLimit(nil, received: 65, expected: 80))
+        XCTAssertTrue(DownloadBody.withinLimit(64, received: 64, expected: -1))
+        XCTAssertFalse(DownloadBody.withinLimit(64, received: 65, expected: -1))
+        XCTAssertFalse(DownloadBody.withinLimit(64, received: 1, expected: 65))
+        XCTAssertTrue(DownloadBody.withinLimit(64, received: 64, expected: 64))
+    }
+
     func testDirectAndSegmentLengthRules() throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

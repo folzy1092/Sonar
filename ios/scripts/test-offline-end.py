@@ -77,7 +77,7 @@ beginLoad=load.split('let token = loadToken',1)[1].split('if !fresh',1)[0].strip
 swift=r'''
 import Foundation
 @MainActor enum OfflineFlag {static var isOn=true}
-@MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){}}
+@MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){};func stopFollowing(){}}
 @MainActor final class InstalledBuildAccess {static let shared=InstalledBuildAccess();var permitsUse=true}
 @MainActor final class RemoteControl {static let shared=RemoteControl();var isActive=false}
 struct Tag { init(_ s:StaticString,_ n:Int){}; init(_ s:StaticString,fixed:StaticString){} }

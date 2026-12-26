@@ -1,9 +1,10 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import Sonar
 
 // Файлы анализа сведения (docs/BLEND.md §4.1): разные ref — разные имена, запись читается обратно, чужой ref в
-// файле не подхватывается, разбор LRLR на каналы, откуда брать звук (HLS SoundCloud — склейкой), предел длины.
+// файле не подхватывается, сведение LRLR в моно, откуда брать звук (HLS SoundCloud — склейкой), предел длины.
 
 final class BlendAnalysisStoreTests: XCTestCase {
     private func sample(_ ref: String) -> BlendAnalysis {
@@ -108,9 +109,12 @@ final class BlendAnalysisStoreTests: XCTestCase {
         XCTAssertTrue(BlendAnalysisFiles.write(old, in: dir))
         var complete: (@MainActor (Result<BlendAnalysis, Error>) -> Void)?
         let q = BlendAnalyzeQueue(deps: BlendAnalyzeDeps(
-            load: { refs, done in done(BlendAnalysisFiles.read(refs, in: dir)) },
-            compute: { _, done in complete = done },
-            save: { XCTAssertTrue(BlendAnalysisFiles.write($0, in: dir)) }
+            load: { refs, _, done in done(BlendAnalysisFiles.read(refs, in: dir)) },
+            compute: { _, _, done in complete = done },
+            save: { map, _, done in
+                XCTAssertTrue(BlendAnalysisFiles.write(map, in: dir))
+                done()
+            }
         ))
         q.request(ref)
         XCTAssertEqual(q.peek(ref), old)
@@ -126,12 +130,47 @@ final class BlendAnalysisStoreTests: XCTestCase {
         XCTAssertEqual(BlendAnalysisFiles.read([ref], in: dir)[ref], current)
     }
 
-    func testDeinterleaveDropsUnpairedTail() {
-        var left: [Float] = [9]
-        var right: [Float] = [8]
-        BlendAnalysisStore.deinterleave([1, 2, 3, 4, 5], left: &left, right: &right)
-        XCTAssertEqual(left, [9, 1, 3])
-        XCTAssertEqual(right, [8, 2, 4])
+    func testMonoDropsUnpairedTail() {
+        var mono: [Float] = [9]
+        BlendAnalysisStore.appendMono([1, 2, 3, 4, 5], to: &mono)
+        XCTAssertEqual(mono, [9, 1.5, 3.5])
+    }
+
+    @MainActor
+    func testNativeFileAnalysisAndCancelledFileWrite() async throws {
+        let dir = tempDir()
+        defer { BlendAnalysisFiles.clear(in: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("synthetic.wav")
+        do {
+            let rate = BlendAnalyzer.sampleRate
+            let fmt = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2))
+            let count = AVAudioFrameCount(rate * 4)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: count))
+            buffer.frameLength = count
+            let channels = try XCTUnwrap(buffer.floatChannelData)
+            for i in 0..<Int(count) {
+                let pulse = Float(0.5 * sin(2 * Double.pi * 75 * Double(i) / Double(rate)))
+                channels[0][i] = pulse
+                channels[1][i] = pulse / 2
+            }
+            let writer = try AVAudioFile(forWriting: file, settings: fmt.settings)
+            try writer.write(from: buffer)
+        }
+        let a = try await BlendAnalysisStore.analyze(file: file, ref: "fixture")
+        XCTAssertEqual(a.durationMs, 4000, accuracy: 2)
+        XCTAssertTrue(a.usable(for: "fixture"))
+        let cancelled = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await BlendAnalysisStore.analyze(file: file, ref: "fixture")
+                return false
+            } catch is CancellationError {
+                return !BlendAnalysisFiles.write(a, in: dir)
+            } catch { return false }
+        }.value
+        XCTAssertTrue(cancelled)
+        XCTAssertTrue(BlendAnalysisFiles.read(["fixture"], in: dir).isEmpty)
     }
 
     func testFetchRoutesBySource() {

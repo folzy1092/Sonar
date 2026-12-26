@@ -41,9 +41,12 @@ final class PlaybackEngine {
             // При повторе всей очереди даже добавление в конец меняет следующий трек после последнего.
             preloadLease.invalidateUnless { preloadTargetMatches($0, ref: $1) }
             if let next = preloaded, !preloadTargetMatches(next.pos, ref: next.ref) { dropPreload() }
+            pruneAnalysis()
         }
     }
-    private(set) var pos = 0
+    private(set) var pos = 0 {
+        didSet { if pos != oldValue { pruneAnalysis() } }
+    }
     /// Откуда играем: «Любимые», «Поиск», название плейлиста.
     private(set) var contextTitle = ""
     private(set) var isPlaying = false
@@ -1375,6 +1378,7 @@ final class PlaybackEngine {
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
         logMarkedAction("pause")
+        BlendAnalysisHub.shared.stopFollowing()
         stopOutputWatch()
         Journal.shared.action(.pause)
         loadIntent = .paused
@@ -1573,6 +1577,7 @@ final class PlaybackEngine {
     func cycleRepeat() {
         touch()
         repeatMode = repeatMode.next
+        pruneAnalysis()
         dropPreload()
         saveSnapshot(force: true)
     }
@@ -2808,6 +2813,7 @@ final class PlaybackEngine {
         }
         guard let target else {
             // очередь кончилась
+            BlendAnalysisHub.shared.stopFollowing()
             player.pause()
             seek(to: 0)
             queueEnded = true
@@ -3680,6 +3686,7 @@ final class PlaybackEngine {
 
     /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
     private func dropQueueInMemory() {
+        BlendAnalysisHub.shared.stopFollowing()
         roomReturn = nil
         resumedRoomSelection = nil
         roomRate = nil
@@ -3813,24 +3820,39 @@ extension PlaybackEngine: BlendHost {
         decks.first { $0.items().contains { $0 === item } } ?? player
     }
 
+    /// Мутации очереди и переход на другой слот могут опередить ближайший тик
+    /// или прийти, когда плеер на паузе. Пока только снимаем ненужные запросы.
+    private func pruneAnalysis() {
+        func ref(_ i: Int) -> String? {
+            guard order.indices.contains(i), tracks.indices.contains(order[i]) else { return nil }
+            return tracks[order[i]].ref
+        }
+        let hub = BlendAnalysisHub.shared
+        guard loopMode != .one, let current = ref(pos) else { return hub.stopFollowing() }
+        hub.follow(current, next: ref(pos + 1), requestNew: false)
+    }
+
     /// Тик текущего трека → контроллер. true — переход ведёт сведение.
     fileprivate func considerBlend(seconds: Double) -> Bool {
-        guard let track = current, loopMode != .one else { return false }
+        let hub = BlendAnalysisHub.shared
+        guard let track = current, loopMode != .one else {
+            hub.stopFollowing()
+            return false
+        }
         let primary: any BlendDeckControl
         if let rendered { primary = rendered }
         else if let currentItem { primary = blendDeck(for: currentItem, on: player, hls: isHLS) }
         else { return false }
         BlendPartyStore.shared.step()
-        let next = upNext.first?.ref
+        let upcoming = order.indices.contains(pos + 1) ? tracks[order[pos + 1]] : nil
+        let next = upcoming?.ref
         let on = blendOn
-        if on {
-            // анализ текущего и следующего — заранее, к моменту перехода он уже готов
-            let hub = BlendAnalysisHub.shared
-            // Очередь отличает готовую карту от предыдущей версии, доступной до обновления.
-            hub.request(track.ref)
-            if let next { hub.request(next) }
+        if on && sleep?.isEndOfTrack != true {
+            hub.follow(track.ref, next: next)
             // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек B играл файл, а не HLS
-            if let upcoming = upNext.first { hub.prefetchStitch(upcoming) }
+            if let upcoming { hub.prefetchStitch(upcoming) }
+        } else {
+            hub.stopFollowing()
         }
         return blend.consider(BlendConsider(
             a: track.ref, b: next,
@@ -4009,10 +4031,8 @@ extension PlaybackEngine: BlendHost {
     }
 
     func analysis(_ ref: String) -> BlendAnalysis? {
-        let hub = BlendAnalysisHub.shared
-        if let found = hub.peek(ref) { return found }
-        hub.request(ref)
-        return nil
+        // Пара уже запрошена в considerBlend. Не превращать её в ручной запрос редактора.
+        BlendAnalysisHub.shared.peek(ref)
     }
 
     func sound(_ ref: String) -> BlendSound {

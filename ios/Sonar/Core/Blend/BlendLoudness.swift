@@ -51,13 +51,15 @@ enum BlendLoudness {
     }
 
     /// Биквад по отсчётам. Как на ПК: выход хранится во `Float`, а состояние `y1`/`y2` — в `Double`.
-    private static func filter(_ x: [Float], _ q: Biquad) -> [Float] {
+    private static func filter(_ x: [Float], _ q: Biquad, check: () throws -> Void) rethrows -> [Float] {
+        try check()
         var y = [Float](repeating: 0, count: x.count)
         var x1 = 0.0
         var x2 = 0.0
         var y1 = 0.0
         var y2 = 0.0
         for i in 0..<x.count {
+            if i.isMultiple(of: 16384) { try check() }
             let xi = Double(x[i])
             let v = q.b0 * xi + q.b1 * x1 + q.b2 * x2 - q.a1 * y1 - q.a2 * y2
             x2 = x1
@@ -75,12 +77,18 @@ enum BlendLoudness {
 
     /// Интегральная громкость моно 11 025 Гц, ~LUFS с точностью 0.1.
     static func loudness(of mono: [Float]) -> Double {
-        let k = filter(filter(mono, highShelf(shelfHz, db: shelfDb, q: shelfQ)), highPass(hpfHz, q: hpfQ))
+        loudness(of: mono, check: {})
+    }
+
+    static func loudness(of mono: [Float], check: () throws -> Void) rethrows -> Double {
+        let k = try filter(filter(mono, highShelf(shelfHz, db: shelfDb, q: shelfQ), check: check),
+                           highPass(hpfHz, q: hpfQ), check: check)
         let block = BlendMath.jsRoundInt((blockMs / 1000) * sampleRate)
         let step = BlendMath.jsRoundInt((stepMs / 1000) * sampleRate)
         var blocks: [Double] = []
         var start = 0
         while start + block <= k.count {
+            try check()
             var s = 0.0
             for i in start..<(start + block) { s += Double(k[i]) * Double(k[i]) }
             let ms = s / Double(block)

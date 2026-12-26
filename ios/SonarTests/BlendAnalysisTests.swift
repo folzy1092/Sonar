@@ -255,6 +255,24 @@ final class BlendAnalysisTests: XCTestCase {
         XCTAssertEqual(BlendAnalyzer.toMono([]), [])
     }
 
+    func testCancelledWorkStopsInsideSpectrogramTempoAndLoudness() {
+        let x = [Float](repeating: 0, count: 2 * BlendAnalyzer.sampleRate)
+        var checks = 0
+        func stop() throws {
+            checks += 1
+            if checks == 3 { throw CancellationError() }
+        }
+        XCTAssertThrowsError(try BlendAnalyzer.analyze(x, ref: "a", check: stop)) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(checks, 3)
+        checks = 0
+        let frames = BlendFeatures.frames(of: x)
+        XCTAssertThrowsError(try BlendTempo.grid(frames, startMs: 0, endMs: 2000, check: stop))
+        XCTAssertEqual(checks, 3)
+        checks = 0
+        XCTAssertThrowsError(try BlendLoudness.loudness(of: x, check: stop))
+        XCTAssertEqual(checks, 3)
+    }
+
     func testJsRoundMatchesMathRound() {
         XCTAssertEqual(BlendMath.jsRound(2.5), 3)
         XCTAssertEqual(BlendMath.jsRound(-2.5), -2)

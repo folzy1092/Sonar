@@ -110,6 +110,12 @@ enum StoredAudio: String, Sendable {
 }
 
 enum DownloadBody {
+    /// Необязательный бюджет конкретной загрузки. Неизвестная длина проверяется по мере записи.
+    static func withinLimit(_ limit: Int64?, received: Int64, expected: Int64) -> Bool {
+        guard let limit else { return true }
+        return received <= limit && expected <= limit
+    }
+
     static func size(_ file: URL) throws -> Int64 {
         guard let bytes = AudioFileStamp(path: file.path)?.bytes, bytes > 0 else {
             throw URLError(.zeroByteResource)
@@ -614,6 +620,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
     private struct Job {
         let destination: URL
+        let maxBytes: Int64?
         let progress: @Sendable (Double) -> Void
         let continuation: CheckedContinuation<Void, Error>
         var failure: Error?
@@ -644,7 +651,9 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         }
     }
 
-    func download(_ request: URLRequest, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    func download(_ request: URLRequest, to destination: URL, maxBytes: Int64? = nil,
+                  progress: @escaping @Sendable (Double) -> Void) async throws {
+        if let maxBytes, maxBytes <= 0 { throw URLError(.dataLengthExceedsMaximum) }
         if OfflineFlag.isOn {
             OfflineFlag.noteBlocked()
             throw URLError(.notConnectedToInternet)
@@ -655,7 +664,8 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
                 let task = session.downloadTask(with: request)
-                jobs[task.taskIdentifier] = Job(destination: destination, progress: progress, continuation: continuation)
+                jobs[task.taskIdentifier] = Job(destination: destination, maxBytes: maxBytes,
+                                                progress: progress, continuation: continuation)
                 lock.unlock()
                 task.resume()
                 handle.set(task)
@@ -707,7 +717,15 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard totalBytesExpectedToWrite > 0, let job = job(downloadTask.taskIdentifier) else { return }
+        guard let job = job(downloadTask.taskIdentifier) else { return }
+        guard DownloadBody.withinLimit(job.maxBytes, received: totalBytesWritten, expected: totalBytesExpectedToWrite) else {
+            lock.lock()
+            jobs[downloadTask.taskIdentifier]?.failure = URLError(.dataLengthExceedsMaximum)
+            lock.unlock()
+            downloadTask.cancel()
+            return
+        }
+        guard totalBytesExpectedToWrite > 0 else { return }
         job.progress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
     }
 
@@ -718,6 +736,9 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         do {
             let range = downloadTask.originalRequest?.value(forHTTPHeaderField: "Range") != nil
             try DownloadBody.validate(location, response: downloadTask.response, requestedRange: range)
+            if let limit = job.maxBytes, try DownloadBody.size(location) > limit {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
             try FileManager.default.moveItem(at: location, to: job.destination)
         } catch {
             failure = error
@@ -732,7 +753,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         let job = jobs.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
         guard let job else { return }
-        if let failure = error ?? job.failure {
+        if let failure = job.failure ?? error {
             job.continuation.resume(throwing: failure)
         } else {
             job.continuation.resume()

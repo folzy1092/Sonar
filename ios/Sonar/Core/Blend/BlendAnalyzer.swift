@@ -29,14 +29,25 @@ enum BlendAnalyzer {
 
     /// Анализ моно-сигнала, уже приведённого к 11 025 Гц.
     static func analyze(_ mono: [Float], ref: String) -> BlendAnalysis {
+        analyze(mono, ref: ref, check: {})
+    }
+
+    /// Снятие запроса прекращает проход даже по длинному локальному файлу.
+    static func analyze(_ mono: [Float], ref: String, check: () throws -> Void) rethrows -> BlendAnalysis {
+        try check()
         let durationMs = BlendMath.jsRound((Double(mono.count) / Double(sampleRate)) * 1000)
-        let frames = BlendFeatures.frames(of: mono)
+        let frames = try BlendFeatures.frames(of: mono, check: check)
+        try check()
         let (startMs, endMs) = BlendFeatures.silenceBounds(frames, durationMs: durationMs)
-        let grid = BlendTempo.grid(frames, startMs: startMs, endMs: endMs)
+        let grid = try BlendTempo.grid(frames, startMs: startMs, endMs: endMs, check: check)
+        try check()
         let downbeat = BlendTempo.downbeat(frames, grid: grid, endMs: endMs)
         let starts = BlendStructure.barStarts(grid, downbeat: downbeat, endMs: endMs)
         let (bars, chroma) = BlendStructure.barFeatures(frames, starts: starts, barMs: Double(beatsPerBar) * grid.beatMs)
+        try check()
         let (key, keyConf) = BlendKey.key(frames, startMs: startMs, endMs: endMs)
+        let loudness = try BlendLoudness.loudness(of: mono, check: check)
+        try check()
         return BlendAnalysis(
             version: blendAnalysisVersion,
             ref: ref,
@@ -51,7 +62,7 @@ enum BlendAnalyzer {
             gridStable: grid.gridStable,
             key: key,
             keyConf: keyConf,
-            loudness: BlendLoudness.loudness(of: mono),
+            loudness: loudness,
             bars: bars,
             phrases: BlendStructure.phrases(bars, chroma: chroma)
         )
