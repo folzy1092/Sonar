@@ -1,5 +1,9 @@
 // Польский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Оставить повторы из источника': 'Zachowaj powtórzenia ze źródła',
+  'Убрать повторы из источника': 'Pomiń powtórzenia ze źródła',
+  'Для разных треков выбрана одна версия. Проверь совпадение.': 'Różne utwory mają tę samą wersję. Sprawdź dopasowanie.',
+  'Проверь совпадения — {n}': 'Dopasowania do sprawdzenia — {n}',
   'Выбери файл для этой записи': 'Wybierz plik dla tego utworu',
   'Связь с файлом восстановлена': 'Ponownie połączono z plikiem',
   'Файл изменился. Обнови список файлов.': 'Plik się zmienił. Odśwież listę plików.',

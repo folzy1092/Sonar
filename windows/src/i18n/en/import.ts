@@ -1,6 +1,10 @@
 // Импорт плейлиста по ссылке (этап 5 NEXT_PROMPT): pages/ImportPage, всплывашка в Медиатеке, ссылка в
 // поиске; ошибки Rust services/import.rs, import_link.rs, providers/apple.rs.
 export default {
+  'Оставить повторы из источника': 'Keep source repeats',
+  'Убрать повторы из источника': 'Skip source repeats',
+  'Для разных треков выбрана одна версия. Проверь совпадение.': 'Different tracks share one match. Check the selection.',
+  'Проверь совпадения — {n}': 'Matches to review — {n}',
   'Выбери файл для этой записи': 'Choose a file for this track',
   'Связь с файлом восстановлена': 'File linked again',
   'Файл изменился. Обнови список файлов.': 'The file changed. Refresh the file list.',

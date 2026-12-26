@@ -34,8 +34,8 @@
   const head = $derived(job.state.head)
   const summary = $derived(job.summary)
   const unread = $derived(unreadCount(job.state))
-  const selection = $derived(job.running ? null : importSelection(job.state))
-  const uniqueCount = $derived(selection?.tracks.length ?? null)
+  const selection = $derived(job.running ? null : importSelection(job.state, job.keepRepeats))
+  const uniqueCount = $derived(selection ? summary.matched - selection.repeats.size : null)
   let sourceOffset = $state(0)
   let missingOffset = $state(0)
   const sourcePage = $derived(importPage(summary.total, sourceOffset))
@@ -174,6 +174,9 @@
     {#if uniqueCount !== null && uniqueCount < summary.matched}
       <p class="hint">{t('Уникальных треков — {n}.', { n: uniqueCount })}</p>
     {/if}
+    {#if selection && selection.ambiguous.size}
+      <p class="hint">{t('Проверь совпадения — {n}', { n: selection.ambiguous.size })}</p>
+    {/if}
     {#if !job.saved && job.changed}<p role="status" class="hint">{t('Источник изменился. Проверь список перед импортом.')}</p>{/if}
     {#if job.checkpointError}<p role="status" class="hint">{t('Не удалось сохранить ход импорта. Не закрывай приложение до завершения.')}</p>{/if}
     {#if job.retryError}<p role="status" class="hint">{job.retryError}</p>{/if}
@@ -182,6 +185,11 @@
       <div class="sum-top paging">
         {#if editable && !offline.on && summary.missing.length}
           <button class="btn playlist-btn ghost press" onclick={() => { editing = undefined; void job.retryMissing() }}>{t('Повторить для ненайденных')}</button>
+        {/if}
+        {#if selection && selection.repeats.size > selection.ambiguous.size && !job.saved}
+          <button class="btn playlist-btn ghost press" disabled={!editable} onclick={() => job.toggleRepeats()}>
+            {job.keepRepeats ? t('Убрать повторы из источника') : t('Оставить повторы из источника')}
+          </button>
         {/if}
         <button class="btn playlist-btn ghost press" onclick={exportReport}>{t('Отчёт без личных данных (CSV)')}</button>
       </div>
@@ -252,8 +260,10 @@
             <span class="title">{tr.title}</span>
             <span class="artist">{tr.artist}</span>
             {#if job.state.manual?.[i]}<small>{t('Выбрано вручную')}</small>{/if}
-            {#if job.review && !job.saved && step?.track && repeat === undefined}
-              <small>{job.review.additions.has(step.track.ref) ? t('Новые треки') : job.review.included.has(step.track.ref) ? t('Уже в плейлисте') : t('Вне лимита переноса')}</small>
+            {#if selection?.ambiguous.has(i)}
+              <small>{t('Для разных треков выбрана одна версия. Проверь совпадение.')}</small>
+            {:else if job.review && !job.saved && step?.track && (repeat === undefined || job.keepRepeats)}
+              <small>{job.review.additions.has(i) ? t('Новые треки') : job.review.included.has(i) ? t('Уже в плейлисте') : t('Вне лимита переноса')}</small>
             {/if}
             {#if repeat !== undefined}<small>{t('Повтор строки {n}', { n:repeat + 1 })}</small>{/if}
           </div>

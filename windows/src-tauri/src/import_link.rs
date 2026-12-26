@@ -91,7 +91,7 @@ pub fn import_cancel(job: String) {
 /// Сохранить найденное смешанным плейлистом. `source` — `head.source` (ref или адрес страницы):
 /// тот же источник второй раз не создаёт копию, а дописывает в прежний плейлист новые треки.
 #[tauri::command]
-pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String, stamp: Option<String>) -> Result<Playlist, String> {
+pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String, stamp: Option<String>, keep_repeats: Option<bool>) -> Result<Playlist, String> {
   let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
   if name.is_empty() {
     return Err("Назови плейлист".into());
@@ -101,7 +101,7 @@ pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Ve
   }
   if let Some(stamp) = stamp {
     return scoped_db(&db,&scope_token,|store,owner,current| {
-      let id = store.import_reviewed(&scope_token,current,Some(&source),&name,&tracks,Some((owner,&stamp)))?;
+      let id = store.import_reviewed(&scope_token,current,Some(&source),&name,&tracks,Some((owner,&stamp,keep_repeats.unwrap_or(false))))?;
       store.playlist(&id)?.ok_or_else(||anyhow::anyhow!("import_changed"))
     });
   }
@@ -298,9 +298,9 @@ fn scoped_db<T>(db:&Db, token:&str, run:impl FnOnce(&mut crate::store::Store,&st
 }
 
 #[tauri::command]
-pub fn import_preview(db:State<'_,Db>, scope_token:String, source:String, tracks:Vec<Track>)
+pub fn import_preview(db:State<'_,Db>, scope_token:String, source:String, tracks:Vec<Track>, keep_repeats:Option<bool>)
     -> Result<crate::store::import_history::ImportPreview,String> {
-  scoped_db(&db,&scope_token,|store,_,_|store.preview_import(&source,&tracks))
+  scoped_db(&db,&scope_token,|store,_,_|store.preview_import(&source,&tracks,keep_repeats.unwrap_or(false)))
 }
 
 #[tauri::command]

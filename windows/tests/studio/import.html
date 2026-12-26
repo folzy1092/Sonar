@@ -16,12 +16,14 @@ window.audit = { attempts:0 }
 mockIPC((cmd, args)=>{
   if(cmd==='all_settings') return {'general.language':'ru','appearance.mode':'dark'}
   if (cmd==='import_preview') {
+    audit.preview = {refs: args.tracks.map(t=>t.ref), repeats: args.keepRepeats}
     audit.plan = {stamp:'verified-1',playlist:'pl',added:args.tracks.slice(1).map((_,i)=>i+1)}
     return audit.plan
   }
   if (cmd==='import_create') {
     if (args.stamp!==audit.plan.stamp || audit.race) throw new Error('Источник изменился. Проверь список перед импортом.')
     audit.created = args.tracks.map(t=>t.ref)
+    audit.kept = args.keepRepeats
     return {id:'pl',source_ref:head.source,name:'Demo',track_count:args.tracks.length,covers:[],collaborators:[]}
   }
   if (cmd==='playlists') return []
@@ -53,7 +55,8 @@ mockIPC((cmd, args)=>{
   if(cmd==='import_retry') {
     audit.indices = args.rows.map(row=>row[0])
     if(++audit.attempts===1) throw new Error('DEMO-RETRY')
-    return args.rows.map(([index,t])=>({index,status:'found',track:make('ym:'+(index+100),t.title)}))
+    return args.rows.map(([index,t])=>({index,status:'found',track:
+      make('ym:'+((audit.saved?.tracks.length === 151 && [64,65].includes(index) ? 2 : index)+100),t.title)}))
   }
   return null
 },{shouldMockEvents:true})

@@ -265,8 +265,8 @@ class PlaylistStore(
     fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? =
         createPlaylist(name, tracks, sourceRef, keepOccurrences = false)
 
-    internal fun createImported(name: String, tracks: List<Track>, sourceRef: String?): String? =
-        createPlaylist(name, tracks, sourceRef, keepOccurrences = false, imported = true)
+    internal fun createImported(name: String, tracks: List<Track>, sourceRef: String?, keepRepeats: Boolean = false): String? =
+        createPlaylist(name, tracks, sourceRef, keepOccurrences = keepRepeats, imported = true)
 
     /** Записать приватность до того, как новый список увидят наблюдатели и синхронизация. */
     internal fun createPrivate(name: String, tracks: List<Track>, hide: (String) -> Boolean): String? =
@@ -285,8 +285,8 @@ class PlaylistStore(
             val stamp = now()
             val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
             val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
-            if (keepOccurrences) histories[id] = PlaylistHistory(profile, created.entryIds())
-            if (imported) receipts[id] = ImportReceipt(profile, sourceRef, stamp, list.mapTo(linkedSetOf()) { it.ref })
+            if (keepOccurrences || imported) histories[id] = PlaylistHistory(profile, created.entryIds(), importedRepeats = imported && keepOccurrences)
+            if (imported) receipts[id] = ImportReceipt(profile, sourceRef, stamp, list.mapTo(linkedSetOf()) { it.ref }, entries = histories[id]?.ids?.toSet())
             playlistsFlow.value = listOf(created) + playlistsFlow.value
             save()
         }
@@ -302,7 +302,7 @@ class PlaylistStore(
         val profile = importProfile()
         return synchronized(lock) {
             histories[list.id]?.takeIf {
-                it.profile == profile && it.versions.isNotEmpty() && it.ids.size == list.tracks.size && playlist(list.id) == list
+                it.profile == profile && (it.versions.isNotEmpty() || it.importedRepeats) && it.ids.size == list.tracks.size && playlist(list.id) == list
             }?.ids
         }
     }
@@ -345,7 +345,7 @@ class PlaylistStore(
             )
             val history = current.adding(backup).withIds(selected?.ids ?: current.ids)
             val lists = playlistsFlow.value.map { if (it.id == id) next else it }
-            val updated = receipts[id]?.observing(expected, next)
+            val updated = receipts[id]?.observing(expected, next, current.ids, history.ids)
             val snapshot = snapshot().copy(
                 playlists = lists,
                 history = histories + (id to history),
@@ -383,7 +383,9 @@ class PlaylistStore(
             val list = playlist(id) ?: return null
             val receipt = receipts[id] ?: return null
             if (degraded || !receipt.belongsTo(list, profile)) return null
-            ImportUndo(list, receipt)
+            val ids = histories[id]?.ids
+            if (receipt.entries != null && ids?.size != list.tracks.size) return null
+            ImportUndo(list, receipt, ids)
         }
     }
 
@@ -394,18 +396,32 @@ class PlaylistStore(
             val before = preview.before
             val receipt = receipts[before.id] ?: return false
             if (degraded || receipt != preview.receipt || !receipt.belongsTo(before, profile) || playlist(before.id) != before) return false
-            receipts.remove(before.id)
-            playlistsFlow.value = if (preview.removesPlaylist) {
-                histories.remove(before.id)
+            if (histories[before.id]?.ids != preview.ids) return false
+            val nextHistory = histories.toMutableMap()
+            val lists = if (preview.removesPlaylist) {
+                nextHistory.remove(before.id)
                 playlistsFlow.value.filterNot { it.id == before.id }
             } else {
                 val remaining = before.afterRemoval(preview.retained) {
-                    before.tracks.indices.filter { before.tracks[it].ref in receipt.refs && before.tracks[it].ref !in receipt.touched }
+                    preview.removed.sorted()
                 }.copy(sourceRef = null, updatedAt = now())
-                histories[before.id]?.let { histories[before.id] = it.afterEdit(before, remaining) }
+                nextHistory[before.id]?.let { history ->
+                    nextHistory[before.id] = history.withIds(history.ids.filterIndexed { i, _ -> i !in preview.removed })
+                }
                 playlistsFlow.value.map { if (it.id == before.id) remaining else it }
             }
-            save()
+            val next = snapshot().copy(
+                playlists = lists, history = nextHistory.ifEmpty { null },
+                imports = (receipts - before.id).ifEmpty { null },
+            )
+            synchronized(diskLock) {
+                if (!writeSnapshot(next)) return false
+                pendingWrite.set(null)
+            }
+            receipts.remove(before.id)
+            histories.clear()
+            histories.putAll(nextHistory)
+            playlistsFlow.value = lists
         }
         notifyChanged()
         return true
@@ -505,10 +521,11 @@ class PlaylistStore(
             val index = list.indexOfFirst { it.id == id }
             if (index < 0 || skipIf(list[index])) return
             val edited = change(list[index]).copy(updatedAt = now())
-            receipts[id]?.let { receipts[id] = it.observing(list[index], edited) }
+            val previousIds = histories[id]?.ids
             histories[id]?.let {
                 histories[id] = if (updateIds == null) it.afterEdit(list[index], edited) else it.withIds(updateIds(it.ids, edited))
             }
+            receipts[id]?.let { receipts[id] = it.observing(list[index], edited, previousIds, histories[id]?.ids) }
             playlistsFlow.value = list.toMutableList().also { it[index] = edited }
             save()
         }
@@ -572,6 +589,7 @@ class PlaylistStore(
             for (incoming in upsert) {
                 val playlist = incoming.copy(removedSlots = null)
                 val index = list.indexOfFirst { it.id == playlist.id }
+                val previousIds = histories[playlist.id]?.ids
                 val ids = entryIds[playlist.id]
                 if (ids != null && ids.size == playlist.tracks.size && ids.toSet().size == ids.size) {
                     val local = list.getOrNull(index)
@@ -588,7 +606,7 @@ class PlaylistStore(
                     histories[playlist.id]?.let { histories[playlist.id] = it.afterEdit(list[index], playlist) }
                 }
                 if (index >= 0) {
-                    receipts[playlist.id]?.let { receipts[playlist.id] = it.observing(list[index], playlist) }
+                    receipts[playlist.id]?.let { receipts[playlist.id] = it.observing(list[index], playlist, previousIds, histories[playlist.id]?.ids) }
                     list[index] = playlist
                 } else {
                     val at = list.indexOfFirst { it.createdAt < playlist.createdAt }

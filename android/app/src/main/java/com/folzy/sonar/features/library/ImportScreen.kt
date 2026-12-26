@@ -84,9 +84,12 @@ fun ImportScreen(
     val offline by OfflineFlag.state.collectAsState()
     var sourceOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
     var missingOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
-    val repeats = remember(progress.state, progress.running) {
-        if (progress.running) emptyMap() else progress.state.rows().repeats
+    var keepRepeats by remember(session, link, progress.state.head) { mutableStateOf(false) }
+    val rows = remember(progress.state, progress.running, keepRepeats) {
+        if (progress.running) null else progress.state.rows(keepRepeats)
     }
+    val previewUser = SonarApp.account.user
+    val previewCount = DeepAccess.importCap(rows?.tracks?.size ?: 0, SonarDeep.mine(previewUser), FreeTestMode.quotasOn(previewUser))
     val export = rememberReportExport(session)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
@@ -102,7 +105,10 @@ fun ImportScreen(
         var kept = 0
         val quotas = FreeTestMode.quotasOn(user)
         val saved = SonarApp.account.withCurrentOwner(ownerGeneration) {
-            session.importer.save(store, name) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
+            if (progress !== session.importer.progress.value ||
+                previewCount != DeepAccess.importCap(rows?.tracks?.size ?: 0, sub, quotas)
+            ) return@withCurrentOwner null
+            session.importer.save(store, name, keepRepeats) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
         }
         if (!session.isCurrent()) return
         if (saved == null) {
@@ -179,7 +185,11 @@ fun ImportScreen(
                 missingPage = ImportPage.at(screen.summary.missing.size, missingOffset),
                 showSource = { sourceOffset = it },
                 showMissing = { missingOffset = it },
-                repeats = repeats,
+                repeats = rows?.repeats.orEmpty(),
+                ambiguous = rows?.ambiguous.orEmpty(),
+                keepRepeats = keepRepeats,
+                previewCount = previewCount,
+                toggleRepeats = { keepRepeats = !keepRepeats },
                 offline = offline,
                 onResume = {
                     if (session.isCurrent() && !OfflineFlag.isOn && session.importer.progress.value === progress) {
@@ -268,6 +278,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     showSource: (Int) -> Unit,
     showMissing: (Int) -> Unit,
     repeats: Map<Int, Int>,
+    ambiguous: Set<Int>,
+    keepRepeats: Boolean,
+    previewCount: Int,
+    toggleRepeats: () -> Unit,
     offline: Boolean,
     onResume: () -> Unit,
     onRetryMissing: () -> Unit,
@@ -286,6 +300,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
             t("Источник изменился. Проверь список перед импортом."), style = TypeScale.body.style(),
             color = Theme.text, modifier = gutter.padding(top = Sp.s3),
         )
+    }
+    if (!screen.running && screen.savedId == null) item(key = "preview") {
+        Column(gutter.padding(top = Sp.s3), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            if (ambiguous.isNotEmpty()) Text(
+                t("Проверь совпадения — {n}", mapOf("n" to ambiguous.size.toString())),
+                style = TypeScale.small.style(), color = Theme.textSecondary,
+            )
+            if (repeats.size > ambiguous.size) Text(
+                if (keepRepeats) t("Убрать повторы из источника") else t("Оставить повторы из источника"),
+                style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent,
+                modifier = Modifier.pressable(role = Role.Button, onClick = toggleRepeats).padding(vertical = Sp.s3),
+            )
+            Text(
+                t("Будет добавлено треков — {n}", mapOf("n" to previewCount.toString())),
+                style = TypeScale.small.style(), color = Theme.textSecondary,
+            )
+        }
     }
     item(key = "save") { SaveForm(screen, name, onName, onSave, onOpenSaved, gutter) }
     if (!screen.running) item(key = "report") {
@@ -324,6 +355,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
             state.tracks[index], step, screen.running, gutter,
             number = index + 1,
             repeatOf = repeats[index]?.plus(1),
+            ambiguous = index in ambiguous,
             manual = index in state.choices,
             onChoose = if (editable) ({ onChoose(index) }) else null,
         )

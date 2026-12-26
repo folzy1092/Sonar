@@ -14,6 +14,16 @@ final class ImportModel {
     private(set) var runID = UUID()
     private(set) var state = ImportState.empty
     private(set) var report = ImportReport(.empty)
+    private(set) var keepRepeats = false
+    var selectedTracks: [Track] { keepRepeats ? report.includingRepeats : report.tracks }
+    var previewCount: Int {
+        SonarDeep.importCap(selectedTracks.count, SonarDeep.mine(), quotas: SonarDeep.myQuotasOn)
+    }
+
+    func toggleRepeats() {
+        guard !running, savedID == nil, hasLiveImport else { return }
+        keepRepeats.toggle()
+    }
     private var checked = 0
     private var matched = 0
     var summary: ImportSummary {
@@ -217,6 +227,7 @@ final class ImportModel {
         link = ""
         state = .empty
         report = ImportReport(.empty)
+        keepRepeats = false
         error = nil
         savedID = nil
         capped = nil
@@ -271,13 +282,13 @@ final class ImportModel {
         let epoch = accountEpoch
         if let savedID { return savedID }
         guard !running, let head = state.head else { return nil }
-        let all = report.tracks
+        let all = selectedTracks
         guard !all.isEmpty else { return nil }
         let sub = SonarDeep.mine()
         let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = typed.isEmpty ? head.title : typed
-        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source, importRun: runID) {
+        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source, preserveOccurrences: keepRepeats, importRun: runID) {
             epoch == accountEpoch && scope == sourceScope && scope.isCurrent()
         }
         guard epoch == accountEpoch, scope == sourceScope, scope.isCurrent() else { return nil }
@@ -587,7 +598,10 @@ struct ImportScreen: View {
     }
 
     private func saveForm(_ head: ImportHead) -> some View {
-        VStack(spacing: Sp.s3) {
+        let revision = model.report.revision
+        let keep = model.keepRepeats
+        let count = model.previewCount
+        return VStack(spacing: Sp.s3) {
             TextField(head.title, text: $name)
                 .autocorrectionDisabled()
                 .foregroundStyle(Theme.text)
@@ -602,7 +616,26 @@ struct ImportScreen: View {
                     SecondaryButton(title: t("Отменить импорт")) { undo = plan }
                 }
             } else {
-                AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) { save() }
+                if !model.running {
+                    if !model.report.ambiguous.isEmpty {
+                        Text(t("Проверь совпадения — {n}", ["n": String(model.report.ambiguous.count)]))
+                            .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    }
+                    if model.report.includingRepeats.count > model.report.tracks.count {
+                        SecondaryButton(title: keep ? t("Убрать повторы из источника") : t("Оставить повторы из источника")) {
+                            model.toggleRepeats()
+                        }
+                    }
+                    Text(t("Будет добавлено треков — {n}", ["n": String(count)]))
+                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                }
+                AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) {
+                    guard revision == model.report.revision, keep == model.keepRepeats, count == model.previewCount else {
+                        router.say(t("Источник изменился. Проверь список перед импортом."))
+                        return
+                    }
+                    save()
+                }
                     .disabled(model.running || summary.matched == 0)
                     .opacity(model.running || summary.matched == 0 ? 0.5 : 1)
             }
@@ -769,7 +802,10 @@ struct ImportScreen: View {
                     if model.state.manual[index] != nil {
                         Text(t("Выбрано вручную")).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.text)
                     }
-                    if !model.running, let first = model.report.repeats[index] {
+                    if !model.running, model.report.ambiguous.contains(index) {
+                        Text(t("Для разных треков выбрана одна версия. Проверь совпадение."))
+                            .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    } else if !model.running, let first = model.report.repeats[index] {
                         Text(t("Повтор строки {n}", ["n": String(first + 1)]))
                             .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
                     }

@@ -281,7 +281,8 @@ final class PlaylistStore {
             next.remove(at: index)
         } else {
             next[index].tracks = plan.retained
-            next[index].versionKeys = PlaylistVersion.editing(plan.playlist, tracks: next[index].tracks, removing: nil, order: nil)
+            let originalKeys = PlaylistVersion.keys(plan.playlist)
+            next[index].versionKeys = plan.retainedIndices.map { originalKeys[$0] }
             next[index].removedSlots = nil
             next[index].updatedAt = now()
             next[index].sourceRef = nil

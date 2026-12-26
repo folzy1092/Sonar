@@ -374,10 +374,10 @@ object PlaylistImport {
      * Положить [tracks] в новый свой плейлист с источником [source]; источник уже переносили — всё равно новый, старый не
      * трогается (как на iPhone). Нечего класть — null. Название — введённое [name], иначе [title] источника, иначе «Плейлист».
      */
-    fun save(store: PlaylistStore, source: String, title: String, tracks: List<Track>, name: String = ""): ImportSaved? {
+    fun save(store: PlaylistStore, source: String, title: String, tracks: List<Track>, name: String = "", keepRepeats: Boolean = false): ImportSaved? {
         if (tracks.isEmpty()) return null
         val chosen = name.trim().ifEmpty { title.trim() }.ifEmpty { t("Плейлист") }
-        return store.createImported(chosen, tracks, source)?.let { ImportSaved.Created(it) }
+        return store.createImported(chosen, tracks, source, keepRepeats)?.let { ImportSaved.Created(it) }
     }
 
     /**
@@ -621,15 +621,15 @@ class PlaylistImporter(
     }
 
     /** Сохранить найденное; нечего сохранять — null. [cap] — сколько треков взять из найденных (Sonar Deep, `DeepAccess.importCap`). */
-    fun save(store: PlaylistStore, name: String = "", cap: (Int) -> Int = { it }): ImportSaved? {
+    fun save(store: PlaylistStore, name: String = "", keepRepeats: Boolean = false, cap: (Int) -> Int = { it }): ImportSaved? {
         if (!isCurrent() || flow.value.running) return null
         flow.value.saved?.let { return it }
         val state = flow.value.state
         val head = state.head ?: return null
-        val all = PlaylistImport.importTracks(state)
+        val all = state.rows(keepRepeats).tracks
         val kept = all.take(cap(all.size))
         if (!isCurrent()) return null
-        val saved = PlaylistImport.save(store, head.source, head.title, kept, name) ?: return null
+        val saved = PlaylistImport.save(store, head.source, head.title, kept, name, keepRepeats) ?: return null
         flow.update { it.copy(saved = saved) }
         return saved
     }

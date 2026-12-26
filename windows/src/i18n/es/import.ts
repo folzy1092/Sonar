@@ -1,5 +1,9 @@
 // Испанский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Оставить повторы из источника': 'Conservar repeticiones del origen',
+  'Убрать повторы из источника': 'Omitir repeticiones del origen',
+  'Для разных треков выбрана одна версия. Проверь совпадение.': 'Varias pistas tienen la misma versión. Comprueba la coincidencia.',
+  'Проверь совпадения — {n}': 'Coincidencias por revisar — {n}',
   'Выбери файл для этой записи': 'Elige un archivo para esta canción',
   'Связь с файлом восстановлена': 'Archivo vinculado de nuevo',
   'Файл изменился. Обнови список файлов.': 'El archivo cambió. Actualiza la lista de archivos.',

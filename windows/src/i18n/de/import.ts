@@ -1,5 +1,9 @@
 // Немецкий словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Оставить повторы из источника': 'Wiederholungen der Quelle behalten',
+  'Убрать повторы из источника': 'Wiederholungen der Quelle überspringen',
+  'Для разных треков выбрана одна версия. Проверь совпадение.': 'Verschiedene Titel haben denselben Treffer. Bitte prüfe die Auswahl.',
+  'Проверь совпадения — {n}': 'Zu prüfende Treffer — {n}',
   'Выбери файл для этой записи': 'Datei für diesen Titel auswählen',
   'Связь с файлом восстановлена': 'Datei erneut verknüpft',
   'Файл изменился. Обнови список файлов.': 'Die Datei wurde geändert. Aktualisiere die Dateiliste.',

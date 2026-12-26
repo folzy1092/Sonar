@@ -6,7 +6,7 @@ import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './imp
 import { settings } from './settings.svelte'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
-import { EMPTY_IMPORT, IMPORT_PAGE, applyProgress, fromResult, importSummary, importTracks, newJobId, type ImportState } from './import'
+import { EMPTY_IMPORT, IMPORT_PAGE, applyProgress, fromResult, importSummary, importSelection, newJobId, type ImportState } from './import'
 import { library } from './library.svelte'
 import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
 import { importCap } from './subscription'
@@ -25,19 +25,27 @@ class ImportJob {
   retryError = $state<string | null>(null)
   recovered = $state.raw<Draft | null>(null)
   changed = $state(false)
-  review = $state.raw<(ImportPreview & { included: Set<string>; additions: Set<string> }) | null>(null)
+  keepRepeats = $state(false)
+  toggleRepeats() {
+    if (!this.canEdit()) return
+    this.keepRepeats = !this.keepRepeats
+    this.review = null
+  }
+
+  review = $state.raw<(ImportPreview & { included: Set<number>; additions: Set<number> }) | null>(null)
   async preview() {
     if (!this.canEdit() || !this.state.head) return
     const epoch = this.revision
-    const all = importTracks(this.state)
+    const selection = importSelection(this.state, this.keepRepeats)
+    const all = selection.tracks
     const tracks = all.slice(0,importCap(all.length,mySubscription(),myQuotasOn()))
     if (!tracks.length) return
     this.savingEpoch = epoch
     try {
-      const plan = await api.importPreview(this.state.head.source,tracks,this.owner)
+      const plan = await api.importPreview(this.state.head.source,tracks,this.owner,this.keepRepeats)
       if (epoch !== this.revision) return
-      this.review = { ...plan, included:new Set(tracks.map(tr => tr.ref)),
-        additions:new Set(plan.added.map(i => tracks[i].ref)) }
+      this.review = { ...plan, included:new Set(selection.indices.slice(0, tracks.length)),
+        additions:new Set(plan.added.map(i => selection.indices[i])) }
     } finally {
       if (this.savingEpoch === epoch) this.savingEpoch = null
     }
@@ -135,6 +143,7 @@ class ImportJob {
     this.capped = null
     this.recovered = null
     this.review = null
+    this.keepRepeats = false
     this.changed = this.checkpointError = false
     this.draftId = ''
     if (!force && api.importCheckpoint && this.owner) {
@@ -258,6 +267,7 @@ class ImportJob {
     this.draftId = ''
     this.recovered = null
     this.review = null
+    this.keepRepeats = false
     this.changed = this.checkpointError = false
     this.link = null
     this.state = EMPTY_IMPORT
@@ -279,14 +289,15 @@ class ImportJob {
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
     // Страница могла открыться заново, пока прежний экземпляр сохраняет тот же черновик.
     if (this.running || this.saved || this.savingEpoch === this.draftEpoch || (!this.review?.playlist && !library.roomForPlaylist())) return null
-    const all = importTracks(this.state)
+    const selection = importSelection(this.state, this.keepRepeats)
+    const all = selection.tracks
     const cap = importCap(all.length, mySubscription(), myQuotasOn())
     const epoch = this.draftEpoch
     let p: Playlist
     this.savingEpoch = epoch
     try {
       p = this.review
-        ? await api.importCreate(name, head.source, all.slice(0, cap), this.owner, this.review.stamp)
+        ? await api.importCreate(name, head.source, all.slice(0, cap), this.owner, this.review.stamp, this.keepRepeats)
         : await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
     } catch (e) {
       if (epoch !== this.draftEpoch) return null

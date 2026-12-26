@@ -17,14 +17,15 @@ impl Store {
 
   pub(crate) fn import_reviewed(
     &mut self, expected: &str, current: &str, source: Option<&str>, name: &str, tracks: &[Track],
-    review: Option<(&str, &str)>,
+    review: Option<(&str, &str, bool)>,
   ) -> Result<String> {
     let tx = self.db.transaction()?;
     ensure!(!expected.is_empty() && expected == current, STALE_IMPORT);
-    if let Some((_,stamp)) = review {
-      let plan = super::import_history::preview(&tx,source.unwrap_or_default(),tracks)?;
+    let planned = if let Some((_,stamp,keep_repeats)) = review {
+      let plan = super::import_history::preview(&tx,source.unwrap_or_default(),tracks,keep_repeats)?;
       ensure!(plan.stamp == stamp, "import_changed");
-    }
+      Some(plan)
+    } else { None };
     Self::upsert_tracks_on(&tx, tracks)?;
     let existing: Option<String> = tx.query_row(
       "SELECT id FROM playlists WHERE user_id=?1 AND source_ref=?2 AND deleted=0",
@@ -37,11 +38,16 @@ impl Store {
       let mut rows = tx.prepare("SELECT ref, position FROM playlist_items WHERE playlist_id=?1 AND deleted=0")?;
       for row in rows.query_map([&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))? {
         let (track, pos) = row?;
-        seen.insert(track);
+        if planned.is_none() { seen.insert(track); }
         position = Some(position.map_or(pos, |old| old.max(pos)));
       }
     }
-    let added: Vec<_> = tracks.iter().filter(|t| source.is_none() || seen.insert(t.ref_.clone())).collect();
+    let added: Vec<_> = if let Some(plan) = planned {
+      ensure!(plan.playlist == existing, "import_changed");
+      plan.added.into_iter().map(|i| &tracks[i]).collect()
+    } else {
+      tracks.iter().filter(|t| source.is_none() || seen.insert(t.ref_.clone())).collect()
+    };
     // Повтор того же импорта обновляет только кэш, без лишней операции синхронизации.
     if existing.is_none() || !added.is_empty() {
       let now = now_ms();
@@ -53,7 +59,7 @@ impl Store {
           params![id,LOCAL_USER,name.trim(),source,now,rev])?;
       }
       let batch = new_id("im");
-      if let Some((owner,_)) = review {
+      if let Some((owner,_,_)) = review {
         tx.execute("INSERT INTO import_batches(id,owner,playlist_id,rev,created_at,created) VALUES (?1,?2,?3,?4,?5,?6)",
           params![batch,owner,id,rev,now,existing.is_none()])?;
       }

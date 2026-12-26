@@ -667,8 +667,8 @@ export const api = {
     call<ImportResult['steps']>('import_retry', { job, scopeToken, rows }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importPreview: (source: string, tracks: Track[], scopeToken: string) =>
-    call<ImportPreview>('import_preview', { source, tracks, scopeToken }),
+  importPreview: (source: string, tracks: Track[], scopeToken: string, keepRepeats = false) =>
+    call<ImportPreview>('import_preview', { source, tracks, scopeToken, keepRepeats }),
   playlistVersions: (id: string, capture: boolean, scopeToken: string) =>
     call<PlaylistVersion[]>('playlist_versions', { id, capture, scopeToken }),
   reviewVersion: (id: string, key: string, scopeToken: string) =>
@@ -686,9 +686,9 @@ export const api = {
     if (epoch === importScopeEpoch()) playlistEdited(id,result.deleted)
     return result
   },
-  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string, stamp?: string) => {
+  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string, stamp?: string, keepRepeats = false) => {
     const epoch = importScopeEpoch()
-    const p = await persistImport('import_create', { name, source, tracks, ...(stamp ? {stamp} : {}) }, scopeToken)
+    const p = await persistImport('import_create', { name, source, tracks, ...(stamp ? {stamp, keepRepeats} : {}) }, scopeToken)
     if (epoch === importScopeEpoch()) playlistEdited(p.id)
     return p
   },

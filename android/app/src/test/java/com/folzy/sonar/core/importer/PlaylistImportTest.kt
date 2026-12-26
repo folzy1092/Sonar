@@ -255,6 +255,24 @@ class PlaylistImportTest {
     }
 
     @Test
+    fun reviewedRepeatsSurviveSaveWithoutDuplicatingUnrelatedMatches() {
+        val src = listOf(spotify(1), spotify(2), spotify(1), spotify(3))
+        var state = ImportState().applying(ImportEvent.Head(head, src))
+        for (i in listOf(3, 0, 1, 2)) {
+            val step = ImportStep(i, ImportStatus.Found, if (i == 1) yandex(2) else yandex(1))
+            state = state.applying(ImportEvent.Step(step))
+        }
+        assertEquals(2, state.rows().tracks.size)
+        val selected = state.rows(keepRepeats = true)
+        assertEquals(setOf(3), selected.ambiguous)
+        assertEquals(listOf("ym:1", "ym:2", "ym:1"), selected.tracks.map { it.ref })
+        val store = store()
+        val saved = PlaylistImport.save(store, "scpl:1", "Set", selected.tracks, keepRepeats = true)!!
+        assertEquals(selected.tracks, store.playlist(saved.id)!!.tracks)
+        assertEquals(selected.tracks, store().playlist(saved.id)!!.tracks)
+    }
+
+    @Test
     fun importTracksKeepSourceOrderWithoutRepeatsAndMissing() {
         val twin = yandex(9)
         val state = stateWith(

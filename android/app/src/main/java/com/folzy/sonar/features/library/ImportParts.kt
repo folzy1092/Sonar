@@ -117,6 +117,7 @@ fun SourceRow(
     modifier: Modifier = Modifier,
     number: Int? = null,
     repeatOf: Int? = null,
+    ambiguous: Boolean = false,
     manual: Boolean = false,
     onChoose: (() -> Unit)? = null,
 ) {
@@ -132,7 +133,10 @@ fun SourceRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
             TrackTexts(track, number = number)
             StatusLine(track, step, running)
-            if (repeatOf != null) Text(
+            if (ambiguous) Text(
+                t("Для разных треков выбрана одна версия. Проверь совпадение."),
+                style = TypeScale.meta.style(), color = Theme.textSecondary,
+            ) else if (repeatOf != null) Text(
                 t("Повтор строки {n}", mapOf("n" to repeatOf.toString())),
                 style = TypeScale.meta.style(), color = Theme.textSecondary,
             )

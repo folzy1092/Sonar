@@ -141,21 +141,28 @@ export function importSummary(state: ImportState): ImportSummary {
 }
 
 /** Один порядок для предпросмотра, CSV и записи. У повторов показываем номер первой строки. */
-export function importSelection(state: ImportState) {
+export function importSelection(state: ImportState, keepRepeats = false) {
   const seen = new Map<string, number>()
   const repeats = new Map<number, number>()
+  const ambiguous = new Set<number>()
+  const indices: number[] = []
   const tracks: Track[] = []
   for (let i = 0; i < state.steps.length; i++) {
     const track = importStep(state, i)?.track
     if (!track) continue
     const earlier = seen.get(track.ref)
-    if (earlier !== undefined) repeats.set(i, earlier)
-    else {
-      seen.set(track.ref, i)
-      tracks.push(track)
-    }
+    if (earlier !== undefined) {
+      repeats.set(i, earlier)
+      if (state.tracks[i]?.ref !== state.tracks[earlier]?.ref) {
+        ambiguous.add(i)
+        continue
+      }
+      if (!keepRepeats) continue
+    } else seen.set(track.ref, i)
+    tracks.push(track)
+    indices.push(i)
   }
-  return { tracks, repeats }
+  return { tracks, repeats, ambiguous, indices }
 }
 
 export function importTracks(state: ImportState): Track[] {

@@ -25,6 +25,8 @@ internal data class PlaylistHistory(
     val ids: List<String>,
     val versions: List<PlaylistVersion> = emptyList(),
     val retired: Set<String> = emptySet(),
+    // У подтверждённых повторов идентификатор нужен синку и после отмены импорта.
+    val importedRepeats: Boolean = false,
 ) {
     /** Освобождённый номер повтора не присваиваем новому вхождению. Явный откат возвращает исходный id. */
     fun withIds(next: List<String>): PlaylistHistory {

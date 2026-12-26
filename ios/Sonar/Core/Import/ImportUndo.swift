@@ -10,6 +10,8 @@ struct ImportReceipt: Codable, Equatable, Sendable {
     private(set) var removable: Set<String>
     private(set) var protected: Set<String> = []
     private(set) var edited = false
+    // У старых квитанций нет ключей вхождений. Для них остаётся проверка по ref.
+    private(set) var entries: Set<String>?
 
     init(run: UUID, owner: String, source: String, playlist: SonarPlaylist) {
         self.run = run
@@ -17,6 +19,7 @@ struct ImportReceipt: Codable, Equatable, Sendable {
         self.source = source
         created = playlist.createdAt
         removable = Set(playlist.tracks.map(\.ref))
+        entries = Set(PlaylistVersion.keys(playlist))
     }
 
     @MainActor static var currentOwner: String? {
@@ -29,6 +32,28 @@ struct ImportReceipt: Codable, Equatable, Sendable {
     /// в начало списка не меняет принадлежность всех следующих строк.
     mutating func observe(_ before: SonarPlaylist, _ after: SonarPlaylist) {
         if before.name != after.name || before.hidden != after.hidden { edited = true }
+        if let entries {
+            let previous = PlaylistVersion.keys(before)
+            let current = PlaylistVersion.keys(after)
+            guard before.tracks != after.tracks || previous != current else { return }
+            edited = true
+            let positions = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($1, $0) })
+            var unchanged = Set<String>()
+            var highest = -1
+            for (i, key) in current.enumerated() {
+                guard let old = positions[key], entries.contains(key) else { continue }
+                if old > highest, before.tracks[old] == after.tracks[i] { unchanged.insert(key) }
+                highest = max(highest, old)
+            }
+            var lowest = previous.count
+            for key in current.reversed() {
+                guard let old = positions[key], entries.contains(key) else { continue }
+                if old > lowest { unchanged.remove(key) }
+                lowest = min(lowest, old)
+            }
+            self.entries = unchanged
+            return
+        }
         guard before.tracks != after.tracks else { return }
         edited = true
         let old = Dictionary(grouping: before.tracks.indices, by: { before.tracks[$0].ref })
@@ -62,7 +87,17 @@ struct ImportUndo: Equatable, Sendable {
     let receipt: ImportReceipt
     let playlist: SonarPlaylist
 
-    var conflicts: [Track] { playlist.tracks.filter { receipt.protected.contains($0.ref) } }
-    var retained: [Track] { playlist.tracks.filter { !receipt.removable.contains($0.ref) } }
+    var retainedIndices: [Int] {
+        let keys = PlaylistVersion.keys(playlist)
+        return playlist.tracks.indices.filter { i in
+            if let entries = receipt.entries { return !entries.contains(keys[i]) }
+            return !receipt.removable.contains(playlist.tracks[i].ref)
+        }
+    }
+    var conflicts: [Track] {
+        if receipt.entries != nil { return retained.filter { receipt.removable.contains($0.ref) } }
+        return playlist.tracks.filter { receipt.protected.contains($0.ref) }
+    }
+    var retained: [Track] { retainedIndices.map { playlist.tracks[$0] } }
     var deletePlaylist: Bool { !receipt.edited && retained.isEmpty }
 }

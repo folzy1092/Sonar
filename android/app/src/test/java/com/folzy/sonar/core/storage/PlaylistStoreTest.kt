@@ -58,6 +58,25 @@ class PlaylistStoreTest {
     }
 
     @Test
+    fun undoPreservesOnlyEditedRepeatAndItsEntryIdAfterRestart() {
+        val store = store()
+        val songs = listOf(track(1), track(2), track(1))
+        val id = assertNotNull(store.createImported("A", songs, "scpl:1", keepRepeats = true))
+        val list = assertNotNull(store.playlist(id))
+        val original = assertNotNull(store.syncEntryIds(list))
+        val changed = track(1).copy(title = "Изменённый повтор")
+        store.applySynced(listOf(list.copy(tracks = listOf(track(1), track(2), changed))))
+        val restored = store()
+        val plan = assertNotNull(restored.importUndo(id))
+        assertEquals(listOf(changed), plan.conflicts)
+        assertTrue(restored.undoImport(plan))
+        val reopened = store()
+        val result = assertNotNull(reopened.playlist(id))
+        assertEquals(listOf(changed), result.tracks)
+        assertEquals(listOf(original.last()), reopened.syncEntryIds(result))
+    }
+
+    @Test
     fun undoKeepsLaterManualInsertionsAndTheSameTrackReAddedAfterRemovalEvenAfterRestart() {
         val store = store()
         val id = assertNotNull(store.createImported("A", listOf(track(1), track(2), track(3)), "scpl:1"))

@@ -136,12 +136,17 @@ struct ImportReport: Sendable {
     let summary: ImportSummary
     let tracks: [Track]
     let repeats: [Int: Int]
+    let ambiguous: Set<Int>
+    let includingRepeats: [Track]
+    let revision = UUID()
 
     init(_ state: ImportState) {
         var checked = 0
         var missing: [Int] = []
         var tracks: [Track] = []
         var repeats: [Int: Int] = [:]
+        var ambiguous = Set<Int>()
+        var includingRepeats = [Track]()
         var first: [String: Int] = [:]
         for i in state.steps.indices {
             guard let step = state.resolvedStep(at: i) else { continue }
@@ -150,11 +155,19 @@ struct ImportReport: Sendable {
             guard let track = step.track else { continue }
             if let earlier = first[track.ref] {
                 repeats[i] = earlier
+                guard state.tracks.indices.contains(i), state.tracks.indices.contains(earlier),
+                      state.tracks[i].ref == state.tracks[earlier].ref else {
+                    ambiguous.insert(i)
+                    continue
+                }
             } else {
                 first[track.ref] = i
                 tracks.append(track)
             }
+            includingRepeats.append(track)
         }
+        self.ambiguous = ambiguous
+        self.includingRepeats = includingRepeats
         self.tracks = tracks
         self.repeats = repeats
         summary = ImportSummary(checked: checked, matched: checked - missing.count, total: state.tracks.count,

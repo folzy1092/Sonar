@@ -376,6 +376,18 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(PlaylistImport.importTracks(state).map(\.ref), ["ym:7", "ym:8"])
     }
 
+    func testReviewSeparatesIntentionalRepeatFromSharedMatch() {
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        var state = ImportState.empty.applying(.head(importHead, [a, b, a, makeTrack("sc:3", "C")]))
+        for i in [3, 0, 1, 2] {
+            state = state.applying(.step(ImportStep(index: i, status: .found, track: i == 1 ? b : a)))
+        }
+        let report = ImportReport(state)
+        XCTAssertEqual(report.tracks, [a, b])
+        XCTAssertEqual(report.includingRepeats, [a, b, a])
+        XCTAssertEqual(report.ambiguous, [3])
+    }
+
     func testUnreadManualQueryAndPair() {
         var state = ImportState.empty.applying(.head(importHead, (1 ... 3).map { makeTrack("sc:\($0)", "A") }))
         XCTAssertEqual(PlaylistImport.unreadCount(state), 1, "источник заявил 4 трека, прочитано 3")
@@ -611,6 +623,27 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(ImportReport.page(total: 49, offset: 100), 0..<49)
         XCTAssertEqual(ImportReport.page(total: 51, offset: 100), 50..<51)
         XCTAssertEqual(ImportReport.page(total: 0, offset: 20), 0..<0)
+    }
+
+    func testUndoKeepsOnlyTheEditedOccurrenceAcrossRestart() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        let id = try XCTUnwrap(store.create(name: "Set", tracks: [a, b, a], sourceRef: "scpl:1",
+                                           preserveOccurrences: true, importRun: UUID()))
+        let last = try XCTUnwrap(store.playlist(id).map { PlaylistVersion.keys($0)[2] })
+        var changed = a
+        changed.title = "Изменённый повтор"
+        store.applyEditedTracks([a, b, changed], in: id)
+        let restored = PlaylistStore(file: url)
+        let plan = try XCTUnwrap(restored.importUndo(id))
+        XCTAssertEqual(plan.conflicts, [changed])
+        XCTAssertTrue(restored.undoImport(plan))
+        let result = try XCTUnwrap(restored.playlist(id))
+        XCTAssertEqual(result.tracks, [changed])
+        XCTAssertEqual(PlaylistVersion.keys(result), [last])
     }
 
     func testUndoTargetsOneImportAndKeepsSubsequentEditsAfterReopen() async throws {
