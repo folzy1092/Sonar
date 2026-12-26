@@ -147,6 +147,59 @@ class PlaybackSnapshotStoreTest {
     }
 
     @Test
+    fun committedGuestAdoptionIsNotRotatedAgainAfterCrashDuringCleanup() {
+        val old = queue("a", 500, 0)
+        val guest = queue("local", 20, 2)
+        val adopted = guest.copy(account = "a", seq = 501)
+        assertTrue(store.save("a", old.seq, PlaybackSnapshot.encode(old)))
+        assertTrue(store.save("a", adopted.seq, PlaybackSnapshot.encode(adopted)))
+        assertTrue(store.save("local", guest.seq, PlaybackSnapshot.encode(guest)))
+        // cur уже переименован. Процесс завершился до удаления гостевых ячеек.
+        val staged = File(dirOf("a"), "from-local")
+        assertTrue(dirOf("local").renameTo(staged))
+        val again = PlaybackSnapshotStore(File(root, "player"))
+        val load = again.load("a")
+        assertEquals(adopted, PlaybackSnapshot.pick(load, "a").snapshot)
+        assertEquals(old, PlaybackSnapshot.parse(load.prev, "a"))
+        assertFalse(staged.exists())
+        assertFalse(again.hasSnapshot("local"))
+    }
+
+    @Test
+    fun pendingGuestFilesCannotReplaceNewerCommittedPersonalQueue() {
+        val guest = queue("local", 20, 2)
+        val recent = queue("a", 22, 1)
+        assertTrue(store.save("local", guest.seq, PlaybackSnapshot.encode(guest)))
+        assertTrue(store.save("a", recent.seq, PlaybackSnapshot.encode(recent)))
+        val staged = File(dirOf("a"), "from-local")
+        assertTrue(dirOf("local").renameTo(staged))
+        File(staged, "target-seq").writeText("21")
+        // При первом сохранении не удалось удалить остатки. Затем пользователь сменил строку.
+        val again = PlaybackSnapshotStore(File(root, "player"))
+        assertEquals(recent, PlaybackSnapshot.pick(again.load("a"), "a").snapshot)
+        assertFalse(staged.exists())
+    }
+
+    @Test
+    fun secondGuestQueueForSameDestinationCannotBeLeftForAnotherAccount() {
+        val prior = queue("local", 10, 0)
+        assertTrue(store.save("local", prior.seq, PlaybackSnapshot.encode(prior)))
+        val dest = dirOf("a")
+        assertTrue(dest.mkdirs())
+        assertTrue(dirOf("local").renameTo(File(dest, "from-local")))
+        val next = queue("local", 21, 2)
+        assertTrue(store.save("local", next.seq, PlaybackSnapshot.encode(next)))
+        val again = PlaybackSnapshotStore(File(root, "player"))
+        again.adoptLocal("a")
+        assertFalse(again.hasSnapshot("local"))
+        val loaded = again.load("a")
+        assertEquals(next.copy(account = "a", seq = 22), PlaybackSnapshot.pick(loaded, "a").snapshot)
+        assertEquals(prior.copy(account = "a", seq = 11), PlaybackSnapshot.parse(loaded.prev, "a"))
+        again.adoptLocal("b")
+        assertFalse(again.hasSnapshot("b"))
+    }
+
+    @Test
     fun detachedSignOutAndAdoptionDoNotRunAfterTheNewQueueWrite() {
         val tasks = ArrayDeque<() -> Unit>()
         val poster = PlaybackCommands.poster

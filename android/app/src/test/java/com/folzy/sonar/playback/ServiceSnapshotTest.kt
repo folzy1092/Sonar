@@ -161,6 +161,25 @@ class ServiceSnapshotTest {
     }
 
     @Test
+    fun lateRestoreCannotClearAnotherLoginBeforeTheServiceAttaches() {
+        saveSnapshot()
+        val original = PlaybackCommands.poster
+        try {
+            PlaybackCommands.poster = { it() }
+            // На входе в фоновое чтение уже другой владелец. Старый режим «Ничего»
+            // не вправе очистить его очередь, даже если проставить её в сервис и так нельзя.
+            restore(service(RestoreMode.NONE, account = {
+                PlaybackCommands.adoptAccount()
+                "u1"
+            }))
+        } finally {
+            PlaybackCommands.poster = original
+        }
+        assertEquals(listOf("attach"), host.events)
+        assertEquals(1L, store.currentSeq("u1"))
+    }
+
+    @Test
     fun adoptingFromLocalErasesLocalSnapshotAndWritesUnderNewAccount() {
         val tracks = listOf(Track(ref = "sc:1", title = "a", artist = "x", durationMs = 100_000))
         val local = PlaybackSnapshot.build("local", 1, 1, tracks, listOf(0), 0, 0, false, RepeatMode.Off, null)!!

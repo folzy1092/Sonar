@@ -74,6 +74,9 @@ class PlaybackSnapshotStore(
         val source = dirOf(AccountSwitch.LOCAL)
         val dir = dirOf(account)
         if (source.isDirectory) {
+            // При повторном входе у этого же слушателя мог остаться незавершённый перенос.
+            // Сначала доводим его до конца, иначе rename оставит новую очередь в local.
+            finishAdoption(account, dir)
             if ((!dir.isDirectory && !dir.mkdirs()) || !source.renameTo(File(dir, FROM_LOCAL))) {
                 onError("снимок очереди: гостевая очередь не перенесена")
                 return@synchronized
@@ -93,10 +96,30 @@ class PlaybackSnapshotStore(
             if (!staged.deleteRecursively()) onError("снимок очереди: не удалены пустые ячейки")
             return
         }
-        val last = currentSeq(account) ?: 0L
-        val seq = maxOf(last, cur?.seq ?: 0L, guest.seq) + 1L
-        val snapshot = guest.copy(account = account, seq = seq)
-        if (save(account, seq, PlaybackSnapshot.encode(snapshot))) restored(account)
+        val installed = readSlot(File(dir, CUR)) ?: readSlot(File(dir, PREV))
+        val target = File(staged, TARGET_SEQ)
+        try {
+            val expected = if (target.isFile) target.readText().toLongOrNull()?.takeIf { it > 0 } else null
+            // Между установкой новой cur и удалением from-local процесс мог завершиться.
+            // Не ротируем ячейки повторно и не перезаписываем более позднюю очередь.
+            // Для старых переносов без отметки сверяем полное содержимое, включая порядок и строку.
+            val committed = when {
+                installed == null -> false
+                expected != null -> installed.seq >= expected
+                installed.seq <= guest.seq -> false
+                else -> PlaybackSnapshot.parse(installed.body, account) == guest.copy(account = account, seq = installed.seq)
+            }
+            if (committed) {
+                if (!staged.deleteRecursively()) onError("снимок очереди: не удалён остаток переноса")
+                return
+            }
+            val seq = maxOf(installed?.seq ?: 0L, cur?.seq ?: 0L, guest.seq) + 1L
+            val snapshot = guest.copy(account = account, seq = seq)
+            writeAtomic(target, seq.toString())
+            if (save(account, seq, PlaybackSnapshot.encode(snapshot))) restored(account)
+        } catch (e: IOException) {
+            onError("снимок очереди: перенос отложен (${e.javaClass.simpleName})")
+        }
     }
 
     /**
@@ -217,6 +240,7 @@ class PlaybackSnapshotStore(
             Thread(task, "sonar-snapshot").apply { isDaemon = true }
         }
         private const val FROM_LOCAL = "from-local"
+        private const val TARGET_SEQ = "target-seq"
         private const val CUR = "cur.json"
         private const val PREV = "prev.json"
         private const val ATTEMPTS = "attempts"

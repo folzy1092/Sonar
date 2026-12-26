@@ -149,12 +149,17 @@ internal class ServiceSnapshot(
         val startGeneration = generation
         // Пока очередь читается с диска, сервис ещё не подключён к командам выхода.
         val owner = PlaybackCommands.accountGeneration
+        fun current() = !closed && owner == PlaybackCommands.accountGeneration && startGeneration == generation
         val queued = onIo {
             var id: String? = null
             var snapshot: PlaybackSnapshot? = null
             try {
-                id = account()
-                snapshot = readForRestore(id, restoreMode)
+                // Чтение само меняет счётчик или стирает снимок в режиме «Ничего».
+                // Смена входа возможна и пока задача ждёт диск, и во время чтения id.
+                if (current()) {
+                    id = account()
+                    if (current()) snapshot = readForRestore(id, restoreMode)
+                }
             } catch (e: Exception) {
                 // аккаунт не определился (хранилище сессии) или диск не прочитался — очереди нет, но команды ждать не должны
                 warn("снимок очереди: чтение не удалось (${e.javaClass.simpleName})")
@@ -163,15 +168,15 @@ internal class ServiceSnapshot(
                 val picked = snapshot
                 main.launch {
                     try {
-                        if (picked != null && owner == PlaybackCommands.accountGeneration &&
-                            RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty)
+                        if (picked != null && current() &&
+                            RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty) && current()
                         ) {
                             apply(picked, restoreMode)
                         }
                     } finally {
                         onDone()
                     }
-                    if (picked != null && readFor != null) onIo { store.restored(readFor) }
+                    if (picked != null && readFor != null) onIo { if (current()) store.restored(readFor) }
                 }
             }
         }
