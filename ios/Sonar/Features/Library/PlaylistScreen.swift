@@ -25,6 +25,7 @@ struct PlaylistScreen: View {
     @Environment(Router.self) private var router
     @Environment(OfflineMode.self) private var offline
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var loaded: [Track] = []
     @State private var loadedRemoteScope: RemoteLibraryScope?
@@ -248,8 +249,8 @@ struct PlaylistScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(Motion.spring, value: editing)
-        .animation(Motion.spring, value: searching)
+        .animation(reduceMotion ? nil : Motion.spring, value: editing)
+        .animation(reduceMotion ? nil : Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
         .task(id: source) { recoOwner = RemoteLibraryScope.ownerKey; await load() }
         .onChange(of: RemoteLibraryScope.ownerKey) { _, _ in invalidateRemotePage() }
@@ -479,7 +480,8 @@ struct PlaylistScreen: View {
             SonarIcon(.filter, filled: filter != .all, size: 22)
                 .foregroundStyle(filter == .all ? Theme.text : Theme.accent)
                 .frame(width: 52, height: 52)
-                .background(Theme.raised.opacity(0.92), in: Circle())
+                .background { GlassFill(shape: Circle(), overScrollingContent: true) }
+                .contentShape(Circle())
         }
         .accessibilityLabel("Фильтр")
     }
@@ -499,7 +501,7 @@ struct PlaylistScreen: View {
         }
         .padding(.horizontal, 18)
         .frame(height: 48)
-        .background(Theme.raised.opacity(0.92), in: Capsule())
+        .background { GlassFill(shape: Capsule(), overScrollingContent: true) }
     }
 
     @ViewBuilder

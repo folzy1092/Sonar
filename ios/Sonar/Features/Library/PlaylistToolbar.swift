@@ -1,15 +1,17 @@
 import SwiftUI
 
 extension View {
-    /// Шапка занимает свое место в безопасной зоне окна. В ScrollView попадают только
-    /// обложка и треки: даже открытое поле поиска не уезжает под часы при прокрутке.
+    /// ScrollView учитывает высоту кнопок и открытого поиска в начальном отступе.
+    /// При прокрутке строки проходят под ними, а промежутки остаются доступны для жестов.
     func playlistToolbar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        VStack(spacing: 0) {
+        safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0, content: bar)
                 .padding(.horizontal, Theme.gutter)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
-            self
+                .environment(\.isFloatingHeader, true)
         }
+        // Оставляем под часами фон страницы, в том числе свечение системных списков.
+        .clipped()
     }
 }

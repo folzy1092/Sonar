@@ -36,15 +36,19 @@ struct ScreenHeader: View {
 /// списков (`ListenCapsuleMetrics.circleSide`), чтобы стоять с ними в одном ряду.
 struct HeaderTitleCapsule: View {
     let title: String
+    @Environment(\.isFloatingHeader) private var floating
 
     var body: some View {
         Text(title)
             .sonarFont(.body, weight: .semibold)
             .foregroundStyle(Theme.text)
             .lineLimit(1)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: ListenCapsuleMetrics.circleSide)
-            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.horizontal, floating ? 10 : 16)
+            .frame(minWidth: floating ? 0 : nil, maxWidth: .infinity, minHeight: ListenCapsuleMetrics.circleSide)
+            .background {
+                if floating { GlassFill(shape: Capsule(), overScrollingContent: true) }
+                else { Capsule().fill(.ultraThinMaterial) }
+            }
             .overlay(Capsule().strokeBorder(Theme.line))
             .accessibilityAddTraits(.isHeader)
     }

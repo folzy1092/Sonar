@@ -10,6 +10,7 @@ struct SmartPlaylistScreen: View {
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var outcome: SmartOutcome?
     @State private var renderedScope: SmartPlaylistScope?
@@ -93,7 +94,7 @@ struct SmartPlaylistScreen: View {
             }
         }
         .pageBackground()
-        .animation(Motion.spring, value: searching)
+        .animation(reduceMotion ? nil : Motion.spring, value: searching)
         .animation(Motion.spring, value: outcome)
         .task(id: recomputeKey) { recompute() }
         .onChange(of: def == nil) { _, gone in
@@ -140,7 +141,8 @@ struct SmartPlaylistScreen: View {
                 SonarIcon(.more, size: 22)
                     .foregroundStyle(Theme.text)
                     .frame(width: 52, height: 52)
-                    .background(Theme.raised.opacity(0.92), in: Circle())
+                    .background { GlassFill(shape: Circle(), overScrollingContent: true) }
+                    .contentShape(Circle())
             }
             .accessibilityLabel(t("Изменить правила"))
         }
@@ -158,7 +160,7 @@ struct SmartPlaylistScreen: View {
         }
         .padding(.horizontal, 18)
         .frame(height: 48)
-        .background(Theme.raised.opacity(0.92), in: Capsule())
+        .background { GlassFill(shape: Capsule(), overScrollingContent: true) }
     }
 
     @ViewBuilder

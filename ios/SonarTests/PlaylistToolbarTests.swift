@@ -10,9 +10,13 @@ final class PlaylistToolbarTests: XCTestCase {
         for width in [320, 393] as [CGFloat] {
             let screen = ScrollView {
                 VStack(spacing: 0) {
-                    Marker(id: "track").frame(height: 52)
+                    Marker(id: "track").frame(maxWidth: .infinity).frame(height: 52)
                     Color.clear.frame(height: 2_500)
                 }
+            }
+            // Индикатор pullRefresh расположен в таком же верхнем overlay.
+            .overlay(alignment: .top) {
+                Marker(id: "refresh").frame(width: 24, height: 24).allowsHitTesting(false)
             }
             .playlistToolbar {
                 HStack {
@@ -46,12 +50,26 @@ final class PlaylistToolbarTests: XCTestCase {
             let firstY = frame(track).minY
             XCTAssertGreaterThanOrEqual(initial[0].minY, safeTop)
             XCTAssertGreaterThanOrEqual(firstY, initial[4].maxY)
+            XCTAssertGreaterThanOrEqual(try frame(marker("refresh")).minY, initial[4].maxY)
+            XCTAssertLessThanOrEqual(frame(scroll).minY, initial[0].minY, "Список должен проходить под кнопками")
+            for target in initial {
+                XCTAssertGreaterThanOrEqual(target.width, 44)
+                XCTAssertGreaterThanOrEqual(target.height, 44)
+            }
             XCTAssertGreaterThan(scroll.contentSize.height, 1_000)
             let start = scroll.contentOffset.y
-            for delta in [980, 420, 0] as [CGFloat] {
+            let gap = CGPoint(x: (initial[0].maxX + initial[1].minX) / 2, y: initial[0].midY)
+            let underButtons = frame(track).midY - gap.y
+            for delta in [underButtons, 980, 420, 0] {
                 scroll.setContentOffset(CGPoint(x: 0, y: start + delta), animated: false)
                 scroll.layoutIfNeeded()
+                window.layoutIfNeeded()
                 XCTAssertEqual(frame(track).minY, firstY - delta, accuracy: 1)
+                if delta == underButtons {
+                    XCTAssertTrue(frame(track).contains(gap))
+                    let hit = try XCTUnwrap(window.hitTest(gap, with: nil))
+                    XCTAssertTrue(hit === track, "Касание между кнопками должно попадать в строку")
+                }
                 for (button, original) in zip(buttons, initial) {
                     XCTAssertEqual(frame(button), original, "Панель не должна двигаться со строками")
                     XCTAssertFalse(button.isDescendant(of: scroll))
