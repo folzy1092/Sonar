@@ -29,6 +29,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,6 +49,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.model.Track
@@ -112,6 +116,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
     val store = SonarApp.blendSets
     // Обработчики должны сверять именно показанный снимок, а не читать новое значение делегата.
     val state = store.state.collectAsState().value
+    var editing by rememberSaveable(state.session) { mutableStateOf(state.energy != null) }
     val shuffled by remember { PlaybackService.state.map { it.shuffle }.distinctUntilChanged() }
         .collectAsState(PlaybackService.state.value.shuffle)
     val offline by SonarApp.offline.state.collectAsState()
@@ -150,9 +155,26 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
         val rebuildMaxWidth = maxWidth * 0.48f
         val header: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
-                Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BlendLabel(t("Кривая энергии"))
-                Curves(selected = state.curve) { if (state.session == store.state.value.session) store.setCurve(it) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                        Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BlendLabel(t("Кривая энергии"))
+                    }
+                    BlendPill(
+                        if (editing) t("Пресеты") else t("Изменить"), selected = false,
+                        modifier = Modifier.widthIn(max = rebuildMaxWidth).heightIn(min = ACTION_HEIGHT_DP.dp),
+                    ) { editing = !editing }
+                }
+                if (editing) {
+                    SetEnergyEditor(state.energy ?: SetEnergy.preset(state.curve)) {
+                        if (state.session == store.state.value.session) store.setEnergy(it)
+                    }
+                } else {
+                    // Переключение панели не сбрасывает правки, только явный выбор пресета.
+                    Curves(selected = state.curve.takeIf { state.energy == null }) {
+                        if (state.session == store.state.value.session) store.setCurve(it)
+                    }
+                }
                 BlendLabel(t("Длина сета"))
                 BlendChoices(
                     BlendSetTime.lengths,
@@ -279,7 +301,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
 }
 
 @Composable
-private fun Curves(selected: SetCurve, onPick: (SetCurve) -> Unit) {
+private fun Curves(selected: SetCurve?, onPick: (SetCurve) -> Unit) {
     BlendChoices(SetCurve.entries, { t(it.title) }, { it == selected }, onPick)
 }
 

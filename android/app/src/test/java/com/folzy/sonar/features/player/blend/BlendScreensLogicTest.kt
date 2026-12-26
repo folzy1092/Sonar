@@ -5,6 +5,7 @@ import com.folzy.sonar.core.blend.BlendDone
 import com.folzy.sonar.core.blend.BlendKind
 import com.folzy.sonar.core.blend.BlendRatingView
 import com.folzy.sonar.core.blend.BlendView
+import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
 import com.folzy.sonar.playback.blend.TimedSet
@@ -17,6 +18,16 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class BlendScreensLogicTest {
+    @Test fun energyEditsSnapToFiveAndChangeOnlyTheDraggedPoint() {
+        val curve = SetEnergy(15, 85, 30)
+        assertEquals(curve.copy(warmup = 100), EnergyPoint.WARMUP.at(curve, -4f, 64f, 10f))
+        assertEquals(curve.copy(peak = 50), EnergyPoint.PEAK.at(curve, 32f, 64f, 10f))
+        assertEquals(curve.copy(finish = 0), EnergyPoint.FINISH.at(curve, 82f, 64f, 10f))
+        assertEquals(curve.copy(finish = 35), EnergyPoint.FINISH.at(curve, 39f, 64f, 10f))
+        assertEquals(curve.copy(peak = 90), EnergyPoint.PEAK.withPercent(curve, 88f))
+        assertEquals(curve, EnergyPoint.PEAK.withPercent(curve, Float.NaN))
+    }
+
     @Test
     fun blendChoicesKeepWholeRowsInsideSheetAndAtDoubleFont() {
         assertEquals(3, blendColumns(288f, 1f, 6))
