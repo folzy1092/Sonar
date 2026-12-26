@@ -12,7 +12,7 @@ import Foundation
 // «Apple Music: перенос плейлиста по ссылке пока только на ПК», запись в docs/PLATFORMS.md.
 
 /// Откуда переносим: шапка экрана (`ImportHead` в `services/import.rs`; Apple Music на iPhone нет).
-struct ImportHead: Sendable, Equatable {
+struct ImportHead: Codable, Sendable, Equatable {
     var service: ServiceID
     var album: Bool
     var title: String
@@ -31,7 +31,7 @@ struct ImportSource: Sendable, Equatable {
 }
 
 /// Что вышло с треком (`StepStatus`).
-enum ImportStatus: String, Sendable, Equatable {
+enum ImportStatus: String, Codable, Sendable, Equatable {
     /// Трек сервиса, который сам играет в Sonar, — без поиска.
     case kept
     /// Нашлась пара в другом сервисе.
@@ -41,7 +41,7 @@ enum ImportStatus: String, Sendable, Equatable {
 }
 
 /// Шаг сверки: трек `index` источника и что с ним.
-struct ImportStep: Sendable, Equatable {
+struct ImportStep: Codable, Sendable, Equatable {
     var index: Int
     var status: ImportStatus
     /// Что попадёт в плейлист: сам трек (`kept`) или найденная пара (`found`).

@@ -35,15 +35,107 @@ final class ImportModel {
     @ObservationIgnored private let backend: any ImportBackend
 
     /// Один импорт на приложение: экран берёт его, а не заводит свой.
-    static let shared = ImportModel()
+    static let shared = ImportModel(checkpoint: {
+        ListeningOwner.current.directory(in: ListeningOwner.root).map {
+            ImportCheckpoint(folder: $0.appendingPathComponent("import-v1", isDirectory: true))
+        }
+    })
 
     /// Есть что показать при входе без ссылки: идёт импорт или готов несохранённый.
     var hasLiveImport: Bool {
         sourceScope?.isCurrent() == true && (running || (state.head != nil && savedID == nil && error == nil))
     }
 
-    init(backend: any ImportBackend = CoreImportBackend()) {
+    private(set) var pending: ImportState?
+    private(set) var sourceChanged = false
+    @ObservationIgnored private let checkpoint: @MainActor () -> ImportCheckpoint?
+    @ObservationIgnored private var journal: ImportCheckpoint?
+    @ObservationIgnored private var snapshotID = UUID()
+    @ObservationIgnored private var committed = 0
+    @ObservationIgnored private var updatedPages: Set<Int> = []
+
+    init(backend: any ImportBackend = CoreImportBackend(), checkpoint: @escaping @MainActor () -> ImportCheckpoint? = { nil }) {
         self.backend = backend
+        self.checkpoint = checkpoint
+    }
+
+    /// Возврат к текущей задаче не перечитывает источник. После перезапуска
+    /// предлагаем только снимок этого владельца и явно выбранного списка.
+    func prepare(_ requested: String?) async {
+        if hasLiveImport {
+            if let requested { start(requested) }
+            return
+        }
+        let run = runID
+        let owner = accountEpoch
+        let file = checkpoint()
+        let saved = await file?.load()
+        guard !Task.isCancelled, owner == accountEpoch, run == runID,
+              file?.folder == checkpoint()?.folder else { return }
+        if let saved, let head = saved.head,
+           requested == nil || PlaylistImport.target(requested ?? "") == .collection(head.source),
+           let scope = RemoteLibraryScope.capture(soundCloud: head.service == .sc) {
+            reset()
+            journal = file
+            sourceScope = scope
+            pending = saved
+            link = head.source
+        } else if let requested {
+            start(requested)
+        } else {
+            reset()
+        }
+    }
+
+    func resume(run: UUID) {
+        guard run == runID, !running, let saved = pending, let head = saved.head,
+              let scope = sourceScope, scope.isCurrent(), !OfflineFlag.isOn else { return }
+        running = true
+        error = nil
+        task = Task { [weak self, backend] in
+            do {
+                let source = try await PlaylistImport.source(head.source, backend: backend)
+                guard !Task.isCancelled, let self, self.runID == run else { return }
+                guard scope.isCurrent(), self.journal?.folder == self.checkpoint()?.folder else { self.reset(); return }
+                let restored = saved.resuming(source)
+                self.pending = nil
+                self.sourceChanged = restored.changed
+                self.state = restored.state
+                self.beginSnapshot()
+                self.finish()
+                self.retry(.unchecked, run: run)
+            } catch {
+                guard !Task.isCancelled, let self, self.runID == run else { return }
+                guard scope.isCurrent() else { self.reset(); return }
+                self.running = false
+                self.error = error.localizedDescription
+                self.task = nil
+            }
+        }
+    }
+
+    func discard() {
+        if sourceScope?.isCurrent() == true { journal?.remove() }
+        reset()
+    }
+
+    private func beginSnapshot() {
+        guard let journal else { return }
+        snapshotID = UUID()
+        committed = 0
+        journal.begin(state, id: snapshotID)
+        journal.saveDecisions(state, id: snapshotID)
+        saveCompletePages()
+    }
+
+    private func saveCompletePages() {
+        guard let journal else { return }
+        while committed < state.steps.count {
+            let range = ImportReport.page(total: state.steps.count, offset: committed)
+            guard state.steps[range].allSatisfy({ $0 != nil }) else { return }
+            journal.save(state.steps[range].compactMap { $0 }, id: snapshotID)
+            committed = range.upperBound
+        }
     }
 
     /// Начать импорт `raw`; прежний останавливается (оставшиеся его треки не ищутся). Та же ссылка, что уже открыта,
@@ -61,6 +153,7 @@ final class ImportModel {
         }
         guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
         sourceScope = scope
+        journal = checkpoint()
         consume(PlaylistImport.events(link, backend: backend), scope: scope)
     }
 
@@ -100,6 +193,11 @@ final class ImportModel {
 
     private func finish() {
         task = nil
+        for start in updatedPages {
+            let range = ImportReport.page(total: state.steps.count, offset: start)
+            journal?.save(state.steps[range].compactMap { $0 }, id: snapshotID)
+        }
+        updatedPages.removeAll()
         report = ImportReport(state)
         running = false
     }
@@ -111,6 +209,11 @@ final class ImportModel {
         running = false
         runID = UUID()
         sourceScope = nil
+        journal = nil
+        pending = nil
+        sourceChanged = false
+        committed = 0
+        updatedPages.removeAll()
         link = ""
         state = .empty
         report = ImportReport(.empty)
@@ -128,6 +231,7 @@ final class ImportModel {
     func chooseVersion(_ ref: String?, at index: Int, run: UUID) {
         guard run == runID, !running, hasLiveImport else { return }
         state = state.choosing(ref, at: index)
+        journal?.saveDecisions(state, id: snapshotID)
         report = ImportReport(state)
     }
 
@@ -147,6 +251,17 @@ final class ImportModel {
             break
         }
         state.apply(event)
+        switch event {
+        case .head:
+            beginSnapshot()
+        case let .step(step):
+            if step.index < committed {
+                updatedPages.insert(step.index / ImportReport.pageSize * ImportReport.pageSize)
+            } else if step.index < committed + ImportReport.pageSize {
+                saveCompletePages()
+            }
+        default: break
+        }
     }
 
     /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
@@ -167,6 +282,7 @@ final class ImportModel {
         }
         guard epoch == accountEpoch, scope == sourceScope, scope.isCurrent() else { return nil }
         savedID = id
+        if id != nil { journal?.remove() }
         if savedID != nil, tracks.count < all.count {
             let text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз",
                          ["n": String(tracks.count), "total": String(all.count)])
@@ -225,13 +341,21 @@ struct ImportScreen: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 topBar
-                if model.link.isEmpty {
+                if let saved = model.pending, let head = saved.head {
+                    restorePanel(head)
+                } else if model.link.isEmpty {
                     ask
                 } else if let error = model.error {
                     failed(error)
                 } else if let head = model.state.head {
                     header(head)
                     summaryBlock
+                    if model.sourceChanged {
+                        Text(t("Источник изменился. Проверь список перед импортом."))
+                            .sonarFont(.small, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                            .padding(.top, Sp.s3)
+                    }
                     saveForm(head)
                     if !model.running, summary.total > 0 { reportActions }
                     if !summary.missing.isEmpty, !model.running { missingBlock }
@@ -261,13 +385,34 @@ struct ImportScreen: View {
         }
         .task {
             guard accountEpoch == model.accountEpoch else { return }
-            if let link {
-                model.start(link)
-            } else if !model.hasLiveImport {
-                model.reset()
-                inputFocused = true
+            await model.prepare(link)
+            inputFocused = model.link.isEmpty
+        }
+    }
+
+    private func restorePanel(_ head: ImportHead) -> some View {
+        let run = model.runID
+        return VStack(alignment: .leading, spacing: Sp.s3) {
+            Text(head.title).sonarFont(.sub).foregroundStyle(Theme.text)
+            Text(t("Сохранён предыдущий список. Продолжить с места остановки?"))
+                .sonarFont(.body).foregroundStyle(Theme.textSecondary)
+            if model.running {
+                reading
+            } else if OfflineMode.shared.isOn {
+                Text(t("Выйди из офлайна, чтобы продолжить поиск."))
+                    .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+            } else {
+                if let error = model.error {
+                    Text(t(error)).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                }
+                AccentCapsuleButton(icon: .transfer, title: t("Продолжить импорт")) { model.resume(run: run) }
+                SecondaryButton(title: t("Начать заново")) {
+                    guard accountEpoch == model.accountEpoch, run == model.runID else { return }
+                    model.start(head.source)
+                }
             }
         }
+        .padding(.top, Sp.s5)
     }
 
     // MARK: - Верх и ввод
@@ -294,7 +439,7 @@ struct ImportScreen: View {
 
     /// «Другая ссылка»: прежний импорт останавливается, снова поле ввода.
     private func anotherLink() {
-        model.reset()
+        model.discard()
         input = ""
         name = ""
     }
