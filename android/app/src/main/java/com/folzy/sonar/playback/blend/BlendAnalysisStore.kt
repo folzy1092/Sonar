@@ -9,12 +9,17 @@ import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import java.io.File
-import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 
 // Хранилище и расчёт анализа сведения на Android (docs/BLEND.md §4.1, §13) — порт `BlendAnalysisStore`
@@ -39,6 +44,8 @@ class BlendAnalysisSources(
 )
 
 interface BlendAnalysisBackend {
+    fun networkChanged() {}
+
     /** Зависимости очереди анализа. */
     val deps: BlendAnalyzeDeps
 
@@ -65,6 +72,7 @@ class BlendAnalysisStore(
     private val decoder: BlendDecoder = MediaCodecBlendDecoder(),
     private val analyzer: (mono: FloatArray, ref: String) -> BlendAnalysis = BlendAnalyzer::analyze,
     private val isOffline: () -> Boolean = { OfflineFlag.isOn },
+    private val mayDownload: () -> Boolean = { true },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val cpu: CoroutineDispatcher = Dispatchers.Default,
 ) : BlendAnalysisBackend {
@@ -92,11 +100,43 @@ class BlendAnalysisStore(
         return compute(track, own)
     }
 
+    private val connections = ConcurrentHashMap.newKeySet<Job>()
+    private class NetworkUnavailable : CancellationException()
+    private val files = sources.files.checkingBytes { bytes ->
+        requireNetwork()
+        if (bytes !in 0..BlendAnalysisFiles.MAX_DOWNLOAD_BYTES) throw BlendAnalysisException(BlendAnalysisError.TOO_BIG)
+    }
+
+    private fun requireNetwork() {
+        if (isOffline() || !mayDownload()) throw BlendAnalysisException(BlendAnalysisError.OFFLINE)
+    }
+
+    /** Отменяем только сетевую часть, включая открытое соединение, без вмешательства в местные файлы. */
+    override fun networkChanged() {
+        if (isOffline() || !mayDownload()) connections.forEach { it.cancel(NetworkUnavailable()) }
+    }
+
+    private suspend fun <T> online(block: suspend () -> T): T = try {
+        coroutineScope {
+            val job = coroutineContext.job
+            connections.add(job)
+            try {
+                requireNetwork()
+                block().also { requireNetwork() }
+            } finally {
+                connections.remove(job)
+            }
+        }
+    } catch (e: NetworkUnavailable) {
+        currentCoroutineContext().ensureActive()
+        throw BlendAnalysisException(BlendAnalysisError.OFFLINE)
+    }
+
     suspend fun compute(track: Track, local: File?): BlendAnalysis {
         if (local != null) return analyze(local, track.ref)
-        if (isOffline()) throw BlendAnalysisException(BlendAnalysisError.OFFLINE)
+        requireNetwork()
         if (BlendAnalysisFiles.isTooLong(track.durationMs)) throw BlendAnalysisException(BlendAnalysisError.TOO_LONG)
-        val playable = sources.stream(track)
+        val playable = online { sources.stream(track) }
         return when (val fetch = BlendAnalysisFetch.of(playable, track.ref)) {
             is BlendAnalysisFetch.Local -> analyze(fetch.file, track.ref)
             is BlendAnalysisFetch.Direct -> {
@@ -118,8 +158,9 @@ class BlendAnalysisStore(
      * и так играет как есть, склеивать нечего. Сбой не страшен — игра пойдёт потоком.
      */
     override suspend fun prefetchStitch(track: Track) {
+        if (isOffline() || !mayDownload() || BlendAnalysisFiles.isTooLong(track.durationMs)) return
         val playable = try {
-            sources.stream(track)
+            online { sources.stream(track) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -139,20 +180,21 @@ class BlendAnalysisStore(
     suspend fun stitched(ref: String): File {
         val temp = stitch(ref)
         return try {
-            withContext(io) { stitches.put(ref, temp) }
-        } catch (e: IOException) {
+            withContext(io) {
+                requireNetwork()
+                stitches.put(ref, temp)
+            }
+        } finally {
             deleteQuietly(temp)
-            throw e
         }
     }
 
     /** HLS SoundCloud → временный файл: источник и склейка — те же, что у «Скачать» (прямой mp3 и Яндекс-двойник первыми). */
     private suspend fun stitch(ref: String): File {
-        val source = sources.downloadSource(ref)
+        val source = online { sources.downloadSource(ref) }
         val file = tempFile(source.fileExtension)
         try {
-            sources.files.fetch(source, file)
-            checkAfterDownload(file)
+            online { files.fetch(source, file) }
         } catch (e: Exception) {
             deleteQuietly(file)
             throw e
@@ -161,24 +203,16 @@ class BlendAnalysisStore(
     }
 
     private suspend fun download(url: String): File {
-        if (isOffline()) throw BlendAnalysisException(BlendAnalysisError.OFFLINE)
+        requireNetwork()
         val ext = url.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").takeIf { it in EXTENSIONS } ?: "mp3"
         val file = tempFile(ext)
         try {
-            sources.files.download(url, file)
-            checkAfterDownload(file, offlineCheck = false)
+            online { files.download(url, file) }
         } catch (e: Exception) {
             deleteQuietly(file)
             throw e
         }
         return file
-    }
-
-    /** Скачали, но офлайн включили на ходу (склейка) или файл больше предела. */
-    private suspend fun checkAfterDownload(file: File, offlineCheck: Boolean = true) {
-        if (offlineCheck && isOffline()) throw BlendAnalysisException(BlendAnalysisError.OFFLINE)
-        val size = withContext(io) { file.length() }
-        if (size > BlendAnalysisFiles.MAX_DOWNLOAD_BYTES) throw BlendAnalysisException(BlendAnalysisError.TOO_BIG)
     }
 
     /** Временный файл стираем и при отмене — иначе он останется в кэше насовсем. */

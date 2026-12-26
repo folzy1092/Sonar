@@ -75,6 +75,11 @@ class BlendAnalysisHub(
 
     fun canPrepareTempo(): Boolean = mayDownload() && !isOffline()
 
+    internal fun networkChanged() {
+        backend.networkChanged()
+        if (canPrepareTempo()) queue.forgetFailures()
+    }
+
     private fun trackForAnalysis(ref: String): Track? =
         trackOf(ref) ?: candidates[ref]?.first?.takeIf { canPrepareTempo() }
 
@@ -206,6 +211,7 @@ class BlendAnalysisHub(
                     files = HttpFileDownloader(),
                 ),
                 trackOf = { ref -> hub.trackForAnalysis(ref) },
+                mayDownload = mayDownload,
             )
             hub = BlendAnalysisHub(store, mayDownload = mayDownload)
             hub.cleanTemp()

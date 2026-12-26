@@ -18,7 +18,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -35,6 +38,7 @@ class BlendAnalysisStoreTest {
     private val requested = java.util.Collections.synchronizedList(ArrayList<String>())
 
     private var offline = false
+    @Volatile private var mayDownload = true
     private var tracks = HashMap<String, Track>()
     private val decoded = ArrayList<File>()
     private val decodedBytes = ArrayList<String>()
@@ -97,12 +101,59 @@ class BlendAnalysisStoreTest {
             },
             analyzer = { _, ref -> BlendFixtures.an(ref, -10.0) },
             isOffline = { offline },
+            mayDownload = { mayDownload },
             io = Dispatchers.Unconfined,
             cpu = Dispatchers.Unconfined,
         )
 
     private fun errorOf(block: suspend () -> Unit): BlendAnalysisError =
         runBlocking { assertFailsWith<BlendAnalysisException> { block() }.error }
+
+    @Test
+    fun byteLimitCoversHlsPartsTogetherAndRejectsBeforeWritingPastTheLimit() = runBlocking<Unit> {
+        val file = File(root, "test-hls.mp3")
+        val sizes = mutableListOf<Long>()
+        val files = HttpFileDownloader().checkingBytes {
+            sizes.add(it)
+            if (it > 10) throw BlendAnalysisException(BlendAnalysisError.TOO_BIG)
+        }
+        assertEquals(BlendAnalysisError.TOO_BIG, errorOf { files.fetchHls(url("/p.m3u8"), file) })
+        assertTrue(sizes.last() > 10)
+        assertTrue(!file.exists())
+    }
+
+    @Test
+    fun mobileNetworkDoesNotResolveStreamsOrPreventLocalAnalysis() = runBlocking<Unit> {
+        val track = track("sc:cell")
+        var lookedUp = 0
+        streamOf = { lookedUp++; StreamSource.File(url("/direct.mp3"), "MP3 128") }
+        mayDownload = false
+        val storage = store()
+        assertEquals(BlendAnalysisError.OFFLINE, errorOf { storage.deps.compute(track.ref) })
+        storage.prefetchStitch(track)
+        assertEquals(0, lookedUp)
+        assertTrue(requested.isEmpty())
+        localOf = { File(root, "mine").apply { writeText("local") } }
+        assertEquals(track.ref, storage.deps.compute(track.ref).ref)
+        assertEquals(listOf("local"), decodedBytes)
+    }
+
+    @Test
+    fun wifiLossAbortsAnOpenConnectionAndErasesTheTemporaryFile() = runBlocking<Unit> {
+        val ref = track("sc:wifi").ref
+        routes["/direct.mp3"] = MockResponse.Builder().body("delayed")
+            .bodyDelay(1400, TimeUnit.MILLISECONDS).build()
+        val storage = store()
+        val result = async(Dispatchers.IO) {
+            runCatching { storage.deps.compute(ref) }.exceptionOrNull() as? BlendAnalysisException
+        }
+        assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+        mayDownload = false
+        storage.networkChanged()
+        assertEquals(BlendAnalysisError.OFFLINE, withTimeoutOrNull(900) { result.await()?.error })
+        assertTrue(decoded.isEmpty())
+        assertTrue(File(root, "tmp").listFiles().orEmpty().isEmpty())
+    }
 
     @Test
     fun ownFileIsAnalyzedWithoutAnyRequest() = runBlocking<Unit> {

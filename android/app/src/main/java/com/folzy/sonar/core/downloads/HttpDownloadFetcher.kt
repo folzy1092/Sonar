@@ -35,13 +35,18 @@ class HttpFileDownloader(
     /** Длина файла, если его надо брать кусками (googlevideo с `clen`); null — одним запросом. Подмена — для тестов. */
     private val chunkedLength: (String) -> Long? = { url -> if (GVideo.isGVideo(url)) GVideo.contentLength(url) else null },
     private val chunk: Long = GVideo.CHUNK,
+    private val checkBytes: ((Long) -> Unit)? = null,
 ) {
+    /** Ограничения конкретного потребителя, включая суммарный размер склейки и ответ без Content-Length. */
+    internal fun checkingBytes(check: (Long) -> Unit) = HttpFileDownloader(client, io, chunkedLength, chunk, check)
+
     /** Скачать [url] в [destination]; [progress] — 0…1 (известна длина ответа). Оборвалось — файл удаляется. */
     suspend fun download(url: String, destination: File, progress: (Double) -> Unit = {}) {
         destination.parentFile?.mkdirs()
         try {
             destination.outputStream().buffered().use { out ->
                 val total = chunkedLength(url)
+                if (total != null) checkBytes?.invoke(total)
                 if (total != null) copyInChunks(url, total, out, progress) else copy(url, out) { done, size -> progress(done / size) }
             }
         } catch (error: Exception) {
@@ -54,7 +59,7 @@ class HttpFileDownloader(
     private suspend fun copyInChunks(url: String, total: Long, out: OutputStream, progress: (Double) -> Unit) {
         for (span in GVideo.spans(total, chunk)) {
             val before = span.first
-            copy(url, out, range = span, expected = GVideo.length(span)) { done, size ->
+            copy(url, out, range = span, expected = GVideo.length(span), before = before) { done, size ->
                 progress((before + done / size * GVideo.length(span)) / total)
             }
             progress((span.last + 1.0) / total)
@@ -78,8 +83,9 @@ class HttpFileDownloader(
         destination.parentFile?.mkdirs()
         try {
             destination.outputStream().buffered().use { out ->
+                var written = 0L
                 for ((index, segment) in parts.withIndex()) {
-                    copy(segment, out) { done, total -> progress((index + done / total) / parts.size) }
+                    written += copy(segment, out, before = written) { done, total -> progress((index + done / total) / parts.size) }
                     progress((index + 1.0) / parts.size)
                 }
             }
@@ -109,24 +115,28 @@ class HttpFileDownloader(
         out: OutputStream,
         range: LongRange? = null,
         expected: Long? = null,
+        before: Long = 0,
         onBytes: (done: Double, total: Double) -> Unit,
-    ) {
+    ): Long {
+        checkBytes?.invoke(before)
         val call = client.newCall(request(url, range))
-        withContext(io) {
+        return withContext(io) {
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 try {
-                    call.execute().use { response ->
+                    val written = call.execute().use { response ->
                         if (!response.isSuccessful) throw HttpStatus(response.code, "")
                         // кусок без 206 — CDN проигнорировал Range и шлёт файл целиком: не тянуть зря
                         if (range != null && response.code != HTTP_PARTIAL) throw HttpStatus(response.code, "")
                         val total = response.body.contentLength().toDouble()
+                        if (total > 0) checkBytes?.invoke(before + total.toLong())
                         val buffer = ByteArray(BUFFER_BYTES)
                         var done = 0L
                         response.body.byteStream().use { input ->
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read < 0) break
+                                checkBytes?.invoke(before + done + read)
                                 out.write(buffer, 0, read)
                                 done += read
                                 if (total > 0) onBytes(done.toDouble(), total)
@@ -134,8 +144,9 @@ class HttpFileDownloader(
                         }
                         if (total > 0 && done < total) throw IOException("файл скачался не целиком")
                         if (expected != null && done != expected) throw ServiceError(INCOMPLETE_YOUTUBE)
+                        done
                     }
-                    continuation.resume(Unit)
+                    continuation.resume(written)
                 } catch (error: Exception) {
                     continuation.resumeWithException(error)
                 }
