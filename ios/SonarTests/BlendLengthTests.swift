@@ -18,6 +18,43 @@ final class BlendLengthTests: XCTestCase {
         .init(confidence: 0.95, spans: [.init(startMs: start, endMs: end, role: .main)])
     }
 
+    func testFirstUnfinishedVoiceIncludesNestedLinesAndExactBoundaries() {
+        let times = [[1, 5], [4, 10], [6, 7], [8, 9], [12, 50], [15, 25], [40, 60], [60, 61]]
+        let spans = times.map { BlendVocalTiming.Span(startMs: Double($0[0]), endMs: Double($0[1]), role: .main) }
+        let index = BlendPlanner.SpanIndex(spans)
+        for ms in stride(from: 0.0, through: 65, by: 0.5) {
+            XCTAssertEqual(index.firstUnfinished(at: ms), spans.firstIndex { $0.endMs > ms } ?? spans.count)
+        }
+        XCTAssertEqual(BlendPlanner.SpanIndex([]).firstUnfinished(at: 1), 0)
+    }
+
+    func testVoiceScoreWithLongVerseAndBackingMatchesContributions() {
+        let a = fresh("a"), b = fresh("b")
+        let linesA: [BlendVocalTiming.Span] = [
+            .init(startMs: 100_000, endMs: 126_000, role: .main),
+            .init(startMs: 106_000, endMs: 106_150, role: .adlib),
+            .init(startMs: 121_000, endMs: 122_000, role: .adlib)
+        ]
+        let linesB: [BlendVocalTiming.Span] = [
+            .init(startMs: 4500, endMs: 18_000, role: .main),
+            .init(startMs: 6000, endMs: 6050, role: .adlib),
+            .init(startMs: 14_000, endMs: 14_500, role: .adlib)
+        ]
+        let plan = BlendFixtures.planOf(.smooth) { $0.outMs = 110_000; $0.inMs = 8000; $0.bars = 8 }
+        func overlap(_ left: [BlendVocalTiming.Span], _ right: [BlendVocalTiming.Span]) -> Double {
+            var options = opts
+            options.vocalsA = .init(confidence: 0.95, spans: left)
+            options.vocalsB = .init(confidence: 0.95, spans: right)
+            return BlendPlanner.vocalOverlap(plan, BlendPair(a, b, opts: options))
+        }
+        var expected = 0.0
+        for left in linesA {
+            for right in linesB { expected += overlap([left], [right]) }
+        }
+        XCTAssertGreaterThan(expected, 0)
+        XCTAssertEqual(overlap(linesA, linesB), expected, accuracy: 0.00000001)
+    }
+
     func testCalmPairAllowsWholePhraseAndAllFiveLengths() throws {
         let a = fresh("a"), b = fresh("b")
         let choices = BlendPlanner.plan(a, b, opts: opts)

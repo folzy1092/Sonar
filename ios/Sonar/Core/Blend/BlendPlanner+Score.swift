@@ -115,7 +115,7 @@ extension BlendPlanner {
     }
 
     static func evaluate(_ p: BlendPair, kind: BlendKind, anchor: Int, entry: Int,
-                         length: Int? = nil) -> TransitionPlan? {
+                         length: Int?, voiceCurves: inout [VocalShape: BlendCurves]) -> TransitionPlan? {
         let a = p.a
         let b = p.b
         var shape = length.map { PlanShape(bars: $0, lead: $0, inAtBar: 0) } ?? shapeOf(kind, base: p.base)
@@ -228,8 +228,8 @@ extension BlendPlanner {
         if automatic && sync && kind == .bass {
             result.bassSwapBar = bassTransfer(a, b, out: outBar, entry: entry, bars: shape.bars, ratio: p.beatRatio)
         }
-        if automatic && !p.voicesA.isEmpty && !p.voicesB.isEmpty {
-            let conflict = vocalOverlap(result, p)
+        if automatic && !p.voiceA.spans.isEmpty && !p.voiceB.spans.isEmpty {
+            let conflict = vocalOverlap(result, p, cache: &voiceCurves)
             result.parts[.vocal] = 1 / (1 + 2 * conflict)
         }
         let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (result.parts[$1] ?? 0) }
@@ -246,8 +246,48 @@ extension BlendPlanner {
             .sorted { $0.startMs < $1.startMs }
     }
 
-    /// Секунды наложения с весом реальных кривых громкости, включая поправку уровня между треками.
+    /// Начала реплик отсортированы, но короткий бэк может закончиться раньше длинного основного голоса.
+    struct SpanIndex {
+        let spans: [BlendVocalTiming.Span]
+        private let ends: [Double]
+
+        init(_ spans: [BlendVocalTiming.Span]) {
+            self.spans = spans
+            var latest = 0.0
+            ends = spans.map {
+                latest = max(latest, $0.endMs)
+                return latest
+            }
+        }
+
+        func firstUnfinished(at ms: Double) -> Int {
+            var lo = 0
+            var hi = ends.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if ends[mid] <= ms { lo = mid + 1 }
+                else { hi = mid }
+            }
+            return lo
+        }
+    }
+
+    /// Только для перебора одной пары, у которой темп A и частота дискретизации постоянны.
+    struct VocalShape: Hashable {
+        let kind: BlendKind
+        let bars: Int
+        let join: Int
+        let swap: Double?
+    }
+
     static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair) -> Double {
+        var cache = [VocalShape: BlendCurves]()
+        return vocalOverlap(plan, pair, cache: &cache)
+    }
+
+    /// Секунды наложения с весом реальных кривых громкости, включая поправку уровня между треками.
+    private static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair,
+                                     cache: inout [VocalShape: BlendCurves]) -> Double {
         let join = Double(plan.inAtBar)
         let until = plan.kind == .echo ? join + echoDryFadeBars : Double(plan.bars)
         guard join < until, plan.tempoA > 0, plan.tempoB > 0 else { return 0 }
@@ -255,25 +295,47 @@ extension BlendPlanner {
         let ratio = plan.sync ? plan.beatRatio : plan.tempoB / plan.tempoA
         let spanB = ratio * barMs(pair.b)
         func timeB(_ bar: Double) -> Double { plan.inMs + (bar - join) * spanB }
-        let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+        let a = pair.voiceA.spans
+        let b = pair.voiceB.spans
+        let ai = pair.voiceA.firstUnfinished(at: plan.outMs + join * barA)
+        var first = pair.voiceB.firstUnfinished(at: plan.inMs)
+        guard ai < a.count, first < b.count, a[ai].startMs < plan.outMs + until * barA,
+              b[first].startMs < timeB(until) else { return 0 }
+        let id = VocalShape(kind: plan.kind, bars: plan.bars, join: plan.inAtBar, swap: plan.bassSwapBar)
+        let curves: BlendCurves
+        if let previous = cache[id] {
+            curves = previous
+        } else {
+            curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+            cache[id] = curves
+        }
+        // Пересечение начинается не раньше нулевого такта. Берём обе кривые громкости один раз
+        // и применяем тот же trim, что в BlendTimeline.deckValue, без поиска ручки на каждом шаге.
         let gain = pow(10, plan.gainDb / 20)
+        let aGain = curves.a[.gain], bGain = curves.b[.gain]
+        func level(_ keys: [BlendCurveKey]?, _ side: BlendSide, _ bar: Double) -> Double {
+            let value = BlendMix.valueAt(keys, rest: curves.rest.gain, bar: bar)
+            return value * BlendTimeline.trim(curves, side: side, bar: bar, gainMul: gain)
+        }
         var seconds = 0.0
-        for left in pair.voicesA {
+        for left in a[ai...] {
             let start = max(join, (left.startMs - plan.outMs) / barA)
             if start >= until { break }
             let end = min(until, (left.endMs - plan.outMs) / barA)
             guard start < end else { continue }
-            for right in pair.voicesB {
-                if right.startMs >= timeB(end) { break }
-                if right.endMs <= timeB(start) { continue }
+            let fromB = timeB(start), toB = timeB(end)
+            while first < b.count && b[first].endMs <= fromB { first += 1 }
+            for right in b[first...] {
+                if right.startMs >= toB { break }
+                if right.endMs <= fromB { continue }
                 var from = max(start, join + (right.startMs - plan.inMs) / spanB)
                 let hi = min(end, join + (right.endMs - plan.inMs) / spanB)
                 let weight = (left.role == .main ? 1.0 : 0.25) * (right.role == .main ? 1.0 : 0.25)
                 while from < hi {
                     let width = min(0.125, hi - from)
                     let at = from + width / 2
-                    let levelA = BlendTimeline.deckValue(curves, side: .a, .gain, bar: at, gainMul: gain)
-                    let levelB = BlendTimeline.deckValue(curves, side: .b, .gain, bar: at, gainMul: gain)
+                    let levelA = level(aGain, .a, at)
+                    let levelB = level(bGain, .b, at)
                     let tempo = pair.opts.heldTempo ? plan.tempoA : (BlendMix.tempoAt(plan, bar: at) ?? plan.tempoA)
                     seconds += width * 240 / tempo * (levelA * levelB) * weight
                     from += 0.125

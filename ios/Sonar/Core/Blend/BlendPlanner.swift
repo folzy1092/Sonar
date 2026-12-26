@@ -188,11 +188,13 @@ enum BlendPlanner {
         let adaptive = opts.type == .auto && opts.timing == .auto && a.version >= 2 && b.version >= 2
         var indices = [PlanID: Int]()
         var choices = [Ranked]()
+        var voiceCurves = [VocalShape: BlendCurves]()
         for kind in kinds {
             for length in lengths(for: kind, base: p.base, adaptive: adaptive) {
                 for anchor in anchors {
                     for entry in entries {
-                        guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry, length: length) else { continue }
+                        guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry, length: length,
+                                               voiceCurves: &voiceCurves) else { continue }
                         // Поздний фильтр звучит одинаково независимо от числа пустых тактов до входа.
                         let late = length != nil && t.kind == .filter && t.inAtBar > 0
                         let id: PlanID = late ? .lateFilter(t.endAMs, t.inMs) : .moment(t.kind, t.outMs, t.inMs)
@@ -353,9 +355,9 @@ struct BlendPair {
     let a: BlendAnalysis
     let b: BlendAnalysis
     let opts: PlanOpts
-    let voicesA: [BlendVocalTiming.Span]
+    let voiceA: BlendPlanner.SpanIndex
     let lastWordEnd: Double
-    let voicesB: [BlendVocalTiming.Span]
+    let voiceB: BlendPlanner.SpanIndex
     let firstWord: Double?
     let tempoA: Double
     let tempoB: Double
@@ -375,10 +377,10 @@ struct BlendPair {
         self.a = a
         self.b = b
         self.opts = opts
-        voicesA = BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs)
-        lastWordEnd = voicesA.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
-        voicesB = BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs)
-        firstWord = voicesB.first { $0.role == .main }?.startMs
+        voiceA = .init(BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs))
+        lastWordEnd = voiceA.spans.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
+        voiceB = .init(BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs))
+        firstWord = voiceB.spans.first { $0.role == .main }?.startMs
         tempoA = a.bpm * opts.rateA
         tempoB = b.bpm * opts.rateB
         beatRatio = BlendPlanner.beatRatioOf(tempoB / tempoA)
