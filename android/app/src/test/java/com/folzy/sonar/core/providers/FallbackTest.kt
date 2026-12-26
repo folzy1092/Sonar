@@ -279,6 +279,7 @@ class FallbackTest {
             "DJ One Mix" to "DJ Two Mix",
             "Radio Edit 1" to "Radio Edit 2",
             "2016 Remaster" to "2018 Remaster",
+            "Remastered 2016" to "Remastered 2018",
             "Ремастер 2016" to "Ремастер 2018",
             "Концерт 2021" to "Концерт 2022",
         )) {
@@ -292,6 +293,9 @@ class FallbackTest {
             assertNull(sc.score(other), one)
             assertNotNull(sc.score(twin), one)
         }
+        val original = track("ym:7", "A", "Song", 200_000)
+        assertTrue(TrackMatch.sameTrack(original, track("ym:8", "A", "Song (Remastered)", 201_500)))
+        assertFalse(TrackMatch.sameTrack(original, track("ym:9", "A", "Song (Remastered 2016)", 201_500)))
         val dated = track("ym:4", "A", "Song Live (Paris 2021)", 180_000)
         assertFalse(TrackMatch.sameTrack(dated, track("ym:5", "A", "Song Live", 180_000)))
         assertTrue(TrackMatch.sameTrack(dated, track("ym:6", "A", "Song Live [Paris 2021]", 180_000)))
