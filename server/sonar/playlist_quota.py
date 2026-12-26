@@ -107,7 +107,11 @@ def _restore_exchanges(rejected: dict[str, str], before: dict[str, str], counts:
 
 
 # Ключ записи нужен только до получения ревизии удаления в sync.push.
-Undo = dict[str, tuple[bytes, int, int]]
+Undo = dict[str, tuple[bytes, bytes, int, int]]
+
+
+def _scope(pid: str) -> bytes:
+    return hashlib.sha256(pid.encode()).digest()
 
 
 def _fingerprint(value: dict) -> bytes | None:
@@ -131,37 +135,41 @@ def save_undo(con: sqlite3.Connection, user_id: str, deleted: Undo) -> None:
         return
     con.execute("CREATE TABLE IF NOT EXISTS playlist_undo ("
                 "user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
-                "rev INTEGER NOT NULL, fingerprint BLOB NOT NULL, size INTEGER NOT NULL,"
+                "rev INTEGER NOT NULL, scope BLOB NOT NULL, fingerprint BLOB NOT NULL, size INTEGER NOT NULL,"
                 "at INTEGER NOT NULL, PRIMARY KEY(user_id, rev))")
     con.executemany(
-        "INSERT INTO playlist_undo (user_id,rev,fingerprint,size,at)"
-        " SELECT user_id,rev,?,?,? FROM sync_rows WHERE user_id=? AND type='playlist_item'"
+        "INSERT INTO playlist_undo (user_id,rev,scope,fingerprint,size,at)"
+        " SELECT user_id,rev,?,?,?,? FROM sync_rows WHERE user_id=? AND type='playlist_item'"
         " AND key=? AND value_json IS NULL",
-        [(digest, size, now, user_id, key) for key, (digest, size, now) in deleted.items()])
+        [(scope, digest, size, now, user_id, key) for key, (scope, digest, size, now) in deleted.items()])
 
 
-def _undo_candidates(con: sqlite3.Connection, user_id: str, values: dict, deleted: Undo) -> dict[str, tuple[int, int]]:
+def _undo_candidates(
+    con: sqlite3.Connection, user_id: str, values: dict, deleted: Undo,
+) -> tuple[dict[str, int], dict[bytes, int]]:
     if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='playlist_undo'").fetchone():
-        return {}
+        return {}, {}
     # Срок такой же, как у op_id. Смена ревизии при выключении и возврате флага
     # делает прежнюю отмену недействительной даже для того же ключа.
     con.execute("DELETE FROM playlist_undo WHERE user_id=? AND (at<? OR rev NOT IN ("
                 "SELECT rev FROM sync_rows WHERE user_id=? AND type='playlist_item' AND value_json IS NULL))",
                 (user_id, now_ms() - sync.OPS_TTL_MS, user_id))
     matches = {}
-    for key, size, rev, digest, at in con.execute(
-        "SELECT r.key,u.size,r.rev,u.fingerprint,u.at FROM sync_rows r JOIN playlist_undo u"
+    ceilings = {}
+    for key, scope, size, rev, digest, at in con.execute(
+        "SELECT r.key,u.scope,u.size,r.rev,u.fingerprint,u.at FROM sync_rows r JOIN playlist_undo u"
         " ON r.user_id=u.user_id AND r.rev=u.rev WHERE r.user_id=? AND r.type='playlist_item'"
         " AND r.value_json IS NULL", (user_id,)).fetchall():
+        ceilings[scope] = max(ceilings.get(scope, 0), size)
         if key not in values:
             continue
         if values[key] is None:
             # Повторное удаление с другим op_id меняет rev, но не продлевает срок.
-            deleted[key] = (digest, size, at)
+            deleted[key] = (scope, digest, size, at)
             con.execute("DELETE FROM playlist_undo WHERE user_id=? AND rev=?", (user_id, rev))
         elif isinstance(values[key], dict) and _fingerprint(values[key]) == digest:
-            matches[key] = (size, rev)
-    return matches
+            matches[key] = rev
+    return matches, ceilings
 
 
 def partition(
@@ -211,26 +219,28 @@ def partition(
                 before[key] = pid
 
     deleted: Undo = {}
+    matches, ceilings = _undo_candidates(con, user_id, values, deleted)
     projected = counts.copy()
     now = now_ms()
     for key, pid in before.items():
         if values[key] is not None or pid not in personal:
             continue
         projected[pid] -= 1
-        if counts[pid] > limit:
+        # Пока остаются отменяемые удаления, сохраняем общий прежний размер
+        # списка и для последующих удалений на границе 500 и ниже.
+        scope = _scope(pid)
+        size = max(counts[pid], ceilings.get(scope, 0))
+        if size > limit:
             raw = con.execute("SELECT value_json FROM sync_rows WHERE user_id=? AND type='playlist_item' AND key=?",
                               (user_id, key)).fetchone()[0]
             if digest := _fingerprint(json.loads(raw)):
-                deleted[key] = (digest, counts[pid], now)
+                deleted[key] = (scope, digest, size, now)
 
-    # Сначала восстанавливаем меньшие списки до их прежнего размера. При встречном
-    # добавлении с другого устройства нельзя превысить размер до удаления.
-    matches = _undo_candidates(con, user_id, values, deleted)
+    # При встречном добавлении сохраняем приоритет первых операций пачки.
     restored = set()
-    for key in sorted((k for k in changes if k in matches), key=lambda k: matches[k][0]):
-        size, rev = matches[key]
-        pid = changes[key]
-        if pid in personal and projected[pid] < size:
+    for key, pid in changes.items():
+        if key in matches and pid in personal and projected[pid] < ceilings.get(_scope(pid), 0):
+            rev = matches[key]
             projected[pid] += 1
             restored.add(key)
             con.execute("DELETE FROM playlist_undo WHERE user_id=? AND rev=?", (user_id, rev))

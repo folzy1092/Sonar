@@ -437,3 +437,34 @@ def test_undo_retry_after_transaction_rollback(library, tmp_path, monkeypatch):
     assert len(playlist_quota.access(library, "u", "p").ordered_ids) == 500
     assert push(client, undo)["applied"] == ["undo"]
     assert len(playlist_quota.access(library, "u", "p").ordered_ids) == 501
+
+
+@pytest.mark.parametrize("count,competing", [(502, False), (501, False), (501, True)])
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_separate_deletes_share_only_their_playlist_ceiling(
+        library, tmp_path, monkeypatch, count, competing, order):
+    seed(library, count)
+    seed(library, 500, "other")
+    pc = device(library, tmp_path, "pc")
+    phone = device(library, tmp_path, "phone")
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    for i in (1, 2):
+        push(pc, dict(item(f"p-{i}", i), value=None, op_id=f"del-{i}"))
+    push(phone, dict(item("other-1", 1, "other"), value=None, op_id="other-del"))
+    push(phone, item("replacement", 1, "other"))
+    assert push(phone, item("other-1", 1, "other", op_id="other-undo"))["rejected"]
+    if competing:
+        assert push(phone, item("new", 1))["applied"]
+    for index, i in enumerate(order):
+        op = item(f"p-{i}", i, op_id=f"undo-{i}")
+        result = push(pc, op)
+        if competing and index == 1:
+            assert result["rejected"][0]["key"] == op["key"]
+        else:
+            assert result["applied"] == [op["op_id"]]
+    ids = playlist_quota.access(library, "u", "p").ordered_ids
+    assert len(ids) == count
+    if competing:
+        assert "new" in ids and f"p-{order[1]}" not in ids
+    else:
+        assert ids == tuple(f"p-{i}" for i in range(1, count + 1))
