@@ -1014,10 +1014,10 @@ pub fn social_path_ok(path: &str) -> bool {
   if !segs.iter().all(seg_ok) || !SOCIAL_ROOTS.contains(&segs[0]) {
     return false;
   }
-  // `player` — только чтение «где играло» (`player/elsewhere`): `PUT player/state` фронту через мост не нужен
+  // Разрешены просмотр и явная передача. PUT player/state клиент публикует отдельно.
   match segs[0] {
     "public" => segs.get(1) == Some(&"users"),
-    "player" => segs == ["player", "elsewhere"],
+    "player" => segs == ["player", "elsewhere"] || segs == ["player", "handoff"],
     // `me` — только Sonar Deep (`me/subscription`, места, баланс): пароль и устройства — свои команды
     "me" => segs.get(1) == Some(&"subscription"),
     // `share` — только «сохранил к себе» `/p/<код>` (`share/p/<код>/saved`); создать ссылку и прочитать снимок —
@@ -1794,6 +1794,7 @@ mod tests {
     assert!(social_path_ok("public/users/dasha.k"));
     assert!(social_path_ok("users/a..b/relation"));
     assert!(social_path_ok("player/elsewhere"));
+    assert!(social_path_ok("player/handoff"));
     assert!(social_path_ok("me/subscription/seats/ann"));
     assert!(!social_path_ok("me/password"));
     assert!(!social_path_ok("me"));

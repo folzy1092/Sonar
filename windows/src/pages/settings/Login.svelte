@@ -2,6 +2,7 @@
   // Аккаунт → Вход (API.md §1): кто вошёл, пароль, Telegram, подтверждение входа с другого устройства,
   // список устройств (правило 24 ч) и выход. Без входа — та же форма, что в воротах.
   import { onDestroy } from 'svelte'
+  import PlaybackTransfer from './PlaybackTransfer.svelte'
   import Group from '../../components/settings/Group.svelte'
   import Icon from '../../components/Icon.svelte'
   import { offline } from '../../lib/offline.svelte'
@@ -250,6 +251,7 @@
   </Group>
 
   <Group title={t('Устройства')}>
+    <PlaybackTransfer {devices} />
     {#if !mayRevoke && devices.length > 1}
       <p class="note" transition:slide={{ duration: 200 }}>
         <Icon name="shield" size={15} /><span>{t('Вход был недавно: завершать другие сессии можно через 24 часа')}</span>

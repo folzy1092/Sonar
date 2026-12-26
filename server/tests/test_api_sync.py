@@ -574,3 +574,65 @@ def test_lost_ack_utf8_pages_keep_whole_rows_and_replay(client, devices):
         assert page["more"] == (i < len(ops)-1)
         cursor = page["rev"]
     assert cursor == expected["rev"]
+
+
+def test_playback_transfer_requires_both_sides(client, devices):
+    pc, phone = devices
+
+    def send(token, action, status=200, **data):
+        r = client.post("/api/player/handoff", headers=h(token), json=dict(action=action, **data))
+        assert r.status_code == status, r.text
+        return r.json()
+
+    offer = dict(target=PHONE["id"], track=TRACK, position_ms=10)
+    send(pc, "offer", 409, **dict(offer, track=dict(TRACK, ref="local:abc")))
+    send(pc, "offer", 409, **dict(offer, target=PC["id"]))
+    send(pc, "offer", 409, **dict(offer, target="unknown"))
+    key = send(pc, "offer", **offer)["id"]
+    assert send(pc, "inbox") == {"phase": "none"}
+    assert send(phone, "inbox")["id"] == key
+    assert "url" not in send(phone, "inbox")["track"]
+    send(pc, "offer", 409, **offer)
+    send(phone, "playing", 409, id=key)
+    send(pc, "release", 409, id=key, ref="sc:1", position_ms=12)
+    ready = dict(id=key, ref="sc:1", duration_ms=1000)
+    send(pc, "ready", 409, **ready)
+    send(phone, "ready", 409, **dict(ready, ref="sc:2"))
+    send(phone, "ready", 409, **dict(ready, duration_ms=9999))
+    assert send(pc, "status", id=key)["phase"] == "offered"
+    assert send(phone, "ready", **ready)["phase"] == "ready"
+    assert send(phone, "ready", **ready)["phase"] == "ready"
+    send(phone, "release", 409, id=key, ref="sc:1", position_ms=12)
+    assert send(pc, "release", id=key, ref="sc:1", position_ms=12)["position_ms"] == 12
+    assert send(pc, "release", id=key, ref="sc:1", position_ms=24)["position_ms"] == 12
+    assert send(pc, "cancel", id=key)["phase"] == "released"
+    send(pc, "playing", 409, id=key)
+    for _ in range(2):
+        assert send(phone, "playing", id=key)["phase"] == "playing"
+    assert send(pc, "cancel", id=key)["phase"] == "playing"
+
+
+@pytest.mark.parametrize("stop", ["offered", "ready", "released"])
+def test_handoff_expiry_and_session_replacement(client, devices, monkeypatch, stop):
+    from sonar.api import handoff
+    pc, phone = devices
+    clock = [50_000]
+    monkeypatch.setattr(handoff, "now_ms", lambda: clock[0])
+    def send(token, action, **data):
+        return client.post("/api/player/handoff", headers=h(token), json=dict(action=action, **data))
+    offer = dict(target=PHONE["id"], track=TRACK, position_ms=10)
+    key = send(pc, "offer", **offer).json()["id"]
+    if stop != "offered":
+        send(phone, "ready", id=key, ref="sc:1", duration_ms=1000)
+    if stop == "released":
+        send(pc, "release", id=key, ref="sc:1", position_ms=15)
+    assert send(phone, "status", id=key).json()["phase"] == stop
+    clock[0] += 60_001
+    assert send(phone, "playing", id=key).json()["phase"] == "expired"
+    assert send(pc, "status", id=key).json()["phase"] == "expired"
+    new = send(pc, "offer", **offer).json()["id"]
+    assert send(phone, "cancel", id=key).status_code == 409
+    assert send(phone, "cancel", id=new).json()["phase"] == "cancelled"
+    send(pc, "offer", **offer)
+    phone = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass", "device": PHONE}).json()["session"]
+    assert send(phone, "inbox").json() == {"phase": "none"}

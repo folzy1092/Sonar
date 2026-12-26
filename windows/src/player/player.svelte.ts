@@ -707,16 +707,44 @@ class Player {
     return this.playPrepared(track, stream, scope, latest)
   }
 
+  get transferAvailable() {
+    return !privateSession.active && !this.inCall && !offline.on && !this.sharedSessionProtected && !this.loading &&
+      !this.transitioning && !this.provisionalRef && !this.explicitPreview && !this.via && !this.lyricLoop &&
+      (this.blend.phase === 'idle' || this.blend.phase === 'fallback') && !this.installedBuildBlocked
+  }
+
+  // Не принимать запоздалое подтверждение за команду пользователя.
+  transferPause() {
+    const media = this.audio
+    const intent = this.intentGeneration
+    if (!media || media.paused || !this.playing || !this.transferAvailable) return
+    this.pause()
+    const epoch = this.playEpoch
+    return () => {
+      if (this.audio === media && media.paused && this.playEpoch === epoch && this.intentGeneration === intent &&
+          !this.installedBuildBlocked && !this.inCall) void this.play(false)
+    }
+  }
+
+  async receiveTransfer(track: Track, stream: StreamUrl, position: number, valid: () => boolean) {
+    if (!this.audio || this.playing || !this.transferAvailable || !valid() || stream.via || stream.preview) return false
+    return this.playPrepared(track, stream, () => String(account.sessionGeneration), valid, () => {
+      const media = this.audio
+      return !!media && !media.paused && !media.error && media.readyState >= 2 && !this.via &&
+        Math.abs(media.currentTime * 1000 - position) < 2000
+    }, position, 7000)
+  }
+
   private async playPrepared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean,
-    commit?: () => boolean): Promise<boolean> {
+    commit?: () => boolean, position = 0, timeout = 15_000): Promise<boolean> {
     const owner = scope(), gen = this.intentGeneration, before = this.snapshotQueue(), wasPlaying = this.playing
     const owns = () => gen === this.intentGeneration && owner === scope()
     this.provisionalRef = track.ref
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const accepted = await Promise.race([
-        this.playList([track], 0, null, null, 0, { ref: track.ref, stream }).then(() => true, () => false),
-        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 15_000) }),
+        this.playList([track], 0, null, null, position, { ref: track.ref, stream }).then(() => true, () => false),
+        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), timeout) }),
       ])
       if (!owns() || this.current?.ref !== track.ref) return false
       if (accepted && latest() && !this.error && !this.fallbackNeeded && offline.allows(track) && (!commit || commit())) {

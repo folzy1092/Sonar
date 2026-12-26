@@ -400,6 +400,18 @@ CREATE TABLE IF NOT EXISTS player_streams (
   nonce         TEXT NOT NULL,
   seq           INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+-- Одна передача на владельца. Новый вход отзывает согласие старой сессии.
+CREATE TABLE IF NOT EXISTS playback_handoffs (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  sender TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  receiver TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  phase TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  track TEXT NOT NULL,
+  position_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS handoff_expiry ON playback_handoffs(expires);
 -- События клиентов для дашборда (API.md «POST /events», DB.md «events»): open — открыл плеер, play — включил трек.
 CREATE TABLE IF NOT EXISTS events (
   id            INTEGER PRIMARY KEY,

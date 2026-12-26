@@ -328,3 +328,12 @@ async def elsewhere(request: Request, s: Session = Depends(session)):
                       (s.user_id, r["play_device"])).fetchone()
     return {"state": state, "updated_at": r["play_at"], "tracks": sync.queue_cards(con, state.get("queue")),
             "device": {"id": r["play_device"], "name": dev["device_name"] if dev else None, "platform": dev["platform"] if dev else None}}
+
+
+@router.post("/player/handoff")
+async def playback_handoff(request: Request, response: Response, s: Session = Depends(session)):
+    from .handoff import exchange
+    data = await small_body(request)
+    response.headers["Cache-Control"] = "no-store"
+    with session_write(request, s) as con:
+        return exchange(con, s, data)
