@@ -3,7 +3,7 @@ import { invalidateImportScope } from './import-scope'
 
 const io = vi.hoisted(() => ({ read: vi.fn(), recent: vi.fn(), liked: vi.fn(), add: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('./api', () => ({ api: { searchHistory: io.read, addSearchHistory: io.add, recentTracks: io.recent, favorites: io.liked } }))
-vi.mock('./settings.svelte', () => ({ settings: { verifiedProfileStamp: () => 'new-session' } }))
+vi.mock('./settings.svelte', () => ({ settings: { mirror: vi.fn(), verifiedProfileStamp: () => 'new-session' } }))
 vi.mock('./library.svelte', () => ({ library: { liked: [] } }))
 const { search } = await import('../app/search.svelte')
 const { autocompleteSource } = await import('../app/autocomplete-source.svelte')
@@ -75,3 +75,31 @@ it('K08 · после A → B → A тот же запрос начинаетс�
   expect(search.position(false).key).toBeUndefined()
   search.clear()
 })
+
+it.each(['Север', 'https://example.invalid/set', 'sonar://playlist/ABC1234'])(
+  'K08 · возврат сети не переотправляет введённое онлайн %s до явного подтверждения', async value => {
+    const { offline } = await import('./offline.svelte')
+    search.clear()
+    search.query = value
+    expect(search.localOnly).toBe(false)
+    offline['apply'](true, false)
+    expect(search.localOnly).toBe(true)
+    offline['apply'](false, false)
+    // Переключение из трея передаёт событие, в отличие от начального чтения состояния.
+    offline['apply'](true)
+    offline['apply'](false)
+    expect(search.localOnly).toBe(true)
+    search.edit(value + ' ')
+    expect(search.localOnly).toBe(true)
+    search.submit('sc')
+    expect(search.localOnly).toBe(false)
+    expect(search.source).toBe('sc')
+    offline['apply'](true)
+    offline['apply'](false)
+    expect(search.localOnly).toBe(true)
+    // Явная команда «Найти в сервисах» по тому же треку.
+    search.query = value
+    expect(search.localOnly).toBe(false)
+    search.clear()
+  },
+)

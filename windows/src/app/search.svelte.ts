@@ -19,6 +19,14 @@ class SearchState {
   private text = $state('')
   private local = $state(false)
 
+  constructor() {
+    // Режим может поменяться и на другой странице. После этого прежний запрос
+    // остаётся местным, даже если соединение вернулось до отрисовки.
+    offline.onChange(on => {
+      if (on && this.text.trim()) this.local = true
+    })
+  }
+
   // При возврате на страницу помним, в каком режиме был введён запрос.
   // Возврат сети сам по себе не разрешает отправлять текст или разбирать ссылку.
   get query() { return this.text }
@@ -27,6 +35,13 @@ class SearchState {
     this.local = !!value.trim() && offline.on
   }
   get localOnly() { return this.local || offline.on }
+
+  // Повторное событие ввода и крайние пробелы не подтверждают отправку.
+  // Явный выбор трека, артиста или истории устанавливает query напрямую.
+  edit(value: string) {
+    if (this.text.trim() === value.trim() && this.local) this.text = value
+    else this.query = value
+  }
 
   submit(source = this.source) {
     if (offline.on) return

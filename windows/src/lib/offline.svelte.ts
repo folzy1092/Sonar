@@ -76,12 +76,15 @@ class Offline {
   }
 
   /** Всё, что играет без сети: кэш (новое сверху) и живые локальные файлы. */
-  async pool(): Promise<Track[]> {
+  async pool({ variants = false } = {}): Promise<Track[]> {
     const [cached, local] = await Promise.all([
       api.offlineTracks().catch(() => [] as Track[]),
       api.localTracks().catch(() => [] as Track[]),
     ])
-    return uniqueByRef([...cached, ...local.filter((t) => t.available)])
+    // Поиск выбирает самое точное имя среди версий одного ref. Остальным
+    // экранам нужна одна запись в прежнем порядке, с кэшем на первом месте.
+    const all = [...cached, ...local.filter((t) => t.available)]
+    return variants ? all : uniqueByRef(all)
   }
 
   /**

@@ -9,6 +9,7 @@
   import SourceIcon from '../components/SourceIcon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import { api, errorText, type LinkItem } from '../lib/api'
+  import { offline } from '../lib/offline.svelte'
   import { library } from '../lib/library.svelte'
   import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
@@ -29,24 +30,27 @@
   let error = $state<string | null>(null)
   let busy = $state(false)
   let imported = $state(false)
+  let revision = 0
 
   $effect(() => {
     const u = url.trim()
     item = null
     error = null
-    imported = false
-    let alive = true
-    const off = onImportScopeChange(() => {
-      alive = false
+    busy = imported = false
+    const request = ++revision
+    const invalidate = () => {
+      ++revision
       item = null
       busy = imported = false
       error = null
-    })
+    }
+    const off = onImportScopeChange(invalidate)
+    const mode = offline.onChange(on => { if (on) invalidate() })
     api
       .resolveLink(u, importStamp())
-      .then((r) => alive && (item = r))
-      .catch((e) => alive && (error = errorText(e)))
-    return () => { alive = false; off() }
+      .then((r) => request === revision && (item = r))
+      .catch((e) => request === revision && (error = errorText(e)))
+    return () => { ++revision; off(); mode() }
   })
 
   const view = $derived.by(() => {
@@ -105,10 +109,10 @@
   )
 
   async function add() {
-    if (!item || busy || item.kind === 'import') return
-    const selected = item
+    if (!item || busy || offline.on || item.kind === 'import') return
+    const selected = item, request = revision
     const epoch = importScopeEpoch(), scopeToken = importStamp()
-    const current = () => selected === item && epoch === importScopeEpoch() && scopeToken === importStamp()
+    const current = () => request === revision && selected === item && !offline.on && epoch === importScopeEpoch() && scopeToken === importStamp()
     busy = true
     try {
       if (selected.kind === 'playlist') {
@@ -126,7 +130,7 @@
     } catch (e) {
       if (current()) toast.show(errorText(e))
     } finally {
-      busy = false
+      if (request === revision) busy = false
     }
   }
 

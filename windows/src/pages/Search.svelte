@@ -30,7 +30,7 @@
   import { mergeMore, mergeTracks, orderMore, searchOrder, upgradeCandidates, upgradeToPreferred } from '../lib/unified-search'
   import { offline } from '../lib/offline.svelte'
   import { matcher, orderMatches, trackFields } from '../lib/search-match'
-  import { searchOfflineAsync } from '../lib/offline-core'
+  import { searchOfflineAsync, uniqueByRef } from '../lib/offline-core'
 
   /** Сколько файлов с компьютера показать в поиске. */
   const LOCAL_LIMIT = 20
@@ -67,7 +67,8 @@
   const exactArtist = $derived(!!more.artists[0] && score([more.artists[0].name]) === 0)
   const tracksFirst = $derived(!!results[0] && !!localHits[0] &&
     score(trackFields(results[0])) < score(trackFields(localHits[0])))
-  // Полный список нужен только если буквальный поиск по файлам не нашёл точного имени.
+  // Локальная команда отдаёт первые совпадения по исполнителю. Остальные
+  // могут оказаться точнее, в том числе для одной буквы и длинных названий.
   // Один снимок на экран. При пересканировании или смене сессии старые файлы не используем.
   let files: Promise<Track[]> | null = null
   const position = $derived(search.position(localOnly))
@@ -124,7 +125,7 @@
     error = null
     notConnected = false
     unresponsive = []
-    if (!q || (!artistLookup && !off && looksLikeLink(q))) {
+    if (!q || listCode || (!artistLookup && !off && looksLikeLink(q))) {
       loading = false
       return
     }
@@ -149,7 +150,7 @@
       try {
         const found = await api.search(q, src, 30, scope)
         if (my === seq) {
-          results = orderMatches(found, q, trackFields)
+          results = uniqueByRef(orderMatches(found, q, trackFields))
           // запрос с результатами — в историю (только если 1.2 с его не меняли)
           if (found.length) setTimeout(() => my === seq && searchHistory.add({ kind: 'query', query: q }), 1200)
         }
@@ -169,8 +170,9 @@
   async function searchFiles(q: string, my: number) {
     const direct = await api.localSearch(q, LOCAL_LIMIT).catch(() => [])
     if (my !== seq) return
-    localHits = orderMatches(direct, q, trackFields)
-    if (q.length < 3 || q.length > 120 || (localHits[0] && matcher(q)(trackFields(localHits[0])) === 0)) return
+    localHits = uniqueByRef(orderMatches(direct, q, trackFields))
+    const rank = matcher(q)
+    if (localHits.length >= LOCAL_LIMIT && localHits.every(t => rank(trackFields(t)) === 0)) return
     const current = files ??= api.localTracks()
     try {
       const pool = await current
@@ -244,7 +246,7 @@
     more = { artists: [], albums: [], playlists: [] }
     try {
       const active = () => my === seq && localOnly
-      const found = await searchOfflineAsync(await offline.pool(), q, OFFLINE_LIMIT, active)
+      const found = await searchOfflineAsync(await offline.pool({ variants: true }), q, OFFLINE_LIMIT, active)
       if (found && active()) results = found
     } catch (e) {
       if (my === seq) {

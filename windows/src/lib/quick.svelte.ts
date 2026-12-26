@@ -39,6 +39,8 @@ export interface QuickItem {
   cover: string | null
   service: ServiceId | null
   hint: QuickHint
+  keepOpen?: boolean
+  request?: number
   /** `shift` — Shift+Enter: трек — в очередь, плейлист — играть. */
   run: (shift: boolean) => void | Promise<void>
 }
@@ -293,6 +295,7 @@ function linkItem(link: string): QuickItem {
     service: null,
     hint: 'open',
     run: () => {
+      if (offline.on) return
       leaveOverlays()
       const code = listShareCode(link)
       if (code) router.go('shared', code)
@@ -317,7 +320,8 @@ class Quick {
   searching = $state(false)
   remoteError = $state<string | null>(null)
 
-  private seq = 0
+  private local = $state(false)
+  private seq = $state(0)
   private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor() {
@@ -332,7 +336,13 @@ class Quick {
   }
 
   /** Группы с результатами — по порядку QUICK_GROUPS, пустые не показываются. */
-  sections = $derived.by(() => this.build(this.query))
+  sections = $derived.by(() => {
+    // Одинаковые ключи строк при новом запросе не означают то же действие.
+    const request = this.seq
+    return this.build(this.query).map(section => ({
+      ...section, items: section.items.map(item => ({ ...item, request })),
+    }))
+  })
 
   show() {
     if (this.open) return
@@ -347,6 +357,7 @@ class Quick {
   hide() {
     if (!this.open) return
     this.open = false
+    this.local = false
     this.history = []
     this.resetRemote()
   }
@@ -357,6 +368,8 @@ class Quick {
   }
 
   setQuery(q: string) {
+    const same = this.query.trim() === q.trim()
+    this.local = !!q.trim() && (offline.on || (same && this.local))
     this.query = q
     // ссылку текстом по сервисам не ищем — для неё одна строка «Открыть ссылку» (`build`)
     if (linkOf(q)) this.resetRemote()
@@ -365,11 +378,15 @@ class Quick {
 
   /** Выполнить строку и закрыть окно. Ошибка — тостом. */
   run(item: QuickItem, shift: boolean) {
-    if (!this.open) return
-    const current = captureLibraryScope()
-    this.hide()
+    if (!this.open || item.request !== this.seq) return
+    const latest = this.sections.flatMap(group => group.items).find(row => row.key === item.key)
+    if (!latest) return
+    const opening = this.opened
+    const owner = captureLibraryScope()
+    const current = () => owner() && opening === this.opened
+    if (!latest.keepOpen) this.hide()
     Promise.resolve()
-      .then(() => { if (current()) return item.run(shift) })
+      .then(() => { if (current()) return latest.run(shift) })
       .catch((e) => { if (current()) toast.show(errorText(e)) })
   }
 
@@ -393,11 +410,11 @@ class Quick {
   private scheduleRemote(q: string) {
     this.resetRemote()
     const query = normalize(q)
-    if (query.length < REMOTE_MIN_CHARS) return
+    if (!query || (!this.local && query.length < REMOTE_MIN_CHARS)) return
     const my = this.seq
     this.searching = true
     // Выход из офлайна во время задержки ввода не меняет адресата запроса.
-    const local = offline.on
+    const local = this.local
     this.timer = setTimeout(() => void this.searchRemote(query, my, local), REMOTE_DELAY_MS)
   }
 
@@ -405,7 +422,7 @@ class Quick {
     if (my !== this.seq) return
     try {
       if (local || offline.on) {
-        const rows = await offline.pool()
+        const rows = await offline.pool({ variants: true })
         const current = () => my === this.seq
         const hits = await searchOfflineAsync(rows, q, MAX_TRACKS, current)
         if (hits && current()) this.tracks = hits
@@ -441,15 +458,15 @@ class Quick {
     ])
     const ok = <T>(r: PromiseSettledResult<T>[]) => r.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
     return {
-      tracks: orderMatches(uniqueByRef(interleave(ok(tracks))), q, trackFields).slice(0, MAX_TRACKS),
-      artists: orderMatches(uniqueByRef(interleave(ok(more).map((m) => m.artists))), q, a => [a.name]).slice(0, MAX_ARTISTS),
+      tracks: uniqueByRef(orderMatches(interleave(ok(tracks)), q, trackFields)).slice(0, MAX_TRACKS),
+      artists: uniqueByRef(orderMatches(interleave(ok(more).map(m => m.artists)), q, a => [a.name])).slice(0, MAX_ARTISTS),
       failed: [...tracks, ...more].every((r) => r.status === 'rejected'),
     }
   }
 
   private build(query: string): QuickSection[] {
     const link = linkOf(query)
-    if (link) return [{ id: 'actions', title: t(QUICK_GROUPS[0].title), items: [linkItem(link)] }]
+    if (link) return offline.on ? [] : [{ id: 'actions', title: t(QUICK_GROUPS[0].title), items: [linkItem(link)] }]
     const q = normalize(query)
     const pick = (rows: { item: QuickItem; texts: string[] }[], limit: number, music = false) => {
       // Команды и сочетания не угадываем по опечаткам. В музыке сохраняем поиск по инициалам.
@@ -460,16 +477,31 @@ class Quick {
     }
     const limit = q ? LIMIT_FOUND : LIMIT_IDLE
     const history = offline.only(this.history)
-    const historyRows = history.map((tr, i) => ({ item: trackItem('history', history, i), texts: [tr.title, tr.artist, `${tr.title} ${tr.artist}`] }))
+    const historyRows = history.map((tr, i) => ({ ref: tr.ref, item: trackItem('history', history, i), texts: [tr.title, tr.artist, `${tr.title} ${tr.artist}`] }))
     const tracks = this.tracks
     const items: Record<QuickGroupId, QuickItem[]> = {
       // без запроса — самые частые действия, без настроений и таймеров
       actions: pick(q ? actionItems() : actionItems().slice(0, LIMIT_IDLE), limit),
       settings: q ? pick(settingItems(), limit) : [],
       library: pick(libraryItems(), limit, true),
-      history: pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit, true),
+      history: pick(uniqueByRef(q ? orderMatches(historyRows, q, r => r.texts) : historyRows), limit, true),
       tracks: tracks.map((_, i) => trackItem('tracks', tracks, i)),
       artists: this.artists.map(artistItem),
+    }
+    if (this.local && !offline.on && q.length >= REMOTE_MIN_CHARS) {
+      // Оставляем Enter на первом локальном результате. Если ничего нет,
+      // Enter сразу запускает ручной поиск по подключённым сервисам.
+      const group = QUICK_GROUPS.findLast(g => items[g.id].length)?.id ?? 'actions'
+      const request = this.seq
+      items[group].push({
+        key: 'search-online', group, title: t('Найти в сервисах'), sub: query, icon: 'search',
+        cover: null, service: null, hint: 'run', keepOpen: true,
+        run: () => {
+          if (!this.open || !this.local || offline.on || request !== this.seq) return
+          this.local = false
+          this.scheduleRemote(query)
+        },
+      })
     }
     return QUICK_GROUPS.map((g) => ({ id: g.id, title: t(g.title), items: items[g.id] })).filter((s) => s.items.length)
   }

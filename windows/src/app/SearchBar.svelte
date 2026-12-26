@@ -158,7 +158,7 @@
         autocomplete="off"
         data-music-query
         aria-autocomplete="inline"
-        bind:value={search.query}
+        bind:value={() => search.query, (value) => search.edit(value)}
         oninput={onInput}
         onkeydown={onKeydown}
         onkeyup={syncCaret}

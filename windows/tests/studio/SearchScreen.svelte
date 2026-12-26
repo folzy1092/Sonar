@@ -1,4 +1,5 @@
 <script>
+  import QuickOpen from '../../src/app/QuickOpen.svelte'
   import SearchBar from '../../src/app/SearchBar.svelte'
   import Search from '../../src/pages/Search.svelte'
   import TrackMenu from '../../src/app/TrackMenu.svelte'
@@ -23,17 +24,45 @@
     album:null,cover_url:null,url:null,explicit:false})
   const files = [song('local:1','Аврора (Live)'),song('local:2','Аврора'),song('local:3','Привіт'),song('local:4','Hello')]
   const items = Array.from({length:30},(_,i)=>song('sc:'+(i+1),'Дорога '+(i+1)))
+  if (query.has('edges')) {
+    files.splice(0, files.length)
+    for (const prefix of ['Ёж', 'С'.repeat(122)]) {
+      for (let i=1; i<=20; i++) files.push(song('local:'+(files.length+1), prefix+' '+i, 'A'))
+    }
+    files.push(song('local:41','Ё','Z'), song('local:42','Ёж','Z'), song('local:43','С'.repeat(122),'Z'))
+    files.push(song('local:44','Север','Z'))
+  }
   let sourceRequests = 0
   const read = []
   const play = []
+  const resolved = []
+  const additions = []
+  const saved = []
+  const cards = new Map()
+  let scans = 0
   const held = []
   const hold = value => new Promise(resolve => held.push(()=>resolve(value)))
   api.recentTracks = api.searchHistory = async () => []
   api.favorites = async () => [song('sc:151','Далёкий берег','Серебро')]
   api.addSearchHistory = async () => {}
-  api.localSearch = async q => files.filter(t=>t.title.toLowerCase().includes(q.toLowerCase()))
-  api.localTracks = async () => files
-  api.offlineTracks = async () => []
+  api.localSearch = async (q,limit) => files.filter(t=>t.title.toLowerCase().includes(q.toLowerCase())).slice(0,limit)
+  api.localTracks = async () => { scans++; return files }
+  api.offlineTracks = async () => query.has('edges') ? [song('local:44','Север feat. X')] : []
+  api.servicesList = async () => [{id:'sc', connected:true}]
+  api.resolveLink = async url => {
+    const title = url.split('/').at(-1)
+    resolved.push(title)
+    return { kind:'playlist', playlist:{ ref:'scpl:'+title, title, owner:'Синтетика', track_count:1, cover_url:null } }
+  }
+  api.servicePlaylist = async ref => {
+    additions.push(ref)
+    return new Promise(resolve => cards.set(ref, () => resolve({tracks:[song('sc:123',ref)]})))
+  }
+  api.importCreate = async (name,ref) => {
+    saved.push(ref)
+    return { id:'fixture:'+name, name }
+  }
+  library.refreshPlaylists = async () => {}
   api.preferredTwins = async () => ({})
   api.searchMore = async (q,src) => {
     read.push(['more',q,src])
@@ -47,6 +76,7 @@
   }
   api.search = async (q,src) => {
     read.push(['search',q,src])
+    if (query.has('edges')) return q.toLowerCase() === 'север' ? [song('sc:76','Север feat. X'),song('sc:76','Север')] : []
     if (q === 'смена') {
       if (src === 'sc' && ++sourceRequests > 1) return [song('sc:77','Новый источник')]
       return hold([song(src+':88','Старый источник')])
@@ -71,7 +101,9 @@
   let scroller = $state()
   $effect(() => { void router.key; scroller?.scrollTo({top:0}) })
   window.audit = {
-    read, play, trackMenu,
+    read, play, trackMenu, resolved, additions, saved,
+    get scans() { return scans },
+    finish(ref) { cards.get('scpl:'+ref)?.() },
     // Для проверки больших библиотек. Виртуальные ответы без IPC и реальной сети.
     useLibrary(tracks, metrics) {
       offline.on = true
@@ -97,6 +129,7 @@
   {/key}
 </div>
 <TrackMenu/>
+{#if query.has('edges')}<QuickOpen/>{/if}
 <style>
   header {height:78px;padding:14px 36px;display:flex;align-items:center}
   .scroll {height:calc(100vh - 78px);overflow:auto}
