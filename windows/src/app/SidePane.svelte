@@ -99,7 +99,8 @@
               {:else if row.kind === 'track'}
                 {@const entry = row.entry}
                 <div class="dim" class:on={row.section === 'earlier'}>
-                  <TrackRow track={entry.track} variant="queue" queueId={entry.id} onplay={() => player.playPos(entry.pos, entry.id)} />
+                  <TrackRow track={entry.track} variant="queue" queueId={entry.id}
+                    removable={row.section === 'next' || row.section === 'auto'} onplay={() => player.playPos(entry.pos, entry.id)} />
                 </div>
               {:else if row.kind === 'divider'}
                 <p class="auto-line">{t('Пошли похожие')}</p>
