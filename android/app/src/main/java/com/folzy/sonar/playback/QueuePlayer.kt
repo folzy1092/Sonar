@@ -38,6 +38,9 @@ internal interface QueueHost {
     /** Не оставлять отложенный запуск Mix после явной паузы из системы. */
     fun onUserPause()
 
+    /** Снять отложенный запуск и запомнить позицию выбранного вхождения. */
+    fun stopCurrent()
+
     /** Открыть текущий трек заново (после остановки) и играть. */
     fun reloadCurrent()
 }
@@ -81,6 +84,10 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun play() = setPlayWhenReady(true)
 
     override fun pause() = setPlayWhenReady(false)
+
+    override fun stop() {
+        if (host.inRoom) host.transport(RoomCommand.SetPlaying(false)) else host.stopCurrent()
+    }
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return

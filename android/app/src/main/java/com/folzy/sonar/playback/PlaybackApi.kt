@@ -120,6 +120,15 @@ object PlaybackCommands {
     internal var intentGeneration = 0L
         private set
     internal fun userActed() { intentGeneration++ }
+
+    private val pauseEpoch = AtomicLong()
+
+    /** Приготовление ссылки и отложенный старт Mix не могут отменить явную паузу. */
+    internal fun pauseRequested() {
+        userActed()
+        pauseEpoch.incrementAndGet()
+    }
+
     /** UI and service operations both run on the main looper. */
     internal fun isSettled(ref: String) = service?.hasProvisional(ref) != true
     internal fun sessionProtected() = forwarder?.isActive == true || service?.sharedSessionProtected == true
@@ -339,16 +348,20 @@ object PlaybackCommands {
      * (`WaveDriver.start`), как в iOS `startWave`.
      */
     fun startWave(seed: Track?, mode: WaveMode) {
+        val paused = pauseEpoch.get()
         val owner = accountGeneration
         val start: () -> Unit = wave@{
-            if (owner != accountGeneration || !SonarApp.buildPlaybackAllowed()) return@wave
+            if (paused != pauseEpoch.get() || owner != accountGeneration || !SonarApp.buildPlaybackAllowed()) return@wave
             // Регистрируем выбор сейчас, а не когда очередь команд доберётся до сервиса.
             val ticket = beginWave()
             if (seed == null && forwarder?.forwardWave() == true) {
                 finishModeStart(ticket)
                 return@wave
             }
-            post(discard = { finishModeStart(ticket) }) { if (ownsModeStart(ticket)) it.startWave(seed, mode, ticket) }
+            post(discard = { finishModeStart(ticket) }) {
+                if (paused == pauseEpoch.get() && ownsModeStart(ticket)) it.startWave(seed, mode, ticket)
+                else finishModeStart(ticket)
+            }
         }
         if (onMain()) start() else poster(start)
     }

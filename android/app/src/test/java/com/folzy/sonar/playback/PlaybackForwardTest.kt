@@ -161,6 +161,23 @@ class PlaybackForwardTest {
     }
 
     @Test
+    fun explicitPauseInvalidatesQueuedMixAndProvisionalLinkButNotANewerMix() {
+        val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+        val pending = mutableListOf<() -> Unit>()
+        val link = PlaybackCommands.intentGeneration
+        PlaybackCommands.onMain = { false }
+        PlaybackCommands.poster = { pending += it }
+        PlaybackCommands.startWave(null, WaveMode.Own)
+        PlaybackCommands.onMain = { true }
+        PlaybackCommands.pauseRequested()
+        pending.removeAt(0).invoke()
+        assertTrue(pc.calls.isEmpty())
+        assertTrue(PlaybackCommands.intentGeneration != link)
+        PlaybackCommands.startWave(null, WaveMode.Own)
+        assertEquals(listOf("wave"), pc.calls)
+    }
+
+    @Test
     fun offMainWaveForwardsOnlyThroughTheMainPoster() {
         val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
         val pending = mutableListOf<() -> Unit>()

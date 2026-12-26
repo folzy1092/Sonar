@@ -241,7 +241,7 @@ class PlaybackService : MediaLibraryService() {
     private val noisyRoute = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
-            cancelPendingWave()
+            cancelPendingPlayback()
             if (loading) pause()
         }
     }
@@ -635,7 +635,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun toggle() {
         if (!SonarApp.buildPlaybackAllowed()) return
-        if (isWantingToPlay()) cancelPendingWave()
+        if (isWantingToPlay()) cancelPendingPlayback()
         touched()
         if (currentTrack == null) return
         if (loading) {
@@ -675,8 +675,13 @@ class PlaybackService : MediaLibraryService() {
 
     /** Внутренняя пауза машины перед подбором не отменяет его, явная кнопка человека — отменяет. */
     internal fun pauseByUser() {
-        cancelPendingWave()
+        cancelPendingPlayback()
         pause()
+    }
+
+    private fun cancelPendingPlayback() {
+        PlaybackCommands.pauseRequested()
+        cancelPendingWave()
     }
 
     internal fun pause() {
@@ -1640,7 +1645,16 @@ class PlaybackService : MediaLibraryService() {
             publish()
         }
 
-        override fun onUserPause() = cancelPendingWave()
+        override fun onUserPause() = cancelPendingPlayback()
+
+        override fun stopCurrent() {
+            pauseByUser()
+            if (currentTrack == null || isStopped) return
+            invalidatePreload()
+            decks.onLoadCurrent()
+            stopAtCurrent()
+            snapshots.flush()
+        }
 
         override fun reloadCurrent() = toggle()
     }

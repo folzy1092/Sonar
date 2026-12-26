@@ -25,6 +25,12 @@ class QueuePlayerRoomTest {
         override fun next() = transport(RoomCommand.Next)
         override fun previous() = transport(RoomCommand.Previous)
         override fun setWantPlay(play: Boolean) { loading += play }
+        var stopped = 0
+        override fun stopCurrent() {
+            stopped++
+            onUserPause()
+            if (isLoading) setWantPlay(false)
+        }
         var userPauses = 0
         override fun onUserPause() { userPauses++ }
         val starts = mutableListOf<Boolean>()
@@ -65,6 +71,26 @@ class QueuePlayerRoomTest {
         player.pause()
         assertEquals(1, host.userPauses)
         assertEquals(listOf(true, false), host.loading)
+    }
+
+    @Test
+    fun systemStopCancelsPlaybackPendingInServiceAndDoesNotStopThePreviousDecoder() {
+        val host = Host(inRoom = false)
+        val calls = mutableListOf<String>()
+        val engine = Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+        ) { _, method, _ -> calls += method.name; null } as ExoPlayer
+        val session = QueuePlayer(engine, host)
+        session.play()
+        session.stop()
+        assertEquals(listOf(true, false), host.loading)
+        assertEquals(1, host.stopped)
+        assertTrue(calls.isEmpty())
+        host.inRoom = true
+        session.stop()
+        assertEquals<List<RoomCommand>>(listOf(RoomCommand.SetPlaying(false)), host.received)
+        assertEquals(1, host.stopped)
+        assertTrue(calls.isEmpty())
     }
 
     @Test
