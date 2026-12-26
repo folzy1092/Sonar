@@ -83,13 +83,16 @@ impl Wanted {
       }
     }
     let (_, core, feats) = keyword_title(title);
-    for t in [recording_title(title), core] {
+    let versions = versions(title);
+    // Сокращение до ключевых слов убирает даже место и год концерта в скобках.
+    let shortened = versions.is_empty().then_some(core);
+    for t in std::iter::once(recording_title(title)).chain(shortened) {
       if !t.is_empty() && !titles.contains(&t) {
         titles.push(t);
       }
     }
     names.extend(feats);
-    Self { artists: names, titles, duration_ms, versions: versions(title) }
+    Self { artists: names, titles, duration_ms, versions }
   }
 
   /// `uploader` — ник залившего на SoundCloud, `meta_artist` — `publisher_metadata.artist`.
@@ -297,6 +300,15 @@ mod tests {
       assert!(same_track(&first, &twin), "{one}");
       assert_eq!(Wanted::from_track(&first).best(&[other, twin]).unwrap().ref_, "ym:3");
     }
+  }
+
+  #[test]
+  fn live_title_keeps_venue_and_year_outside_the_version_marker() {
+    let dated = ym("1", "A", "Song Live (Paris 2021)", 180_000);
+    let generic = ym("2", "A", "Song Live", 180_000);
+    assert!(Wanted::from_track(&dated).score(&generic).is_none());
+    assert!(!same_track(&dated, &generic));
+    assert!(same_track(&dated, &ym("3", "A", "Song Live [Paris 2021]", 180_000)));
   }
 
   #[test]
